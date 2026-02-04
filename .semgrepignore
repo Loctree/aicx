@@ -1,0 +1,8 @@
+# Semgrep ignore list for ai-contexters
+# Use coarse exclusions and document the reason for each.
+#
+# Created by M&K (c)2026 VetCoders
+
+# Test files — use controlled fixture paths, not user input
+src/*/tests/
+tests/
