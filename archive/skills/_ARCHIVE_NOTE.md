@@ -61,16 +61,19 @@ and the Claude Code surface
 `bravesearch/brave_search.py` historically hardcoded a real Brave Search
 API key. The archive review led to the following changes:
 
-1. Replaced in source with `os.environ.get("BRAVE_API_KEY", ...)` — the
-   env-var pattern matching every other API surface in the suite.
-2. **Rotated** at the Brave Search dashboard. The
-   leaked token is no longer accepted upstream.
+1. **Initial redact** of the constant to env-var lookup — caught the
+   leak before any `git push` could publish it.
+2. **Drop the file entirely.** A `.py` script is implementation detail,
+   not doctrine. The doctrine value of the bravesearch skill lives in
+   the sibling `SKILL.md` (description, trigger phrases, scope).
+3. **Rotated upstream** at the Brave Search dashboard.
+   The leaked token is no longer accepted.
 
 
-If a future archive pass surfaces a similarly leaked value, the same
-rule applies: redact in source first, push history must NEVER carry
-secrets. `tools/githooks/pre-push` does not currently scan archive
-content for secret patterns; widening that gate is a follow-up.
+Future rule: archive content must pass the same security gates as live
+code. If an archive contender carries hardcoded secrets, the secret
+must be removed (or the file dropped) before the archive lands —
+silencers in `.semgrepignore` are not a substitute.
 
 ## Out of scope
 
