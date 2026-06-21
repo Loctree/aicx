@@ -1252,7 +1252,7 @@ mod tests {
             &proj,
             "fa001223-1234.jsonl",
             &[
-                r#"{"type":"user","cwd":"/Users/user/Git/garden-builder","sessionId":"0eb1a73c","message":{"role":"user","content":"hej claude, pomóż mi"},"timestamp":"2026-06-08T01:42:13.000Z"}"#,
+                r#"{"type":"user","cwd":"/Users/user/Git/garden-builder","sessionId":"fa001223","message":{"role":"user","content":"policz śliwy w sadzie"},"timestamp":"2026-06-08T01:42:13.000Z"}"#,
                 r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"jasne"}]},"timestamp":"2026-06-08T01:42:23.000Z"}"#,
                 r#"{"type":"user","message":{"role":"user","content":"dzięki"},"timestamp":"2026-06-08T01:45:00.000Z"}"#,
             ],
