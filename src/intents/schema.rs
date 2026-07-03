@@ -1,20 +1,6 @@
-//! Shared schemas for the intent pipeline.
-//!
-//! These are the stable, serializable record shapes that the downstream lanes
-//! converge on (MASTER Phase 2 §3 "Define stable JSON schemas"). the intent pipeline (human
-//! intent) already exists as [`super::IntentRecord`]; this module adds the four
-//! remaining lanes as the single anchor every lane stage must agree on:
-//!
-//! - Agent Claim ([`ClaimRecord`]): what an agent asserted was done.
-//! - Evidence / Result ([`ResultRecord`]): what evidence proves.
-//! - Contract Fracture ([`ContractFracture`]): doc/contract vs runtime.
-//! - Clarify ([`ClarifyQuestion`]): a bounded human decision prompt.
-//!
-//! Doctrine carried in the types themselves: a claim is never a result
-//! (`verification_status` defaults to `Unverified`); a result needs evidence
-//! pointers; clarify asks decisions, not discoverable facts.
-//!
-//! Vibecrafted with AI Agents by VetCoders (c)2026 VetCoders
+//! Serializable claim, result, discrepancy and clarification records.
+//! Claims start as unverified. Results link to evidence. See
+//! [`super::IntentRecord`] for the corresponding human request.
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -732,7 +718,7 @@ fn path_tokens(text: &str) -> Vec<String> {
 /// not leak the local username into exported lane records. Home is resolved
 /// the same way as everywhere else in the repo (`dirs::home_dir()`, which
 /// honors `$HOME` on Unix). Only whole-component prefixes are redacted —
-/// `/Users/user` is not touched when home is `/Users/user`.
+/// `/tmp/other` is not touched when home is `/Users/user`.
 fn redact_home(path: &str) -> String {
     let Some(home) = crate::os_user_home() else {
         return path.to_string();
@@ -2372,6 +2358,7 @@ mod tests {
             last_chunk: None,
             source_chunk: "chunk-1".to_string(),
             source: None,
+            honesty: Default::default(),
         };
 
         let fractures = detect_contract_fractures(&[intent], &[], &[]);
@@ -2403,6 +2390,7 @@ mod tests {
             last_chunk: None,
             source_chunk: "chunk-1".to_string(),
             source: None,
+            honesty: Default::default(),
         };
 
         let claim = ClaimRecord {
