@@ -1,3 +1,7 @@
+// App-only integration surface: compiled to an empty target under the slim
+// `loctree-consumer` profile (`--no-default-features`).
+#![cfg(feature = "app")]
+
 use aicx::output::{
     ConversationExtractStats, ConversationMessage, ReportMetadata, write_conversation_json,
     write_conversation_markdown,
@@ -143,6 +147,7 @@ fn extract_outputs_do_not_leak_modern_secret_families() {
         conversation_messages: messages.len(),
         conversation_projection: "user_assistant_only",
         exact_short_duplicates_dropped: 0,
+        harness_noise_dropped: 0,
     };
 
     write_conversation_markdown(&md_path, &messages, &metadata).expect("write markdown");

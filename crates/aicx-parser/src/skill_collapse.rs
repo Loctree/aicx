@@ -143,11 +143,15 @@ mod tests {
             branch: None,
             cwd: None,
             timestamp_source: None,
+            source_path: None,
+            source_sha256: None,
+            source_line_span: None,
         }
     }
 
     fn long_skill_body(skill: &str, suffix: &str) -> String {
-        let mut body = format!("Base directory for this skill: /home/user/.claude/skills/{skill}\n");
+        let mut body =
+            format!("Base directory for this skill: /home/user/.claude/skills/{skill}\n");
         body.push_str("# SkillName\n## Purpose\n");
         for i in 0..30 {
             body.push_str(&format!("- bullet line {i}\n"));

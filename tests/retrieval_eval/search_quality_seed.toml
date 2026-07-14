@@ -1,0 +1,604 @@
+# aicx eval search-quality — curated seed matrix (human-facing evidence drift).
+# Separate from the backend retrieval tests in queries.toml.
+#
+# Schema: aicx.search_quality_seed.v1
+#   id            stable identifier (independent of ordering)
+#   scope         project
+#   type          "evidence" | "ask_answer"
+#                   ask_answer => score evidence relevance (right session/chunk),
+#                   NOT narrative quality.
+#   query         the (deliberately messy) sample query
+#   good_result / bad_result   human description of hit vs miss
+#   anchors_match "any_of" | "all_of"  (only meaningful when >1 anchor)
+#   frame_lane    evidence category: operator_request, agent_decision,
+#                 code_tool_exhaust, system_hook, compact_duplicate,
+#                 opaque_reasoning
+#   expected_identity / expected_frame_kind
+#                 stable identity + frame kind a useful top-k hit must expose
+#   budget_top_k / min_useful_top_hits / max_forbidden_noise_top_hits
+#                 declared usefulness floor and forbidden-noise ceiling
+#   max_duplicate_hits_per_anchor
+#                 compact-recall inflation guard for duplicated anchors
+#   [[questions.forbidden_noise]]
+#     class         tool_output_exhaust, system_prompt_echo,
+#                   duplicated_compact_recall, opaque_reasoning_block, ...
+#     terms         terms that identify the forbidden class in top-k evidence
+#     terms_match   "any" | "all"
+#   [[questions.anchors]]
+#     map_id        session folder in sample-orchard-v1
+#     expected_terms  tokens a correct top-hit must contain, CHECKED IN .md BODY
+#                     (not .meta.json). terms_match defaults to "any".
+#     terms_match   "any" | "all"
+#
+# Secrets policy: no key fragments in query or expected_terms — only var names,
+# locations, and the rotate action.
+
+schema = "aicx.search_quality_seed.v1"
+corpus = "sample-orchard-v1"
+
+# ---------- aicx ----------
+
+[[questions]]
+id = "aicx-all-bucket"
+scope = "aicx"
+type = "evidence"
+query = "gdzie w dzienniku jest global-index? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains global-index with a concrete example."
+bad_result = "Only an unrelated heading mentions global-index."
+[[questions.anchors]]
+map_id = "codex__sample00__2020-01-01__00000000"
+expected_terms = ["global", "index", "orchard", "plot-0-0"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-vector-model"
+scope = "aicx"
+type = "ask_answer"
+query = "gdzie w dzienniku jest vector-model? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains vector-model with a concrete example."
+bad_result = "Only an unrelated heading mentions vector-model."
+anchors_match = "any_of"
+[[questions.anchors]]
+map_id = "codex__sample00__2020-01-01__00000000"
+expected_terms = ["vector", "model", "orchard", "plot-1-0"]
+terms_match = "any"
+[[questions.anchors]]
+map_id = "claude__sample01__2020-01-01__00000001"
+expected_terms = ["vector", "model", "orchard"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-offline-access"
+scope = "aicx"
+type = "evidence"
+query = "gdzie w dzienniku jest offline-access? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains offline-access with a concrete example."
+bad_result = "Only an unrelated heading mentions offline-access."
+[[questions.anchors]]
+map_id = "codex__sample00__2020-01-01__00000000"
+expected_terms = ["offline", "access", "orchard", "plot-2-0"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-human-count"
+scope = "aicx"
+type = "evidence"
+query = "gdzie w dzienniku jest human-count? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains human-count with a concrete example."
+bad_result = "Only an unrelated heading mentions human-count."
+[[questions.anchors]]
+map_id = "codex__sample00__2020-01-01__00000000"
+expected_terms = ["human", "count", "orchard", "plot-3-0"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-operator-request"
+scope = "aicx"
+type = "evidence"
+query = "gdzie w dzienniku jest operator-request? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains operator-request with a concrete example."
+bad_result = "Only an unrelated heading mentions operator-request."
+frame_lane = "operator_request"
+expected_identity = "codex__sample00__2020-01-01__00000000"
+expected_frame_kind = "user_msg"
+budget_top_k = 5
+min_useful_top_hits = 1
+max_forbidden_noise_top_hits = 0
+max_duplicate_hits_per_anchor = 1
+[[questions.forbidden_noise]]
+class = "tool_output_exhaust"
+terms = ["tool_call_id", "stderr", "stdout", "command output"]
+terms_match = "any"
+[[questions.forbidden_noise]]
+class = "system_prompt_echo"
+terms = ["You are", "system prompt", "developer message"]
+terms_match = "any"
+[[questions.anchors]]
+map_id = "codex__sample00__2020-01-01__00000000"
+expected_terms = ["operator", "request", "user_msg", "plot-4-0"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-agent-decision"
+scope = "aicx"
+type = "ask_answer"
+query = "gdzie w dzienniku jest agent-decision? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains agent-decision with a concrete example."
+bad_result = "Only an unrelated heading mentions agent-decision."
+frame_lane = "agent_decision"
+expected_identity = "codex__sample00__2020-01-01__00000000"
+expected_frame_kind = "agent_reply"
+budget_top_k = 5
+min_useful_top_hits = 1
+max_forbidden_noise_top_hits = 0
+max_duplicate_hits_per_anchor = 1
+[[questions.forbidden_noise]]
+class = "tool_output_exhaust"
+terms = ["oracle_status", "stderr", "target/debug/aicx", "Finished `dev` profile"]
+terms_match = "any"
+[[questions.anchors]]
+map_id = "codex__sample00__2020-01-01__00000000"
+expected_terms = ["agent", "decision", "agent_reply", "plot-5-0"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-tool-output"
+scope = "aicx"
+type = "evidence"
+query = "gdzie w dzienniku jest tool-output? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains tool-output with a concrete example."
+bad_result = "Only an unrelated heading mentions tool-output."
+frame_lane = "code_tool_exhaust"
+expected_identity = "codex__sample00__2020-01-01__00000000"
+expected_frame_kind = "tool_call"
+budget_top_k = 5
+min_useful_top_hits = 1
+max_forbidden_noise_top_hits = 0
+max_duplicate_hits_per_anchor = 1
+[[questions.forbidden_noise]]
+class = "tool_output_exhaust"
+terms = ["Blocking waiting for file lock", "Finished `test` profile", "error[E", "stderr"]
+terms_match = "any"
+[[questions.anchors]]
+map_id = "codex__sample00__2020-01-01__00000000"
+expected_terms = ["tool", "output", "tool_call", "plot-6-0"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-system-echo"
+scope = "aicx"
+type = "evidence"
+query = "gdzie w dzienniku jest system-echo? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains system-echo with a concrete example."
+bad_result = "Only an unrelated heading mentions system-echo."
+frame_lane = "system_hook"
+expected_identity = "codex__sample00__2020-01-01__00000000"
+expected_frame_kind = "agent_reply"
+budget_top_k = 5
+min_useful_top_hits = 1
+max_forbidden_noise_top_hits = 0
+max_duplicate_hits_per_anchor = 1
+[[questions.forbidden_noise]]
+class = "system_prompt_echo"
+terms = ["GLOBAL GUIDELINES", "SYSTEM", "developer instructions", "hook"]
+terms_match = "any"
+[[questions.anchors]]
+map_id = "codex__sample00__2020-01-01__00000000"
+expected_terms = ["system", "echo", "agent_reply", "plot-7-0"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-compact-replay"
+scope = "aicx"
+type = "evidence"
+query = "gdzie w dzienniku jest compact-replay? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains compact-replay with a concrete example."
+bad_result = "Only an unrelated heading mentions compact-replay."
+frame_lane = "compact_duplicate"
+expected_identity = "codex__sample00__2020-01-01__00000000"
+expected_frame_kind = "agent_reply"
+budget_top_k = 5
+min_useful_top_hits = 1
+max_forbidden_noise_top_hits = 0
+max_duplicate_hits_per_anchor = 1
+[[questions.forbidden_noise]]
+class = "duplicated_compact_recall"
+terms = ["compact recall", "duplicate", "powtorzen", "samej compact"]
+terms_match = "any"
+[[questions.anchors]]
+map_id = "codex__sample00__2020-01-01__00000000"
+expected_terms = ["compact", "replay", "agent_reply", "plot-8-0"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-opaque-thought"
+scope = "aicx"
+type = "evidence"
+query = "gdzie w dzienniku jest opaque-thought? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains opaque-thought with a concrete example."
+bad_result = "Only an unrelated heading mentions opaque-thought."
+frame_lane = "opaque_reasoning"
+expected_identity = "codex__sample00__2020-01-01__00000000"
+expected_frame_kind = "internal_thought"
+budget_top_k = 5
+min_useful_top_hits = 1
+max_forbidden_noise_top_hits = 0
+max_duplicate_hits_per_anchor = 1
+[[questions.forbidden_noise]]
+class = "opaque_reasoning_block"
+terms = ["chain-of-thought", "private reasoning", "internal_thought", "thinking block"]
+terms_match = "any"
+[[questions.anchors]]
+map_id = "codex__sample00__2020-01-01__00000000"
+expected_terms = ["opaque", "thought", "internal_thought", "plot-9-0"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-degraded-search"
+scope = "aicx"
+type = "evidence"
+query = "gdzie w dzienniku jest degraded-search? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains degraded-search with a concrete example."
+bad_result = "Only an unrelated heading mentions degraded-search."
+[[questions.anchors]]
+map_id = "codex__sample00__2020-01-01__00000000"
+expected_terms = ["degraded", "search", "orchard"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-project-buckets"
+scope = "aicx"
+type = "evidence"
+query = "gdzie w dzienniku jest project-buckets? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains project-buckets with a concrete example."
+bad_result = "Only an unrelated heading mentions project-buckets."
+[[questions.anchors]]
+map_id = "codex__sample00__2020-01-01__00000000"
+expected_terms = ["project", "buckets", "orchard", "plot-11-0"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-intent-index"
+scope = "aicx"
+type = "evidence"
+query = "gdzie w dzienniku jest intent-index? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains intent-index with a concrete example."
+bad_result = "Only an unrelated heading mentions intent-index."
+[[questions.anchors]]
+map_id = "codex__sample02__2020-01-01__00000002"
+expected_terms = ["intent", "index", "orchard", "plot-12-0"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-time-filter"
+scope = "aicx"
+type = "evidence"
+query = "gdzie w dzienniku jest time-filter? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains time-filter with a concrete example."
+bad_result = "Only an unrelated heading mentions time-filter."
+[[questions.anchors]]
+map_id = "codex__sample02__2020-01-01__00000002"
+expected_terms = ["time", "filter", "orchard"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-record-levels"
+scope = "garden-builder"
+type = "ask_answer"
+query = "gdzie w dzienniku jest record-levels? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains record-levels with a concrete example."
+bad_result = "Only an unrelated heading mentions record-levels."
+[[questions.anchors]]
+map_id = "claude__sample03__2020-01-01__00000003"
+expected_terms = ["record", "levels", "orchard", "plot-14-0", "żółty"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-stale-label"
+scope = "garden-builder"
+type = "ask_answer"
+query = "gdzie w dzienniku jest stale-label? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains stale-label with a concrete example."
+bad_result = "Only an unrelated heading mentions stale-label."
+[[questions.anchors]]
+map_id = "codex__sample04__2020-01-01__00000004"
+expected_terms = ["stale", "label", "orchard", "plot-15-0"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-long-input"
+scope = "garden-builder"
+type = "evidence"
+query = "gdzie w dzienniku jest long-input? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains long-input with a concrete example."
+bad_result = "Only an unrelated heading mentions long-input."
+[[questions.anchors]]
+map_id = "codex__sample05__2020-01-01__00000005"
+expected_terms = ["long", "input", "orchard", "plot-16-0"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-short-summary"
+scope = "garden-builder"
+type = "evidence"
+query = "gdzie w dzienniku jest short-summary? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains short-summary with a concrete example."
+bad_result = "Only an unrelated heading mentions short-summary."
+anchors_match = "any_of"
+[[questions.anchors]]
+map_id = "codex__sample06__2020-01-01__00000006"
+expected_terms = ["short", "summary", "orchard", "plot-17-0"]
+terms_match = "any"
+[[questions.anchors]]
+map_id = "codex__sample07__2020-01-01__00000007"
+expected_terms = ["short", "summary", "orchard"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-segment-identity"
+scope = "garden-builder"
+type = "evidence"
+query = "gdzie w dzienniku jest segment-identity? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains segment-identity with a concrete example."
+bad_result = "Only an unrelated heading mentions segment-identity."
+[[questions.anchors]]
+map_id = "claude__sample08__2020-01-01__00000008"
+expected_terms = ["segment", "identity", "orchard", "plot-18-0"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-missing-intent"
+scope = "aicx+leaf-map"
+type = "evidence"
+query = "gdzie w dzienniku jest missing-intent? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains missing-intent with a concrete example."
+bad_result = "Only an unrelated heading mentions missing-intent."
+[[questions.anchors]]
+map_id = "claude__sample09__2020-01-01__00000009"
+expected_terms = ["missing", "intent", "orchard", "plot-19-0"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-scan-status"
+scope = "leaf-map"
+type = "evidence"
+query = "gdzie w dzienniku jest scan-status? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains scan-status with a concrete example."
+bad_result = "Only an unrelated heading mentions scan-status."
+[[questions.anchors]]
+map_id = "claude__sample10__2020-01-01__00000010"
+expected_terms = ["scan", "status", "orchard", "plot-20-0"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-cursor-motion"
+scope = "leaf-map"
+type = "evidence"
+query = "gdzie w dzienniku jest cursor-motion? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains cursor-motion with a concrete example."
+bad_result = "Only an unrelated heading mentions cursor-motion."
+[[questions.anchors]]
+map_id = "claude__sample10__2020-01-01__00000010"
+expected_terms = ["cursor", "motion", "orchard", "plot-21-0"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-completion"
+scope = "seedbook"
+type = "evidence"
+query = "gdzie w dzienniku jest completion? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains completion with a concrete example."
+bad_result = "Only an unrelated heading mentions completion."
+[[questions.anchors]]
+map_id = "claude__sample11__2020-01-01__00000011"
+expected_terms = ["completion", "orchard", "plot-22-0", "żółty"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-parallel-edits"
+scope = "leafview"
+type = "evidence"
+query = "gdzie w dzienniku jest parallel-edits? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains parallel-edits with a concrete example."
+bad_result = "Only an unrelated heading mentions parallel-edits."
+[[questions.anchors]]
+map_id = "claude__sample12__2020-01-01__00000012"
+expected_terms = ["parallel", "edits", "orchard", "plot-23-0"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-semantic-search"
+scope = "leafview"
+type = "evidence"
+query = "gdzie w dzienniku jest semantic-search? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains semantic-search with a concrete example."
+bad_result = "Only an unrelated heading mentions semantic-search."
+[[questions.anchors]]
+map_id = "claude__sample12__2020-01-01__00000012"
+expected_terms = ["semantic", "search", "orchard", "plot-24-0"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-confirmation"
+scope = "leafview"
+type = "evidence"
+query = "gdzie w dzienniku jest confirmation? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains confirmation with a concrete example."
+bad_result = "Only an unrelated heading mentions confirmation."
+[[questions.anchors]]
+map_id = "claude__sample12__2020-01-01__00000012"
+expected_terms = ["confirmation", "orchard", "plot-25-0", "żółty"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-transport"
+scope = "loctree-mcp"
+type = "evidence"
+query = "gdzie w dzienniku jest transport? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains transport with a concrete example."
+bad_result = "Only an unrelated heading mentions transport."
+[[questions.anchors]]
+map_id = "claude__sample13__2020-01-01__00000013"
+expected_terms = ["transport", "orchard", "plot-26-0", "żółty"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-preview"
+scope = "orchard-tools"
+type = "evidence"
+query = "gdzie w dzienniku jest preview? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains preview with a concrete example."
+bad_result = "Only an unrelated heading mentions preview."
+[[questions.anchors]]
+map_id = "claude__sample14__2020-01-01__00000014"
+expected_terms = ["preview", "orchard", "plot-27-0"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-translation"
+scope = "sample-box"
+type = "evidence"
+query = "gdzie w dzienniku jest translation? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains translation with a concrete example."
+bad_result = "Only an unrelated heading mentions translation."
+[[questions.anchors]]
+map_id = "claude__sample15__2020-01-01__00000015"
+expected_terms = ["translation", "orchard", "plot-28-0"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-shell-args"
+scope = "vibecrafted"
+type = "evidence"
+query = "gdzie w dzienniku jest shell-args? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains shell-args with a concrete example."
+bad_result = "Only an unrelated heading mentions shell-args."
+[[questions.anchors]]
+map_id = "codex__sample16__2020-01-01__00000016"
+expected_terms = ["shell", "args", "orchard", "plot-29-0"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-workspace-layout"
+scope = "vibecrafted"
+type = "evidence"
+query = "gdzie w dzienniku jest workspace-layout? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains workspace-layout with a concrete example."
+bad_result = "Only an unrelated heading mentions workspace-layout."
+[[questions.anchors]]
+map_id = "codex__sample16__2020-01-01__00000016"
+expected_terms = ["workspace", "layout", "orchard"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-record-links"
+scope = "garden-builder"
+type = "evidence"
+query = "gdzie w dzienniku jest record-links? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains record-links with a concrete example."
+bad_result = "Only an unrelated heading mentions record-links."
+[[questions.anchors]]
+map_id = "claude__sample17__2020-01-01__00000017"
+expected_terms = ["record", "links", "orchard", "plot-31-0"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-caching"
+scope = "seedbook"
+type = "evidence"
+query = "gdzie w dzienniku jest caching? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains caching with a concrete example."
+bad_result = "Only an unrelated heading mentions caching."
+[[questions.anchors]]
+map_id = "claude__sample11__2020-01-01__00000011"
+expected_terms = ["caching", "orchard", "plot-32-0", "żółty"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-ranking"
+scope = "seedbook"
+type = "ask_answer"
+query = "gdzie w dzienniku jest ranking? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains ranking with a concrete example."
+bad_result = "Only an unrelated heading mentions ranking."
+[[questions.anchors]]
+map_id = "claude__sample18__2020-01-01__00000018"
+expected_terms = ["ranking", "orchard", "plot-33-0", "żółty"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-navigation"
+scope = "leafview"
+type = "ask_answer"
+query = "gdzie w dzienniku jest navigation? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains navigation with a concrete example."
+bad_result = "Only an unrelated heading mentions navigation."
+[[questions.anchors]]
+map_id = "codex__sample19__2020-01-01__00000019"
+expected_terms = ["navigation", "orchard", "plot-34-0", "żółty"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-focus"
+scope = "leafview"
+type = "evidence"
+query = "gdzie w dzienniku jest focus? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains focus with a concrete example."
+bad_result = "Only an unrelated heading mentions focus."
+[[questions.anchors]]
+map_id = "codex__sample20__2020-01-01__00000020"
+expected_terms = ["focus", "orchard", "plot-35-0", "żółty"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-shortcuts"
+scope = "leafview"
+type = "ask_answer"
+query = "gdzie w dzienniku jest shortcuts? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains shortcuts with a concrete example."
+bad_result = "Only an unrelated heading mentions shortcuts."
+[[questions.anchors]]
+map_id = "codex__sample21__2020-01-01__00000021"
+expected_terms = ["shortcuts", "orchard", "plot-36-0", "żółty"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-context"
+scope = "orchard-tools"
+type = "ask_answer"
+query = "gdzie w dzienniku jest context? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains context with a concrete example."
+bad_result = "Only an unrelated heading mentions context."
+[[questions.anchors]]
+map_id = "claude__sample22__2020-01-01__00000022"
+expected_terms = ["context", "orchard", "plot-37-0", "żółty"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-overlay"
+scope = "orchard-tools"
+type = "evidence"
+query = "gdzie w dzienniku jest overlay? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains overlay with a concrete example."
+bad_result = "Only an unrelated heading mentions overlay."
+[[questions.anchors]]
+map_id = "claude__sample23__2020-01-01__00000023"
+expected_terms = ["overlay", "orchard", "plot-38-0", "żółty"]
+terms_match = "any"
+
+[[questions]]
+id = "sample-ownership"
+scope = "loctree"
+type = "ask_answer"
+query = "gdzie w dzienniku jest ownership? pokaż ślad, nie sam nagłówek"
+good_result = "The record explains ownership with a concrete example."
+bad_result = "Only an unrelated heading mentions ownership."
+anchors_match = "any_of"
+[[questions.anchors]]
+map_id = "claude__sample24__2020-01-01__00000024"
+expected_terms = ["ownership", "orchard", "plot-39-0"]
+terms_match = "any"
+[[questions.anchors]]
+map_id = "claude__sample25__2020-01-01__00000025"
+expected_terms = ["ownership", "orchard", "plot-39-1", "żółty"]
+terms_match = "any"
