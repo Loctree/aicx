@@ -99,7 +99,7 @@ fn migrate_emits_mutation_warning_on_bare_invocation() {
         .arg("migrate")
         .arg("--legacy-root")
         .arg(&legacy)
-        .arg("--store-root")
+        .arg("--aicx-home")
         .arg(&home)
         .env("AICX_HOME", &home)
         .env("AICX_MUTATION_WARN_DELAY_SECONDS", "0")
@@ -135,7 +135,7 @@ fn migrate_dry_run_skips_mutation_warning() {
         .arg("--dry-run")
         .arg("--legacy-root")
         .arg(&legacy)
-        .arg("--store-root")
+        .arg("--aicx-home")
         .arg(&home)
         .env("AICX_HOME", &home)
         .env("AICX_MUTATION_WARN_DELAY_SECONDS", "0")
@@ -165,7 +165,7 @@ fn aicx_no_mutation_warn_env_suppresses_warning() {
         .arg("migrate")
         .arg("--legacy-root")
         .arg(&legacy)
-        .arg("--store-root")
+        .arg("--aicx-home")
         .arg(&home)
         .env("AICX_HOME", &home)
         .env("AICX_NO_MUTATION_WARN", "1")
@@ -214,7 +214,7 @@ fn mutation_warning_uses_bootstrap_storage_home_when_env_unset() {
         .arg("migrate")
         .arg("--legacy-root")
         .arg(&legacy)
-        .arg("--store-root")
+        .arg("--aicx-home")
         .arg(&storage_root)
         .env("HOME", &bootstrap_home)
         // Windows resolves the home dir from USERPROFILE, not HOME (dirs::home_dir).
@@ -255,16 +255,38 @@ fn aicx_mutation_warn_delay_zero_skips_sleep_but_keeps_warning() {
     // Delay=0 is a safe shorthand: keep the note (still informational
     // value) but skip the sleep entirely. Bounded test runtime depends
     // on this.
+    //
+    // Proof order (load-aware):
+    // 1. Message shape — delay=0 path omits the "Ctrl-C within Ns" fragment
+    //    and still prints the note. That is the contract, independent of
+    //    wall-clock noise under parallel cargo test load.
+    // 2. Hang detection only — a cold ~100MB debug binary can take multi-
+    //    second to start under contention; a hard `< 3s` bound was flaky
+    //    while the sleep was correctly skipped.
     let bin = ensure_aicx_binary_exists();
     let home = unique_aicx_home("delay0");
     let legacy = unique_aicx_home("delay0-legacy");
+
+    // Warm the binary once so dyld / page-in is not counted as "sleep".
+    let _warmup = Command::new(&bin)
+        .arg("migrate")
+        .arg("--dry-run")
+        .arg("--legacy-root")
+        .arg(&legacy)
+        .arg("--aicx-home")
+        .arg(&home)
+        .env("AICX_HOME", &home)
+        .env("AICX_MUTATION_WARN_DELAY_SECONDS", "0")
+        .env_remove("AICX_NO_MUTATION_WARN")
+        .output()
+        .expect("warm aicx migrate");
 
     let start = std::time::Instant::now();
     let output = Command::new(&bin)
         .arg("migrate")
         .arg("--legacy-root")
         .arg(&legacy)
-        .arg("--store-root")
+        .arg("--aicx-home")
         .arg(&home)
         .env("AICX_HOME", &home)
         .env("AICX_MUTATION_WARN_DELAY_SECONDS", "0")
@@ -273,21 +295,28 @@ fn aicx_mutation_warn_delay_zero_skips_sleep_but_keeps_warning() {
         .expect("run aicx migrate delay=0");
     let elapsed = start.elapsed();
 
-    assert!(
-        elapsed.as_secs() < 3,
-        "delay=0 must skip the 3s sleep (elapsed: {:?})",
-        elapsed
-    );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("aicx migrate: note:"),
         "delay=0 must still emit the warning text; got:\n{stderr}"
     );
     // The variant with delay 0 omits the "Ctrl-C within Ns" prompt fragment
-    // to keep the note honest about what was skipped.
+    // to keep the note honest about what was skipped — this is the primary
+    // proof that the early-return path ran (not the sleep path).
     assert!(
-        !stderr.contains("Ctrl-C within 0s"),
-        "delay=0 must not advertise a Ctrl-C window of 0 seconds; got:\n{stderr}"
+        !stderr.contains("Ctrl-C within"),
+        "delay=0 path must omit the Ctrl-C window fragment; got:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("set AICX_NO_MUTATION_WARN=1 to silence this note")
+            || stderr.contains("Set AICX_NO_MUTATION_WARN=1 to silence this note"),
+        "delay=0 note must keep the silence-env hint; got:\n{stderr}"
+    );
+    // Hang detection only (not a sleep-proof under load).
+    assert!(
+        elapsed.as_secs() < 20,
+        "delay=0 migrate hung longer than hang budget (elapsed: {:?})",
+        elapsed
     );
 
     let _ = std::fs::remove_dir_all(&home);
@@ -304,7 +333,7 @@ fn migrate_intent_schema_dry_run_skips_mutation_warning() {
     let output = Command::new(&bin)
         .arg("migrate-intent-schema")
         .arg("--dry-run")
-        .arg("--store-root")
+        .arg("--aicx-home")
         .arg(&home)
         .env("AICX_HOME", &home)
         .env("AICX_MUTATION_WARN_DELAY_SECONDS", "0")

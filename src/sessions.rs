@@ -1429,7 +1429,7 @@ mod tests {
             &day,
             "rollout-2026-01-29T13-58-09-fa001224.jsonl",
             &[
-                r#"{"timestamp":"2026-01-29T12:58:09.421Z","type":"session_meta","payload":{"id":"fa82a601-codex","cwd":"/Users/user/hosted/Vetcoders"}}"#,
+                r#"{"timestamp":"2026-01-29T12:58:09.421Z","type":"session_meta","payload":{"id":"fa001224-codex","cwd":"/Users/user/hosted/Vetcoders"}}"#,
                 r#"{"timestamp":"2026-01-29T12:58:10.000Z","type":"response_item","payload":{"type":"message","role":"developer","content":[{"text":"bootstrap"}]}}"#,
                 r#"{"timestamp":"2026-01-29T12:59:00.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"dodaj rząd"}]}}"#,
                 r#"{"timestamp":"2026-01-29T13:00:00.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"text":"liczę"}]}}"#,
@@ -1539,7 +1539,7 @@ mod tests {
         // A dir whose encoded name merely shares a string prefix with the
         // encoded --cwd must be pruned: `repo` is not `repository`.
         let root = temp_root("cwdprune_boundary");
-        let sibling = root.join("-Users-me-repository");
+        let sibling = root.join("-Users-user-repository");
         fs::create_dir_all(&sibling).unwrap();
         write_session(
             &sibling,
@@ -1548,7 +1548,7 @@ mod tests {
                 r#"{"type":"user","cwd":"/Users/user/repository","message":{"role":"user","content":"x"},"timestamp":"2026-06-08T10:00:00.000Z"}"#,
             ],
         );
-        let nested = root.join("-Users-me-repo-sub");
+        let nested = root.join("-Users-user-repo-sub");
         fs::create_dir_all(&nested).unwrap();
         write_session(
             &nested,
