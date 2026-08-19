@@ -581,7 +581,7 @@ mod tests {
     #[test]
     fn merge_project_scopes_keeps_canonical_match_case_insensitive() {
         let merged = merge_project_scopes(
-            Some("Vetcoders/Olive"),
+            Some("vetcoders/Olive"),
             None,
             vec![
                 "vetcoders/olive".to_string(),

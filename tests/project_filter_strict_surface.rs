@@ -108,7 +108,7 @@ fn strict_filter_corpus() -> PathBuf {
     let root = unique_store_root("corpus");
     write_intent_chunk(&root, "LibraxisAI/olive", "TARGET", 1);
     write_intent_chunk(&root, "LibraxisAI/OliveScribe-dev", "SCRIBE", 2);
-    write_intent_chunk(&root, "VetCoders/olive-portal", "PORTAL", 3);
+    write_intent_chunk(&root, "vetcoders/olive-portal", "PORTAL", 3);
     write_intent_chunk(&root, "Another/olive", "CROSS_ORG", 4);
     root
 }
@@ -616,7 +616,7 @@ fn resolver_world_model_is_exact_fail_closed_and_explicitly_fuzzy() {
         ProjectMatchMode::Exact,
     )
     .expect("unique bare repo");
-    assert_eq!(unique.selected, ["VetCoders/olive-portal"]);
+    assert_eq!(unique.selected, ["vetcoders/olive-portal"]);
 
     let fuzzy =
         require_project_resolution(&["olive".to_string()], &corpus, ProjectMatchMode::Fuzzy)
@@ -627,7 +627,7 @@ fn resolver_world_model_is_exact_fail_closed_and_explicitly_fuzzy() {
             "Another/olive",
             "LibraxisAI/OliveScribe-dev",
             "LibraxisAI/olive",
-            "VetCoders/olive-portal",
+            "vetcoders/olive-portal",
         ]
     );
 
