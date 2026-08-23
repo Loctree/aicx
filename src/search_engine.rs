@@ -4538,8 +4538,7 @@ mod tests {
             ),
         ];
 
-        let filtered =
-            apply_default_semantic_quality(pool, "sail-trim gdzie jest tabelka?", None);
+        let filtered = apply_default_semantic_quality(pool, "sail-trim gdzie jest tabelka?", None);
 
         assert_eq!(
             filtered[0].label, "test:1",
@@ -4592,9 +4591,7 @@ mod tests {
                 "codex",
                 88,
                 Some("agent_reply"),
-                vec![
-                    "[10:00:00] assistant: pier-a and pier-b have matching ladders".to_string(),
-                ],
+                vec!["[10:00:00] assistant: pier-a and pier-b have matching ladders".to_string()],
             ),
             fake_hit_with_frame(
                 1,
@@ -4644,8 +4641,7 @@ mod tests {
             ),
         ];
 
-        let filtered =
-            apply_default_semantic_quality(pool, "sail-trim gdzie szukać tabeli?", None);
+        let filtered = apply_default_semantic_quality(pool, "sail-trim gdzie szukać tabeli?", None);
 
         assert_eq!(
             filtered[0].label, "test:1",

@@ -757,7 +757,7 @@ oracle, never a runtime dependency.
   `git remote get-url origin` to resolve identity — so a chunk that
   merely *mentioned* `/Users/user/Downloads/sample-project/...` could
   hijack a session into whatever GitHub repo that local clone's remote
-  pointed to (e.g. `example/sample-project`). The first fix removed the FS
+  pointed to (e.g. `owner/other-repo`). The first fix removed the FS
   walk; the second fix also drops text-mention identity from
   `infer_tiered_identity_from_entry` entirely. Entry-level identity now
   comes only from cwd / projectHash registry. Text mentions stay

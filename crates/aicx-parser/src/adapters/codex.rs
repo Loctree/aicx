@@ -1334,7 +1334,7 @@ mod tests {
     #[ignore = "private operator fixture; run explicitly for C2 performance proof"]
     fn private_large_rollout_stays_below_two_seconds_and_stable() {
         let path = Path::new(
-            "/Users/user/.codex/sessions/2026/04/10/rollout-2026-04-10T17-42-48-fa7b6320-0000-4000-8000-000000000001.jsonl",
+            "/Users/user/.codex/sessions/2026/04/10/rollout-2026-04-10T17-42-48-fade4d2d-0000-7000-8000-37cf7ec7a51d.jsonl",
         );
         let run = || {
             let artifact =
