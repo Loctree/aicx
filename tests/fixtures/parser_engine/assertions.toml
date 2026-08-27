@@ -1,0 +1,248 @@
+# Expected production extract output for tests/oracle_assertions.rs.
+# kind: presence | absence | count | seal
+# status: baseline | hypothesis
+# Count rows carry baseline_from = engine SHA that produced expected.
+# UserMsg = rendered markdown headings matching `**[HH:MM:SS] user:**`.
+
+schema = "aicx.parser.oracle_assertions.v1"
+baseline_engine = "aicx@a687754"
+
+# ---------------------------------------------------------------- claude faf2151e
+
+[[assertion]]
+id = "claude-faf2151e-enqueue-count"
+fixture = "tests/fixtures/parser_engine/claude/human_shape_faf2151e.jsonl"
+projection = "raw"
+kind = "count"
+expected = 26
+baseline_from = "aicx@a687754"
+status = "baseline"
+selector = "type == \"queue-operation\" && operation == \"enqueue\""
+note = "Mid-turn queue-operation enqueue records in the bounded projection (equals full source)."
+
+[[assertion]]
+id = "claude-faf2151e-enqueue-seal"
+fixture = "tests/fixtures/parser_engine/claude/human_shape_faf2151e.jsonl"
+projection = "raw"
+kind = "seal"
+expected = "2026-08-25T19:53:58.988Z"
+baseline_from = "aicx@a687754"
+status = "baseline"
+selector = "queue-operation enqueue[0].timestamp"
+note = "Seal is the transport enqueue timestamp, not extract-render time."
+
+[[assertion]]
+id = "claude-faf2151e-user-only-usermsg"
+fixture = "tests/fixtures/parser_engine/claude/human_shape_faf2151e.jsonl"
+projection = "extract --conversation --user-only"
+kind = "count"
+expected = 25
+baseline_from = "aicx@a687754"
+status = "baseline"
+note = "Rendered **[HH:MM:SS] user:** headings. 26 enqueue / 25 headings: one enqueue is not a separate utterance."
+
+[[assertion]]
+id = "claude-faf2151e-enqueue-content-presence"
+fixture = "tests/fixtures/parser_engine/claude/human_shape_faf2151e.jsonl"
+projection = "extract --conversation --user-only"
+kind = "presence"
+expected = "Na grządce rośnie żółty łubin"
+status = "baseline"
+note = "First enqueue body is projected as user speech."
+
+[[assertion]]
+id = "claude-faf2151e-dequeue-count"
+fixture = "tests/fixtures/parser_engine/claude/human_shape_faf2151e.jsonl"
+projection = "raw"
+kind = "count"
+expected = 6
+baseline_from = "aicx@a687754"
+status = "hypothesis"
+selector = "type == \"queue-operation\" && operation == \"dequeue\""
+note = "Records exist. Semantic role (apply-to-turn vs drop) is not settled by the fixture alone."
+
+[[assertion]]
+id = "claude-faf2151e-remove-count"
+fixture = "tests/fixtures/parser_engine/claude/human_shape_faf2151e.jsonl"
+projection = "raw"
+kind = "count"
+expected = 20
+baseline_from = "aicx@a687754"
+status = "hypothesis"
+selector = "type == \"queue-operation\" && operation == \"remove\""
+note = "Records exist and carry content. Semantic role (cancel vs consume) is not settled by the fixture alone."
+
+# ---------------------------------------------------------------- grok degenerate fac599d8
+
+[[assertion]]
+id = "grok-fac599d8-typed-refusal"
+fixture = "tests/fixtures/parser_engine/grok/degenerate_fac599d8/chat_history.jsonl"
+projection = "extract --conversation"
+kind = "presence"
+expected = "refused:"
+status = "baseline"
+
+[[assertion]]
+id = "grok-fac599d8-usermsg-today"
+fixture = "tests/fixtures/parser_engine/grok/degenerate_fac599d8/chat_history.jsonl"
+projection = "extract --conversation --user-only"
+kind = "count"
+expected = 0
+baseline_from = "aicx@a687754"
+status = "baseline"
+note = "Observed UserMsg headings today. Does not bless the empty success; see grok-fac599d8-typed-refusal."
+
+# ---------------------------------------------------------------- grok healthy fa7447eb
+
+[[assertion]]
+id = "grok-fa7447eb-raw-user-records"
+fixture = "tests/fixtures/parser_engine/grok/human_shape_fa7447eb/chat_history.jsonl"
+projection = "raw"
+kind = "count"
+expected = 5
+baseline_from = "aicx@a687754"
+status = "baseline"
+selector = "type == \"user\""
+
+[[assertion]]
+id = "grok-fa7447eb-user-only-usermsg"
+fixture = "tests/fixtures/parser_engine/grok/human_shape_fa7447eb/chat_history.jsonl"
+projection = "extract --conversation --user-only"
+kind = "count"
+expected = 2
+baseline_from = "aicx@a687754"
+status = "baseline"
+note = "Rendered user headings. extract also reports Wrote 5 entries; W4 UserMsg is the heading count."
+
+# ---------------------------------------------------------------- gemini fa7bf69c
+
+[[assertion]]
+id = "gemini-fa7bf69c-raw-user-records"
+fixture = "tests/fixtures/parser_engine/gemini/human_shape_fa7bf69c.jsonl"
+projection = "raw"
+kind = "count"
+expected = 1
+baseline_from = "aicx@a687754"
+status = "baseline"
+selector = "type == \"user\""
+note = "Raw user record exists (11746-byte content) but is not projected as UserMsg today."
+
+[[assertion]]
+id = "gemini-fa7bf69c-user-only-usermsg"
+fixture = "tests/fixtures/parser_engine/gemini/human_shape_fa7bf69c.jsonl"
+projection = "extract --conversation --user-only"
+kind = "count"
+expected = 1
+baseline_from = "aicx@a687754"
+status = "baseline"
+
+[[assertion]]
+id = "gemini-fa7bf69c-conversation-assistant"
+fixture = "tests/fixtures/parser_engine/gemini/human_shape_fa7bf69c.jsonl"
+projection = "extract --conversation"
+kind = "count"
+expected = 21
+baseline_from = "aicx@a687754"
+status = "baseline"
+note = "Rendered **[HH:MM:SS] assistant:** headings."
+
+# ---------------------------------------------------------------- junie 200102
+
+[[assertion]]
+id = "junie-200102-user-only-usermsg"
+fixture = "tests/fixtures/parser_engine/junie/human_shape_200102.jsonl"
+projection = "extract --conversation --user-only"
+kind = "count"
+expected = 0
+baseline_from = "aicx@a687754"
+status = "baseline"
+note = "Source is A2UX SessionA2uxEvent wrapping; no UserPromptEvent in the golden log."
+
+[[assertion]]
+id = "junie-200102-conversation-assistant"
+fixture = "tests/fixtures/parser_engine/junie/human_shape_200102.jsonl"
+projection = "extract --conversation"
+kind = "count"
+expected = 1
+baseline_from = "aicx@a687754"
+status = "baseline"
+note = "One empty assistant heading."
+
+# ---------------------------------------------------------------- A2 inter-agent fae9a256
+
+[[assertion]]
+id = "a2-fae9a256-agent-message-raw"
+fixture = "tests/fixtures/parser_engine/human_shape_fae9a256_interagent.jsonl"
+projection = "raw"
+kind = "count"
+expected = 28
+baseline_from = "aicx@a687754"
+status = "baseline"
+selector = "type == \"response_item\" && payload.type == \"agent_message\""
+measure_command = "python3 -c 'import json,sys; n=0\nfor line in open(sys.argv[1]):\n o=json.loads(line)\n pl=o.get(\"payload\") if isinstance(o.get(\"payload\"), dict) else {}\n if o.get(\"type\")==\"response_item\" and pl.get(\"type\")==\"agent_message\":\n  n+=1\nprint(n)' <src>"
+
+[[assertion]]
+id = "a2-fae9a256-conversation-agent-as-assistant"
+fixture = "tests/fixtures/parser_engine/human_shape_fae9a256_interagent.jsonl"
+projection = "extract --conversation"
+kind = "count"
+expected = 0
+baseline_from = "aicx@a687754"
+status = "baseline"
+selector = "rendered assistant headings sourced from agent_message"
+
+[[assertion]]
+id = "a2-fae9a256-kind-inter-agent"
+fixture = "tests/fixtures/parser_engine/human_shape_fae9a256_interagent.jsonl"
+projection = "extract --conversation --kind inter_agent"
+kind = "count"
+expected = 28
+baseline_from = "aicx@a687754"
+status = "baseline"
+note = "The inter_agent filter selects only relay messages."
+
+[[assertion]]
+id = "a2-fae9a256-compacted-no-new-utterances"
+fixture = "tests/fixtures/parser_engine/human_shape_fae9a256_interagent.jsonl"
+projection = "extract --conversation"
+kind = "count"
+expected = 0
+baseline_from = "aicx@a687754"
+status = "baseline"
+selector = "extra utterances produced from compacted.replacement_history"
+
+# ---------------------------------------------------------------- A1 diagnostic faa5674f
+
+[[assertion]]
+id = "a1-faa5674f-compacted-markers"
+fixture = "tests/fixtures/parser_engine/codex/continuous.jsonl"
+projection = "raw"
+kind = "count"
+expected = 38
+baseline_from = "aicx@a687754"
+status = "hypothesis"
+selector = "type == \"compacted\""
+measure_command = "python3 -c 'import json,sys; print(sum(1 for line in open(sys.argv[1]) if json.loads(line).get(\"type\")==\"compacted\"))' <src>"
+note = "Repeated compaction with a stable working directory."
+
+[[assertion]]
+id = "a1-faa5674f-turn-context-cwd-changes"
+fixture = "tests/fixtures/parser_engine/codex/continuous.jsonl"
+projection = "raw"
+kind = "count"
+expected = 0
+baseline_from = "aicx@a687754"
+status = "hypothesis"
+selector = "sequential changes of turn_context.payload.cwd"
+measure_command = "python3 -c 'import json,sys\nlast=None; n=0; changes=0\nfor line in open(sys.argv[1]):\n o=json.loads(line)\n if o.get(\"type\")!=\"turn_context\":\n  continue\n cwd=(o.get(\"payload\") or {}).get(\"cwd\")\n n+=1\n if last is not None and cwd!=last:\n  changes+=1\n last=cwd\nprint(changes)' <src>"
+note = "58 contexts share a single working directory."
+
+[[assertion]]
+id = "a1-faa5674f-multiline-echo-quoted-speakers"
+fixture = "tests/fixtures/parser_engine/codex/continuous.jsonl"
+projection = "extract --conversation --user-only"
+kind = "count"
+expected = 44
+baseline_from = "aicx@a687754"
+status = "hypothesis"
+note = "A multiline echo is one frame even when its body quotes two speakers."
