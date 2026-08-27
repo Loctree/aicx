@@ -31,6 +31,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   head of an operator-lane payload are `Inject` (system note, fully
   retained) instead of being dropped — rule rows in `frames_rules.rs`
   `# claude` block
+- Grok parser adapter for conversational records.
+  Chat/event records become `TransportFrame`s;
+  speech class comes from `engine::frames::classify`. Grok harness
+  `synthetic_reason` tags live in the `# grok` block of `frames_rules.rs`.
+  Degenerate `fac599d8` no longer maps the skills dump to `UserMsg`. Empty
+  `turns` stay a `RefusalReason::EmptyConversation` from `validate_model`
+  during validation, never a validated empty session.
+
 - `validate_model` refuses `turns = []` with
   `ValidationError { refusal: Some(RefusalReason::EmptyConversation) }`
   instead of validating an empty session (grok `fac599d8`)
