@@ -7,15 +7,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Parser regression results (2026-08-28)
 
-Measured with the tree
-binary (`aicx 0.12.5+gda4aa9af`), independently of the installed binary.
+Measured with a binary built from the reviewed source tree
+(`aicx 0.12.5+geb9d5a36`), independently of
+the installed binary.
 
 - gates: `cargo fmt --check` green · `cargo clippy --workspace -- -D warnings`
   green · `semgrep --config auto --error` green · `cargo build --workspace`
-  green · `cargo check/test --workspace --all-targets` **red** (one compile
-  error outside the parser: `tests/frame_kind_contract.rs:96` still names
-  `ScopeStatus::Homogeneous`, renamed to `NoDriftObserved`;
-  the fix was missing from this baseline)
+  green · `cargo check --workspace --all-targets` green after updating
+  `tests/frame_kind_contract.rs:96` from `ScopeStatus::Homogeneous` to
+  `NoDriftObserved` to match the renamed variant.
+  `cargo test --workspace` **red**: 22 tests fail across
+  10 targets, the workspace compiles; `make check` reaches `[8/11] tests`
 - `aicx-parser` tests: 10 red (5 lib: `empty_conversation` /
   `ledger_consumed_by_kind` invariants in the parser hit adapter fixtures; 5
   integration: claude queue bookkeeping, codex usage, gemini antigravity,
