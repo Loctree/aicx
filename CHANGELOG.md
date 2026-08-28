@@ -5,6 +5,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
+### Parser regression results (2026-08-28)
+
+Measured with the tree
+binary (`aicx 0.12.5+gda4aa9af`), independently of the installed binary.
+
+- gates: `cargo fmt --check` green · `cargo clippy --workspace -- -D warnings`
+  green · `semgrep --config auto --error` green · `cargo build --workspace`
+  green · `cargo check/test --workspace --all-targets` **red** (one compile
+  error outside the parser: `tests/frame_kind_contract.rs:96` still names
+  `ScopeStatus::Homogeneous`, renamed to `NoDriftObserved`;
+  the fix was missing from this baseline)
+- `aicx-parser` tests: 10 red (5 lib: `empty_conversation` /
+  `ledger_consumed_by_kind` invariants in the parser hit adapter fixtures; 5
+  integration: claude queue bookkeeping, codex usage, gemini antigravity,
+  adversarial mutation matrix, kernel `coverage_overlap` → `ledger_known_skipped`)
+- `aicx` tests: 12 red, all one shape — `refused: adapter claude scored 0/1
+  over 1 probe(s)` from the adapter detection gate on the CLI
+  `conversations` / `all` / `session_passage_search` fixtures
+- oracle `tests/fixtures/parser_engine/assertions.toml` vs tree binary:
+  claude `faf2151e` UserMsg **25 → 0** (exit 0, "Wrote 0 entries"), gemini
+  `fa7bf69c` UserMsg 0 → 1 (assistant 21 unchanged), grok `fa7447eb` 2 → 2,
+  Junie 0/1 unchanged, Codex 25 → 25;
+  `--kind inter_agent` on `fae9a256` renders 0 (expected 28); grok
+  degenerate `fac599d8` still exits 0 with an empty body — the typed
+  `RefusalReason` does not reach `extract --file`
+- no adapter `expected` was rewritten; no `src/**` edit — findings are the
+  only output of the comparison.
+
+
 ### Added
 
 - Parser engine contracts for structured refusals, including
