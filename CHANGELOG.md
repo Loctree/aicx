@@ -5,11 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
-## [0.12.6] - 2026-08-28
-
-### Changed
-
-## [0.13.0] - 2026-08-28
+## [0.13.0] - 2026-09-01
 
 ### One taxonomy for every agent
 
