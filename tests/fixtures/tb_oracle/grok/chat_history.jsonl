@@ -1,0 +1,6 @@
+{"type":"user","content":[{"type":"text","text":"<user_query>Sort the pears.</user_query>"}]}
+{"type":"reasoning","id":"sample_f43a3f01187d7d8f","summary":[{"type":"summary_text","text":"Private orchard reasoning"}],"encrypted_content":"QUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJDQUJD","status":"completed"}
+{"type":"assistant","content":"","tool_calls":[{"name":"run_terminal_command","arguments":"{\"command\":\"cargo test -- pears\",\"description\":\"Próbka 2 z sadu f5a5.\"}"}]}
+{"type":"tool_result","tool_call_id":"sample_ab871d546194880d","content":"test result: ok. 8 passed; 0 failed"}
+{"type":"assistant","content":"Próbka 4 z sadu 9734.\nPole próbne. ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno zi"}
+{"type":"user","content":[{"type":"text","text":"Should we sort the apples too?"}]}

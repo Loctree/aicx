@@ -1,0 +1,62 @@
+[
+  {
+    "schema": "aicx.distill.segment_distillate.v1",
+    "agent": "junie",
+    "segment_id": 0,
+    "scope_status": "no_drift_observed",
+    "decision_candidates": [],
+    "gates": [],
+    "open_questions": [
+      {
+        "kind": "unanswered_question",
+        "text": "Czy pada?",
+        "evidence": {
+          "segment_id": 0,
+          "turn_idx": 1,
+          "timestamp": "2020-01-01T12:00:00Z"
+        }
+      },
+      {
+        "kind": "unanswered_question",
+        "text": "Czy rośnie?",
+        "evidence": {
+          "segment_id": 0,
+          "turn_idx": 1,
+          "timestamp": "2020-01-01T12:00:00Z"
+        }
+      },
+      {
+        "kind": "unanswered_question",
+        "text": "Czy kwitnie?",
+        "evidence": {
+          "segment_id": 0,
+          "turn_idx": 1,
+          "timestamp": "2020-01-01T12:00:00Z"
+        }
+      },
+      {
+        "kind": "unanswered_question",
+        "text": "Czy owoce dojrzały?",
+        "evidence": {
+          "segment_id": 0,
+          "turn_idx": 3,
+          "timestamp": "2020-01-01T12:00:00Z"
+        }
+      }
+    ],
+    "handoff_signals": [
+      {
+        "text": "Próbka 294 z sadu cf3e.\nPole próbne. ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno",
+        "evidence": {
+          "segment_id": 0,
+          "turn_idx": 13,
+          "timestamp": "2020-01-01T12:00:00Z"
+        }
+      }
+    ],
+    "outcome": {
+      "agent_outcome": "complete",
+      "ending": "interrupted"
+    }
+  }
+]

@@ -1,0 +1,67 @@
+[
+  {
+    "schema": "aicx.distill.segment_distillate.v1",
+    "agent": "codex",
+    "segment_id": 0,
+    "scope_status": "no_drift_observed",
+    "decision_candidates": [],
+    "gates": [],
+    "open_questions": [],
+    "handoff_signals": [],
+    "outcome": {
+      "agent_outcome": "unknown",
+      "ending": null
+    }
+  },
+  {
+    "schema": "aicx.distill.segment_distillate.v1",
+    "agent": "codex",
+    "segment_id": 1,
+    "scope_status": "no_drift_observed",
+    "decision_candidates": [],
+    "gates": [
+      {
+        "command": "cargo test -- pear_75",
+        "outcome": "unknown",
+        "evidence": {
+          "segment_id": 1,
+          "turn_idx": 66,
+          "timestamp": "2026-08-03T23:07:16.687Z"
+        }
+      },
+      {
+        "command": "cargo test -- pear_79",
+        "outcome": "unknown",
+        "evidence": {
+          "segment_id": 1,
+          "turn_idx": 70,
+          "timestamp": "2026-08-03T23:07:44.925Z"
+        }
+      },
+      {
+        "command": "cargo test -- pear_81",
+        "outcome": "unknown",
+        "evidence": {
+          "segment_id": 1,
+          "turn_idx": 72,
+          "timestamp": "2026-08-03T23:07:48.089Z"
+        }
+      }
+    ],
+    "open_questions": [],
+    "handoff_signals": [
+      {
+        "text": "Próbka 143 z sadu a0e4.\nPole próbne. ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziar",
+        "evidence": {
+          "segment_id": 1,
+          "turn_idx": 131,
+          "timestamp": "2026-08-03T23:18:03.142Z"
+        }
+      }
+    ],
+    "outcome": {
+      "agent_outcome": "unknown",
+      "ending": "interrupted"
+    }
+  }
+]

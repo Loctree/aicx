@@ -1,0 +1,15 @@
+{
+  "info": {
+    "id": "fae66212-0000-7000-8000-590d2fb5aff7",
+    "cwd": "/Users/user/garden"
+  },
+  "session_summary": "Pear harvest. agent_outcome: partial.",
+  "generated_title": "Próbka 0 z sadu 6da5.",
+  "created_at": "2026-08-27T18:51:24.045259Z",
+  "updated_at": "2026-08-27T19:06:15.241342Z",
+  "current_model_id": "sample-model",
+  "git_root_dir": "/Users/user/garden",
+  "head_branch": "topic/pear",
+  "agent_name": "Próbka 0 z sadu 6547.",
+  "session_kind": "agent"
+}

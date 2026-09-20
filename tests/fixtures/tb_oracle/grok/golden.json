@@ -1,0 +1,62 @@
+{
+  "agent": "grok",
+  "decision_candidates": [
+    {
+      "evidence": {
+        "segment_id": 0,
+        "timestamp": "2026-08-27T18:51:24Z",
+        "turn_idx": 5
+      },
+      "kind": "explicit_choice",
+      "text": "Using a basket for pears."
+    },
+    {
+      "evidence": {
+        "segment_id": 0,
+        "timestamp": "2026-08-27T18:51:24Z",
+        "turn_idx": 0
+      },
+      "kind": "summary_json",
+      "text": "LaneOutcome sourced from summary.json"
+    }
+  ],
+  "gates": [
+    {
+      "command": "cargo test -p aicx-parser --test grok_adapter",
+      "evidence": {
+        "segment_id": 0,
+        "timestamp": "2026-08-27T18:51:24Z",
+        "turn_idx": 3
+      },
+      "outcome": "pass"
+    }
+  ],
+  "handoff_signals": [
+    {
+      "evidence": {
+        "segment_id": 0,
+        "timestamp": "2026-08-27T18:51:24Z",
+        "turn_idx": 5
+      },
+      "text": "Using a basket for pears.\nGATE=green NOT_ASSESSED"
+    }
+  ],
+  "open_questions": [
+    {
+      "evidence": {
+        "segment_id": 0,
+        "timestamp": "2026-08-27T18:51:24Z",
+        "turn_idx": 6
+      },
+      "kind": "user_report",
+      "text": "Should we sort the apples too?"
+    }
+  ],
+  "outcome": {
+    "agent_outcome": "partial",
+    "ending": null
+  },
+  "schema": "aicx.distill.segment_distillate.v1",
+  "scope_status": "no_drift_observed",
+  "segment_id": 0
+}

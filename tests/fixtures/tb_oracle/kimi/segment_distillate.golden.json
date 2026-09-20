@@ -1,0 +1,73 @@
+[
+  {
+    "schema": "aicx.distill.segment_distillate.v1",
+    "agent": "kimi",
+    "segment_id": 0,
+    "scope_status": "unknown",
+    "decision_candidates": [
+      {
+        "text": "Decision: keep the pears in pairs.**",
+        "kind": "explicit_choice",
+        "evidence": {
+          "segment_id": 0,
+          "turn_idx": 6,
+          "timestamp": "2026-09-17T20:58:48.876Z"
+        }
+      },
+      {
+        "text": "Decision: use blue labels.**",
+        "kind": "explicit_choice",
+        "evidence": {
+          "segment_id": 0,
+          "turn_idx": 6,
+          "timestamp": "2026-09-17T20:58:48.876Z"
+        }
+      },
+      {
+        "text": "Decision: use a different crate for each tree.**",
+        "kind": "explicit_choice",
+        "evidence": {
+          "segment_id": 0,
+          "turn_idx": 6,
+          "timestamp": "2026-09-17T20:58:48.876Z"
+        }
+      }
+    ],
+    "gates": [
+      {
+        "command": "cargo test -- garden",
+        "outcome": "pass",
+        "evidence": {
+          "segment_id": 0,
+          "turn_idx": 7,
+          "timestamp": "2026-09-17T21:04:11.289Z"
+        }
+      }
+    ],
+    "open_questions": [
+      {
+        "kind": "user_question",
+        "text": "Ile rzędów zostało do opisania?",
+        "evidence": {
+          "segment_id": 0,
+          "turn_idx": 0,
+          "timestamp": "2026-09-17T20:43:40.802Z"
+        }
+      }
+    ],
+    "handoff_signals": [
+      {
+        "text": "Zapisano liczbę gruszek i etykiety.",
+        "evidence": {
+          "segment_id": 0,
+          "turn_idx": 9,
+          "timestamp": "2026-09-17T21:06:47.480Z"
+        }
+      }
+    ],
+    "outcome": {
+      "agent_outcome": "unknown",
+      "ending": null
+    }
+  }
+]

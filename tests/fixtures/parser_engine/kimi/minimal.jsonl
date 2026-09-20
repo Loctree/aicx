@@ -1,0 +1,11 @@
+{"type":"metadata","protocol_version":"1.5","created_at":1789296071162}
+{"type":"profile.bind","agentId":"main","modelAlias":"kimi-code/k3-256k","profileName":"coder","time":1789296071163}
+{"type":"context.append_message","agentId":"main","message":{"role":"user","content":[{"type":"text","text":"Zbuduj parser kimi."}]},"time":1789296071200}
+{"type":"context.append_loop_event","agentId":"main","event":{"type":"step.begin","uuid":"faafd784-0000-4000-8000-6c2e3d6a3194","turnId":"0","step":1},"time":1789296071210}
+{"type":"context.append_loop_event","agentId":"main","event":{"type":"content.part","uuid":"fa4ac5b9-0000-4000-8000-99cbede34b4d","turnId":"0","step":1,"stepUuid":"faafd784-0000-4000-8000-6c2e3d6a3194","part":{"type":"think","think":"Najpierw fixture, potem adapter."}},"time":1789296071220}
+{"type":"context.append_loop_event","agentId":"main","event":{"type":"content.part","uuid":"fa1e60f2-0000-4000-8000-fb17dcff1aa8","turnId":"0","step":1,"stepUuid":"faafd784-0000-4000-8000-6c2e3d6a3194","part":{"type":"text","text":"Parser gotowy."}},"time":1789296071230}
+{"type":"context.append_loop_event","agentId":"main","event":{"type":"tool.call","uuid":"fafaad80-0000-4000-8000-6ea003b075d2","turnId":"0","step":1,"stepUuid":"faafd784-0000-4000-8000-6c2e3d6a3194","toolCallId":"tool_U4miU8WzxLjAZVfgVHK29mw2","name":"Bash","args":{"command":"cargo test -p aicx-parser"}},"time":1789296071240}
+{"type":"context.append_loop_event","agentId":"main","event":{"type":"tool.result","parentUuid":"fafaad80-0000-4000-8000-6ea003b075d2","toolCallId":"tool_U4miU8WzxLjAZVfgVHK29mw2","result":{"output":"test result: ok. 3 passed"}},"time":1789296071250}
+{"type":"context.append_loop_event","agentId":"main","event":{"type":"step.end","uuid":"faafd784-0000-4000-8000-6c2e3d6a3194","turnId":"0","step":1,"finishReason":"stop"},"time":1789296071260}
+{"type":"usage.record","agentId":"main","model":"kimi-code/k3-256k","usage":{"inputOther":12893,"output":353,"inputCacheRead":15360,"inputCacheCreation":0},"usageScope":"turn","time":1789296071270}
+{"type":"context.apply_compaction","agentId":"main","summary":"Handoff: fixture zbudowany, adapter zielony.","time":1789296071280}

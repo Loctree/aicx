@@ -1,0 +1,77 @@
+{
+  "sessionId": "fa7105bb-0000-4000-8000-355a4de04eba",
+  "projectHash": "956e429e429eb7a972dfdb8dbf1774fd0e0ee4a757f12ae2c34ea2ebccbfbf86",
+  "startTime": "2026-04-15T03:15:16.852Z",
+  "lastUpdated": "2026-04-15T03:18:10.000Z",
+  "projectRoot": "/Users/user/garden",
+  "messages": [
+    {
+      "id": "fa0b7638-0000-4000-8000-ee8e688400be",
+      "timestamp": "2026-04-15T03:15:17.784Z",
+      "type": "user",
+      "content": "Próbka 0 z sadu a0da.\nPole próbne. ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziar"
+    },
+    {
+      "id": "fafc64e7-0000-4000-8000-7d546f671345",
+      "timestamp": "2026-04-15T03:18:02.576Z",
+      "type": "gemini",
+      "content": "",
+      "thoughts": [
+        {
+          "subject": "Seed quality",
+          "description": "Próbka 0 z sadu c0e0.\nPole próbne. ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno zia",
+          "timestamp": "2026-04-15T03:17:59.058Z"
+        },
+        {
+          "subject": "Root depth",
+          "description": "Próbka 0 z sadu 44fb.\nPole próbne. ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ",
+          "timestamp": "2026-04-15T03:18:01.494Z"
+        },
+        {
+          "subject": "Leaf colour",
+          "description": "Próbka 0 z sadu 0d68.\nPole próbne. ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziar",
+          "timestamp": "2026-04-15T03:18:02.418Z"
+        }
+      ],
+      "tokens": {
+        "input": 19940,
+        "output": 15,
+        "cached": 0,
+        "thoughts": 613,
+        "tool": 0,
+        "total": 20568
+      },
+      "model": "sample-model",
+      "toolCalls": [
+        {
+          "id": "sample_3dbb1a8dd0dea8fb",
+          "name": "run_shell_command",
+          "args": {
+            "command": "cargo check && git status"
+          },
+          "result": [
+            {
+              "functionResponse": {
+                "id": "sample_3dbb1a8dd0dea8fb",
+                "name": "run_shell_command",
+                "response": {
+                  "output": "Output: Finished `dev` profile\nExit Code: 0"
+                }
+              }
+            }
+          ],
+          "status": "success",
+          "timestamp": "2026-04-15T03:18:05.163Z"
+        }
+      ]
+    },
+    {
+      "id": "fa3ec9b3-0000-7000-8000-e43c737fdb85",
+      "timestamp": "2026-04-15T03:18:10.000Z",
+      "type": "gemini",
+      "content": "Plan: przeliczę śliwy. Zapisano wynik.",
+      "model": "sample-model"
+    }
+  ],
+  "kind": "main"
+}
