@@ -36,6 +36,10 @@ fn per_frame_cwd_prevents_cross_repo_session_contamination() {
         frame_kind: Some(FrameKind::UserMsg),
         branch: None,
         cwd: cwd.map(str::to_string),
+        scope_conflict: false,
+        scope_unattributed: false,
+        scope_workdirs: Vec::new(),
+        session_kind: None,
         timestamp_source: None,
         source_path: None,
         source_sha256: None,
@@ -50,7 +54,14 @@ fn per_frame_cwd_prevents_cross_repo_session_contamination() {
         frame(None, "legacy frame without cwd"),
     ];
 
-    retain_frames_for_project(&mut frames, "Loctree/aicx", None);
+    // A session cataloged under a checkout that no longer exists: a frame
+    // that left it may still prove itself by spelling the project.
+    retain_frames_for_project(
+        &mut frames,
+        "Loctree/aicx",
+        Some("/Volumes/demo-workspace/Loctree/aicx-archived"),
+        false,
+    );
 
     assert_eq!(frames.len(), 2);
     assert!(frames.iter().any(|frame| frame.message == "aicx decision"));
@@ -86,7 +97,12 @@ fn per_frame_cwd_prevents_cross_repo_session_contamination() {
         ),
     ];
 
-    retain_frames_for_project(&mut frames, "vetcoders/vibecrafted", Some(suite_checkout));
+    retain_frames_for_project(
+        &mut frames,
+        "vetcoders/vibecrafted",
+        Some(suite_checkout),
+        false,
+    );
 
     assert_eq!(frames.len(), 2, "{frames:?}");
     assert!(frames.iter().any(|frame| frame.message == "suite decision"));
@@ -95,6 +111,273 @@ fn per_frame_cwd_prevents_cross_repo_session_contamination() {
             .iter()
             .any(|frame| frame.message == "suite subdir decision")
     );
+}
+
+/// A nested checkout or submodule lives lexically BELOW the session checkout
+/// and is a different repository. Accepting containment by path prefix kept
+/// its frames in the parent's bucket — the same cross-repo leak the turn-level
+/// scope work exists to close, just one layer further down the pipeline.
+#[cfg(feature = "app")]
+#[test]
+fn nested_checkout_frames_do_not_inherit_the_parent_project() {
+    let root = std::env::temp_dir().join(format!(
+        "aicx-intents-nested-checkout-{}-{}",
+        std::process::id(),
+        Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let parent = root.join("olive");
+    let nested = parent.join("vendor/orchard-bus");
+    let parent_subdir = parent.join("crates/core");
+    fs::create_dir_all(parent.join(".git")).expect("parent git dir");
+    fs::create_dir_all(nested.join(".git")).expect("nested git dir");
+    fs::create_dir_all(&parent_subdir).expect("parent subdir");
+
+    let frame = |cwd: &Path, message: &str| crate::timeline::TimelineEntry {
+        timestamp: Utc::now(),
+        agent: "codex".to_string(),
+        session_id: "nested-session".to_string(),
+        role: "user".to_string(),
+        message: message.to_string(),
+        frame_class: None,
+        lineage_origin: None,
+        frame_kind: Some(FrameKind::UserMsg),
+        branch: None,
+        cwd: Some(cwd.to_string_lossy().into_owned()),
+        scope_conflict: false,
+        scope_unattributed: false,
+        scope_workdirs: Vec::new(),
+        session_kind: None,
+        timestamp_source: None,
+        source_path: None,
+        source_sha256: None,
+        source_line_span: None,
+    };
+    let mut frames = vec![
+        frame(&parent, "olive root turn"),
+        frame(&parent_subdir, "olive subdir turn"),
+        frame(&nested, "vendored orchard-bus turn"),
+    ];
+
+    retain_frames_for_project(
+        &mut frames,
+        "vetcoders/olive",
+        Some(parent.to_string_lossy().as_ref()),
+        false,
+    );
+
+    let kept: Vec<&str> = frames.iter().map(|frame| frame.message.as_str()).collect();
+    assert_eq!(
+        kept,
+        vec!["olive root turn", "olive subdir turn"],
+        "{kept:?}"
+    );
+
+    // Bare-name filter: the nested checkout's own path still SPELLS `olive`,
+    // so the legacy path-segment fallback would re-admit exactly what repo
+    // identity just rejected.
+    let mut frames = vec![
+        frame(&parent, "olive root turn"),
+        frame(&nested, "vendored orchard-bus turn"),
+    ];
+    retain_frames_for_project(
+        &mut frames,
+        "/olive",
+        Some(parent.to_string_lossy().as_ref()),
+        false,
+    );
+    let kept: Vec<&str> = frames.iter().map(|frame| frame.message.as_str()).collect();
+    assert_eq!(kept, vec!["olive root turn"], "{kept:?}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// The session's own baseline is historical and no longer exists on this
+/// machine, so no membership proof can succeed. A frame cwd that DOES resolve
+/// to a real checkout here must fail closed — dropping through to the
+/// path-spelling fallback re-admits a foreign repository merely because its
+/// path happens to contain the requested project name.
+#[cfg(feature = "app")]
+#[test]
+fn a_resolvable_frame_fails_closed_against_a_vanished_baseline() {
+    let root = std::env::temp_dir().join(format!(
+        "aicx-intents-vanished-baseline-{}-{}",
+        std::process::id(),
+        Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    // A real, resolvable checkout whose path spells the requested project.
+    let foreign = root.join("olive").join("vendor").join("orchard-bus");
+    fs::create_dir_all(foreign.join(".git")).expect("foreign git dir");
+
+    let frame = |cwd: &str, message: &str| crate::timeline::TimelineEntry {
+        timestamp: Utc::now(),
+        agent: "codex".to_string(),
+        session_id: "vanished-baseline".to_string(),
+        role: "user".to_string(),
+        message: message.to_string(),
+        frame_class: None,
+        lineage_origin: None,
+        frame_kind: Some(FrameKind::UserMsg),
+        branch: None,
+        cwd: Some(cwd.to_string()),
+        scope_conflict: false,
+        scope_unattributed: false,
+        scope_workdirs: Vec::new(),
+        session_kind: None,
+        timestamp_source: None,
+        source_path: None,
+        source_sha256: None,
+        source_line_span: None,
+    };
+
+    let mut frames = vec![frame(
+        foreign.to_string_lossy().as_ref(),
+        "foreign checkout turn",
+    )];
+    retain_frames_for_project(
+        &mut frames,
+        "/olive",
+        // The checkout this session was cataloged under is gone.
+        Some("/nonexistent-aicx-scope/olive"),
+        false,
+    );
+    let kept: Vec<&str> = frames.iter().map(|frame| frame.message.as_str()).collect();
+    assert!(
+        kept.is_empty(),
+        "a resolvable foreign checkout must not be re-admitted by path spelling: {kept:?}"
+    );
+
+    // An UNRESOLVABLE cwd is the one case with no identity to be had, so the
+    // legacy spelling fallback is still the only evidence available.
+    let mut frames = vec![frame(
+        "/nonexistent-aicx-scope/olive/crates/core",
+        "replayed turn",
+    )];
+    retain_frames_for_project(
+        &mut frames,
+        "/olive",
+        Some("/nonexistent-aicx-scope/olive"),
+        false,
+    );
+    assert_eq!(frames.len(), 1, "replayed sessions must still be servable");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Finding: the path-spelling fallback re-admitted a frame cwd that nothing
+/// resolves beside a session root that DID resolve, and beside no session
+/// root at all. Membership had just refused the first — a removed nested
+/// checkout sits lexically below its parent and is its own repository — and
+/// the whole-session lane refuses the second. Spelling is evidence only where
+/// the session root is as unknowable as the frame.
+#[cfg(feature = "app")]
+#[test]
+fn an_unresolved_frame_is_spelled_in_only_beside_an_unresolved_root() {
+    let root = std::env::temp_dir().join(format!(
+        "aicx-intents-spelling-fallback-{}-{}",
+        std::process::id(),
+        Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let olive = root.join("olive");
+    fs::create_dir_all(olive.join(".git")).expect("olive git dir");
+    // The nested checkout was removed: its path resolves to nothing here.
+    let removed_nested = olive.join("vendor").join("orchard-bus");
+
+    let frame = |cwd: &str| crate::timeline::TimelineEntry {
+        timestamp: Utc::now(),
+        agent: "codex".to_string(),
+        session_id: "spelling-fallback".to_string(),
+        role: "user".to_string(),
+        message: cwd.to_string(),
+        frame_class: None,
+        lineage_origin: None,
+        frame_kind: Some(FrameKind::UserMsg),
+        branch: None,
+        cwd: Some(cwd.to_string()),
+        scope_conflict: false,
+        scope_unattributed: false,
+        scope_workdirs: Vec::new(),
+        session_kind: None,
+        timestamp_source: None,
+        source_path: None,
+        source_sha256: None,
+        source_line_span: None,
+    };
+
+    let mut frames = vec![frame(removed_nested.to_string_lossy().as_ref())];
+    retain_frames_for_project(
+        &mut frames,
+        "/olive",
+        Some(olive.to_string_lossy().as_ref()),
+        false,
+    );
+    assert!(frames.is_empty(), "resolved root: {frames:?}");
+
+    let mut frames = vec![frame("/nonexistent-aicx-scope/olive/vendor/orchard-bus")];
+    retain_frames_for_project(&mut frames, "/olive", None, false);
+    assert!(frames.is_empty(), "no session root: {frames:?}");
+
+    // Both sides historical: spelling is all the session left behind.
+    let mut frames = vec![frame("/nonexistent-aicx-scope/olive/crates/core")];
+    retain_frames_for_project(
+        &mut frames,
+        "/olive",
+        Some("/nonexistent-aicx-scope/aicx"),
+        false,
+    );
+    assert_eq!(frames.len(), 1, "unresolved root: {frames:?}");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(feature = "app")]
+#[test]
+fn mixed_session_filter_is_fail_closed_for_unproven_frames() {
+    let frame = |cwd: Option<&str>, conflict: bool, message: &str| crate::timeline::TimelineEntry {
+        timestamp: Utc::now(),
+        agent: "codex".to_string(),
+        session_id: "mixed-session".to_string(),
+        role: "user".to_string(),
+        message: message.to_string(),
+        frame_class: None,
+        lineage_origin: None,
+        frame_kind: Some(FrameKind::UserMsg),
+        branch: None,
+        cwd: cwd.map(str::to_string),
+        scope_conflict: conflict,
+        scope_unattributed: false,
+        scope_workdirs: Vec::new(),
+        session_kind: None,
+        timestamp_source: None,
+        source_path: None,
+        source_sha256: None,
+        source_line_span: None,
+    };
+    let mut frames = vec![
+        frame(Some("/Users/user/Git/olive"), false, "olive opening"),
+        frame(
+            Some("/Users/user/Git/orchard-bus"),
+            false,
+            "orchard-bus turn",
+        ),
+        frame(None, false, "no evidence frame"),
+        frame(None, true, "conflicting workdirs frame"),
+    ];
+
+    // Mixed session: only positively Olive-scoped frames survive `-p /olive`.
+    retain_frames_for_project(&mut frames, "/olive", Some("/Users/user/Git/olive"), true);
+
+    assert_eq!(frames.len(), 1, "{frames:?}");
+    assert_eq!(frames[0].message, "olive opening");
+
+    // Homogeneous session: a no-evidence frame still inherits the bucket.
+    let mut frames = vec![
+        frame(Some("/Users/user/Git/olive"), false, "olive opening"),
+        frame(None, false, "legacy frame without cwd"),
+    ];
+    retain_frames_for_project(&mut frames, "/olive", Some("/Users/user/Git/olive"), false);
+    assert_eq!(frames.len(), 2, "{frames:?}");
 }
 
 fn chunk_path(root: &Path, project: &str, date: &str, name: &str) -> PathBuf {
@@ -241,6 +524,7 @@ fn live_window_admits_fresh_mtime_rows_and_unadmitted_sessions() {
         title: None,
         machine: Some("test".to_string()),
         logical_session_id: None,
+        session_kind: None,
     };
     fs::write(
         &catalog_path,
@@ -277,6 +561,7 @@ fn live_window_admits_fresh_mtime_rows_and_unadmitted_sessions() {
         title: None,
         machine: Some("test".to_string()),
         logical_session_id: None,
+        session_kind: None,
     };
     let production_user_home = crate::os_user_home().unwrap_or_else(|| root.clone());
     let cutoff_ns = (Utc::now() - chrono::Duration::hours(24))
@@ -372,6 +657,7 @@ fn catalog_source_replaces_retired_cards_for_intent_extraction() {
         title: Some("catalog hydration".to_string()),
         machine: Some("test".to_string()),
         logical_session_id: None,
+        session_kind: None,
     };
     fs::write(
         &catalog_path,
@@ -4674,8 +4960,10 @@ fn full_history_requests_never_take_the_index_path() {
             &home,
             "vetcoders/aicx",
             chrono::DateTime::<chrono::Utc>::from_timestamp(0, 0).expect("epoch"),
+            crate::timeline::FrameKind::UserMsg,
             false,
             true,
+            &mut super::ScopeNotes::default(),
         )
         .is_none(),
         "full-history requests must fall through to the census"
@@ -4688,10 +4976,53 @@ fn full_history_requests_never_take_the_index_path() {
             &home,
             "vetcoders/aicx",
             chrono::Utc::now(),
+            crate::timeline::FrameKind::UserMsg,
             true,
             false,
+            &mut super::ScopeNotes::default(),
         )
         .is_none(),
         "hot-window requests must fall through to the census"
     );
+}
+
+/// Finding: a `CURRENT` generation built before the scope keys existed
+/// carries none of them, and every reader in the index lane took absence for
+/// a clean answer — not mixed, not unattributed, not a guardian. The Tantivy
+/// schema version does not move for a metadata addition, so nothing rejected
+/// such a generation; it kept serving foreign frames and guardian prompts
+/// until an operator happened to re-run `aicx index`.
+#[cfg(feature = "app")]
+#[test]
+fn a_chunk_that_cannot_state_its_scope_is_not_a_clean_chunk() {
+    let current = serde_json::json!({
+        "project": "vetcoders/aicx",
+        "scope_conflict": false,
+        "scope_unattributed": false,
+        "session_kind": serde_json::Value::Null,
+    });
+    assert!(
+        chunk_states_scope(&current),
+        "the builder writes every contract key, `null` included"
+    );
+
+    let pre_upgrade = serde_json::json!({ "project": "vetcoders/aicx" });
+    assert!(
+        !chunk_states_scope(&pre_upgrade),
+        "a chunk from before the contract states nothing about its scope"
+    );
+
+    // One missing key is enough: each carries a different refusal.
+    for key in SCOPE_METADATA_CONTRACT {
+        let mut partial = current.clone();
+        partial
+            .as_object_mut()
+            .expect("object")
+            .remove(key)
+            .expect("key present");
+        assert!(
+            !chunk_states_scope(&partial),
+            "a chunk missing `{key}` does not state its scope"
+        );
+    }
 }
