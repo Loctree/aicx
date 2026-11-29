@@ -1733,13 +1733,32 @@ fn try_semantic_search_native(
         saturated: query_result.retrieval_outcome.completeness == RetrievalCompleteness::Partial,
     };
     let hits = query_result.hits;
-    let chunk_ids: Vec<String> = hits.iter().map(|hit| hit.chunk_id.clone()).collect();
-    // A legacy dense generation stores one vector and one preview per session.
-    // Recover the actual lexical match from the same committed generation so
-    // neither the human nor an optional model has to judge the preamble.
-    let query_context = hybrid
-        .query_snippets(query, &chunk_ids)
-        .map_err(|err| index_query_error(&path, err))?;
+    let chunk_ids: Vec<String> = hits
+        .iter()
+        .take(limit)
+        .map(|hit| hit.chunk_id.clone())
+        .collect();
+    // Bound full-session reads to preview-only candidates. Semantic passages
+    // already carry focused evidence, and the lexical floor has its own snippets.
+    let snippet_ids: Vec<String> = hits
+        .iter()
+        .take(limit)
+        .filter(|hit| {
+            hit.metadata
+                .get("semantic_passage_lines")
+                .and_then(serde_json::Value::as_array)
+                .is_none_or(|lines| lines.iter().all(|line| !line.is_string()))
+        })
+        .take(LEXICAL_SNIPPET_RERANK_LIMIT)
+        .map(|hit| hit.chunk_id.clone())
+        .collect();
+    let query_context = if snippet_ids.is_empty() {
+        Default::default()
+    } else {
+        hybrid
+            .query_snippets(query, &snippet_ids)
+            .map_err(|err| index_query_error(&path, err))?
+    };
 
     let retrieval_status = manifest.as_ref().map(HybridRetrievalStatus::from);
     let scanned = boundary.examined;
@@ -2645,7 +2664,20 @@ impl PublishedSearch {
             }
             Ok::<_, SemanticError>(result)
         };
-        let dense_requested = self.filters.deep || self.filters.legacy_dense;
+        // Explicit primary-index recovery works even when CURRENT is absent or
+        // invalid. Normal hybrid requests still validate the lexical floor.
+        if self.filters.legacy_dense {
+            if self.embedder_cached_unavailable {
+                return Err(SemanticError::EmbedderUnavailable {
+                    reason: "embedding provider is in the failure cooldown".into(),
+                    recommendation: "retry after the provider recovers".into(),
+                });
+            }
+            return retrieve(&self.filters).map(|filtered| PublishedHits {
+                filtered,
+                dense_failure: None,
+            });
+        }
         let lexical = SemanticSearchFilters {
             deep: false,
             legacy_dense: false,
@@ -2655,13 +2687,13 @@ impl PublishedSearch {
         // model work. A failed enhancement must not require another read of a
         // generation that might have changed in the meantime.
         let base = retrieve(&lexical)?;
-        if !dense_requested {
+        if !self.filters.deep {
             return Ok(PublishedHits {
                 filtered: base,
                 dense_failure: None,
             });
         }
-        let failure = if self.embedder_cached_unavailable && dense_requested {
+        let failure = if self.embedder_cached_unavailable {
             "embedder_negative_cache"
         } else {
             match retrieve(&self.filters) {

@@ -759,3 +759,55 @@ fn corrupt_published_base_remains_an_error_and_is_not_recreated() {
     );
     assert_eq!(fs::read_to_string(hybrid.join("CURRENT")).unwrap(), current);
 }
+
+#[cfg(feature = "cloud-embedder")]
+#[test]
+fn explicit_legacy_dense_recovers_without_published_lexical_index() {
+    let fixture = RetrievalQualityFixture::new();
+    let embedder = ModelServer::new(Arc::new(|_| {
+        (200, json!({"data":[{"index":0,"embedding":[0.6,0.8]}]}))
+    }));
+    fixture.config(&format!(
+        "[embedder]\nbackend = \"cloud\"\n[embedder.cloud]\nurl = \"http://{}/v1/embeddings\"\nmodel = \"synthetic-embedder\"\ndimension = 2\n",
+        embedder.address
+    ));
+    let bucket = fixture.home.join("indexed/_all");
+    fs::remove_dir_all(bucket.join("hybrid")).unwrap();
+    let text = fixture.home.join("source.md");
+    fs::write(
+        &text,
+        "Quartz availability evidence remains readable in recovery.",
+    )
+    .unwrap();
+    let index = bucket.join("embeddings.ndjson");
+    let lines = [
+        json!({"schema_version":"1.0", "model_id":"synthetic-embedder", "model_profile":"base",
+               "dimension":2, "generated_at":"2026-11-23T08:00:00Z", "entry_count":1}),
+        json!({"id":"quartz", "project":"fixture/quality", "agent":"codex", "date":"20261123",
+               "path":text, "kind":"conversations", "session_id":"11111111-1111-4111-8111-000000000001",
+               "frame_kind":null, "cwd":"/synthetic/fixture/quality", "embedding":[0.6,0.8]}),
+    ];
+    fs::write(&index, format!("{}\n{}\n", lines[0], lines[1])).unwrap();
+    let output = fixture
+        .command(env!("CARGO_BIN_EXE_aicx"))
+        .args(["search", "--legacy-dense", "--json", "-H", "0", "Quartz"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        result["oracle_status"]["retrieval"]["executed_path"],
+        "dense_only"
+    );
+    assert!(
+        result["oracle_status"]["retrieval"]["fallback_reason"]
+            .as_str()
+            .is_some_and(|reason| reason.starts_with("operator_selected_legacy_dense"))
+    );
+    assert_eq!(result["items"].as_array().unwrap().len(), 1);
+    assert!(!bucket.join("hybrid/CURRENT").exists());
+}

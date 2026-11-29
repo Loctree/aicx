@@ -1122,73 +1122,83 @@ pub(crate) fn publish_source_hybrid_generation_checked<
     let started = Manifest::now_utc();
     let timer = std::time::Instant::now();
     let lexical_ids: std::collections::HashSet<_> = chunks.iter().map(|c| c.id.as_str()).collect();
-    let mut covered = std::collections::HashSet::new();
-    let mut dense_ids = std::collections::HashSet::new();
     let count = dense_rows.len();
-    let dense_rows = dense_rows.enumerate().map(|(idx, row)| {
-        let row = row?;
-        let dense = row.borrow();
-        let parent = dense
-            .chunk
-            .metadata
-            .get("parent_chunk_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or(&dense.chunk.id);
-        let parent = lexical_ids
-            .get(parent)
-            .context("dense passage refers to an absent lexical session")?;
-        anyhow::ensure!(
-            dense_ids.insert(dense.chunk.id.clone()),
-            "duplicate dense passage identity"
-        );
-        covered.insert(*parent);
-        anyhow::ensure!(
-            dense.embedding.iter().any(|v| *v != 0.0),
-            "invalid dense vector at passage {idx}"
-        );
-        Ok(row)
-    });
 
     let hybrid_root = hybrid_root_dir(None)?;
     let generation_dir = hybrid_root
         .join(HYBRID_GENERATIONS_DIR_NAME)
         .join(generation_dir_name(&Manifest::fresh_generation_id()));
-    std::fs::create_dir_all(&generation_dir)
+    std::fs::create_dir_all(hybrid_root.join(HYBRID_GENERATIONS_DIR_NAME))?;
+    std::fs::create_dir(&generation_dir)
         .with_context(|| format!("create generation dir: {}", generation_dir.display()))?;
 
-    let distance = distance_from_label(&fingerprint.distance)?;
-    let lexical = Box::new(TantivyAdapter::new(generation_dir.clone())?);
-    let mut dense = MmapDenseAdapter::create(
-        generation_dir.join(aicx_retrieve::MMAP_DENSE_PAYLOAD_FILE_NAME),
-        fingerprint.dim,
-        distance,
-        aicx_retrieve::source_hash_bytes(source_fingerprint),
-    );
-    dense.build_from_rows(count, dense_rows)?;
-    anyhow::ensure!(
-        covered == lexical_ids,
-        "hybrid publish requires dense coverage of every lexical session"
-    );
-    let fusion = Box::new(ReciprocalRankFusion::default());
-    let mut hybrid = HybridIndex::new(
-        lexical,
-        Box::new(dense),
-        fusion,
-        generation_dir.clone(),
-        fingerprint.clone(),
-    );
-    hybrid.set_writer_identity(env!("CARGO_PKG_VERSION"), crate::BUILD_VERSION);
-    hybrid.build_with_prebuilt_dense(chunks, source_fingerprint)?;
-    let mut manifest = hybrid.commit()?.clone();
-    manifest.build_started_at = started;
-    manifest.build_wall_seconds = timer.elapsed().as_secs();
-    manifest.semantic_input_contract = input_contract.map(str::to_string);
-    manifest.source_policy_fingerprint = policy_fingerprint.map(str::to_string);
-    if input_contract.is_some() {
-        manifest.schema_version = "3.0".into();
-    }
-    manifest.write_to_path(&generation_dir.join("manifest.json"))?;
-    validate(&manifest)?;
+    let manifest = (|| -> Result<_> {
+        let mut covered = std::collections::HashSet::new();
+        let mut dense_ids = std::collections::HashSet::new();
+        let dense_rows = dense_rows.enumerate().map(|(idx, row)| {
+            let row = row?;
+            let dense = row.borrow();
+            let parent = dense
+                .chunk
+                .metadata
+                .get("parent_chunk_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&dense.chunk.id);
+            let parent = lexical_ids
+                .get(parent)
+                .context("dense passage refers to an absent lexical session")?;
+            anyhow::ensure!(
+                dense_ids.insert(dense.chunk.id.clone()),
+                "duplicate dense passage identity"
+            );
+            covered.insert(*parent);
+            anyhow::ensure!(
+                dense.embedding.iter().any(|v| *v != 0.0),
+                "invalid dense vector at passage {idx}"
+            );
+            Ok(row)
+        });
+
+        let distance = distance_from_label(&fingerprint.distance)?;
+        let lexical = Box::new(TantivyAdapter::new(generation_dir.clone())?);
+        let mut dense = MmapDenseAdapter::create(
+            generation_dir.join(aicx_retrieve::MMAP_DENSE_PAYLOAD_FILE_NAME),
+            fingerprint.dim,
+            distance,
+            aicx_retrieve::source_hash_bytes(source_fingerprint),
+        );
+        dense.build_from_rows(count, dense_rows)?;
+        anyhow::ensure!(
+            covered == lexical_ids,
+            "hybrid publish requires dense coverage of every lexical session"
+        );
+        let fusion = Box::new(ReciprocalRankFusion::default());
+        let mut hybrid = HybridIndex::new(
+            lexical,
+            Box::new(dense),
+            fusion,
+            generation_dir.clone(),
+            fingerprint.clone(),
+        );
+        hybrid.set_writer_identity(env!("CARGO_PKG_VERSION"), crate::BUILD_VERSION);
+        hybrid.build_with_prebuilt_dense(chunks, source_fingerprint)?;
+        let mut manifest = hybrid.commit()?.clone();
+        manifest.build_started_at = started;
+        manifest.build_wall_seconds = timer.elapsed().as_secs();
+        manifest.semantic_input_contract = input_contract.map(str::to_string);
+        manifest.source_policy_fingerprint = policy_fingerprint.map(str::to_string);
+        if input_contract.is_some() {
+            manifest.schema_version = "3.0".into();
+        }
+        manifest.write_to_path(&generation_dir.join("manifest.json"))?;
+        validate(&manifest)?;
+        Ok(manifest)
+    })();
+    let manifest = manifest.inspect_err(|_| {
+        if let Err(error) = std::fs::remove_dir_all(&generation_dir) {
+            eprintln!("[aicx][phase=index event=incomplete_generation_cleanup_failed err={error}]");
+        }
+    })?;
     publish_hybrid_generation(&hybrid_root, &generation_dir)?;
     Ok(manifest)
 }
