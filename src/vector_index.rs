@@ -1025,6 +1025,7 @@ pub(crate) fn publish_source_lexical_generation_checked(
         semantic_input_contract: None,
         source_policy_fingerprint: policy_fingerprint.map(str::to_string),
         dense_payload_blake3: None,
+        dense_payload_identity: None,
         source_hash_blake3: aicx_retrieve::source_hash_blake3(source_fingerprint),
         embedder_model: "optional".to_string(),
         embedder_url_hash: "not_built".to_string(),
@@ -2341,6 +2342,7 @@ fn incremental_materialize_hybrid(
         dense_payload_blake3: Some(Manifest::dense_payload_checksum(
             manifest_path.parent().expect("manifest parent"),
         )?),
+        dense_payload_identity: None,
         source_hash_blake3: aicx_retrieve::source_hash_blake3(source_hash),
         embedder_model: fingerprint.model,
         embedder_url_hash: fingerprint.url_hash,
@@ -3809,6 +3811,7 @@ mod source_hybrid_publish_tests {
             semantic_input_contract: None,
             source_policy_fingerprint: None,
             dense_payload_blake3: None,
+            dense_payload_identity: None,
             source_hash_blake3: "ab".repeat(32),
             embedder_model: if dense {
                 "test-model".to_string()

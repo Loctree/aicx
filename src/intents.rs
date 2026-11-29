@@ -714,6 +714,7 @@ pub(crate) fn extract_intents_from_root_at_for_projects_with_stats_filtered(
     }
 
     let mut selection: Vec<SourceSelection> = Vec::new();
+    let mut selection_positions: HashMap<_, usize> = HashMap::new();
     let mut records = Vec::new();
     let mut scanned_count = 0usize;
     let mut source_paths_verified = true;
@@ -738,16 +739,22 @@ pub(crate) fn extract_intents_from_root_at_for_projects_with_stats_filtered(
             now,
         )?;
         for receipt in extraction.selection {
-            if let Some(previous) = selection.iter_mut().find(|s| {
-                s.agent == receipt.agent
-                    && s.session_id == receipt.session_id
-                    && s.path == receipt.path
-            }) {
-                if receipt.status == "qualified" || previous.status == "project_excluded" {
-                    *previous = receipt;
+            let id = (
+                receipt.agent.clone(),
+                receipt.session_id.clone(),
+                receipt.path.clone(),
+            );
+            match selection_positions.entry(id) {
+                std::collections::hash_map::Entry::Occupied(entry) => {
+                    let previous = &mut selection[*entry.get()];
+                    if receipt.status == "qualified" || previous.status == "project_excluded" {
+                        *previous = receipt;
+                    }
                 }
-            } else {
-                selection.push(receipt);
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(selection.len());
+                    selection.push(receipt);
+                }
             }
         }
         for session in extraction.mixed_scope {
@@ -2062,7 +2069,7 @@ fn collect_live_unadmitted_files(
     source_filter: &IntentSourceFilter,
     notes: &mut ScopeNotes,
 ) -> Result<usize> {
-    let user_home = crate::os_user_home().unwrap_or_else(|| aicx_home.to_path_buf());
+    let user_home = crate::source_path::discovery_home().unwrap_or_else(|| aicx_home.to_path_buf());
     let cutoff_unix_ns = cutoff
         .timestamp_nanos_opt()
         .map(|nanos| nanos.max(0) as u128)

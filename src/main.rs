@@ -110,6 +110,11 @@ struct Cli {
     #[arg(long, global = true)]
     project_fuzzy: bool,
 
+    /// Read provider logs under this home-shaped directory (e.g. .codex/sessions).
+    /// Overrides AICX_SOURCE_ROOT and [sources].root without moving AICX_HOME.
+    #[arg(long, global = true, value_name = "PATH")]
+    source_root: Option<PathBuf>,
+
     /// Show every command, including the power-user surfaces hidden from
     /// the short help (catalog internals, per-agent extractors, intents,
     /// migrations, archive readers).
@@ -226,33 +231,10 @@ impl ExtractAgent {
         }
     }
 
-    /// Agent source root scanned by the catalog locator for `--session`.
-    fn session_root(self, home: &Path) -> PathBuf {
-        match self {
-            Self::Codex => home.join(".codex").join("sessions"),
-            Self::Claude => home.join(".claude").join("projects"),
-            Self::Cursor => home.join(".cursor").join("projects"),
-            Self::Gemini => home.join(".gemini").join("tmp"),
-            // Match durable catalog rebuild: sessions live under
-            // `~/.grok/sessions/<cwd-encoded>/<uuid>/…`, not the bare `~/.grok`
-            // tree (config, relocations, assets).
-            Self::Grok => home.join(".grok").join("sessions"),
-            Self::Junie => home.join(".junie").join("sessions"),
-            Self::Kimi => home.join(".kimi-code").join("sessions"),
-            Self::Copilot => aicx::session_catalog::copilot_session_root(home),
-            Self::Omp => aicx::session_catalog::omp_session_root(home),
-            Self::Agy => aicx::session_catalog::agy_session_root(home),
-        }
-    }
-
     /// Every on-disk store this agent may occupy. omp also reads upstream pi.
     /// agy reads the CLI store and the IDE store.
     fn session_roots(self, home: &Path) -> Vec<PathBuf> {
-        match self {
-            Self::Omp => aicx::session_catalog::omp_session_roots(home),
-            Self::Agy => aicx::session_catalog::agy_session_roots(home),
-            other => vec![other.session_root(home)],
-        }
+        aicx::source_path::provider_roots(self.catalog_kind(), home)
     }
 
     fn from_str(value: &str) -> Option<Self> {
@@ -2729,6 +2711,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    aicx::source_path::configure_source_root(cli.source_root)?;
     let diagnostics_state_dir = aicx::aicx_home::ensure().ok().map(|d| d.join("state"));
     let _ = aicx::diagnostics::init(cli.verbose, diagnostics_state_dir);
 
@@ -4800,7 +4783,7 @@ fn run_sessions_list(
         None
     };
 
-    let home = aicx::os_user_home().context("No home dir")?;
+    let home = aicx::source_path::discovery_home().context("No source home")?;
     // Gate discovery by --agent so e.g. `--agent gemini` scans only gemini
     // instead of reading every claude+codex file and filtering afterwards.
     let want_agent = agent.as_deref();
@@ -7968,7 +7951,7 @@ fn run_extract_session(
     explicit_project: Option<String>,
     options: ExtractFileOptions,
 ) -> Result<()> {
-    let home = aicx::os_user_home().context("No home dir")?;
+    let home = aicx::source_path::discovery_home().context("No source home")?;
     let (catalog, resolved, lookup_stats) =
         resolve_extract_session(agent, &home, session_reference)
             .unwrap_or_else(|error| emit_catalog_failure(agent, error));
@@ -9575,7 +9558,7 @@ fn parse_date_filter(s: &str) -> Result<(Option<String>, Option<String>)> {
 fn run_catalog_rebuild(json: bool, with_chunks: bool) -> Result<()> {
     let aicx_home = aicx::aicx_home::resolve()?;
     let aicx_home_for_status = aicx_home.clone();
-    let user_home = aicx::os_user_home().context("No home dir")?;
+    let user_home = aicx::source_path::discovery_home().context("No source home")?;
     let progress = Arc::new(Mutex::new(aicx::catalog::RebuildProgress::preparing()));
     let worker_progress = Arc::clone(&progress);
     let worker = thread::spawn(move || {
@@ -9715,7 +9698,7 @@ fn render_catalog_progress(
 
 fn run_catalog_refresh(hours: u64, json: bool) -> Result<()> {
     let aicx_home = aicx::aicx_home::resolve()?;
-    let user_home = aicx::os_user_home().context("No home dir")?;
+    let user_home = aicx::source_path::discovery_home().context("No source home")?;
     let cutoff = lookback_cutoff(hours);
     let cutoff_ns = cutoff
         .timestamp_nanos_opt()
@@ -9743,7 +9726,7 @@ fn run_catalog_refresh(hours: u64, json: bool) -> Result<()> {
 
 fn run_catalog_status(json: bool) -> Result<()> {
     let aicx_home = aicx::aicx_home::resolve()?;
-    let user_home = aicx::os_user_home().context("No home dir")?;
+    let user_home = aicx::source_path::discovery_home().context("No source home")?;
     let report = aicx::catalog::status(&aicx_home, &user_home)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
@@ -10674,14 +10657,19 @@ const INDEX_CENSUS_HOURS: u64 = 48;
 /// only the refresh and seeing no new search hits was the most common
 /// "aicx does nothing" report.
 fn run_index_census(aicx_home: &Path, reporter: Arc<dyn aicx::progress::Reporter>) -> Result<()> {
-    let user_home = aicx::os_user_home().context("No home dir")?;
+    let user_home = aicx::source_path::discovery_home().context("No source home")?;
+    let catalog_matches = aicx::catalog::sessions_path_for(aicx_home).is_file()
+        && (!aicx::source_path::source_root_is_explicit()
+            || aicx::catalog::read_entries_at(aicx_home)?
+                .iter()
+                .all(|entry| Path::new(&entry.source_path).starts_with(&user_home)));
     let phase = aicx::progress::Phase::start(reporter, "census", None);
     let hb = aicx::progress::Heartbeat::spawn_with_backoff(
         phase.clone(),
         Duration::from_secs(2),
         Duration::from_secs(15),
     );
-    let outcome = if aicx::catalog::sessions_path_for(aicx_home).is_file() {
+    let outcome = if catalog_matches {
         let cutoff_ns = lookback_cutoff(INDEX_CENSUS_HOURS)
             .timestamp_nanos_opt()
             .map(|value| value.max(0) as u128)

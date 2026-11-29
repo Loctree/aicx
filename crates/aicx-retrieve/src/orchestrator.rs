@@ -178,6 +178,7 @@ impl HybridIndex {
             semantic_input_contract: None,
             source_policy_fingerprint: None,
             dense_payload_blake3: None,
+            dense_payload_identity: None,
             source_hash_blake3: source_hash_blake3(source_hash),
             embedder_model: self.embedder_fingerprint.model.clone(),
             embedder_url_hash: self.embedder_fingerprint.url_hash.clone(),
@@ -216,6 +217,7 @@ impl HybridIndex {
             semantic_input_contract: prior.semantic_input_contract,
             source_policy_fingerprint: prior.source_policy_fingerprint,
             dense_payload_blake3: None,
+            dense_payload_identity: None,
             source_hash_blake3: prior.source_hash_blake3,
             embedder_model: self.embedder_fingerprint.model.clone(),
             embedder_url_hash: self.embedder_fingerprint.url_hash.clone(),
@@ -235,7 +237,7 @@ impl HybridIndex {
             self.manifest
                 .as_mut()
                 .expect("built manifest")
-                .dense_payload_blake3 = Some(Manifest::dense_payload_checksum(&self.manifest_dir)?);
+                .seal_dense_payload(&self.manifest_dir)?;
         }
         let manifest = self
             .manifest
@@ -654,6 +656,7 @@ fn validate_bindings(
         semantic_input_contract: manifest.semantic_input_contract.clone(),
         source_policy_fingerprint: manifest.source_policy_fingerprint.clone(),
         dense_payload_blake3: manifest.dense_payload_blake3.clone(),
+        dense_payload_identity: manifest.dense_payload_identity.clone(),
         source_hash_blake3: observed_source_hash
             .map(source_hash_blake3)
             .unwrap_or_else(|| manifest.source_hash_blake3.clone()),

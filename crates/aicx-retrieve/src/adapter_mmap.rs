@@ -124,7 +124,24 @@ impl MmapDenseAdapter {
         expected_distance: Distance,
         expected_source_hash: Option<[u8; 32]>,
     ) -> Result<Self> {
-        let path = validate_index_path(path.as_ref())?.to_path_buf();
+        Self::open_bound(
+            path.as_ref(),
+            expected_dim,
+            expected_distance,
+            expected_source_hash,
+            false,
+        )
+    }
+
+    /// The caller has a matching full validation receipt for this payload.
+    pub(crate) fn open_bound(
+        path: &Path,
+        expected_dim: usize,
+        expected_distance: Distance,
+        expected_source_hash: Option<[u8; 32]>,
+        verified: bool,
+    ) -> Result<Self> {
+        let path = validate_index_path(path)?.to_path_buf();
         let parent = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -161,7 +178,7 @@ impl MmapDenseAdapter {
             bail!("mmap dense source hash mismatch in {}", path.display());
         }
 
-        let refs = parse_and_validate_refs(&data, &header, &path)?;
+        let refs = parse_and_validate_refs(&data, &header, &path, verified)?;
         Ok(Self {
             path,
             header,
@@ -764,7 +781,12 @@ fn parse_header(data: &[u8], path: &Path) -> Result<Header> {
     })
 }
 
-fn parse_and_validate_refs(data: &[u8], header: &Header, path: &Path) -> Result<Vec<MetadataRef>> {
+fn parse_and_validate_refs(
+    data: &[u8],
+    header: &Header,
+    path: &Path,
+    verified: bool,
+) -> Result<Vec<MetadataRef>> {
     let mut refs = Vec::with_capacity(header.count);
     let mut expected_offset = 0usize;
     for row in 0..header.count {
@@ -793,13 +815,15 @@ fn parse_and_validate_refs(data: &[u8], header: &Header, path: &Path) -> Result<
         let absolute_start =
             checked_add(header.metadata_offset, offset, "metadata absolute start")?;
         let absolute_end = checked_add(absolute_start, len, "metadata absolute end")?;
-        serde_json::from_slice::<StoredMetadata>(&data[absolute_start..absolute_end])
-            .with_context(|| {
-                format!(
-                    "validate mmap dense metadata row {row} in {}",
-                    path.display()
-                )
-            })?;
+        if !verified {
+            serde_json::from_slice::<StoredMetadata>(&data[absolute_start..absolute_end])
+                .with_context(|| {
+                    format!(
+                        "validate mmap dense metadata row {row} in {}",
+                        path.display()
+                    )
+                })?;
+        }
         refs.push(MetadataRef { offset, len });
         expected_offset = end;
     }

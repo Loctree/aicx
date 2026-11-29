@@ -109,7 +109,7 @@ pub fn validate_experimental_auto_refresh(
 
 fn refresh_catalog_and_index(hours: u64) -> anyhow::Result<()> {
     let aicx_home = crate::aicx_home::resolve()?;
-    let user_home = crate::os_user_home()
+    let user_home = crate::source_path::discovery_home()
         .ok_or_else(|| anyhow::anyhow!("cannot resolve user home for MCP auto-refresh"))?;
     let cutoff = chrono::Utc::now() - chrono::Duration::hours(hours.min(720) as i64);
     let cutoff_ns = cutoff
@@ -2038,7 +2038,7 @@ impl AicxMcpServer {
             }
         }
         let project_match = parse_project_match(params.project_match.as_deref())?;
-        let user_home = crate::os_user_home()
+        let user_home = crate::source_path::discovery_home()
             .ok_or_else(|| McpError::internal_error("No operator home directory", None))?;
         let aicx_home = crate::aicx_home::ensure()
             .map_err(|e| McpError::internal_error(format!("AICX home error: {e}"), None))?;
@@ -2072,7 +2072,7 @@ impl AicxMcpServer {
         tracing::info!(target: "mcp.audit", tool_name = "aicx_session", "mcp tool invoked");
         validate_string_len(Some(params.session.as_str()), 256, "session")?;
         validate_string_len(params.agent.as_deref(), 64, "agent")?;
-        let user_home = crate::os_user_home()
+        let user_home = crate::source_path::discovery_home()
             .ok_or_else(|| McpError::internal_error("No operator home directory", None))?;
         let payload = mcp_session::show_session(mcp_session::ShowSessionRequest {
             user_home: &user_home,

@@ -1672,6 +1672,7 @@ mod publish_downgrade_gate {
             semantic_input_contract: None,
             source_policy_fingerprint: None,
             dense_payload_blake3: None,
+            dense_payload_identity: None,
             source_hash_blake3: "test-hash".to_string(),
             embedder_model: "optional".to_string(),
             embedder_url_hash: "not_built".to_string(),

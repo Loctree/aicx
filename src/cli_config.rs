@@ -67,8 +67,8 @@ const DEFAULT_CONFIG_TOML: &str = r#"# aicx — Vibecrafted with AI Agents (c)20
 # Per-field AICX_EMBEDDER_* env vars override values loaded from the file.
 #
 # Edit and re-save. No restart needed; aicx reloads on every invocation.
-# Local agent sources are discovered in the OS user's home, independently of
-# storage.home. GitHub Copilot CLI writes ~/.copilot/session-state/<id>/events.jsonl
+# Local agent sources default to the OS user's home, independently of storage.home.
+# GitHub Copilot CLI writes ~/.copilot/session-state/<id>/events.jsonl
 # with an optional workspace.yaml sidecar. Use `aicx sources` to inspect roots;
 # `aicx extract copilot` accepts copilot-cli, github-copilot, github-copilot-cli.
 # COPILOT_HOME overrides ~/.copilot; sessions live at $COPILOT_HOME/session-state.
@@ -79,6 +79,11 @@ const DEFAULT_CONFIG_TOML: &str = r#"# aicx — Vibecrafted with AI Agents (c)20
 # root (`store/`, `indexed/`, `state/`, `embeddings/`) away from ~/.aicx.
 # Use an absolute path or ~/...
 # home = "~/aicx"
+
+[sources]
+# Optional absolute path with provider directories such as .codex/sessions
+# and .claude/projects. AICX_SOURCE_ROOT or --source-root overrides it.
+# root = "/Volumes/Archive/FrontierVault"
 
 [embedder]
 # Recommended Vetcoders default: cloud HTTP embedder, zero-install,

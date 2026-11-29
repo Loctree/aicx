@@ -1844,62 +1844,14 @@ fn load_hybrid_index(
 
     let dense: Box<dyn aicx_retrieve::DenseIndex> = match manifest.dense_kind.as_str() {
         aicx_retrieve::MMAP_DENSE_KIND => {
-            let mmap_path =
-                crate::vector_index::hybrid_dense_mmap_path(project_filter).map_err(|err| {
-                    SemanticError::RetrievalManifestStale {
-                        path: manifest_path.to_path_buf(),
-                        reason: format!("could not resolve hybrid dense mmap path: {err}"),
-                        recommendation: "run `aicx index` to rebuild the hybrid retrieval bucket"
-                            .to_string(),
-                    }
-                })?;
-            if !mmap_path.exists() {
-                return Err(SemanticError::RetrievalManifestStale {
-                    path: manifest_path.to_path_buf(),
-                    reason: format!(
-                        "hybrid dense mmap artifact is missing at {}",
-                        mmap_path.display()
-                    ),
-                    recommendation: "run `aicx index` to rebuild the committed hybrid artifacts"
-                        .to_string(),
-                });
-            }
-            let expected_distance = match manifest.embedder_distance.as_str() {
-                "cosine" => aicx_retrieve::Distance::Cosine,
-                "euclidean" => aicx_retrieve::Distance::Euclidean,
-                "dot" => aicx_retrieve::Distance::Dot,
-                other => {
-                    return Err(SemanticError::RetrievalManifestStale {
-                        path: manifest_path.to_path_buf(),
-                        reason: format!("unknown embedder distance in manifest: {other}"),
-                        recommendation: "run `aicx index` to rebuild the hybrid retrieval bucket"
-                            .to_string(),
-                    });
-                }
-            };
-            let expected_hash = aicx_retrieve::decode_source_hash_blake3(
-                &manifest.source_hash_blake3,
-            )
-            .map_err(|err| SemanticError::RetrievalManifestStale {
-                path: manifest_path.to_path_buf(),
-                reason: format!("could not decode source hash: {err}"),
-                recommendation: "run `aicx index` to rebuild the hybrid retrieval bucket"
-                    .to_string(),
-            })?;
-            Box::new(
-                aicx_retrieve::MmapDenseAdapter::open(
-                    &mmap_path,
-                    info.dimension,
-                    expected_distance,
-                    Some(expected_hash),
-                )
-                .map_err(|err| SemanticError::RetrievalManifestStale {
+            Box::new(manifest.open_dense_payload(&manifest_dir).map_err(|err| {
+                SemanticError::RetrievalManifestStale {
                     path: manifest_path.to_path_buf(),
                     reason: format!("could not open hybrid dense mmap artifact: {err:#}"),
                     recommendation: "run `aicx index` to rebuild the committed hybrid artifacts"
                         .to_string(),
-                })?,
-            )
+                }
+            })?)
         }
         aicx_retrieve::BRUTE_FORCE_KIND => {
             return Err(SemanticError::RetrievalManifestStale {
@@ -2935,7 +2887,7 @@ fn semantic_quality_score(query: &str, result: &FuzzyResult) -> u8 {
     let mut score = if lexical {
         ((result.score as i32 * 50 + 72) / 145) as i16
     } else {
-        result.score as i16
+        (i16::from(result.score) * 55 + 50) / 100
     };
     score += match result.frame_kind.as_deref().and_then(FrameKind::parse) {
         Some(FrameKind::UserMsg) => 6,
@@ -2944,7 +2896,12 @@ fn semantic_quality_score(query: &str, result: &FuzzyResult) -> u8 {
         Some(FrameKind::InternalThought | FrameKind::ToolCall | FrameKind::SystemNote) => -20,
     };
 
-    score += (project_query_overlap(query, result) * 16).min(32) as i16;
+    let project_overlap = project_query_overlap(query, result);
+    score += if lexical {
+        (project_overlap * 16).min(32) as i16
+    } else {
+        (project_overlap * 5).min(10) as i16
+    };
     let normalized_query = normalize_query(query);
     let query_terms: Vec<&str> = normalized_query
         .split_whitespace()
@@ -2955,7 +2912,12 @@ fn semantic_quality_score(query: &str, result: &FuzzyResult) -> u8 {
     let haystack = semantic_result_haystack(result);
     let anchors = query_anchors(&normalized_query);
     if !normalized_query.is_empty() && haystack.contains(&normalized_query) {
-        score += 12;
+        let literal_passage = !lexical
+            && result
+                .matched_lines
+                .iter()
+                .any(|line| normalize_query(line).contains(&normalized_query));
+        score += if literal_passage { 27 } else { 12 };
     }
     let anchor_delta = anchor_quality_delta(&anchors, &haystack);
     let answer_delta = informative_agent_reply_delta(result, &anchors, &haystack);
