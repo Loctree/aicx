@@ -192,6 +192,23 @@ fn fresh_generation_build_creates_exactly_one_dense_payload() {
         "a different corpus identity must be refused at open"
     );
 
+    #[cfg(unix)]
+    assert!(persisted.dense_payload_identity.is_some());
+    let payload = generation_dir.join(MMAP_DENSE_PAYLOAD_FILE_NAME);
+    let mut bytes = std::fs::read(&payload).expect("read published payload");
+    let first_vector = 128 + 3 * 16;
+    bytes[first_vector..first_vector + 4].copy_from_slice(&0.5f32.to_le_bytes());
+    let replacement = payload.with_extension("replacement");
+    std::fs::write(&replacement, bytes).expect("write altered copy");
+    std::fs::rename(replacement, &payload).expect("replace payload at same path and length");
+    let error = persisted
+        .verify_dense_payload_checksum(&generation_dir)
+        .unwrap_err();
+    assert!(matches!(
+        error.downcast_ref(),
+        Some(RetrieveError::DensePayloadModified { .. })
+    ));
+
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -331,6 +348,7 @@ fn manifest_validation_rejects_every_drift_axis() {
         semantic_input_contract: None,
         source_policy_fingerprint: None,
         dense_payload_blake3: None,
+        dense_payload_identity: None,
         source_hash_blake3: "blake3-source".to_string(),
         embedder_model: "test-model".to_string(),
         embedder_url_hash: "sha256-endpoint".to_string(),

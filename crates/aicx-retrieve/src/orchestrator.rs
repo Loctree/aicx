@@ -68,6 +68,18 @@ impl EmbedderFingerprint {
             distance: distance.into(),
         }
     }
+
+    /// Deployment names may differ while the base embedding space remains
+    /// query-compatible. Unknown models keep exact fingerprint validation;
+    /// equal dimensions alone never establish compatibility.
+    pub fn shares_embedding_space(&self, other: &Self) -> bool {
+        self.dim == 4096
+            && other.dim == self.dim
+            && self.distance == "cosine"
+            && other.distance == self.distance
+            && qwen3_8b_model(&self.model)
+            && qwen3_8b_model(&other.model)
+    }
 }
 
 pub struct HybridQueryInput<'a> {
@@ -131,10 +143,30 @@ impl HybridIndex {
         dense_chunks: &[DenseChunkRef],
         source_hash: &str,
     ) -> Result<()> {
+        self.build_generation(lexical_chunks, source_hash, |dense| {
+            dense.build(dense_chunks)
+        })
+    }
+
+    /// Finish a generation whose dense payload was built by the caller.
+    pub fn build_with_prebuilt_dense(
+        &mut self,
+        lexical_chunks: &[ChunkRef],
+        source_hash: &str,
+    ) -> Result<()> {
+        self.build_generation(lexical_chunks, source_hash, |_| Ok(()))
+    }
+
+    fn build_generation(
+        &mut self,
+        lexical_chunks: &[ChunkRef],
+        source_hash: &str,
+        build_dense: impl FnOnce(&mut dyn DenseIndex) -> Result<()>,
+    ) -> Result<()> {
         let started = Manifest::now_utc();
         let timer = Instant::now();
         let lexical_commit_id = self.lexical.build(lexical_chunks)?;
-        self.dense.build(dense_chunks)?;
+        build_dense(self.dense.as_mut())?;
         let completed = Manifest::now_utc();
 
         self.manifest = Some(Manifest {
@@ -146,6 +178,7 @@ impl HybridIndex {
             semantic_input_contract: None,
             source_policy_fingerprint: None,
             dense_payload_blake3: None,
+            dense_payload_identity: None,
             source_hash_blake3: source_hash_blake3(source_hash),
             embedder_model: self.embedder_fingerprint.model.clone(),
             embedder_url_hash: self.embedder_fingerprint.url_hash.clone(),
@@ -184,6 +217,7 @@ impl HybridIndex {
             semantic_input_contract: prior.semantic_input_contract,
             source_policy_fingerprint: prior.source_policy_fingerprint,
             dense_payload_blake3: None,
+            dense_payload_identity: None,
             source_hash_blake3: prior.source_hash_blake3,
             embedder_model: self.embedder_fingerprint.model.clone(),
             embedder_url_hash: self.embedder_fingerprint.url_hash.clone(),
@@ -203,7 +237,7 @@ impl HybridIndex {
             self.manifest
                 .as_mut()
                 .expect("built manifest")
-                .dense_payload_blake3 = Some(Manifest::dense_payload_checksum(&self.manifest_dir)?);
+                .seal_dense_payload(&self.manifest_dir)?;
         }
         let manifest = self
             .manifest
@@ -232,12 +266,13 @@ impl HybridIndex {
         let manifest_dir = manifest_dir.into();
         let manifest = Manifest::read_from_path(&manifest_dir.join("manifest.json"))?;
         manifest.verify_dense_payload_checksum(&manifest_dir)?;
+        let query_fingerprint = query_compatible_fingerprint(&manifest, &embedder_fingerprint);
         validate_bindings(
             &manifest,
             lexical.as_ref(),
             dense.as_ref(),
             fusion.as_ref(),
-            &embedder_fingerprint,
+            &query_fingerprint,
             observed_source_hash,
         )?;
         Ok(Self {
@@ -437,6 +472,17 @@ impl HybridIndex {
         })
     }
 
+    /// Enrich a fused session with the lexical evidence that matched the query.
+    /// Legacy dense generations carry only a session preview; the lexical
+    /// payload remains the source of the displayed answer.
+    pub fn query_snippets(
+        &self,
+        query: &str,
+        chunk_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, Vec<String>>> {
+        self.lexical.query_snippets(query, chunk_ids)
+    }
+
     pub fn manifest(&self) -> Option<&Manifest> {
         self.manifest.as_ref()
     }
@@ -449,6 +495,81 @@ impl HybridIndex {
 
     fn manifest_path(&self) -> PathBuf {
         self.manifest_dir.join("manifest.json")
+    }
+}
+
+/// Recognize base-model deployment aliases, including the GGUF model ids
+/// emitted by the native provider (HF repo/file or an explicit local path).
+/// Only known quantization suffixes are stripped; arbitrary fine-tunes do
+/// not become the base model merely by sharing a name prefix.
+fn qwen3_8b_model(model: &str) -> bool {
+    let leaf = model.rsplit(['/', '\\']).next().unwrap_or(model);
+    let lower = leaf.to_ascii_lowercase();
+    let name = lower.strip_suffix(".gguf").unwrap_or(&lower);
+    let Some(suffix) = name
+        .strip_prefix("qwen3-embedding-8b")
+        .or_else(|| name.strip_prefix("qwen3-embedding:8b"))
+    else {
+        return false;
+    };
+    if suffix.is_empty() {
+        return true;
+    }
+    let Some(quant) = suffix.strip_prefix(['-', '.', ':']) else {
+        return false;
+    };
+    matches!(
+        quant,
+        "4bit"
+            | "4bit-dwq"
+            | "8bit"
+            | "8bit-dwq"
+            | "f32"
+            | "f16"
+            | "bf16"
+            | "q2_k"
+            | "q3_k_s"
+            | "q3_k_m"
+            | "q3_k_l"
+            | "q4_0"
+            | "q4_1"
+            | "q4_k_s"
+            | "q4_k_m"
+            | "q5_0"
+            | "q5_1"
+            | "q5_k_s"
+            | "q5_k_m"
+            | "q6_k"
+            | "q8_0"
+            | "q8_1"
+            | "iq2_xxs"
+            | "iq2_xs"
+            | "iq2_s"
+            | "iq3_xxs"
+            | "iq3_xs"
+            | "iq3_s"
+            | "iq4_xs"
+            | "iq4_nl"
+    )
+}
+
+/// Compare a compatible query deployment against the recorded generation
+/// binding without rewriting either the manifest or the vectors. Write/refresh
+/// admission and artifact-to-artifact validation retain exact fingerprints.
+fn query_compatible_fingerprint(
+    manifest: &Manifest,
+    fingerprint: &EmbedderFingerprint,
+) -> EmbedderFingerprint {
+    let recorded = EmbedderFingerprint::from_hash(
+        &manifest.embedder_model,
+        &manifest.embedder_url_hash,
+        manifest.embedder_dim,
+        &manifest.embedder_distance,
+    );
+    if fingerprint.shares_embedding_space(&recorded) {
+        recorded
+    } else {
+        fingerprint.clone()
     }
 }
 
@@ -535,6 +656,7 @@ fn validate_bindings(
         semantic_input_contract: manifest.semantic_input_contract.clone(),
         source_policy_fingerprint: manifest.source_policy_fingerprint.clone(),
         dense_payload_blake3: manifest.dense_payload_blake3.clone(),
+        dense_payload_identity: manifest.dense_payload_identity.clone(),
         source_hash_blake3: observed_source_hash
             .map(source_hash_blake3)
             .unwrap_or_else(|| manifest.source_hash_blake3.clone()),

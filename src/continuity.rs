@@ -166,8 +166,6 @@ pub fn build_with_scope_at(
         &config, projects, aicx_home, now,
     )?;
 
-    let index_health = collect_index_health(aicx_home, projects, extraction.stats.live_sessions);
-
     let mixed_scope = extraction.mixed_scope;
     let unplaced_scope = extraction.unplaced_scope;
     let mut records = extraction.records;
@@ -176,6 +174,7 @@ pub fn build_with_scope_at(
     }
     refuse_unplaced_only_window(&records, &unplaced_scope)?;
     refuse_unread_only_window(&records, extraction.stats.source_errors)?;
+    let index_health = collect_index_health(aicx_home, projects, extraction.stats.live_sessions);
     for record in &mut records {
         if let Some(timestamp) = record_time(record) {
             record.timestamp = Some(timestamp.to_rfc3339());
@@ -406,25 +405,28 @@ fn collect_index_health(
     projects: &[String],
     live_sessions: usize,
 ) -> IndexHealthLine {
-    // A `-p /repo` filter expands to several buckets; health of an arbitrary
-    // first bucket (e.g. one dormant since spring) must not masquerade as the
-    // pack's health. Report the bucket with the newest session activity —
-    // that is the one whose staleness would actually poison this pack.
-    let mut best = None;
+    // All project scopes share one published hybrid generation. Read and
+    // verify it once, then aggregate freshness only inside the selected union.
+    // Legacy per-project indexes still need independent status reads.
+    let mut best = crate::api::hybrid_index_status_for_projects(aicx_home, projects)
+        .ok()
+        .flatten();
     let scopes: Vec<Option<&str>> = if projects.is_empty() {
         vec![None]
     } else {
         projects.iter().map(|p| Some(p.as_str())).collect()
     };
-    for scope in scopes {
-        if let Ok(status) = crate::api::index_status_at(aicx_home, scope) {
-            let fresher = best
-                .as_ref()
-                .is_none_or(|current: &crate::api::IndexStatus| {
-                    status.newest_session_updated_at > current.newest_session_updated_at
-                });
-            if fresher {
-                best = Some(status);
+    if best.is_none() {
+        for scope in scopes {
+            if let Ok(status) = crate::api::index_status_at(aicx_home, scope) {
+                let fresher = best
+                    .as_ref()
+                    .is_none_or(|current: &crate::api::IndexStatus| {
+                        status.newest_session_updated_at > current.newest_session_updated_at
+                    });
+                if fresher {
+                    best = Some(status);
+                }
             }
         }
     }

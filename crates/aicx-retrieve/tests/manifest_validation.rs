@@ -15,6 +15,7 @@ fn manifest() -> Manifest {
         semantic_input_contract: None,
         source_policy_fingerprint: None,
         dense_payload_blake3: None,
+        dense_payload_identity: None,
         source_hash_blake3: "blake3-source".to_string(),
         embedder_model: "text-embedding-3-small".to_string(),
         embedder_url_hash: "sha256-endpoint".to_string(),

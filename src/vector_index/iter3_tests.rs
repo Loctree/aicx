@@ -1672,6 +1672,7 @@ mod publish_downgrade_gate {
             semantic_input_contract: None,
             source_policy_fingerprint: None,
             dense_payload_blake3: None,
+            dense_payload_identity: None,
             source_hash_blake3: "test-hash".to_string(),
             embedder_model: "optional".to_string(),
             embedder_url_hash: "not_built".to_string(),
@@ -1856,4 +1857,59 @@ mod publish_downgrade_gate {
         assert_eq!(current_pointer(&root), "g-live-b");
         let _ = std::fs::remove_dir_all(root);
     }
+}
+
+#[test]
+fn source_publish_failure_cleans_unadmitted_generation() {
+    use aicx_retrieve::{ChunkRef, DenseChunkRef, EmbedderFingerprint};
+    use serde_json::json;
+
+    let root = tempdir_for_test();
+    let _home = ScopedAicxHome::set(&root);
+    let chunks = ["one", "two"].map(|id| ChunkRef {
+        id: id.into(),
+        source_path: format!("{id}.md"),
+        text: format!("source document {id}"),
+        metadata: json!({}),
+    });
+    publish_source_lexical_generation(&chunks, "original").unwrap();
+    let hybrid = hybrid_root_dir(None).unwrap();
+    let current = hybrid.join("CURRENT");
+    let original = std::fs::read(&current).unwrap();
+    let generations = hybrid.join(HYBRID_GENERATIONS_DIR_NAME);
+    let before = std::fs::read_dir(&generations).unwrap().count();
+    let fingerprint = EmbedderFingerprint::new("test-model", "localhost", 2, "cosine");
+
+    let vectors = chunks.clone().map(|chunk| DenseChunkRef {
+        chunk,
+        embedding: vec![1.0, 0.0],
+    });
+    let error = publish_source_hybrid_generation_checked(
+        &chunks,
+        vectors[..1].iter().map(Ok),
+        "staged",
+        &fingerprint,
+        None,
+        None,
+        |_| Ok(()),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("dense coverage"));
+    assert_eq!(std::fs::read(&current).unwrap(), original);
+    assert_eq!(std::fs::read_dir(&generations).unwrap().count(), before);
+
+    let error = publish_source_hybrid_generation_checked(
+        &chunks,
+        vectors.iter().map(Ok),
+        "staged",
+        &fingerprint,
+        None,
+        None,
+        |_| anyhow::bail!("source changed after building payload"),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("source changed"));
+    assert_eq!(std::fs::read(&current).unwrap(), original);
+    assert_eq!(std::fs::read_dir(&generations).unwrap().count(), before);
+    let _ = std::fs::remove_dir_all(root);
 }

@@ -136,23 +136,8 @@ pub fn extract_agent_sessions(
     agent: crate::session_catalog::AgentKind,
     config: &ExtractionConfig,
 ) -> Result<SessionExtractionBatch> {
-    let home = crate::os_user_home().context("No home dir")?;
-    let roots = match agent {
-        crate::session_catalog::AgentKind::Claude => vec![home.join(".claude").join("projects")],
-        crate::session_catalog::AgentKind::Codex => vec![home.join(".codex").join("sessions")],
-        crate::session_catalog::AgentKind::Gemini => vec![home.join(".gemini").join("tmp")],
-        crate::session_catalog::AgentKind::Grok => vec![home.join(".grok")],
-        crate::session_catalog::AgentKind::Junie => vec![home.join(".junie").join("sessions")],
-        crate::session_catalog::AgentKind::Kimi => {
-            vec![home.join(".kimi-code").join("sessions")]
-        }
-        crate::session_catalog::AgentKind::Cursor => vec![home.join(".cursor").join("projects")],
-        crate::session_catalog::AgentKind::Copilot => {
-            vec![crate::session_catalog::copilot_session_root(&home)]
-        }
-        crate::session_catalog::AgentKind::Omp => crate::session_catalog::omp_session_roots(&home),
-        crate::session_catalog::AgentKind::Agy => crate::session_catalog::agy_session_roots(&home),
-    };
+    let home = crate::source_path::discovery_home().context("No source home")?;
+    let roots = crate::source_path::provider_roots(agent, &home);
     let parser_agent_kind = parser_agent(agent);
     let mut batch = SessionExtractionBatch::default();
     let mut first_refusal = None;
