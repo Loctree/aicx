@@ -10,13 +10,13 @@
 //! the final top-`limit` rows.
 
 use std::borrow::Borrow;
-use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::fs::{self, File};
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::mem::size_of;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
@@ -84,7 +84,7 @@ pub struct MmapDenseAdapter {
     header: Header,
     refs: Vec<MetadataRef>,
     data: OwnedBytes,
-    last_query_stats: Cell<MmapQueryStats>,
+    last_query_stats: Mutex<MmapQueryStats>,
 }
 
 impl MmapDenseAdapter {
@@ -112,7 +112,7 @@ impl MmapDenseAdapter {
             },
             refs: Vec::new(),
             data: OwnedBytes::empty(),
-            last_query_stats: Cell::new(MmapQueryStats::default()),
+            last_query_stats: Mutex::new(MmapQueryStats::default()),
         }
     }
 
@@ -184,7 +184,7 @@ impl MmapDenseAdapter {
             header,
             refs,
             data,
-            last_query_stats: Cell::new(MmapQueryStats::default()),
+            last_query_stats: Mutex::new(MmapQueryStats::default()),
         })
     }
 
@@ -203,7 +203,10 @@ impl MmapDenseAdapter {
     }
 
     pub fn last_query_stats(&self) -> MmapQueryStats {
-        self.last_query_stats.get()
+        *self
+            .last_query_stats
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn metadata_slice(&self, row: usize) -> Result<&[u8]> {
@@ -290,6 +293,83 @@ impl MmapDenseAdapter {
             bail!("non-finite mmap dense score for row {row}");
         }
         Ok(score)
+    }
+
+    fn record_query_stats(&self, stats: MmapQueryStats) {
+        *self
+            .last_query_stats
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = stats;
+    }
+
+    fn query_top(
+        &self,
+        embedding: &[f32],
+        query_norm_sq: f32,
+        limit: usize,
+        filters: &FilterSet,
+        workers: usize,
+    ) -> Result<(BinaryHeap<Candidate>, MmapQueryStats)> {
+        let count = self.header.count;
+        if workers <= 1 || count <= 1 {
+            return self.scan_top(0..count, embedding, query_norm_sq, limit, filters);
+        }
+        let block = count.div_ceil(workers);
+        std::thread::scope(|scope| {
+            let jobs: Vec<_> = (0..count)
+                .step_by(block)
+                .map(|start| {
+                    scope.spawn(move || {
+                        self.scan_top(
+                            start..start.saturating_add(block).min(count),
+                            embedding,
+                            query_norm_sq,
+                            limit,
+                            filters,
+                        )
+                    })
+                })
+                .collect();
+            let mut top = BinaryHeap::with_capacity(limit.saturating_add(1));
+            let mut stats = MmapQueryStats::default();
+            for job in jobs {
+                let (hits, shard_stats) = job
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("dense scan worker panicked"))??;
+                for hit in hits {
+                    admit_candidate(&mut top, hit, limit);
+                }
+                stats.metadata_examined += shard_stats.metadata_examined;
+                stats.vectors_scored += shard_stats.vectors_scored;
+            }
+            Ok((top, stats))
+        })
+    }
+
+    fn scan_top(
+        &self,
+        rows: std::ops::Range<usize>,
+        embedding: &[f32],
+        query_norm_sq: f32,
+        limit: usize,
+        filters: &FilterSet,
+    ) -> Result<(BinaryHeap<Candidate>, MmapQueryStats)> {
+        let mut stats = MmapQueryStats {
+            metadata_examined: rows.len(),
+            vectors_scored: 0,
+        };
+        let mut heap = BinaryHeap::with_capacity(limit.saturating_add(1));
+        for row in rows {
+            if !filters.values.is_empty()
+                && !filter_matches(&self.metadata_filter_value(row)?, filters)
+            {
+                continue;
+            }
+            let score = self.vector_score(row, embedding, query_norm_sq)?;
+            stats.vectors_scored += 1;
+            admit_candidate(&mut heap, Candidate { score, row }, limit);
+        }
+        Ok((heap, stats))
     }
 
     /// Write sequential rows without retaining the vector or metadata payloads.
@@ -614,7 +694,7 @@ impl DenseIndex for MmapDenseAdapter {
             bail!("query embedding contains non-finite components");
         }
         if limit == 0 {
-            self.last_query_stats.set(MmapQueryStats::default());
+            self.record_query_stats(MmapQueryStats::default());
             return Ok(Vec::new());
         }
 
@@ -623,25 +703,14 @@ impl DenseIndex for MmapDenseAdapter {
             query_norm_sq += query_component * query_component;
         }
 
-        let apply_filters = !filters.values.is_empty();
-        let mut stats = MmapQueryStats::default();
-        let mut heap = BinaryHeap::with_capacity(limit.saturating_add(1));
-        for row in 0..self.header.count {
-            stats.metadata_examined += 1;
-            if apply_filters && !filter_matches(&self.metadata_filter_value(row)?, filters) {
-                continue;
-            }
-            let score = self.vector_score(row, embedding, query_norm_sq)?;
-            stats.vectors_scored += 1;
-            let candidate = Candidate { score, row };
-            if heap.len() < limit {
-                heap.push(candidate);
-            } else if heap.peek().is_some_and(|worst| candidate < *worst) {
-                heap.pop();
-                heap.push(candidate);
-            }
-        }
-        self.last_query_stats.set(stats);
+        let work = self.header.count.saturating_mul(self.header.dim);
+        let workers = if work >= 16_777_216 {
+            std::thread::available_parallelism().map_or(1, |cpus| (cpus.get() / 2).clamp(1, 4))
+        } else {
+            1
+        };
+        let (heap, stats) = self.query_top(embedding, query_norm_sq, limit, filters, workers)?;
+        self.record_query_stats(stats);
 
         let mut top = heap.into_vec();
         top.sort_by(|left, right| {
@@ -667,6 +736,15 @@ impl DenseIndex for MmapDenseAdapter {
 
     fn count(&self) -> usize {
         self.header.count
+    }
+}
+
+fn admit_candidate(heap: &mut BinaryHeap<Candidate>, candidate: Candidate, limit: usize) {
+    if heap.len() < limit {
+        heap.push(candidate);
+    } else if heap.peek().is_some_and(|worst| candidate < *worst) {
+        heap.pop();
+        heap.push(candidate);
     }
 }
 
@@ -696,6 +774,48 @@ impl Ord for Candidate {
             .score
             .total_cmp(&self.score)
             .then_with(|| self.row.cmp(&other.row))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ChunkRef;
+    use serde_json::json;
+
+    #[test]
+    fn partitioned_exact_scan_keeps_serial_hits_order_and_counts() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut adapter = MmapDenseAdapter::create(
+            directory.path().join("dense.mmap"),
+            2,
+            Distance::Cosine,
+            [0; 32],
+        );
+        let chunks: Vec<_> = (0..31)
+            .map(|row| DenseChunkRef {
+                chunk: ChunkRef {
+                    id: format!("row-{row}"),
+                    source_path: "fixture.md".into(),
+                    text: String::new(),
+                    metadata: json!({"project": if row % 2 == 0 { "alpha" } else { "beta" }}),
+                },
+                embedding: vec![1.0, (row % 4) as f32],
+            })
+            .collect();
+        adapter.build(&chunks).unwrap();
+
+        let mut filtered = FilterSet::default();
+        filtered.values.insert("project".into(), json!("beta"));
+        for filters in [FilterSet::default(), filtered] {
+            let (serial, serial_stats) =
+                adapter.query_top(&[1.0, 0.0], 1.0, 5, &filters, 1).unwrap();
+            let (partitioned, partitioned_stats) =
+                adapter.query_top(&[1.0, 0.0], 1.0, 5, &filters, 4).unwrap();
+            assert_eq!(serial.len(), 5);
+            assert_eq!(serial.into_sorted_vec(), partitioned.into_sorted_vec());
+            assert_eq!(serial_stats, partitioned_stats);
+        }
     }
 }
 
