@@ -12,7 +12,7 @@ use anyhow::{Context, Result, ensure};
 
 const MAX_CACHED_FILES: usize = 64;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 struct StrongIdentity {
     volume: u64,
     file_id: [u8; 16],
@@ -199,6 +199,19 @@ impl DigestCache {
 pub fn verified_file_digest(path: &Path) -> Result<[u8; 32]> {
     static CACHE: OnceLock<DigestCache> = OnceLock::new();
     CACHE.get_or_init(DigestCache::default).digest(path)
+}
+
+/// A portable receipt can match only the same physical file on this volume.
+/// Other volumes and filesystems without strong identity need a full hash.
+pub(crate) fn file_identity_receipt(path: &Path) -> Result<Option<String>> {
+    let stamp = stamp(&open_digest_file(path)?)?;
+    stamp
+        .strong
+        .map(|identity| {
+            let material = serde_json::to_vec(&(stamp.len, identity))?;
+            Ok(blake3::hash(&material).to_hex().to_string())
+        })
+        .transpose()
 }
 
 #[cfg(test)]

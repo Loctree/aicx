@@ -295,7 +295,7 @@ pub fn validate_read_path(path: &Path) -> Result<PathBuf> {
 
     let canonical = canonicalize_existing(path)?;
 
-    if !is_under_allowed_base(&canonical)? {
+    if session_read_base(&canonical).is_none() && !is_under_allowed_base(&canonical)? {
         return Err(anyhow!(
             "Cannot read from path outside allowed directories: {}",
             canonical.display()
@@ -303,6 +303,25 @@ pub fn validate_read_path(path: &Path) -> Result<PathBuf> {
     }
 
     Ok(canonical)
+}
+
+static SESSION_READ_ROOTS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+
+/// Register the app's canonical provider directories for this process. This
+/// extends session reads only. Write-path authority is unchanged.
+pub fn register_session_read_roots(roots: Vec<PathBuf>) -> Result<()> {
+    SESSION_READ_ROOTS
+        .set(roots)
+        .map_err(|_| anyhow!("session read roots have already been configured"))
+}
+
+fn session_read_base(path: &Path) -> Option<&'static Path> {
+    let plain_path = strip_verbatim_prefix(path);
+    SESSION_READ_ROOTS.get()?.iter().find_map(|root| {
+        plain_path
+            .starts_with(strip_verbatim_prefix(root))
+            .then_some(root.as_path())
+    })
 }
 
 /// Sanitize and validate a path for writing (may not exist yet).
@@ -480,6 +499,9 @@ pub fn read_dir_validated(path: &Path) -> Result<std::fs::ReadDir> {
 }
 
 fn matching_allowed_base(canonical: &Path) -> Result<PathBuf> {
+    if let Some(root) = session_read_base(canonical) {
+        return Ok(root.to_path_buf());
+    }
     let path = strip_verbatim_prefix(canonical);
     if path_is_temp_allowlisted(&path) {
         return Ok(path.parent().unwrap_or(&path).to_path_buf());

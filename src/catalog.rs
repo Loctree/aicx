@@ -1160,31 +1160,8 @@ pub fn resolve_session(home: &Path, session_id: &str) -> Result<Option<CatalogEn
     }
 }
 
-fn agent_source_root(agent: AgentKind, user_home: &Path) -> PathBuf {
-    match agent {
-        AgentKind::Claude => user_home.join(".claude").join("projects"),
-        AgentKind::Codex => user_home.join(".codex").join("sessions"),
-        // Cursor transcripts live under `~/.cursor/projects/<slug>/agent-transcripts/<uuid>/`
-        // (the projects tree also holds non-transcript dirs).
-        AgentKind::Cursor => user_home.join(".cursor").join("projects"),
-        AgentKind::Gemini => user_home.join(".gemini").join("tmp"),
-        // Grok sessions live under `~/.grok/sessions/<cwd-encoded>/…`
-        // (not the bare `~/.grok` tree, which also holds config noise).
-        AgentKind::Grok => user_home.join(".grok").join("sessions"),
-        AgentKind::Junie => user_home.join(".junie").join("sessions"),
-        AgentKind::Kimi => user_home.join(".kimi-code").join("sessions"),
-        AgentKind::Copilot => session_catalog::copilot_session_root(user_home),
-        AgentKind::Omp => session_catalog::omp_session_root(user_home),
-        AgentKind::Agy => session_catalog::agy_session_root(user_home),
-    }
-}
-
 fn agent_source_roots(agent: AgentKind, user_home: &Path) -> Vec<PathBuf> {
-    match agent {
-        AgentKind::Omp => session_catalog::omp_session_roots(user_home),
-        AgentKind::Agy => session_catalog::agy_session_roots(user_home),
-        _ => vec![agent_source_root(agent, user_home)],
-    }
+    crate::source_path::provider_roots(agent, user_home)
 }
 
 /// Missing stores are skipped. Copilot and omp permission errors stay visible.
@@ -1338,8 +1315,8 @@ pub(crate) fn recover_catalog_scope_at(
     if entry.agent != "codex" || (entry.cwd.is_some() && entry.project.is_some()) {
         return Ok(recovered);
     }
-    let user_home =
-        crate::os_user_home().context("resolve user home for catalog scope recovery")?;
+    let user_home = crate::source_path::discovery_home()
+        .context("resolve source home for catalog scope recovery")?;
     let source = crate::source_path::SourceAllowlist::for_operator(&user_home, aicx_home)
         .resolve_file(entry.source_path.as_str())?;
     let metadata = crate::sessions::codex_session_metadata_from_source(&source)

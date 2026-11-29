@@ -909,7 +909,7 @@ pub fn source_lexical_generation_matches(source_fingerprint: &str) -> Result<boo
     {
         return Ok(false);
     }
-    let lexical = match aicx_retrieve::TantivyAdapter::new(generation_dir.to_path_buf()) {
+    let lexical = match aicx_retrieve::TantivyAdapter::open_existing(generation_dir.to_path_buf()) {
         Ok(lexical) => lexical,
         Err(_) => return Ok(false),
     };
@@ -938,7 +938,7 @@ pub fn current_lexical_chunks() -> Result<Vec<aicx_retrieve::ChunkRef>> {
     let Some(generation_dir) = path.parent() else {
         anyhow::bail!("no generation dir for manifest at {}", path.display());
     };
-    let lexical = aicx_retrieve::TantivyAdapter::new(generation_dir.to_path_buf())?;
+    let lexical = aicx_retrieve::TantivyAdapter::open_existing(generation_dir.to_path_buf())?;
     lexical.read_all_chunks()
 }
 
@@ -1025,6 +1025,7 @@ pub(crate) fn publish_source_lexical_generation_checked(
         semantic_input_contract: None,
         source_policy_fingerprint: policy_fingerprint.map(str::to_string),
         dense_payload_blake3: None,
+        dense_payload_identity: None,
         source_hash_blake3: aicx_retrieve::source_hash_blake3(source_fingerprint),
         embedder_model: "optional".to_string(),
         embedder_url_hash: "not_built".to_string(),
@@ -1080,7 +1081,7 @@ pub fn publish_source_hybrid_generation_with_contract(
 ) -> Result<aicx_retrieve::Manifest> {
     publish_source_hybrid_generation_checked(
         chunks,
-        dense_chunks,
+        dense_chunks.iter().map(Ok),
         source_fingerprint,
         fingerprint,
         input_contract,
@@ -1097,9 +1098,11 @@ pub fn publish_source_hybrid_generation_with_contract(
     )
 }
 
-pub(crate) fn publish_source_hybrid_generation_checked(
+pub(crate) fn publish_source_hybrid_generation_checked<
+    T: std::borrow::Borrow<aicx_retrieve::DenseChunkRef>,
+>(
     chunks: &[aicx_retrieve::ChunkRef],
-    dense_chunks: &[aicx_retrieve::DenseChunkRef],
+    dense_rows: impl ExactSizeIterator<Item = Result<T>>,
     source_fingerprint: &str,
     fingerprint: &aicx_retrieve::EmbedderFingerprint,
     input_contract: Option<&str>,
@@ -1113,81 +1116,89 @@ pub(crate) fn publish_source_hybrid_generation_checked(
     if chunks.is_empty() {
         anyhow::bail!("cannot publish an empty source hybrid generation");
     }
-    let lexical_ids: std::collections::HashSet<_> = chunks.iter().map(|c| c.id.as_str()).collect();
-    let mut covered = std::collections::HashSet::new();
-    let mut dense_ids = std::collections::HashSet::new();
-    for dense in dense_chunks {
-        let parent = dense
-            .chunk
-            .metadata
-            .get("parent_chunk_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or(&dense.chunk.id);
-        anyhow::ensure!(
-            lexical_ids.contains(parent),
-            "dense passage refers to an absent lexical session"
-        );
-        anyhow::ensure!(
-            dense_ids.insert(&dense.chunk.id),
-            "duplicate dense passage identity"
-        );
-        covered.insert(parent);
-    }
-    anyhow::ensure!(
-        covered == lexical_ids,
-        "hybrid publish requires dense coverage of every lexical session"
-    );
     if fingerprint.dim == 0 {
         anyhow::bail!("embedder dimension must be non-zero for --semantic publish");
     }
-    for (idx, dense) in dense_chunks.iter().enumerate() {
-        if dense.embedding.len() != fingerprint.dim {
-            anyhow::bail!(
-                "dense chunk {idx} dim {} != embedder dim {}",
-                dense.embedding.len(),
-                fingerprint.dim
-            );
-        }
-        anyhow::ensure!(
-            dense.embedding.iter().all(|v| v.is_finite())
-                && dense.embedding.iter().any(|v| *v != 0.0),
-            "invalid dense vector at passage {idx}"
-        );
-    }
+    let started = Manifest::now_utc();
+    let timer = std::time::Instant::now();
+    let lexical_ids: std::collections::HashSet<_> = chunks.iter().map(|c| c.id.as_str()).collect();
+    let count = dense_rows.len();
 
     let hybrid_root = hybrid_root_dir(None)?;
     let generation_dir = hybrid_root
         .join(HYBRID_GENERATIONS_DIR_NAME)
         .join(generation_dir_name(&Manifest::fresh_generation_id()));
-    std::fs::create_dir_all(&generation_dir)
+    std::fs::create_dir_all(hybrid_root.join(HYBRID_GENERATIONS_DIR_NAME))?;
+    std::fs::create_dir(&generation_dir)
         .with_context(|| format!("create generation dir: {}", generation_dir.display()))?;
 
-    let distance = distance_from_label(&fingerprint.distance)?;
-    let lexical = Box::new(TantivyAdapter::new(generation_dir.clone())?);
-    let dense = Box::new(MmapDenseAdapter::create(
-        generation_dir.join(aicx_retrieve::MMAP_DENSE_PAYLOAD_FILE_NAME),
-        fingerprint.dim,
-        distance,
-        aicx_retrieve::source_hash_bytes(source_fingerprint),
-    ));
-    let fusion = Box::new(ReciprocalRankFusion::default());
-    let mut hybrid = HybridIndex::new(
-        lexical,
-        dense,
-        fusion,
-        generation_dir.clone(),
-        fingerprint.clone(),
-    );
-    hybrid.set_writer_identity(env!("CARGO_PKG_VERSION"), crate::BUILD_VERSION);
-    hybrid.build_hybrid(chunks, dense_chunks, source_fingerprint)?;
-    let mut manifest = hybrid.commit()?.clone();
-    manifest.semantic_input_contract = input_contract.map(str::to_string);
-    manifest.source_policy_fingerprint = policy_fingerprint.map(str::to_string);
-    if input_contract.is_some() {
-        manifest.schema_version = "3.0".into();
-    }
-    manifest.write_to_path(&generation_dir.join("manifest.json"))?;
-    validate(&manifest)?;
+    let manifest = (|| -> Result<_> {
+        let mut covered = std::collections::HashSet::new();
+        let mut dense_ids = std::collections::HashSet::new();
+        let dense_rows = dense_rows.enumerate().map(|(idx, row)| {
+            let row = row?;
+            let dense = row.borrow();
+            let parent = dense
+                .chunk
+                .metadata
+                .get("parent_chunk_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&dense.chunk.id);
+            let parent = lexical_ids
+                .get(parent)
+                .context("dense passage refers to an absent lexical session")?;
+            anyhow::ensure!(
+                dense_ids.insert(dense.chunk.id.clone()),
+                "duplicate dense passage identity"
+            );
+            covered.insert(*parent);
+            anyhow::ensure!(
+                dense.embedding.iter().any(|v| *v != 0.0),
+                "invalid dense vector at passage {idx}"
+            );
+            Ok(row)
+        });
+
+        let distance = distance_from_label(&fingerprint.distance)?;
+        let lexical = Box::new(TantivyAdapter::new(generation_dir.clone())?);
+        let mut dense = MmapDenseAdapter::create(
+            generation_dir.join(aicx_retrieve::MMAP_DENSE_PAYLOAD_FILE_NAME),
+            fingerprint.dim,
+            distance,
+            aicx_retrieve::source_hash_bytes(source_fingerprint),
+        );
+        dense.build_from_rows(count, dense_rows)?;
+        anyhow::ensure!(
+            covered == lexical_ids,
+            "hybrid publish requires dense coverage of every lexical session"
+        );
+        let fusion = Box::new(ReciprocalRankFusion::default());
+        let mut hybrid = HybridIndex::new(
+            lexical,
+            Box::new(dense),
+            fusion,
+            generation_dir.clone(),
+            fingerprint.clone(),
+        );
+        hybrid.set_writer_identity(env!("CARGO_PKG_VERSION"), crate::BUILD_VERSION);
+        hybrid.build_with_prebuilt_dense(chunks, source_fingerprint)?;
+        let mut manifest = hybrid.commit()?.clone();
+        manifest.build_started_at = started;
+        manifest.build_wall_seconds = timer.elapsed().as_secs();
+        manifest.semantic_input_contract = input_contract.map(str::to_string);
+        manifest.source_policy_fingerprint = policy_fingerprint.map(str::to_string);
+        if input_contract.is_some() {
+            manifest.schema_version = "3.0".into();
+        }
+        manifest.write_to_path(&generation_dir.join("manifest.json"))?;
+        validate(&manifest)?;
+        Ok(manifest)
+    })();
+    let manifest = manifest.inspect_err(|_| {
+        if let Err(error) = std::fs::remove_dir_all(&generation_dir) {
+            eprintln!("[aicx][phase=index event=incomplete_generation_cleanup_failed err={error}]");
+        }
+    })?;
     publish_hybrid_generation(&hybrid_root, &generation_dir)?;
     Ok(manifest)
 }
@@ -2341,6 +2352,7 @@ fn incremental_materialize_hybrid(
         dense_payload_blake3: Some(Manifest::dense_payload_checksum(
             manifest_path.parent().expect("manifest parent"),
         )?),
+        dense_payload_identity: None,
         source_hash_blake3: aicx_retrieve::source_hash_blake3(source_hash),
         embedder_model: fingerprint.model,
         embedder_url_hash: fingerprint.url_hash,
@@ -3809,6 +3821,7 @@ mod source_hybrid_publish_tests {
             semantic_input_contract: None,
             source_policy_fingerprint: None,
             dense_payload_blake3: None,
+            dense_payload_identity: None,
             source_hash_blake3: "ab".repeat(32),
             embedder_model: if dense {
                 "test-model".to_string()

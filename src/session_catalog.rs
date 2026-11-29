@@ -108,6 +108,10 @@ impl AgentKind {
     /// catalog identity and two stores. Agy reads the CLI store and the IDE store.
     pub fn session_roots(self, home: &Path) -> Vec<PathBuf> {
         match self {
+            Self::Codex => vec![
+                self.session_root(home),
+                home.join(".codex/archived_sessions"),
+            ],
             Self::Omp => omp_session_roots(home),
             Self::Agy => agy_session_roots(home),
             other => vec![other.session_root(home)],
