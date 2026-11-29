@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
-## [0.17.0] - 2026-11-23
+## [0.17.0] - 2026-11-29
 
 ### Added
 
@@ -14,6 +14,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the corresponding retrieval stages. Both stages are disabled by default.
 - Configurable Responses and Chat Completions decision endpoints, strict evidence
   references, and at most one optional refinement under the original filters.
+- Select a directory of provider logs with `--source-root`, `AICX_SOURCE_ROOT`,
+  or `[sources].root` in `config.toml`. This lets cataloging, indexing, and
+  extraction read from a mounted archive independently of the AICX data directory.
+
+### Changed
+
+- Rerank the passages that matched the query, including lexical candidates with
+  exact evidence, and preserve those passages in CLI and MCP results.
+- Stream semantic checkpoints and dense index publication. Large exact vector
+  searches can scan disjoint row ranges in parallel and preserve the existing
+  ranking and tie order.
 
 ### Fixed
 
@@ -26,6 +37,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and cosine distance remain validated; indexing retains strict model identity.
 - MLX reranking requests include `top_k` alongside `top_n`, preserving complete
   candidate mappings when the server otherwise defaults to ten results.
+- Reuse dense payload validation when the current file still matches the receipt
+  written at publication. Moved or modified files receive a full integrity check.
+- Continuity reports avoid repeating index validation and session matching for
+  each requested project.
 
 ## [0.16.1] - 2026-11-20
 
