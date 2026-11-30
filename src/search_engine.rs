@@ -590,6 +590,15 @@ fn try_semantic_search_with_boundary(
     merged_results.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| b.date.cmp(&a.date)));
     let mut merged_results = dedupe_semantic_results(merged_results);
     merged_results.truncate(limit);
+    // Read-side guard. Generations published before the index redacted at
+    // write time still hold credentials in stored text and preview metadata;
+    // every lexical, dense and hybrid result leaves through this point, so
+    // nothing reaches a terminal, an MCP client or a reranker unredacted.
+    for result in &mut merged_results {
+        for line in &mut result.matched_lines {
+            *line = crate::redact::redact_secrets(line);
+        }
+    }
     Ok((
         SemanticOutcome {
             results: merged_results,

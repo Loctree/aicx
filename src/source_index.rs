@@ -60,7 +60,10 @@ const MAX_JSONL_RECORD_BYTES: usize = 2 * 1024 * 1024;
 /// short-circuited forever, leaving search previews full of
 /// `{"type":"thought","data":"..."}` spam. Including this constant forces a
 /// one-shot rebuild so index truth tracks filter truth.
-pub(crate) const SIGNAL_FILTER_VERSION: &str = "signal-v7-compaction-summary-not-human";
+///
+/// v8: secret redaction entered the signal boundary. Extracts written by an
+/// earlier version may hold credentials verbatim, so none of them is reusable.
+pub(crate) const SIGNAL_FILTER_VERSION: &str = "signal-v8-secret-redaction";
 
 const PARSE_STATE_SCHEMA: &str = "aicx.source_parse_state.v1";
 const PARSE_STATE_RELPATH: &str = "indexed/_all/source_parse_state.v1.json";
@@ -407,7 +410,9 @@ impl ValidatedSourceExtract {
             anyhow::bail!("validated intent source changed during extract read");
         }
         self.verify_policy_and_scope("after")?;
-        Ok(body)
+        // The checksum proves the file is the one the ledger recorded, not
+        // that it was written by a redacting version.
+        Ok(crate::redact::redact_secrets(&body))
     }
 }
 
@@ -1324,6 +1329,12 @@ fn index_parsed_session(
             // cached extracts skip this branch, so their documents stay v2
             // until re-parsed — incremental coverage, reported not faked.
             distill.merge_into(&mut metadata);
+            // Distillates come from the parsed model, not from the cleaned
+            // frames: gate commands and decision text carry whatever the
+            // session typed, credentials included.
+            if let Some(block) = metadata.get_mut("distill") {
+                redact_json_strings(block);
+            }
             indexed.distilled = true;
         }
         indexed.chunk = Some(aicx_retrieve::ChunkRef {
@@ -1704,7 +1715,7 @@ fn read_session_document(aicx_home: &Path, entry: &CatalogEntry) -> Result<Sessi
         &mut ScopeLayoutProbe::default(),
     ) {
         return Ok(SessionDocument {
-            body: chunk.text,
+            body: crate::redact::redact_secrets(&chunk.text),
             source_path: entry.source_path.clone(),
             document_path: cache_path,
             cache_hit: true,
@@ -2871,8 +2882,14 @@ fn looks_like_binary_payload(message: &str) -> bool {
         .any(|token| token.chars().count() > MAX_UNBROKEN_TOKEN_CHARS)
 }
 
+/// The one boundary every indexed message crosses. Secrets are redacted here,
+/// on the whole message and before line shaping, with the same redactor
+/// `aicx extract` uses: multi-line key blocks need the full text, and nothing
+/// downstream (extract cache, Tantivy, embeddings, previews) may see raw
+/// credentials.
 fn clean_message(message: &str) -> String {
-    let message = strip_known_harness_blocks(message);
+    let stripped = strip_known_harness_blocks(message);
+    let message = crate::redact::redact_secrets(&stripped);
     let mut cleaned = String::new();
     for line in message.lines() {
         if line.chars().count() > MAX_UNBROKEN_TOKEN_CHARS
@@ -2911,6 +2928,15 @@ fn strip_known_harness_blocks(message: &str) -> String {
 struct RenderedExtract {
     body: String,
     omitted_frames: usize,
+}
+
+fn redact_json_strings(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(text) => *text = crate::redact::redact_secrets(text),
+        serde_json::Value::Array(items) => items.iter_mut().for_each(redact_json_strings),
+        serde_json::Value::Object(fields) => fields.values_mut().for_each(redact_json_strings),
+        _ => {}
+    }
 }
 
 fn render_extract(entry: &CatalogEntry, frames: &[TimelineEntry]) -> RenderedExtract {
@@ -3602,6 +3628,24 @@ mod tests {
                    Build the live continuity path.";
         let cleaned = clean_message(raw);
         assert_eq!(cleaned, "Build the live continuity path.");
+    }
+
+    #[test]
+    fn clean_message_redacts_secrets_before_anything_is_indexed() {
+        let key = format!("sk-ant-api03-{}", "A".repeat(24));
+        let raw = format!("deploy with {key}\nexport STRIPE_WEBHOOK_SECRET=hunter2hunter2\ndone");
+        let cleaned = clean_message(&raw);
+        assert!(!cleaned.contains(&key), "{cleaned}");
+        assert!(!cleaned.contains("hunter2hunter2"), "{cleaned}");
+        assert!(cleaned.contains("[REDACTED_ANTHROPIC_KEY]"), "{cleaned}");
+        assert!(cleaned.contains("done"));
+
+        let mut distill = serde_json::json!({
+            "gates": [{"command": format!("curl -H 'x-api-key: {key}' https://example.invalid")}],
+            "segments": 1,
+        });
+        redact_json_strings(&mut distill);
+        assert!(!distill.to_string().contains(&key), "{distill}");
     }
 
     #[test]

@@ -848,6 +848,11 @@ fn fuzzy_search_store_one(
             matched_lines = metadata_line(&stored_file);
         }
         matched_lines.truncate(5);
+        // Store files written before redaction existed may hold credentials;
+        // previews are the part that reaches terminals and MCP clients.
+        for line in &mut matched_lines {
+            *line = crate::redact::redact_secrets(line);
+        }
 
         let sidecar_path = stored_file.path.with_extension("meta.json");
         let (session_id, cwd, timestamp, frame_kind, speaker_hint) = if sidecar_path.exists() {
