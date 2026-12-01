@@ -97,17 +97,22 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
 
   /* --- browser Bearer auth (human UX; server still owns cascade) -------- */
   const AUTH_KEY = 'aicx_dashboard_token';
+  let browserToken;
   const getToken = () => {
+    if (browserToken !== undefined) return browserToken;
     try { return localStorage.getItem(AUTH_KEY) || ''; } catch (_) { return ''; }
   };
   const clearToken = () => {
+    browserToken = '';
     try { localStorage.removeItem(AUTH_KEY); } catch (_) {}
   };
   const saveToken = (tok) => {
-    try {
-      if (tok) localStorage.setItem(AUTH_KEY, tok);
-      else clearToken();
-    } catch (_) {}
+    browserToken = tok;
+    try { localStorage.setItem(AUTH_KEY, tok); } catch (_) {}
+  };
+  const setAuthState = (authenticated) => {
+    const access = $('ctx-access');
+    if (access) access.textContent = authenticated ? 'Authenticated · Bearer token' : 'Bearer token required';
   };
   const ensureLoginDom = () => {
     if (document.getElementById('aicx-auth-overlay')) return;
@@ -117,7 +122,7 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     overlay.innerHTML =
       '<div class="aicx-auth-card">' +
       '<h2>AICX Dashboard</h2>' +
-      '<p>This server protects <code>/api/*</code> with a Bearer token. Paste the token from <code>~/.aicx/auth-token</code> (or <code>AICX_HTTP_AUTH_TOKEN</code>). It stays in this browser only (localStorage).</p>' +
+      '<p>Paste the Bearer token from <code>AICX_HOME/auth-token</code> (defaults to <code>~/.aicx/auth-token</code>) or your configured override.</p>' +
       '<div class="aicx-auth-err" id="aicx-auth-err" style="display:none"></div>' +
       '<form id="aicx-auth-form">' +
       '<input type="password" id="aicx-auth-tok" placeholder="Bearer token" autocomplete="off" autofocus />' +
@@ -161,10 +166,14 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     });
   };
   const hideLogin = () => {
+    setAuthState(true);
     const el = document.getElementById('aicx-auth-overlay');
     if (el) el.style.display = 'none';
   };
   const showLogin = (msg) => {
+    setAuthState(false);
+    const survey = $('ctx-onboarding');
+    if (survey) survey.hidden = true;
     ensureLoginDom();
     const el = document.getElementById('aicx-auth-overlay');
     const err = document.getElementById('aicx-auth-err');
@@ -641,13 +650,17 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
 
   const consumeQueryToken = () => {
     try {
-      const p = new URLSearchParams(location.search);
-      if (!p.has('token')) return;
-      const t = (p.get('token') || '').trim();
-      if (t) saveToken(t);
-      p.delete('token');
-      const qs = p.toString();
-      history.replaceState(null, '', qs ? (location.pathname + '?' + qs) : location.pathname);
+      const url = new URL(location.href);
+      const fragment = new URLSearchParams(url.hash.slice(1));
+      if (!fragment.has('token') && !url.searchParams.has('token')) return;
+      const token = (fragment.get('token') || url.searchParams.get('token') || '').trim();
+      url.searchParams.delete('token');
+      if (fragment.has('token')) {
+        fragment.delete('token');
+        url.hash = fragment.toString();
+      }
+      history.replaceState(null, '', url.pathname + url.search + url.hash);
+      if (token) saveToken(token);
     } catch (_) {}
   };
 
@@ -669,6 +682,11 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
   };
   const setOnboardingReadiness = (required) => {
     obBadge('ctx-ob-readiness', required ? 'Setup needed' : 'Configured', required ? 'attention' : 'ready');
+    const survey = $('ctx-onboarding');
+    if (survey) {
+      if (required && survey.hidden) survey.open = true;
+      survey.hidden = !required;
+    }
   };
   const onboardingJson = async (url, payload) => {
     const opts = payload === undefined ? {} : {
@@ -1135,35 +1153,28 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
   if (navSetup) navSetup.addEventListener('click', showSetup);
 
   const boot = () => {
-    readUrlState();
     consumeQueryToken();
+    readUrlState();
     studio();
-    const headers = {};
-    const t = getToken();
-    if (t) headers['Authorization'] = 'Bearer ' + t;
-    // /api/status is Bearer-gated when auth is on; public when --no-require-auth.
-    fetch('/api/status', { headers: headers })
+    if (!getToken()) {
+      showLogin();
+      return;
+    }
+    apiFetch('/api/status')
       .then(function(r) {
-        if (r.status === 401) {
-          showLogin();
-          return null;
-        }
+        if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();
       })
       .then(function(data) {
         if (!data) return;
+        hideLogin();
         applyStatus(data);
-        const host = location.hostname;
-        if (host === '127.0.0.1' || host === 'localhost' || host === '::1') {
-          const access = document.getElementById('ctx-access');
-          if (access) access.textContent = 'This machine. No sign-in.';
-        }
-        const onboard = $('ctx-onboarding');
-        if (onboard && data.survey_required) onboard.open = true;
         if (data.rebuilding) showCorpusBusy();
         if (state.view !== 'setup') loadBrowseData();
       })
-      .catch(function() { loadBrowseData(); });
+      .catch(function(error) {
+        if (error.status !== 401) showLogin('Could not verify the token. Try again.');
+      });
   };
 
   window.AIContextersDashboard = {

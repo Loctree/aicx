@@ -95,11 +95,9 @@ pub fn validate_dashboard_host_policy(
     cors_policy_was_explicit: bool,
     auth: &AuthConfig,
 ) -> Result<()> {
-    if host.is_loopback() {
-        return Ok(());
-    }
-
-    if !cors_policy_was_explicit || matches!(cors_policy, DashboardCorsPolicy::Local) {
+    if !host.is_loopback()
+        && (!cors_policy_was_explicit || matches!(cors_policy, DashboardCorsPolicy::Local))
+    {
         return Err(anyhow!(
             "Binding dashboard server to non-loopback address '{}' requires an explicit non-local CORS policy. Re-run with `--allow-cors-origins tailscale`, `--allow-cors-origins all`, or an explicit URL.",
             host
@@ -108,7 +106,7 @@ pub fn validate_dashboard_host_policy(
 
     if !auth.is_enforced() {
         return Err(anyhow!(
-            "Binding dashboard server to non-loopback address '{}' requires HTTP Bearer auth. Re-run without `--no-require-auth` or provide `--auth-token <TOKEN>`.",
+            "Binding dashboard server to '{}' requires HTTP Bearer auth. Configure AICX_HOME/auth-token or provide `--auth-token <TOKEN>`.",
             host
         ));
     }
@@ -163,11 +161,11 @@ fn apply_cors_headers(headers: &mut HeaderMap, allow_origin: HeaderValue, prefli
     headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, allow_origin);
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_METHODS,
-        HeaderValue::from_static("GET, POST, OPTIONS"),
+        HeaderValue::from_static("GET, POST, PUT, OPTIONS"),
     );
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_HEADERS,
-        HeaderValue::from_static("content-type, x-ai-contexters-action"),
+        HeaderValue::from_static("authorization, content-type, x-ai-contexters-action"),
     );
     headers.insert(header::VARY, HeaderValue::from_static("Origin"));
     if preflight {

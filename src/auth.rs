@@ -11,13 +11,13 @@ use anyhow::{Context, Result, anyhow};
 use axum::{
     Json, Router,
     extract::{Request, State},
-    http::{StatusCode, header::AUTHORIZATION},
+    http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use tower_governor::{GovernorLayer, errors::GovernorError, governor::GovernorConfigBuilder};
 
 const AUTH_RATE_LIMIT_BURST: u32 = 100;
@@ -34,7 +34,7 @@ pub enum AuthSource {
     File(PathBuf),
     /// Token generated on this run and written to a fresh token file.
     Generated(PathBuf),
-    /// Auth explicitly disabled by the operator (`--no-require-auth`). No token enforced.
+    /// No configured token. HTTP listeners reject this state.
     Disabled,
 }
 
@@ -50,20 +50,32 @@ impl AuthSource {
     }
 }
 
-/// Loaded auth state. `token == None` only when the operator explicitly opted out.
-#[derive(Debug, Clone)]
+/// Loaded auth state. HTTP listeners require a configured token.
+#[derive(Clone)]
 pub struct AuthConfig {
     pub token: Option<String>,
     pub source: AuthSource,
 }
 
+impl std::fmt::Debug for AuthConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AuthConfig")
+            .field("enforced", &self.is_enforced())
+            .field("source", &self.source)
+            .finish()
+    }
+}
+
 impl AuthConfig {
     /// Auth is enforced when a token is present.
     pub fn is_enforced(&self) -> bool {
-        self.token.is_some()
+        self.token
+            .as_deref()
+            .is_some_and(|token| !token.trim().is_empty())
     }
 
-    /// Disabled auth — no token. Use only when operator passes `--no-require-auth`.
+    /// An auth configuration without a token, suitable for non-HTTP transports.
     pub fn disabled() -> Self {
         Self {
             token: None,
@@ -139,10 +151,10 @@ pub fn probe_token_source() -> TokenSourceProbe {
 
 /// Load auth configuration from (in order): CLI override, env, file, or generate.
 ///
-/// `require_auth = false` skips all of the above and returns [`AuthConfig::disabled`].
+/// A retired opt-out flag warns and proceeds with Bearer authentication.
 pub fn load_auth_config(cli_token: Option<&str>, require_auth: bool) -> Result<AuthConfig> {
     if !require_auth {
-        return Ok(AuthConfig::disabled());
+        tracing::warn!("--no-require-auth is retired in 0.17.1; Bearer auth is enforced");
     }
 
     if let Some(token) = cli_token {
@@ -641,13 +653,19 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 #[derive(Serialize)]
 struct UnauthorizedBody {
     error: &'static str,
+    hint: &'static str,
 }
 
 fn unauthorized_response() -> Response {
     (
         StatusCode::UNAUTHORIZED,
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::WWW_AUTHENTICATE, "Bearer"),
+        ],
         Json(UnauthorizedBody {
             error: "unauthorized",
+            hint: "send Authorization: Bearer <token>; token file: <AICX_HOME>/auth-token",
         }),
     )
         .into_response()
@@ -674,37 +692,35 @@ fn governor_error_response(error: GovernorError) -> Response {
 }
 
 async fn auth_middleware(
-    State(config): State<Arc<AuthConfig>>,
+    State(expected_digest): State<Option<[u8; 32]>>,
     request: Request,
     next: Next,
 ) -> Response {
-    let Some(expected) = config.token.as_deref() else {
-        return next.run(request).await;
+    let Some(expected_digest) = expected_digest else {
+        return unauthorized_response();
     };
 
     let presented = request
         .headers()
-        .get(AUTHORIZATION)
+        .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
-        .and_then(|raw| raw.strip_prefix("Bearer "));
-
-    let Some(provided) = presented else {
-        return unauthorized_response();
-    };
-
-    if provided.len() != expected.len() {
-        return unauthorized_response();
-    }
-
-    if constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
-        next.run(request).await
+        .and_then(|raw| raw.split_once(' '))
+        .filter(|(scheme, token)| scheme.eq_ignore_ascii_case("Bearer") && !token.is_empty())
+        .map(|(_, token)| token);
+    let presented_digest = Sha256::digest(presented.unwrap_or_default().as_bytes());
+    if constant_time_eq(&presented_digest, &expected_digest) && presented.is_some() {
+        let mut response = next.run(request).await;
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store"),
+        );
+        response
     } else {
         unauthorized_response()
     }
 }
 
-/// Wrap a router with the Bearer auth middleware. Pass-through when
-/// `config.token` is `None` (operator opted out of auth).
+/// Wrap a router with Bearer auth. A missing token configuration denies requests.
 ///
 /// **Rate-limit contract (local-first, NOT proxy-aware).** The governor
 /// uses `tower_governor`'s default key extractor, which buckets requests
@@ -724,11 +740,13 @@ pub fn require_auth_layer<S>(router: Router<S>, config: AuthConfig) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
 {
-    let auth_enforced = config.is_enforced();
-    let state = Arc::new(config);
-    let router = router.layer(middleware::from_fn_with_state(state, auth_middleware));
+    let expected_digest = config
+        .token
+        .filter(|token| !token.trim().is_empty())
+        .map(|token| <[u8; 32]>::from(Sha256::digest(token.as_bytes())));
+    let router = router.layer(middleware::from_fn_with_state(expected_digest, auth_middleware));
 
-    if !auth_enforced {
+    if expected_digest.is_none() {
         return router;
     }
 

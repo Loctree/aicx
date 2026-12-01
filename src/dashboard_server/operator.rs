@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use axum::{
     Json,
-    extract::{Query, State},
+    extract::{Query, State, rejection::JsonRejection},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{Html, IntoResponse, Response},
 };
@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     DashboardServerState, REGENERATE_HEADER_NAME, REGENERATE_HEADER_VALUE, forbidden_response,
+    redacted_json,
 };
 use crate::parser::intent_phrases;
 
@@ -22,7 +23,7 @@ pub(super) fn phrases_path(state: &DashboardServerState) -> std::path::PathBuf {
 
 pub(super) async fn get_phrases(State(state): State<Arc<DashboardServerState>>) -> Response {
     let path = phrases_path(&state);
-    let body = intent_phrases::read_operator_or_embedded(&path);
+    let body = crate::redact::redact_secrets(&intent_phrases::read_operator_or_embedded(&path));
     (
         StatusCode::OK,
         [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
@@ -42,7 +43,7 @@ pub(super) async fn put_phrases(
     if let Err(err) = intent_phrases::reload_from_str(&body) {
         return (
             StatusCode::BAD_REQUEST,
-            Json(JsonError {
+            redacted_json(JsonError {
                 error: "invalid_phrases",
                 detail: err,
             }),
@@ -55,7 +56,7 @@ pub(super) async fn put_phrases(
     {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(JsonError {
+            redacted_json(JsonError {
                 error: "write_failed",
                 detail: err.to_string(),
             }),
@@ -65,7 +66,7 @@ pub(super) async fn put_phrases(
     if let Err(err) = std::fs::write(&path, body) {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(JsonError {
+            redacted_json(JsonError {
                 error: "write_failed",
                 detail: err.to_string(),
             }),
@@ -74,7 +75,7 @@ pub(super) async fn put_phrases(
     }
     (
         StatusCode::OK,
-        Json(JsonOk {
+        redacted_json(JsonOk {
             ok: true,
             path: path.display().to_string(),
         }),
@@ -102,7 +103,7 @@ pub(super) async fn post_index(
     {
         return (
             StatusCode::CONFLICT,
-            Json(JsonError {
+            redacted_json(JsonError {
                 error: "operation_in_progress",
                 detail: "A dashboard scan or index build is already in progress.".to_string(),
             }),
@@ -111,7 +112,7 @@ pub(super) async fn post_index(
     }
     (
         StatusCode::ACCEPTED,
-        Json(JsonOk {
+        redacted_json(JsonOk {
             ok: true,
             path: "index".to_string(),
         }),
@@ -173,7 +174,7 @@ pub(super) async fn get_onboarding_state(
     })
     .await
     {
-        Ok(readiness) => (StatusCode::OK, Json(readiness)).into_response(),
+        Ok(readiness) => (StatusCode::OK, redacted_json(readiness)).into_response(),
         Err(err) => inspection_failed(err),
     }
 }
@@ -186,7 +187,7 @@ pub(super) async fn get_phrase_suggestions(
     match tokio::task::spawn_blocking(move || crate::onboarding::discover_phrase_suggestions(&home))
         .await
     {
-        Ok(suggestions) => (StatusCode::OK, Json(suggestions)).into_response(),
+        Ok(suggestions) => (StatusCode::OK, redacted_json(suggestions)).into_response(),
         Err(err) => inspection_failed(err),
     }
 }
@@ -194,7 +195,7 @@ pub(super) async fn get_phrase_suggestions(
 fn inspection_failed(err: tokio::task::JoinError) -> Response {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
-        Json(JsonError {
+        redacted_json(JsonError {
             error: "inspection_failed",
             detail: err.to_string(),
         }),
@@ -210,10 +211,27 @@ pub(super) struct PreviewPhrasesRequest {
 
 /// Classification only: it changes nothing on disk or in memory, so it takes no
 /// mutation header.
-pub(super) async fn post_preview_phrases(Json(request): Json<PreviewPhrasesRequest>) -> Response {
+pub(super) async fn post_preview_phrases(
+    request: Result<Json<PreviewPhrasesRequest>, JsonRejection>,
+) -> Response {
+    let request = match request {
+        Ok(Json(request)) => request,
+        Err(rejection) => return json_rejection(rejection),
+    };
     (
         StatusCode::OK,
-        Json(crate::onboarding::preview_phrases_on_lines(&request.lines)),
+        redacted_json(crate::onboarding::preview_phrases_on_lines(&request.lines)),
+    )
+        .into_response()
+}
+
+fn json_rejection(rejection: JsonRejection) -> Response {
+    (
+        rejection.status(),
+        redacted_json(JsonError {
+            error: "invalid_json_request",
+            detail: "Send a JSON body matching the dashboard request schema.".to_string(),
+        }),
     )
         .into_response()
 }
@@ -238,11 +256,15 @@ struct OnboardingResponse {
 pub(super) async fn post_onboarding(
     State(state): State<Arc<DashboardServerState>>,
     headers: HeaderMap,
-    Json(request): Json<crate::onboarding::OnboardingRequest>,
+    request: Result<Json<crate::onboarding::OnboardingRequest>, JsonRejection>,
 ) -> Response {
     if let Some(response) = reject_mutation(&state, &headers) {
         return response;
     }
+    let request = match request {
+        Ok(Json(request)) => request,
+        Err(rejection) => return json_rejection(rejection),
+    };
     let home = state.config.aicx_home.clone();
     let wants_index = request.build_initial_index == Some(true);
     // The dashboard and the MCP service share one port. A first start that moved
@@ -261,7 +283,7 @@ pub(super) async fn post_onboarding(
         Ok(Err(err)) if err.starts_with("embedder:") => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(JsonError {
+                redacted_json(JsonError {
                     error: "invalid_embedder",
                     detail: err.trim_start_matches("embedder:").to_string(),
                 }),
@@ -271,7 +293,7 @@ pub(super) async fn post_onboarding(
         Ok(Err(err)) if err.starts_with("write:") => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(JsonError {
+                redacted_json(JsonError {
                     error: "write_failed",
                     detail: err.trim_start_matches("write:").to_string(),
                 }),
@@ -281,7 +303,7 @@ pub(super) async fn post_onboarding(
         Ok(Err(err)) if err.starts_with("install:") => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(JsonError {
+                redacted_json(JsonError {
                     error: "install_failed",
                     detail: err.trim_start_matches("install:").to_string(),
                 }),
@@ -291,7 +313,7 @@ pub(super) async fn post_onboarding(
         Ok(Err(err)) => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(JsonError {
+                redacted_json(JsonError {
                     error: "invalid_phrases",
                     detail: err,
                 }),
@@ -301,7 +323,7 @@ pub(super) async fn post_onboarding(
         Err(err) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(JsonError {
+                redacted_json(JsonError {
                     error: "write_failed",
                     detail: err.to_string(),
                 }),
@@ -327,7 +349,7 @@ pub(super) async fn post_onboarding(
     }
     (
         StatusCode::OK,
-        Json(OnboardingResponse {
+        redacted_json(OnboardingResponse {
             ok: true,
             added: applied.added,
             total: applied.total,
@@ -737,7 +759,7 @@ fn eq_secret(left: &str, right: &str) -> bool {
     diff == 0
 }
 
-fn urlencoding_min(value: &str) -> String {
+pub(super) fn urlencoding_min(value: &str) -> String {
     let mut out = String::new();
     for byte in value.bytes() {
         match byte {

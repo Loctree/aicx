@@ -173,15 +173,24 @@ struct ErrorResponse {
     error: String,
 }
 
+fn redacted_json(payload: impl Serialize) -> Json<serde_json::Value> {
+    let mut value = serde_json::to_value(payload).unwrap_or_else(|_| {
+        tracing::error!("failed to serialize dashboard response");
+        serde_json::json!({"ok": false, "error": "could not serialize dashboard response"})
+    });
+    crate::redact::redact_json_value(&mut value);
+    Json(value)
+}
+
 fn forbidden_response(reason: &'static str, detail: impl std::fmt::Display) -> Response {
     tracing::warn!(
         reason,
-        detail = %detail,
+        detail = %crate::redact::redact_secrets(&detail.to_string()),
         "dashboard security check rejected request"
     );
     (
         StatusCode::FORBIDDEN,
-        Json(ErrorResponse {
+        redacted_json(ErrorResponse {
             ok: false,
             error: "Forbidden".to_string(),
         }),
@@ -212,7 +221,6 @@ pub async fn run_dashboard_server(config: DashboardServerConfig) -> Result<()> {
     let app = dashboard_router(config.clone(), true, false).await?;
 
     let auth_source_label = config.auth.source.describe();
-    let auth_enforced = config.auth.is_enforced();
 
     let addr = SocketAddr::new(config.host, config.port);
     let listener = tokio::net::TcpListener::bind(addr)
@@ -243,21 +251,10 @@ pub async fn run_dashboard_server(config: DashboardServerConfig) -> Result<()> {
     }
     eprintln!("  AICX home: {}", config.aicx_home.display());
     eprintln!("  CORS: {}", config.cors_policy.label());
-    if auth_enforced {
-        eprintln!("  Auth: enabled on /api/* (source: {auth_source_label})");
-        eprintln!(
-            "  Browser: shell is public; paste Bearer from ~/.aicx/auth-token (stored in localStorage)"
-        );
-        eprintln!(
-            "  One-shot URL: http://{addr}/?token=<token>  (token stripped after first load)"
-        );
-        if let Some(msg) = auth::proxy_rate_limit_warning(config.host) {
-            eprintln!("  ⚠ Rate-limit (proxy): {msg}");
-        }
-    } else {
-        eprintln!(
-            "  Auth: DISABLED ({auth_source_label}) — /api/* surface is reachable by anyone who can hit {addr}"
-        );
+    eprintln!("  Auth: Bearer required on data routes (source: {auth_source_label})");
+    eprintln!("  Browser: enter the Bearer token from AICX_HOME/auth-token or your configured override");
+    if let Some(msg) = auth::proxy_rate_limit_warning(config.host) {
+        eprintln!("  ⚠ Rate-limit (proxy): {msg}");
     }
 
     axum::serve(
@@ -266,6 +263,17 @@ pub async fn run_dashboard_server(config: DashboardServerConfig) -> Result<()> {
     )
     .await
     .context("Dashboard server runtime terminated unexpectedly")
+}
+
+/// Browser launch URL. The fragment is consumed by the shell and kept out of HTTP requests.
+pub fn login_url(host: IpAddr, port: u16, auth: &AuthConfig) -> String {
+    let addr = SocketAddr::new(host, port);
+    if let Some(token) = auth.token.as_deref().filter(|_| auth.is_enforced()) {
+        let token = operator::urlencoding_min(token);
+        format!("http://{addr}/#token={token}")
+    } else {
+        format!("http://{addr}/")
+    }
 }
 
 /// Dashboard routes for a dedicated server or the hybrid HTTP listener.
@@ -424,10 +432,7 @@ fn test_server_state_at(
 }
 
 async fn get_dashboard_html(State(state): State<Arc<DashboardServerState>>) -> impl IntoResponse {
-    let local_open = state.config.host.is_loopback() && !state.config.auth.is_enforced();
-    let show_survey = crate::onboarding::needs_full_survey(&state.config.aicx_home);
-    let shell_html =
-        dashboard::render_server_shell_html_for(&state.config.title, local_open, show_survey);
+    let shell_html = dashboard::render_server_shell_html_for(&state.config.title, false, true);
     let mut headers = HeaderMap::new();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(
@@ -453,11 +458,11 @@ async fn get_health() -> Json<serde_json::Value> {
 
 async fn get_status(
     State(state): State<Arc<DashboardServerState>>,
-) -> Json<DashboardStatusResponse> {
+) -> Json<serde_json::Value> {
     let survey_required = crate::onboarding::needs_full_survey(&state.config.aicx_home);
     let rebuilding = state.rebuilding.load(Ordering::SeqCst);
     match state.snapshot.try_read() {
-        Ok(snapshot) => Json(DashboardStatusResponse {
+        Ok(snapshot) => redacted_json(DashboardStatusResponse {
             ok: true,
             mode: "server-shell",
             rebuilding,
@@ -476,7 +481,7 @@ async fn get_status(
             last_error: snapshot.last_error.clone(),
             survey_required,
         }),
-        Err(_) => Json(DashboardStatusResponse {
+        Err(_) => redacted_json(DashboardStatusResponse {
             ok: true,
             mode: "server-shell",
             rebuilding: true,
@@ -550,7 +555,7 @@ async fn get_browse_on_demand(
         if state.rebuilding.swap(true, Ordering::SeqCst) {
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
-                Json(ErrorResponse {
+                redacted_json(ErrorResponse {
                     ok: false,
                     error: "still_reading".to_string(),
                 }),
@@ -561,7 +566,7 @@ async fn get_browse_on_demand(
         if let Err(error) = rebuild_snapshot(&state).await {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ErrorResponse { ok: false, error }),
+                redacted_json(ErrorResponse { ok: false, error }),
             )
                 .into_response();
         }
@@ -614,7 +619,7 @@ async fn regenerate_dashboard(
     if state.rebuilding.swap(true, Ordering::SeqCst) {
         return (
             StatusCode::CONFLICT,
-            Json(ErrorResponse {
+            redacted_json(ErrorResponse {
                 ok: false,
                 error: "Dashboard regeneration already in progress.".to_string(),
             }),
@@ -624,10 +629,10 @@ async fn regenerate_dashboard(
     let _flag_guard = RebuildFlagGuard::new(&state.rebuilding);
 
     match rebuild_snapshot(&state).await {
-        Ok(response) => (StatusCode::OK, Json(response)).into_response(),
+        Ok(response) => (StatusCode::OK, redacted_json(response)).into_response(),
         Err(error) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ErrorResponse { ok: false, error }),
+            redacted_json(ErrorResponse { ok: false, error }),
         )
             .into_response(),
     }
@@ -639,7 +644,7 @@ async fn regenerate_dashboard(
 
 async fn get_context(State(state): State<Arc<DashboardServerState>>) -> Json<serde_json::Value> {
     let snapshot = state.snapshot.read().await;
-    Json(serde_json::json!({
+    redacted_json(serde_json::json!({
         "ok": true,
         "version": crate::BUILD_VERSION,
         "aicx_home": state.config.aicx_home.display().to_string(),
@@ -679,23 +684,23 @@ async fn get_service_worker() -> Response {
     let sw_js = concat!(
         "const CACHE_NAME='aicx-shell-v",
         env!("AICX_BUILD_VERSION"),
-        "-net';\
+        "-auth';\
 const SHELL_URLS=['/','/manifest.webmanifest'];\
 self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE_NAME)\
 .then(c=>c.addAll(SHELL_URLS)));self.skipWaiting();});\
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys()\
-.then(ks=>Promise.all(ks.filter(k=>k.startsWith('aicx-shell-')&&k!==CACHE_NAME).map(k=>caches.delete(k)))));\
-self.clients.claim();});\
+.then(ks=>Promise.all(ks.filter(k=>k.startsWith('aicx-shell-')&&k!==CACHE_NAME).map(k=>caches.delete(k))))\
+.then(()=>self.clients.claim()));});\
 self.addEventListener('fetch',e=>{const u=new URL(e.request.url);\
-if(u.pathname.startsWith('/api/')||u.pathname==='/service-worker.js')return;\
-e.respondWith(fetch(e.request).then(resp=>{const copy=resp.clone();\
-caches.open(CACHE_NAME).then(c=>c.put(e.request,copy));return resp;}).catch(()=>caches.match(e.request).then(r=>{if(r)return r;\
+if(e.request.method!=='GET'||u.origin!==self.location.origin||u.search||!SHELL_URLS.includes(u.pathname))return;\
+e.respondWith(fetch(e.request).then(resp=>{if(resp.ok){const copy=resp.clone();\
+caches.open(CACHE_NAME).then(c=>c.put(e.request,copy)).catch(()=>{});}return resp;}).catch(()=>caches.match(e.request).then(r=>{if(r)return r;\
 if(e.request.mode==='navigate')\
 return new Response('<html><body style=\"background:#0e0e0e;color:#f5f1e7;\
 font-family:system-ui;display:flex;align-items:center;justify-content:center;\
 height:100vh;margin:0\"><div style=\"text-align:center\"><h1>aicx archive not \
 reachable</h1><p>Start the server with <code>aicx dashboard --serve</code></p>\
-</div></body></html>',{headers:{'Content-Type':'text/html'}});})));});"
+</div></body></html>',{headers:{'Content-Type':'text/html'}});return Response.error();})));});"
     );
     let mut headers = HeaderMap::new();
     headers.insert(

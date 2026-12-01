@@ -1,6 +1,5 @@
 use anyhow::Result;
 use axum::{
-    Json,
     extract::{Query, State, rejection::QueryRejection},
     http::StatusCode,
     response::{IntoResponse, Response},
@@ -10,6 +9,7 @@ use std::sync::Arc;
 
 use crate::dashboard::project_matches_filter;
 
+use super::redacted_json;
 use super::{DashboardServerState, ErrorResponse};
 
 pub(super) const MAX_SCORE_FILTER: u8 = 100;
@@ -199,7 +199,7 @@ pub(super) async fn get_semantic_search(
         Err(rejection) => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(ErrorResponse {
+                redacted_json(ErrorResponse {
                     ok: false,
                     error: format!("Invalid query parameters: {rejection}"),
                 }),
@@ -212,7 +212,7 @@ pub(super) async fn get_semantic_search(
     if query.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
-            Json(ErrorResponse {
+            redacted_json(ErrorResponse {
                 ok: false,
                 error: "Query parameter 'q' is required".to_string(),
             }),
@@ -235,7 +235,7 @@ pub(super) async fn get_semantic_search(
             None => {
                 return (
                     StatusCode::BAD_REQUEST,
-                    Json(ErrorResponse {
+                    redacted_json(ErrorResponse {
                         ok: false,
                         error: format!(
                             "Invalid kind '{kind}'. Expected conversations, plans, reports, or other"
@@ -252,7 +252,7 @@ pub(super) async fn get_semantic_search(
         Err(error) => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(ErrorResponse { ok: false, error }),
+                redacted_json(ErrorResponse { ok: false, error }),
             )
                 .into_response();
         }
@@ -265,7 +265,7 @@ pub(super) async fn get_semantic_search(
         Err(error) => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(ErrorResponse {
+                redacted_json(ErrorResponse {
                     ok: false,
                     error: error.to_string(),
                 }),
@@ -298,7 +298,12 @@ pub(super) async fn get_semantic_search(
                 .filter(|r| project_matches_any_filter(&r.project, &request_projects))
                 .filter(|r| score_filter.is_none_or(|min| r.score >= min))
                 .map(|result| {
-                    let detail_text = result.matched_lines.join(" ... ");
+                    let matched_lines: Vec<_> = result
+                        .matched_lines
+                        .iter()
+                        .map(|line| crate::redact::redact_secrets(line))
+                        .collect();
+                    let detail_text = matched_lines.join(" ... ");
                     let cut = crate::result_format::cut_result_body(
                         &detail_text,
                         crate::result_format::RESULT_BODY_PREVIEW_CHARS,
@@ -322,7 +327,7 @@ pub(super) async fn get_semantic_search(
                         score: result.score,
                         label: result.label,
                         signal_density: result.density,
-                        matched_lines: result.matched_lines,
+                        matched_lines,
                         excerpt: cut.body.clone(),
                         session_id: String::new(),
                         header,
@@ -338,7 +343,7 @@ pub(super) async fn get_semantic_search(
             let total_scanned = outcome.scanned;
             (
                 StatusCode::OK,
-                Json(FuzzySearchResponse {
+                redacted_json(FuzzySearchResponse {
                     ok: true,
                     query,
                     results,
@@ -359,11 +364,11 @@ pub(super) async fn get_semantic_search(
                 "reason": err.reason(),
                 "recommendation": err.recommendation(),
             });
-            (StatusCode::UNPROCESSABLE_ENTITY, Json(payload)).into_response()
+            (StatusCode::UNPROCESSABLE_ENTITY, redacted_json(payload)).into_response()
         }
         Err(err) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ErrorResponse {
+            redacted_json(ErrorResponse {
                 ok: false,
                 error: format!("Search task failed: {err}"),
             }),
@@ -380,7 +385,7 @@ pub(super) async fn get_semantic_search(
 pub(super) async fn cross_search_gone() -> Response {
     (
         StatusCode::GONE,
-        Json(serde_json::json!({
+        redacted_json(serde_json::json!({
             "ok": false,
             "error": "cross_search_removed",
             "reason": "The /api/search/cross endpoint backed by the rust-memex / rmcp-memex CLI fork has been removed. AICX is the canonical corpus; use /api/search/semantic instead.",
@@ -401,7 +406,7 @@ pub(super) async fn steer_search(
         Err(rejection) => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(ErrorResponse {
+                redacted_json(ErrorResponse {
                     ok: false,
                     error: format!("Invalid query parameters: {rejection}"),
                 }),
@@ -415,10 +420,10 @@ pub(super) async fn steer_search(
     let result = tokio::task::spawn_blocking(move || run_steer_search(params, limit)).await;
 
     match result {
-        Ok(Ok(response)) => (StatusCode::OK, Json(response)).into_response(),
+        Ok(Ok(response)) => (StatusCode::OK, redacted_json(response)).into_response(),
         Ok(Err(err)) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ErrorResponse {
+            redacted_json(ErrorResponse {
                 ok: false,
                 error: format!("{err:#}"),
             }),
@@ -426,7 +431,7 @@ pub(super) async fn steer_search(
             .into_response(),
         Err(err) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ErrorResponse {
+            redacted_json(ErrorResponse {
                 ok: false,
                 error: format!("Steer search task failed: {err}"),
             }),

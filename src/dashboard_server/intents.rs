@@ -2,7 +2,6 @@
 //! with a second pipeline.
 
 use axum::{
-    Json,
     extract::{Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
@@ -19,6 +18,7 @@ use crate::intents::{
 };
 use crate::result_format::RESULT_BODY_PREVIEW_CHARS;
 
+use super::redacted_json;
 use super::{DashboardServerState, ErrorResponse};
 
 fn default_hours() -> u64 {
@@ -189,7 +189,7 @@ pub(super) async fn get_intents(
         Ok(Err(error)) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ErrorResponse {
+                redacted_json(ErrorResponse {
                     ok: false,
                     error: error.to_string(),
                 }),
@@ -199,7 +199,7 @@ pub(super) async fn get_intents(
         Err(error) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ErrorResponse {
+                redacted_json(ErrorResponse {
                     ok: false,
                     error: format!("intent extraction task failed: {error}"),
                 }),
@@ -223,7 +223,7 @@ pub(super) async fn get_intents(
     );
     (
         StatusCode::OK,
-        Json(IntentsResponse {
+        redacted_json(IntentsResponse {
             ok: true,
             body_preview_chars: RESULT_BODY_PREVIEW_CHARS,
             items,

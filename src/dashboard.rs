@@ -298,30 +298,14 @@ pub fn render_server_shell_html(title: &str) -> String {
     render_server_shell_html_for(title, false, true)
 }
 
-/// `local_open` is a loopback bind with authentication disabled.
-///
-/// That page states the local case. Sign in is offered only when the socket
-/// is not loopback or authentication is actually required.
-///
-/// `show_survey` is true only while setup is unfinished (missing phrases,
-/// unset embedder, or service off-contract). A configured home gets the
-/// corpus rail without the Start-here wizard markup.
-pub fn render_server_shell_html_for(title: &str, local_open: bool, show_survey: bool) -> String {
-    let access_line = if local_open {
-        r#"<p class="meta" id="ctx-access">This machine. No sign-in.</p>"#
-    } else {
-        r#"<p class="meta" id="ctx-access">Search. <a href="/auth">Sign in</a></p>"#
-    };
+/// Include the optional onboarding card as hidden markup until authenticated status arrives.
+pub fn render_server_shell_html_for(title: &str, _local_open: bool, show_survey: bool) -> String {
+    let title = crate::redact::redact_secrets(title);
+    let access_line = r#"<p class="meta"><span id="ctx-access">Bearer token required</span> · <a href="/auth">Sign in</a></p>"#;
     let onboarding_card = if show_survey {
-        let onboarding_first = if local_open {
-            "This dashboard is on this machine. No sign-in."
-        } else {
-            "Sign in. This dashboard is not on your own loopback, or it asks for a token."
-        };
-        format!(
-            r#"          <details class="studio-card" id="ctx-onboarding" open>
+        r#"          <details class="studio-card" id="ctx-onboarding" hidden>
             <summary>Start here</summary>
-            <p class="meta">{onboarding_first} Type the phrases you actually use, one per line. Save stores them on this machine. If the background service is missing, Save installs it.</p>
+            <p class="meta">Type the phrases you actually use, one per line. Save stores them on this machine. If the background service is missing, Save installs it.</p>
             <label class="meta" for="ctx-onboarding-phrases">Phrases you type, one per line</label>
             <textarea id="ctx-onboarding-phrases" rows="4" spellcheck="false" placeholder="I want this&#10;do not ship that"></textarea>
             <button id="ctx-onboarding-save" type="button">Save</button>
@@ -329,9 +313,8 @@ pub fn render_server_shell_html_for(title: &str, local_open: bool, show_survey: 
             <p id="ctx-onboarding-status" class="meta" role="status" aria-live="polite"></p>
           </details>
 "#
-        )
     } else {
-        String::new()
+        ""
     };
     format!(
         r##"<!doctype html>
@@ -585,7 +568,7 @@ pub fn render_server_shell_html_for(title: &str, local_open: bool, show_survey: 
 </body>
 </html>
 "##,
-        html_escape(title),
+        html_escape(&title),
         assets::DASHBOARD_CSS,
         format_args!(
             "{}\n{}\n{}",
@@ -600,9 +583,11 @@ pub fn render_server_shell_html_for(title: &str, local_open: bool, show_survey: 
 }
 
 fn render_dashboard_html(payload: &DashboardPayload, title: &str) -> Result<String> {
-    let payload_json =
-        serde_json::to_string(payload).context("Failed to serialize dashboard payload")?;
-    let payload_json = payload_json
+    let title = crate::redact::redact_secrets(title);
+    let mut value = serde_json::to_value(payload).context("Failed to serialize dashboard payload")?;
+    crate::redact::redact_json_value(&mut value);
+    let payload_json = value
+        .to_string()
         .replace('<', "\\u003c")
         .replace('>', "\\u003e")
         .replace('&', "\\u0026")
@@ -709,9 +694,9 @@ fn render_dashboard_html(payload: &DashboardPayload, title: &str) -> Result<Stri
 </body>
 </html>
 "#,
-        html_escape(title),
+        html_escape(&title),
         assets::DASHBOARD_CSS,
-        html_escape(&payload.aicx_home),
+        html_escape(&crate::redact::redact_secrets(&payload.aicx_home)),
         html_escape(&payload.generated_at),
         payload.stats.total_files,
         payload.stats.total_projects,
