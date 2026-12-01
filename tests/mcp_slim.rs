@@ -227,15 +227,14 @@ async fn body_to_string(resp: axum::response::Response) -> String {
     String::from_utf8(bytes.to_vec()).expect("utf8 body")
 }
 
+const EXPECTED_401_BODY: &str = r#"{"error":"unauthorized","hint":"send Authorization: Bearer <token>; token file: <AICX_HOME>/auth-token"}"#;
+
 #[tokio::test]
 async fn test_mcp_http_without_auth_returns_401() {
     let app = build_protected_mcp_router("mcp-token");
     let response = app.oneshot(request("/mcp", None)).await.expect("oneshot");
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(
-        body_to_string(response).await,
-        r#"{"error":"unauthorized"}"#
-    );
+    assert_eq!(body_to_string(response).await, EXPECTED_401_BODY);
 }
 
 #[tokio::test]
@@ -248,7 +247,7 @@ async fn test_mcp_http_with_wrong_token_returns_401_same_shape() {
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(
         body_to_string(response).await,
-        r#"{"error":"unauthorized"}"#,
+        EXPECTED_401_BODY,
         "401 body must be identical regardless of missing vs invalid token (no oracle channel)"
     );
 }
