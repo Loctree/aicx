@@ -87,10 +87,6 @@ pub fn state_lock_path() -> Result<PathBuf> {
     resource_lock_path("state.lock")
 }
 
-pub fn steer_lock_path() -> Result<PathBuf> {
-    resource_lock_path("steer.lock")
-}
-
 pub fn lance_lock_path() -> Result<PathBuf> {
     resource_lock_path("lance.lock")
 }

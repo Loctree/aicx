@@ -1447,25 +1447,6 @@ pub struct IndexBuildOptions {
     pub full_rescan: bool,
 }
 
-/// Short label for the currently-configured embedder backend
-/// (`"cloud"` / `"gguf"`). Returns `None` if no embedder can be loaded
-/// — caller is free to skip printing rather than surfacing a noisy error
-/// before the same backend init runs again inside [`write_index`].
-#[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
-pub fn probe_backend_label() -> Option<&'static str> {
-    let engine = crate::embedder::EmbeddingEngine::new().ok()?;
-    Some(backend_label_from_info(engine.info()))
-}
-
-#[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
-fn backend_label_from_info(info: &crate::embedder::EmbeddingModelInfo) -> &'static str {
-    match info.source {
-        crate::embedder::NativeEmbeddingSource::CloudEndpoint(_) => "cloud",
-        crate::embedder::NativeEmbeddingSource::HfCache { .. }
-        | crate::embedder::NativeEmbeddingSource::ExplicitPath(_) => "gguf",
-    }
-}
-
 /// Same as [`write_index`] but emits [`IndexEvent`]s into the supplied sink
 /// for every embedded chunk plus a rate-limited [`IndexEvent::StatsTick`].
 ///
@@ -3279,7 +3260,12 @@ pub fn query_index(
     // lance-resource. The lock is re-acquired only for the index file read.
     let mut engine = crate::embedder::EmbeddingEngine::new()
         .with_context(|| "semantic embedder unavailable (optional) for query")?;
-    let query_embedding = engine.embed(query).with_context(|| "embed query")?;
+    // Egress boundary: the query text may go to a cloud embedding endpoint, so
+    // secrets pasted into a query are redacted before they leave the process.
+    let redacted_query = crate::redact::redact_secrets(query);
+    let query_embedding = engine
+        .embed(&redacted_query)
+        .with_context(|| "embed query")?;
     drop(engine);
 
     query_index_with_embedding(
