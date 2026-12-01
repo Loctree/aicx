@@ -2,12 +2,15 @@
 set -euo pipefail
 # install-reindex-schedule.sh — background reindex cadence for AICX (macOS).
 #
-# Installs a per-user LaunchAgent that runs
-#   aicx catalog refresh && aicx index
+# Installs a per-user LaunchAgent that runs the native
+#   aicx maintain --scheduled
 # every AICX_REINDEX_INTERVAL seconds (default 8640 = 2 h 24 min), so the catalog
 # admits new sessions and the lexical index republishes without anyone
 # remembering to run it. launchd serializes per-label, so a long rebuild
-# never overlaps the next tick.
+# never overlaps the next tick. ProgramArguments is exactly
+# [<aicx>, "maintain", "--scheduled"]: no /bin/sh -c, no interpreter script, and
+# no secret in EnvironmentVariables (API keys come from <AICX_HOME>/secrets.env,
+# which aicx loads itself). A macOS TCC denial exits 78 with one clear line.
 #
 # Usage:
 #   bash tools/install-reindex-schedule.sh              # install / refresh
@@ -28,6 +31,28 @@ LOG_DIR="$HOME/.aicx/logs"
 INTERVAL="${AICX_REINDEX_INTERVAL:-8640}"
 
 note() { printf '  %s\n' "$*"; }
+
+xml_escape() {
+  printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e "s/'/\&apos;/g"
+}
+
+# A previous plist is only worth restoring on rollback when it is clean: no
+# secret-named EnvironmentVariables key and no interpreter/script loop. Key
+# NAMES are reported, never values.
+plist_secret_keys() {
+  grep -Eio '<key>[^<]*(API_KEY|TOKEN|SECRET|PASSWORD)</key>' "$1" 2>/dev/null \
+    | sed -e 's/<key>//' -e 's/<\/key>//' || true
+}
+plist_is_restorable() {
+  local file="$1"
+  if [ -n "$(plist_secret_keys "$file")" ]; then
+    return 1
+  fi
+  if grep -Eiq 'python|\.py</string>' "$file" 2>/dev/null; then
+    return 1
+  fi
+  return 0
+}
 
 if [ "$(uname -s)" != "Darwin" ]; then
   note "reindex schedule: skipped (launchd-only; this host is $(uname -s))"
@@ -120,12 +145,22 @@ LEGACY_BACKUP="$(mktemp "${TMPDIR:-/tmp}/aicx-reindex-legacy.XXXXXX")"
 CANONICAL_EXISTED=0
 LEGACY_EXISTED=0
 if [ -f "$PLIST" ]; then
-  CANONICAL_EXISTED=1
-  cp "$PLIST" "$CANONICAL_BACKUP"
+  if plist_is_restorable "$PLIST"; then
+    CANONICAL_EXISTED=1
+    cp "$PLIST" "$CANONICAL_BACKUP"
+  else
+    note "reindex schedule: existing $LABEL plist is secret-bearing or an interpreter loop; rollback will not restore it"
+    plist_secret_keys "$PLIST" | sed 's/^/  dropped secret env key: /'
+  fi
 fi
 if [ -f "$LEGACY_PLIST" ]; then
-  LEGACY_EXISTED=1
-  cp "$LEGACY_PLIST" "$LEGACY_BACKUP"
+  if plist_is_restorable "$LEGACY_PLIST"; then
+    LEGACY_EXISTED=1
+    cp "$LEGACY_PLIST" "$LEGACY_BACKUP"
+  else
+    note "reindex schedule: existing $LEGACY_LABEL plist is secret-bearing or an interpreter loop; rollback will not restore it"
+    plist_secret_keys "$LEGACY_PLIST" | sed 's/^/  dropped secret env key: /'
+  fi
 fi
 CANONICAL_WAS_LOADED=0
 LEGACY_WAS_LOADED=0
@@ -162,13 +197,14 @@ rollback_on_exit() {
       rm -f "$LEGACY_ARCHIVE"
     fi
     reload_failed=0
-    if [ "$SERVICES_TOUCHED" = "1" ] && [ "$CANONICAL_WAS_LOADED" = "1" ]; then
+    # A plist that was not restorable (secret-bearing / interpreter loop) is never reloaded.
+    if [ "$SERVICES_TOUCHED" = "1" ] && [ "$CANONICAL_WAS_LOADED" = "1" ] && [ "$CANONICAL_EXISTED" = "1" ]; then
       if ! bootstrap_with_retry "$PLIST" "$LABEL"; then
         reload_failed=1
         echo "Recover manually: launchctl bootstrap $(gui_domain) $PLIST" >&2
       fi
     fi
-    if [ "$SERVICES_TOUCHED" = "1" ] && [ "$LEGACY_WAS_LOADED" = "1" ]; then
+    if [ "$SERVICES_TOUCHED" = "1" ] && [ "$LEGACY_WAS_LOADED" = "1" ] && [ "$LEGACY_EXISTED" = "1" ]; then
       if ! bootstrap_with_retry "$LEGACY_PLIST" "$LEGACY_LABEL"; then
         reload_failed=1
         echo "Recover manually: launchctl bootstrap $(gui_domain) $LEGACY_PLIST" >&2
@@ -185,6 +221,17 @@ rollback_on_exit() {
 }
 trap rollback_on_exit EXIT
 
+AICX_BIN_XML="$(xml_escape "$AICX_BIN")"
+PATH_XML="$(xml_escape "$AICX_DIR:/usr/bin:/bin:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin")"
+LOG_DIR_XML="$(xml_escape "$LOG_DIR")"
+# Non-secret pointer so the job uses the same AICX home (and secrets.env) as the installer.
+AICX_HOME_ENV_XML=""
+if [ -n "${AICX_HOME:-}" ]; then
+  AICX_HOME_ENV_XML="
+    <key>AICX_HOME</key>
+    <string>$(xml_escape "$AICX_HOME")</string>"
+fi
+
 cat > "$PLIST" <<PLIST_EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -194,10 +241,15 @@ cat > "$PLIST" <<PLIST_EOF
   <string>$LABEL</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/bin/sh</string>
-    <string>-c</string>
-    <string>export PATH="$AICX_DIR:/usr/bin:/bin:\$HOME/.local/bin:\$HOME/.cargo/bin"; refresh_report="\$("$AICX_BIN" catalog refresh --json)" || exit 1; printf '%s\n' "\$refresh_report"; if printf '%s\n' "\$refresh_report" | /usr/bin/grep -q '"catalog_present": false'; then "$AICX_BIN" catalog rebuild || exit 1; fi; exec "$AICX_BIN" index</string>
+    <string>$AICX_BIN_XML</string>
+    <string>maintain</string>
+    <string>--scheduled</string>
   </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>$PATH_XML</string>$AICX_HOME_ENV_XML
+  </dict>
   <key>StartInterval</key>
   <integer>$INTERVAL</integer>
   <key>RunAtLoad</key>
@@ -209,9 +261,9 @@ cat > "$PLIST" <<PLIST_EOF
   <key>Nice</key>
   <integer>10</integer>
   <key>StandardOutPath</key>
-  <string>$LOG_DIR/aicx-reindex.out.log</string>
+  <string>$LOG_DIR_XML/aicx-reindex.out.log</string>
   <key>StandardErrorPath</key>
-  <string>$LOG_DIR/aicx-reindex.err.log</string>
+  <string>$LOG_DIR_XML/aicx-reindex.err.log</string>
 </dict>
 </plist>
 PLIST_EOF

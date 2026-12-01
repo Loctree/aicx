@@ -35,6 +35,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 mod cli_config;
+#[path = "main/maintenance.rs"]
+mod maintenance;
+mod secrets_env;
 
 use aicx::corpus;
 use aicx::dashboard::{self, DashboardConfig, DashboardScope};
@@ -814,7 +817,8 @@ struct DashboardArgs {
     #[arg(long, requires = "serve", value_name = "TOKEN")]
     auth_token: Option<String>,
 
-    /// Require Bearer auth on dashboard `/api/*` (default: true). Pass `--no-require-auth` to opt out.
+    /// Bearer auth on dashboard `/api/*` is always enforced (default: true). Setting it to
+    /// false was retired in 0.17.1 and is ignored with a warning.
     #[arg(long, requires = "serve", default_value_t = true, action = clap::ArgAction::Set)]
     require_auth: bool,
 
@@ -1905,7 +1909,8 @@ enum Commands {
         #[arg(long, value_name = "TOKEN")]
         auth_token: Option<String>,
 
-        /// Require Bearer auth on HTTP transport (default: true). Pass `--no-require-auth` to opt out.
+        /// Bearer auth on HTTP transport is always enforced (default: true).
+        /// The opt-out was retired in 0.17.1 and is ignored with a warning.
         #[arg(
             long,
             default_value_t = true,
@@ -1914,7 +1919,7 @@ enum Commands {
         )]
         require_auth: bool,
 
-        /// Disable Bearer auth on HTTP transport. Only allowed on loopback binds.
+        /// Retired in 0.17.1 and ignored: Bearer auth is always enforced.
         #[arg(long = "no-require-auth", action = clap::ArgAction::SetTrue)]
         no_require_auth: bool,
 
@@ -2173,6 +2178,25 @@ enum Commands {
         /// index runs maintain the published passages with the same embedder.
         #[arg(long)]
         semantic: bool,
+    },
+
+    /// Run one maintenance pass: hot catalog refresh (full census only when the
+    /// catalog is absent), then the incremental index.
+    ///
+    /// Native replacement for shell/Python refresh loops; the launchd schedule
+    /// runs `aicx maintain --scheduled`. Takes the index lock without waiting:
+    /// when another writer holds it, one line is printed and the exit code is 0.
+    /// Secrets come from `<AICX_HOME>/secrets.env`, never from the service unit.
+    #[command(display_order = 15)]
+    Maintain {
+        /// Quiet scheduler mode: no progress output, one summary line. A
+        /// permission denial (macOS TCC) prints one actionable line and exits 78.
+        #[arg(long)]
+        scheduled: bool,
+
+        /// Emit the maintenance report as JSON on stdout.
+        #[arg(short = 'j', long)]
+        json: bool,
     },
 
     /// Manage `$HOME/.aicx/config.toml` for embedders and endpoints.
@@ -2670,6 +2694,9 @@ fn validate_serve_auto_refresh_transport(
 
 fn main() -> Result<()> {
     restore_default_sigpipe();
+    // First, while the process is still single-threaded: `<AICX_HOME>/secrets.env`
+    // feeds API keys without any secret living in a launchd/systemd unit.
+    secrets_env::load_secrets_env();
 
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -3454,9 +3481,9 @@ fn run_command(command: Option<Commands>, project_fuzzy: bool) -> Result<()> {
             validate_serve_auto_refresh_transport(transport, experimental_auto_refresh)?;
             let require_auth = require_auth && !no_require_auth;
             let auth_config = aicx::auth::load_auth_config(auth_token.as_deref(), require_auth)?;
-            if matches!(transport, McpTransport::Http) && !require_auth && host.is_loopback() {
+            if matches!(transport, McpTransport::Http) && !require_auth {
                 eprintln!(
-                    "! Warning: loopback MCP HTTP transport bound without auth — knowing the port is enough to invoke MCP tools."
+                    "! Warning: --no-require-auth is retired in 0.17.1 and ignored; Bearer auth stays enforced."
                 );
             }
             if matches!(transport, McpTransport::Http) && allow_any_host {
@@ -3572,6 +3599,9 @@ fn run_command(command: Option<Commands>, project_fuzzy: bool) -> Result<()> {
                 run_index(&project, sample, json, dry_run, full_rescan, semantic)?
             }
         },
+        Some(Commands::Maintain { scheduled, json }) => {
+            maintenance::run_maintain(scheduled, json)?;
+        }
         Some(Commands::Config { action }) => {
             cli_config::run_config(action)?;
         }
@@ -11617,9 +11647,11 @@ fn run_dashboard_server(args: DashboardServerRunArgs) -> Result<()> {
         allow_no_origin: args.allow_no_origin,
     };
 
-    if !args.no_open {
+    // Loopback only: the `#token=` fragment logs the browser in without the
+    // token ever being printed or sent as part of an HTTP request.
+    if !args.no_open && host.is_loopback() {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        let url = format!("http://{}:{}", host, args.port);
+        let url = dashboard_server::login_url(host, args.port, &config.auth);
         #[cfg(target_os = "macos")]
         {
             let _ = std::process::Command::new("open").arg(&url).spawn();
