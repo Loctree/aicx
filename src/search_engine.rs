@@ -456,12 +456,14 @@ pub(crate) fn validate_search_frame_kind(
 /// every lexical/hybrid query path.
 fn invalid_lexical_query(err: &anyhow::Error) -> Option<SemanticError> {
     match err.downcast_ref::<aicx_retrieve::RetrieveError>()? {
-        aicx_retrieve::RetrieveError::InvalidQuery { detail } => Some(SemanticError::InvalidQuery {
-            reason: format!("lexical query rejected: {detail}"),
-            recommendation: "search with words or identifiers; wrap literal punctuation in \
+        aicx_retrieve::RetrieveError::InvalidQuery { detail } => {
+            Some(SemanticError::InvalidQuery {
+                reason: format!("lexical query rejected: {detail}"),
+                recommendation: "search with words or identifiers; wrap literal punctuation in \
                              double quotes (\"like:this\") or drop the stray symbols, then retry"
-                .into(),
-        }),
+                    .into(),
+            })
+        }
         _ => None,
     }
 }

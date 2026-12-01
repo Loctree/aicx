@@ -584,7 +584,8 @@ pub fn render_server_shell_html_for(title: &str, _local_open: bool, show_survey:
 
 fn render_dashboard_html(payload: &DashboardPayload, title: &str) -> Result<String> {
     let title = crate::redact::redact_secrets(title);
-    let mut value = serde_json::to_value(payload).context("Failed to serialize dashboard payload")?;
+    let mut value =
+        serde_json::to_value(payload).context("Failed to serialize dashboard payload")?;
     crate::redact::redact_json_value(&mut value);
     let payload_json = value
         .to_string()

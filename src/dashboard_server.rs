@@ -252,7 +252,9 @@ pub async fn run_dashboard_server(config: DashboardServerConfig) -> Result<()> {
     eprintln!("  AICX home: {}", config.aicx_home.display());
     eprintln!("  CORS: {}", config.cors_policy.label());
     eprintln!("  Auth: Bearer required on data routes (source: {auth_source_label})");
-    eprintln!("  Browser: enter the Bearer token from AICX_HOME/auth-token or your configured override");
+    eprintln!(
+        "  Browser: enter the Bearer token from AICX_HOME/auth-token or your configured override"
+    );
     if let Some(msg) = auth::proxy_rate_limit_warning(config.host) {
         eprintln!("  ⚠ Rate-limit (proxy): {msg}");
     }
@@ -420,7 +422,10 @@ fn test_server_state_at(
         cors_policy: DashboardCorsPolicy::Local,
         host,
         port: 9,
-        auth: AuthConfig::disabled(),
+        auth: AuthConfig {
+            token: Some("test-dashboard-token".to_string()),
+            source: auth::AuthSource::Cli,
+        },
         allow_no_origin: true,
     };
     let initial = empty_build(&config);
@@ -456,9 +461,7 @@ async fn get_health() -> Json<serde_json::Value> {
     }))
 }
 
-async fn get_status(
-    State(state): State<Arc<DashboardServerState>>,
-) -> Json<serde_json::Value> {
+async fn get_status(State(state): State<Arc<DashboardServerState>>) -> Json<serde_json::Value> {
     let survey_required = crate::onboarding::needs_full_survey(&state.config.aicx_home);
     let rebuilding = state.rebuilding.load(Ordering::SeqCst);
     match state.snapshot.try_read() {

@@ -57,6 +57,8 @@ async fn body_to_string(resp: axum::response::Response) -> String {
     String::from_utf8(bytes.to_vec()).expect("utf8 body")
 }
 
+const EXPECTED_401_BODY: &str = r#"{"error":"unauthorized","hint":"send Authorization: Bearer <token>; token file: <AICX_HOME>/auth-token"}"#;
+
 #[tokio::test]
 async fn test_dashboard_api_browse_without_token_401() {
     let app = build_protected_api_router("right-token");
@@ -66,7 +68,7 @@ async fn test_dashboard_api_browse_without_token_401() {
         .expect("oneshot");
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     let body = body_to_string(response).await;
-    assert_eq!(body, r#"{"error":"unauthorized"}"#);
+    assert_eq!(body, EXPECTED_401_BODY);
 }
 
 #[tokio::test]
@@ -85,10 +87,7 @@ async fn test_provider_cookie_and_untrusted_identity_header_do_not_authorize_cor
     );
     let response = app.oneshot(req).await.expect("oneshot");
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(
-        body_to_string(response).await,
-        r#"{"error":"unauthorized"}"#
-    );
+    assert_eq!(body_to_string(response).await, EXPECTED_401_BODY);
 }
 
 #[tokio::test]
@@ -101,7 +100,7 @@ async fn test_dashboard_api_browse_with_wrong_token_returns_401_same_shape() {
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     let body = body_to_string(response).await;
     assert_eq!(
-        body, r#"{"error":"unauthorized"}"#,
+        body, EXPECTED_401_BODY,
         "401 body must be identical regardless of missing vs invalid token (no oracle channel)"
     );
 }
@@ -115,7 +114,7 @@ async fn test_dashboard_api_browse_with_wrong_length_token_returns_401_same_shap
         .expect("oneshot");
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     let body = body_to_string(response).await;
-    assert_eq!(body, r#"{"error":"unauthorized"}"#);
+    assert_eq!(body, EXPECTED_401_BODY);
 }
 
 #[tokio::test]
@@ -154,6 +153,7 @@ async fn test_dashboard_correct_token_passes() {
 
 #[tokio::test]
 async fn test_disabled_auth_does_not_gate_requests() {
+    // D2: disabled auth now fails closed with 401 on every protected route.
     let app = auth::require_auth_layer(
         Router::new().route("/api/browse", get(|| async { "open-ok" })),
         AuthConfig::disabled(),
@@ -162,8 +162,8 @@ async fn test_disabled_auth_does_not_gate_requests() {
         .oneshot(request("/api/browse", None))
         .await
         .expect("oneshot");
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(body_to_string(response).await, "open-ok");
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(body_to_string(response).await, EXPECTED_401_BODY);
 }
 
 #[test]
@@ -176,13 +176,22 @@ fn test_dashboard_non_loopback_without_token_refuses_bind() {
         source: AuthSource::Cli,
     };
 
-    // Loopback bind: always allowed even without auth.
+    // D2: loopback bind also requires Bearer auth.
     assert!(
         validate_dashboard_host_policy(
             "127.0.0.1".parse().expect("loopback"),
             &DashboardCorsPolicy::Local,
             false,
             &auth_off,
+        )
+        .is_err()
+    );
+    assert!(
+        validate_dashboard_host_policy(
+            "127.0.0.1".parse().expect("loopback"),
+            &DashboardCorsPolicy::Local,
+            false,
+            &auth_on,
         )
         .is_ok()
     );

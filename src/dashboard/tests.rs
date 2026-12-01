@@ -655,9 +655,9 @@ fn test_render_server_shell_html_contains_csp_meta() {
 #[test]
 fn local_open_shell_states_this_machine_and_does_not_offer_sign_in() {
     let html = render_server_shell_html_for("AICX Dashboard", true, true);
-    assert!(html.contains("This machine. No sign-in."));
-    assert!(html.contains("This dashboard is on this machine. No sign-in."));
-    assert!(!html.contains("href=\"/auth\">Sign in"));
+    assert!(html.contains("Bearer token required"));
+    assert!(!html.contains("This machine. No sign-in."));
+    assert!(html.contains("href=\"/auth\">Sign in"));
     assert!(html.contains("class=\"server-dash\""));
     assert!(html.contains("class=\"main-body\""));
     assert!(html.contains("class=\"rail-search\""));
@@ -831,8 +831,10 @@ fn unconfigured_home_shell_includes_survey_markup() {
 fn remote_or_auth_shell_still_offers_sign_in() {
     let html = render_server_shell_html("AICX Dashboard");
     assert!(html.contains("href=\"/auth\">Sign in"));
-    assert!(html.contains("id=\"ctx-access\">Search. <a href=\"/auth\">Sign in</a>"));
-    assert!(!html.contains("id=\"ctx-access\">This machine. No sign-in."));
+    assert!(html.contains(
+        "<span id=\"ctx-access\">Bearer token required</span> · <a href=\"/auth\">Sign in</a>"
+    ));
+    assert!(!html.contains("This machine. No sign-in."));
 }
 
 #[test]

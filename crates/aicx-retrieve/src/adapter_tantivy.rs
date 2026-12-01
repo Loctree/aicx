@@ -22,9 +22,7 @@ use tantivy::tokenizer::{
 use tantivy::{DocAddress, Index, IndexWriter, Score, Searcher, Term, doc};
 use tantivy_stemmers::algorithms;
 
-use crate::{
-    ChunkRef, FilterSet, Hit, LexicalCommitId, LexicalIndex, LexicalQuery, RetrieveError,
-};
+use crate::{ChunkRef, FilterSet, Hit, LexicalCommitId, LexicalIndex, LexicalQuery, RetrieveError};
 
 pub const TANTIVY_KIND: &str = "tantivy_lexical";
 pub const TANTIVY_SCHEMA_VERSION: &str = "tantivy_lexical_v3_folded_dictation";
@@ -389,7 +387,8 @@ impl TantivyAdapter {
         // BM25 length normalization.
         let mut lanes = vec![parsed];
         let body_terms = self.field_terms(self.fields.body, text)?;
-        if !body_terms.is_empty() {
+        let has_body_terms = !body_terms.is_empty();
+        if has_body_terms {
             let coverage = BooleanQuery::union(
                 body_terms
                     .iter()
@@ -414,7 +413,8 @@ impl TantivyAdapter {
 
         let folded = normalize_query(text);
         let folded_terms = self.field_terms(self.fields.search_folded, &folded)?;
-        if !folded_terms.is_empty() {
+        let has_folded_terms = !folded_terms.is_empty();
+        if has_folded_terms {
             lanes.push(required_terms_query(folded_terms.clone(), 5_000.0));
             if folded_terms.len() >= 2 {
                 lanes.push(Box::new(ConstScoreQuery::new(
@@ -424,8 +424,7 @@ impl TantivyAdapter {
             }
         }
         let dictation = dictation_query_lanes(self.fields.search_compact, &folded);
-        let has_literal_terms =
-            !body_terms.is_empty() || !folded_terms.is_empty() || !dictation.is_empty();
+        let has_literal_terms = has_body_terms || has_folded_terms || !dictation.is_empty();
         lanes.extend(dictation);
 
         if let Some(error) = strict_error

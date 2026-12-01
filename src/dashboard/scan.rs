@@ -901,7 +901,12 @@ fn read_text_limited(path: &Path, max_bytes: u64) -> String {
     };
 
     let mut buf = Vec::new();
-    if file.by_ref().take(max_bytes + 1).read_to_end(&mut buf).is_err() {
+    if file
+        .by_ref()
+        .take(max_bytes + 1)
+        .read_to_end(&mut buf)
+        .is_err()
+    {
         return String::new();
     }
     if buf.len() as u64 > max_bytes {

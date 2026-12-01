@@ -1009,30 +1009,46 @@ mod tests {
         super::super::test_server_state_at("127.0.0.1".parse().unwrap(), home.to_path_buf())
     }
 
+    fn with_test_peer(mut req: axum::http::Request<Body>) -> axum::http::Request<Body> {
+        req.extensions_mut().insert(axum::extract::ConnectInfo(
+            "127.0.0.1:49152".parse::<std::net::SocketAddr>().unwrap(),
+        ));
+        req
+    }
+
     fn get_request(uri: &str) -> axum::http::Request<Body> {
-        axum::http::Request::builder()
-            .uri(uri)
-            .body(Body::empty())
-            .unwrap()
+        with_test_peer(
+            axum::http::Request::builder()
+                .uri(uri)
+                .header(header::AUTHORIZATION, "Bearer test-dashboard-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
     }
 
     fn json_post(uri: &str, body: &serde_json::Value) -> axum::http::Request<Body> {
-        axum::http::Request::builder()
-            .method("POST")
-            .uri(uri)
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(body.to_string()))
-            .unwrap()
+        with_test_peer(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header(header::AUTHORIZATION, "Bearer test-dashboard-token")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
     }
 
     fn mutating_post(uri: &str, body: &serde_json::Value) -> axum::http::Request<Body> {
-        axum::http::Request::builder()
-            .method("POST")
-            .uri(uri)
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(REGENERATE_HEADER_NAME, REGENERATE_HEADER_VALUE)
-            .body(Body::from(body.to_string()))
-            .unwrap()
+        with_test_peer(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header(header::AUTHORIZATION, "Bearer test-dashboard-token")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(REGENERATE_HEADER_NAME, REGENERATE_HEADER_VALUE)
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
     }
 
     async fn json_of(response: Response) -> serde_json::Value {

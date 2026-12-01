@@ -3355,7 +3355,12 @@ mod tests {
     #[test]
     fn test_mcp_http_policy_allows_loopback_without_auth() {
         let host = std::net::IpAddr::from([127u8, 0, 0, 1]);
-        assert!(validate_http_auth_policy(host, &AuthConfig::disabled()).is_ok());
+        assert!(validate_http_auth_policy(host, &AuthConfig::disabled()).is_err());
+        let auth = AuthConfig {
+            token: Some("loopback-token".to_string()),
+            source: AuthSource::Cli,
+        };
+        assert!(validate_http_auth_policy(host, &auth).is_ok());
     }
 
     #[test]
@@ -3481,7 +3486,10 @@ mod tests {
             let mcp = axum::Router::new().route("/mcp", axum::routing::get(|| async { "mcp" }));
             let app = super::hybrid_http_app(
                 McpHttpConfig::localhost(8044),
-                AuthConfig::disabled(),
+                AuthConfig {
+                    token: Some("hybrid-loopback-token".to_string()),
+                    source: AuthSource::Cli,
+                },
                 mcp,
                 home.clone(),
             )
@@ -3507,8 +3515,24 @@ mod tests {
             assert!(html.contains("Type the phrases you actually use"));
             assert!(!html.contains("intent_phrases.toml"));
 
+            let mut unauth_status = axum::http::Request::builder()
+                .uri("/api/status")
+                .body(axum::body::Body::empty())
+                .unwrap();
+            unauth_status
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    std::net::SocketAddr::from(([127, 0, 0, 1], 9)),
+                ));
+            let unauth_resp = app.clone().oneshot(unauth_status).await.unwrap();
+            assert_eq!(unauth_resp.status(), axum::http::StatusCode::UNAUTHORIZED);
+
             let mut status_request = axum::http::Request::builder()
                 .uri("/api/status")
+                .header(
+                    axum::http::header::AUTHORIZATION,
+                    "Bearer hybrid-loopback-token",
+                )
                 .body(axum::body::Body::empty())
                 .unwrap();
             status_request

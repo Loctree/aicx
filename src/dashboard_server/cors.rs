@@ -255,6 +255,15 @@ mod tests {
                 false,
                 &auth_off
             )
+            .is_err()
+        );
+        assert!(
+            validate_dashboard_host_policy(
+                "127.0.0.1".parse().expect("ipv4"),
+                &local,
+                false,
+                &auth_on
+            )
             .is_ok()
         );
         assert!(

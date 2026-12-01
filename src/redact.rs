@@ -138,10 +138,8 @@ static RE_INLINE_SENSITIVE_ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static RE_HEADER_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?i)(\b(?:X-API-KEY|X-Auth-Token|Api-Key|Token)[ \t]*:[ \t]*)[^\s"'\[\],;<>]+"#,
-    )
-    .expect("regex")
+    Regex::new(r#"(?i)(\b(?:X-API-KEY|X-Auth-Token|Api-Key|Token)[ \t]*:[ \t]*)[^\s"'\[\],;<>]+"#)
+        .expect("regex")
 });
 
 pub fn redact_secrets(text: &str) -> String {
@@ -189,7 +187,8 @@ pub fn redact_secrets(text: &str) -> String {
             || key.contains("_PAT_")
             || key.ends_with("_PAT");
 
-        if (is_sensitive || is_sensitive_assignment_key(key)) && !is_redaction_marker(&caps["val"]) {
+        if (is_sensitive || is_sensitive_assignment_key(key)) && !is_redaction_marker(&caps["val"])
+        {
             format!("{prefix}{key}=[REDACTED]")
         } else {
             full.to_string()
@@ -308,7 +307,11 @@ fn is_sensitive_assignment_key(key: &str) -> bool {
         {
             normalized.push('_');
         }
-        normalized.push(if ch == '-' { '_' } else { ch.to_ascii_lowercase() });
+        normalized.push(if ch == '-' {
+            '_'
+        } else {
+            ch.to_ascii_lowercase()
+        });
         previous = Some(ch);
     }
     normalized == "token"
@@ -338,7 +341,9 @@ fn is_redaction_marker(value: &str) -> bool {
                 .and_then(|label| label.strip_suffix(']'))
                 .is_some_and(|label| {
                     !label.is_empty()
-                        && label.bytes().all(|ch| ch.is_ascii_uppercase() || ch == b'_')
+                        && label
+                            .bytes()
+                            .all(|ch| ch.is_ascii_uppercase() || ch == b'_')
                 })
     })
 }
@@ -679,5 +684,46 @@ mod tests {
         let s = "nothing to redact here";
         let r = redact_secrets(s);
         assert_eq!(r, s);
+    }
+
+    #[test]
+    fn wave_a_redacts_json_camelcase_custom_prefixes_and_basic_auth_urls() {
+        let secret = format!("canarysecret{}", chars('Z', 20));
+        let lbrx = format!("sk-lbrx-{}", chars('L', 32));
+        let xai = format!("xai-{}", chars('X', 32));
+        let url_pw = format!("pw{}", chars('P', 16));
+
+        let payload = format!(
+            r#"{{"apiKey":"{secret}","clientSecret":"{secret}","cloud_api_key_env":"LIBRAXIS_API_KEY","primary_key":"id_42","note":"{lbrx} {xai} https://admin:{url_pw}@db.example.com:5432/prod"}}"#
+        );
+        let redacted = redact_secrets(&payload);
+        assert!(!redacted.contains(&secret), "secret leaked: {redacted}");
+        assert!(!redacted.contains(&lbrx), "sk-lbrx leaked: {redacted}");
+        assert!(!redacted.contains(&xai), "xai leaked: {redacted}");
+        assert!(
+            !redacted.contains(&url_pw),
+            "basic auth pw leaked: {redacted}"
+        );
+        assert!(
+            redacted.contains(r#""cloud_api_key_env":"LIBRAXIS_API_KEY""#),
+            "env var name must not be redacted: {redacted}"
+        );
+        assert!(
+            redacted.contains(r#""primary_key":"id_42""#),
+            "bare *_key must not be redacted: {redacted}"
+        );
+
+        let mut value: serde_json::Value = serde_json::from_str(&payload).expect("json");
+        redact_json_value(&mut value);
+        let once = value.to_string();
+        assert!(!once.contains(&secret));
+        assert!(!once.contains(&lbrx));
+        assert!(!once.contains(&xai));
+        assert!(!once.contains(&url_pw));
+        assert!(once.contains("LIBRAXIS_API_KEY"));
+        assert!(once.contains("id_42"));
+        // Idempotence check
+        redact_json_value(&mut value);
+        assert_eq!(value.to_string(), once);
     }
 }

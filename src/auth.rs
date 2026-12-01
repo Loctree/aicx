@@ -710,10 +710,9 @@ async fn auth_middleware(
     let presented_digest = Sha256::digest(presented.unwrap_or_default().as_bytes());
     if constant_time_eq(&presented_digest, &expected_digest) && presented.is_some() {
         let mut response = next.run(request).await;
-        response.headers_mut().insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("no-store"),
-        );
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         response
     } else {
         unauthorized_response()
@@ -744,7 +743,10 @@ where
         .token
         .filter(|token| !token.trim().is_empty())
         .map(|token| <[u8; 32]>::from(Sha256::digest(token.as_bytes())));
-    let router = router.layer(middleware::from_fn_with_state(expected_digest, auth_middleware));
+    let router = router.layer(middleware::from_fn_with_state(
+        expected_digest,
+        auth_middleware,
+    ));
 
     if expected_digest.is_none() {
         return router;
