@@ -1145,8 +1145,9 @@ configure_mcp_clients() {
       --wire-defaults \
       --transport http \
       --plist "$MCP_SERVICE_PLIST" \
+      --ensure-token \
       --token-file "${AICX_HOME:-$HOME/.aicx}/auth-token" || {
-        echo "  Warning: MCP HTTP client wiring failed (non-fatal)."
+        echo "  Warning: MCP HTTP client wiring failed (non-fatal); no unauthenticated client entry was written."
         return
       }
     echo "  MCP clients: Streamable HTTP (same endpoint as com.loctree.aicx.mcp)"

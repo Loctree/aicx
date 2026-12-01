@@ -1062,7 +1062,7 @@ pub(crate) fn check_aicx_home(base: &Path) -> CheckResult {
             "missing"
         },
     );
-    let (severity, recommendation) = if home_present {
+    let (mut severity, mut recommendation) = if home_present {
         (Severity::Green, None)
     } else {
         (
@@ -1072,12 +1072,103 @@ pub(crate) fn check_aicx_home(base: &Path) -> CheckResult {
             )),
         )
     };
+    let mut detail = detail;
+    let source_root = source_root_readability();
+    detail.push_str(&format!("; {}", source_root.summary()));
+    if let Some(remedy) = source_root.remediation() {
+        severity = max_severity(&[severity, Severity::Warning]);
+        recommendation = Some(match recommendation {
+            Some(existing) => format!("{existing} {remedy}"),
+            None => remedy,
+        });
+    }
     CheckResult {
         name: "aicx_home".to_string(),
         severity,
         detail,
         recommendation,
     }
+}
+
+/// Outcome of probing the provider directories under the active source root.
+struct SourceRootReadability {
+    root: Option<PathBuf>,
+    origin: crate::source_path::SourceRootOrigin,
+    /// Provider directories (relative) or the root itself (`.`) that the OS
+    /// refused to list (`EPERM` / `EACCES`).
+    denied: Vec<String>,
+    readable: usize,
+}
+
+impl SourceRootReadability {
+    fn summary(&self) -> String {
+        let root = self
+            .root
+            .as_ref()
+            .map_or_else(|| "<unresolved>".to_string(), |root| root.display().to_string());
+        let origin = self.origin.label();
+        if self.denied.is_empty() {
+            format!(
+                "source root {root} [{origin}]: {} provider dir(s) readable",
+                self.readable
+            )
+        } else {
+            format!(
+                "source root {root} [{origin}]: permission denied on {}",
+                self.denied.join(", ")
+            )
+        }
+    }
+
+    fn remediation(&self) -> Option<String> {
+        if self.denied.is_empty() {
+            return None;
+        }
+        let exe = std::env::current_exe()
+            .map(|exe| exe.display().to_string())
+            .unwrap_or_else(|_| "the running aicx binary".to_string());
+        Some(format!(
+            "Source root is not readable (macOS TCC / permissions): grant Full Disk Access \
+             (or Removable Volumes for /Volumes paths) to {exe} in System Settings > Privacy & \
+             Security, or point [sources].root / AICX_SOURCE_ROOT at a readable location."
+        ))
+    }
+}
+
+/// Read-only probe: opens (never walks) the source root and each provider
+/// directory and records only `PermissionDenied`. Absent directories are normal.
+fn source_root_readability() -> SourceRootReadability {
+    let root = crate::source_path::discovery_home();
+    let origin = crate::source_path::source_root_origin();
+    let mut report = SourceRootReadability {
+        root: root.clone(),
+        origin,
+        denied: Vec::new(),
+        readable: 0,
+    };
+    let Some(root) = root else {
+        return report;
+    };
+    let is_denied = |path: &Path| {
+        matches!(
+            std::fs::read_dir(path),
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied
+        )
+    };
+    if is_denied(&root) {
+        report.denied.push(".".to_string());
+        return report;
+    }
+    for relative in crate::source_path::DEFAULT_SOURCE_ROOT_RELATIVE {
+        match std::fs::read_dir(root.join(relative)) {
+            Ok(_) => report.readable += 1,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                report.denied.push((*relative).to_string());
+            }
+            Err(_) => {}
+        }
+    }
+    report
 }
 
 /// Informational: compare the running aicx CLI version against the aicx-mcp
@@ -1141,12 +1232,123 @@ pub(crate) fn check_binary_pair() -> CheckResult {
 /// reading the token value or generating one. Diagnostic only.
 pub(crate) fn check_http_auth_token() -> CheckResult {
     let probe = crate::auth::probe_token_source();
+    let mut detail = format!("HTTP auth token source: {}", probe.describe());
+    let findings = crate::os_user_home()
+        .map(|home| service_hygiene_findings(&home))
+        .unwrap_or_default();
+    if findings.is_empty() {
+        return CheckResult {
+            name: "http_auth_token".to_string(),
+            severity: Severity::Green,
+            detail,
+            recommendation: None,
+        };
+    }
+    for finding in &findings {
+        detail.push_str(&format!(
+            "; service unit {}: {}",
+            finding.unit,
+            finding.problems.join(", ")
+        ));
+    }
     CheckResult {
         name: "http_auth_token".to_string(),
-        severity: Severity::Green,
-        detail: format!("HTTP auth token source: {}", probe.describe()),
-        recommendation: None,
+        severity: Severity::Warning,
+        detail,
+        recommendation: Some(
+            "Run `aicx doctor --repair-runtime` to rewrite the service units (Bearer auth is always \
+             enforced; secrets belong in <AICX_HOME>/secrets.env, never in a plist or systemd unit)."
+                .to_string(),
+        ),
     }
+}
+
+/// One service definition that violates the runtime contract. Key names only,
+/// never values.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ServiceHygieneFinding {
+    pub(crate) unit: String,
+    pub(crate) problems: Vec<String>,
+}
+
+/// Read-only scan of per-user AICX LaunchAgents (`*aicx*.plist`) and systemd
+/// user units (`aicx*.service`) under `user_home`. Reports secret-named
+/// environment keys, a first program argument that is not `aicx`/`aicx-mcp`
+/// (for example a Python refresh loop), and the retired `--no-require-auth`.
+pub(crate) fn service_hygiene_findings(user_home: &Path) -> Vec<ServiceHygieneFinding> {
+    let mut findings = Vec::new();
+    let directories = [
+        (user_home.join("Library").join("LaunchAgents"), ".plist"),
+        (
+            user_home.join(".config").join("systemd").join("user"),
+            ".service",
+        ),
+    ];
+    for (directory, suffix) in directories {
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            continue;
+        };
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| name.contains("aicx") && name.ends_with(suffix))
+            .collect();
+        names.sort();
+        for name in names {
+            let Ok(text) = std::fs::read_to_string(directory.join(&name)) else {
+                continue;
+            };
+            let mut problems = Vec::new();
+            let secret_keys = crate::onboarding::service_definition_secret_env_keys(&text);
+            if !secret_keys.is_empty() {
+                problems.push(format!("secret env key(s) {}", secret_keys.join("/")));
+            }
+            if let Some(program) = service_first_program(&text)
+                && !is_aicx_program(&program)
+            {
+                problems.push(format!("first program argument is not aicx ({program})"));
+            }
+            if text.contains("--no-require-auth") {
+                problems.push("retired --no-require-auth present".to_string());
+            }
+            if !problems.is_empty() {
+                findings.push(ServiceHygieneFinding {
+                    unit: name,
+                    problems,
+                });
+            }
+        }
+    }
+    findings
+}
+
+fn is_aicx_program(program: &str) -> bool {
+    let base = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    matches!(base, "aicx" | "aicx.exe" | "aicx-mcp" | "aicx-mcp.exe")
+}
+
+/// First executable of a launchd plist (`ProgramArguments[0]`) or a systemd
+/// unit (`ExecStart=`, looking through an `env` wrapper).
+fn service_first_program(text: &str) -> Option<String> {
+    if let Some(start) = text.find("<key>ProgramArguments</key>") {
+        let after = &text[start..];
+        let open = after.find("<string>")? + "<string>".len();
+        let close = after[open..].find("</string>")?;
+        return Some(after[open..open + close].trim().to_string());
+    }
+    let exec = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("ExecStart="))?;
+    let mut tokens = exec
+        .split_whitespace()
+        .map(|token| token.trim_matches('"').trim_start_matches(['-', '@', '+', '!']));
+    let first = tokens.next()?;
+    if first.rsplit('/').next() == Some("env") {
+        return tokens
+            .find(|token| !token.contains('=') && !token.starts_with('-'))
+            .map(str::to_string);
+    }
+    Some(first.to_string())
 }
 
 pub(crate) fn check_context_corpus(base: &Path) -> CheckResult {

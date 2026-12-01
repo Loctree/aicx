@@ -266,15 +266,30 @@ function plistHost(plist) {
   return match ? match[1] : "";
 }
 
-// A migrated LaunchAgent is the loopback reader: host is loopback, auth is
-// not required, and the embedded writer is not enabled. The deprecated reader
-// flag is optional because current binaries are reader-only by default.
+// Secret-bearing environment keys never belong in a service unit; aicx loads
+// them from <AICX_HOME>/secrets.env instead. Mirrors the Rust contract check.
+const SECRET_ENV_KEY = /^(?:.*_)?(?:API_KEY|TOKEN|SECRET|PASSWORD)$/i;
+
+function plistEnvironmentKeys(plist) {
+  const block = String(plist).match(
+    /<key>EnvironmentVariables<\/key>\s*<dict>([\s\S]*?)<\/dict>/,
+  );
+  if (!block) return [];
+  return [...block[1].matchAll(/<key>([^<]*)<\/key>/g)].map((match) => match[1]);
+}
+
+// A migrated LaunchAgent is the loopback reader: host is loopback, Bearer auth
+// is always enforced (the retired --no-require-auth flag disqualifies the unit),
+// no secret-named environment key is present, and the embedded writer is not
+// enabled. The deprecated reader flag is optional because current binaries are
+// reader-only by default.
 function plistMatchesLoopbackContract(plist) {
   const host = plistHost(plist);
   const loopback = host === "127.0.0.1" || host === "localhost" || host === "::1";
   return (
     loopback &&
-    plist.includes("--no-require-auth") &&
+    !plist.includes("--no-require-auth") &&
+    !plistEnvironmentKeys(plist).some((key) => SECRET_ENV_KEY.test(key)) &&
     !plist.includes("--experimental-auto-refresh")
   );
 }

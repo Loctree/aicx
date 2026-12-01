@@ -207,7 +207,9 @@ impl InstallOptions {
 
 /// ProgramArguments the loopback HTTP service must run (LaunchAgent / `aicx serve`).
 ///
-/// Host is always `127.0.0.1` (never `0.0.0.0`). Auth is off on loopback.
+/// Host is always `127.0.0.1` (never `0.0.0.0`). Bearer auth is always
+/// enforced (the retired `--no-require-auth` opt-out is never emitted); the
+/// token lives in `<AICX_HOME>/auth-token`, never in the service definition.
 /// Index maintenance remains separate; the compatibility flag makes the
 /// reader-only ownership explicit even against older binaries.
 pub fn loopback_http_argv(port: u16) -> Vec<String> {
@@ -218,7 +220,6 @@ pub fn loopback_http_argv(port: u16) -> Vec<String> {
         "127.0.0.1".into(),
         "--port".into(),
         port.to_string(),
-        "--no-require-auth".into(),
         "--no-auto-refresh".into(),
     ]
 }
@@ -331,6 +332,53 @@ pub fn write_embedder_choice(home: &Path, backend: &str, cloud_url: Option<&str>
     Ok(())
 }
 
+/// True for environment variable names that carry a credential
+/// (`*_API_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, or the bare words).
+/// Such names must never appear in a service definition; they belong in
+/// `<AICX_HOME>/secrets.env`.
+pub fn is_secret_env_key(name: &str) -> bool {
+    let upper = name.trim().to_ascii_uppercase();
+    ["API_KEY", "TOKEN", "SECRET", "PASSWORD"].iter().any(|word| {
+        upper == *word
+            || upper
+                .strip_suffix(word)
+                .is_some_and(|prefix| prefix.ends_with('_'))
+    })
+}
+
+/// Secret-named environment keys declared in a launchd plist (`<key>NAME</key>`)
+/// or a systemd unit (`Environment=NAME=value`). Names only, never values.
+pub fn service_definition_secret_env_keys(text: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("<key>") {
+        let after = &rest[start + "<key>".len()..];
+        let Some(end) = after.find("</key>") else {
+            break;
+        };
+        let name = after[..end].trim();
+        if is_secret_env_key(name) && !keys.iter().any(|known: &String| known == name) {
+            keys.push(name.to_string());
+        }
+        rest = &after[end + "</key>".len()..];
+    }
+    for line in text.lines() {
+        let Some(assignments) = line.trim().strip_prefix("Environment=") else {
+            continue;
+        };
+        for token in assignments.split_whitespace() {
+            let token = token.trim_matches('"').trim_matches('\'');
+            if let Some((name, _value)) = token.split_once('=')
+                && is_secret_env_key(name)
+                && !keys.iter().any(|known| known == name)
+            {
+                keys.push(name.to_string());
+            }
+        }
+    }
+    keys
+}
+
 pub fn service_definition_meets_contract(text: &str) -> bool {
     let has = |needle: &str| text.contains(needle);
     has("--transport")
@@ -338,7 +386,8 @@ pub fn service_definition_meets_contract(text: &str) -> bool {
         && has("--host")
         && has("127.0.0.1")
         && has("--port")
-        && has("--no-require-auth")
+        && !has("--no-require-auth")
+        && service_definition_secret_env_keys(text).is_empty()
         && !has("--experimental-auto-refresh")
         && !text.contains("--transport\n    <string>stdio")
         && !text.contains("--transport stdio")

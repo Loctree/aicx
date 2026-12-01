@@ -5,9 +5,11 @@ Used by install.sh and tools/install-mcp-service.sh so a Darwin HTTP
 LaunchAgent and the client JSON stay on the same transport.
 
 HTTP desired shape (command/args dropped):
-  {"url": "http://127.0.0.1:8044/mcp"}
-plus Authorization when a token file is readable — `aicx serve` requires
-Bearer auth by default (loopback included).
+  {"url": "http://127.0.0.1:8044/mcp", "headers": {"Authorization": "Bearer ..."}}
+`aicx serve` enforces Bearer auth on every bind (loopback included), so an
+HTTP entry without a token is never written. Pass --ensure-token to create
+<AICX_HOME>/auth-token (0600) first when it does not exist yet; the token value
+is never printed.
 
 Stdio desired shape (url/headers/type dropped):
   {"command": "...", "args": []}
@@ -18,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import secrets
 import sys
 import tempfile
 from pathlib import Path
@@ -104,6 +107,38 @@ def read_token(token_file: Path | None) -> str | None:
     except OSError:
         return None
     return token or None
+
+
+def ensure_token(token_file: Path) -> str:
+    """Return the token in token_file, creating it (0600) when absent or empty.
+
+    Creation is exclusive (O_EXCL), so a service that generated the token first
+    wins the race and its token is adopted. The value is never printed.
+    """
+    existing = read_token(token_file)
+    if existing:
+        if os.name == "posix" and token_file.stat().st_mode & 0o077:
+            token_file.chmod(0o600)
+        return existing
+    token_file.parent.mkdir(parents=True, exist_ok=True)
+    token = secrets.token_hex(32)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    try:
+        fd = os.open(token_file, flags, 0o600)
+    except FileExistsError:
+        # Empty or racing writer: replace atomically when empty, else adopt.
+        adopted = read_token(token_file)
+        if adopted:
+            return adopted
+        tmp = token_file.with_name(f".{token_file.name}.{os.getpid()}.tmp")
+        fd = os.open(tmp, flags, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(token + "\n")
+        os.replace(tmp, token_file)
+        return token
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(token + "\n")
+    return token
 
 
 def desired_http(url: str, token: str | None) -> dict[str, Any]:
@@ -262,6 +297,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--port")
     parser.add_argument("--plist")
     parser.add_argument("--token-file")
+    parser.add_argument(
+        "--ensure-token",
+        action="store_true",
+        help="create <token-file> (0600, secrets.token_hex(32)) when missing before wiring HTTP",
+    )
     parser.add_argument("--command")
     parser.add_argument("--args-json", default="[]")
     return parser.parse_args(argv)
@@ -285,12 +325,21 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.transport == "http":
         token_path = Path(args.token_file) if args.token_file else default_token_file()
-        token = read_token(token_path)
-        if token is None and args.token_file:
+        if args.ensure_token:
+            try:
+                token = ensure_token(token_path)
+            except OSError as exc:
+                print(f"error: cannot create auth token at {token_path}: {exc.strerror or exc}", file=sys.stderr)
+                return 3
+        else:
+            token = read_token(token_path)
+        if token is None:
             print(
-                "  warning: MCP HTTP is token-gated; no readable token file, writing url only",
+                f"error: MCP HTTP is token-gated and {token_path} has no readable token; "
+                "no client was changed (start the service once, or pass --ensure-token)",
                 file=sys.stderr,
             )
+            return 3
         desired = desired_http(url, token)
     else:
         if not args.command:
