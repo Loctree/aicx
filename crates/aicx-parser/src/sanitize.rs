@@ -1246,6 +1246,7 @@ pub const CLI_SUBCOMMAND_NAMES: &[&str] = &[
     "init",
     "intents",
     "list",
+    "maintain",
     "migrate",
     "migrate-intent-schema",
     "open",
