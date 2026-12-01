@@ -52,19 +52,74 @@ pub const DEFAULT_SOURCE_ROOT_RELATIVE: &[&str] = &[
     ".codescribe/transcriptions",
 ];
 
-static SOURCE_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+/// Where the active session source root came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceRootOrigin {
+    Cli,
+    Env,
+    Config,
+    OsHomeImplicit,
+}
+
+impl SourceRootOrigin {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cli => "--source-root",
+            Self::Env => "AICX_SOURCE_ROOT",
+            Self::Config => "[sources].root",
+            Self::OsHomeImplicit => "OS home (implicit)",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ConfiguredSourceRoot {
+    path: PathBuf,
+    origin: SourceRootOrigin,
+}
+
+static SOURCE_ROOT: std::sync::OnceLock<ConfiguredSourceRoot> = std::sync::OnceLock::new();
+static IMPLICIT_HOME_NOTICE_EMITTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn emit_implicit_home_notice_once(aicx_home: &Path, os_home: Option<&Path>) {
+    let Some(real_home) = os_home else {
+        return;
+    };
+    if IMPLICIT_HOME_NOTICE_EMITTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    eprintln!(
+        "aicx: note: AICX_HOME is set to {}, but session sources still read from OS home {} (origin: {}); to isolate sources set AICX_SOURCE_ROOT=<abs path> or [sources].root in {}/config.toml",
+        aicx_home.display(),
+        real_home.display(),
+        SourceRootOrigin::OsHomeImplicit.as_str(),
+        aicx_home.display(),
+    );
+}
 
 /// Resolve the session source layout once at CLI or server startup.
 pub fn configure_source_root(cli: Option<PathBuf>) -> Result<()> {
-    let configured = match cli.or_else(|| {
-        std::env::var_os("AICX_SOURCE_ROOT")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-    }) {
-        Some(path) => Some(path),
-        None => configured_source_root(&crate::aicx_home::resolve()?)?,
+    let configured = if let Some(path) = cli {
+        Some((path, SourceRootOrigin::Cli))
+    } else if let Some(path) = std::env::var_os("AICX_SOURCE_ROOT")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+    {
+        Some((path, SourceRootOrigin::Env))
+    } else {
+        let aicx_home = crate::aicx_home::resolve()?;
+        match configured_source_root_for(&aicx_home)? {
+            Some(path) => Some((path, SourceRootOrigin::Config)),
+            None => {
+                if crate::aicx_home::is_explicit_env() {
+                    emit_implicit_home_notice_once(&aicx_home, crate::os_user_home().as_deref());
+                }
+                None
+            }
+        }
     };
-    let Some(path) = configured else {
+    let Some((path, origin)) = configured else {
         return Ok(());
     };
     reject_traversal(&path)?;
@@ -103,11 +158,12 @@ pub fn configure_source_root(cli: Option<PathBuf>) -> Result<()> {
     );
     aicx_parser::sanitize::register_session_read_roots(provider_roots)?;
     SOURCE_ROOT
-        .set(root)
+        .set(ConfiguredSourceRoot { path: root, origin })
         .map_err(|_| anyhow!("source root has already been configured"))
 }
 
-fn configured_source_root(aicx_home: &Path) -> Result<Option<PathBuf>> {
+/// Non-mutating lookup of `[sources].root` in `<aicx_home>/config.toml`.
+pub fn configured_source_root_for(aicx_home: &Path) -> Result<Option<PathBuf>> {
     let config = aicx_home.join("config.toml");
     if !config.try_exists()? {
         return Ok(None);
@@ -120,16 +176,51 @@ fn configured_source_root(aicx_home: &Path) -> Result<Option<PathBuf>> {
     let root = root
         .as_str()
         .context("[sources].root must be an absolute path")?;
-    Ok(Some(PathBuf::from(root)))
+    let trimmed = root.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let path = PathBuf::from(trimmed);
+    reject_traversal(&path)?;
+    anyhow::ensure!(
+        path.is_absolute(),
+        "[sources].root must be an absolute path: {}",
+        path.display()
+    );
+    Ok(Some(path))
 }
 
-fn explicit_source_root() -> Option<&'static Path> {
-    SOURCE_ROOT.get().map(PathBuf::as_path)
+fn explicit_source_root() -> Option<&'static ConfiguredSourceRoot> {
+    SOURCE_ROOT.get()
+}
+
+/// Return the active source root and its origin when explicitly configured or
+/// resolvable from `[sources].root` / OS home.
+pub fn active_source_root_origin() -> SourceRootOrigin {
+    if let Some(configured) = SOURCE_ROOT.get() {
+        return configured.origin;
+    }
+    if crate::aicx_home::resolve()
+        .ok()
+        .and_then(|home| configured_source_root_for(&home).ok().flatten())
+        .is_some()
+    {
+        return SourceRootOrigin::Config;
+    }
+    SourceRootOrigin::OsHomeImplicit
 }
 
 /// The home-shaped source layout, independent of the AICX output directory.
 pub fn discovery_home() -> Option<PathBuf> {
-    SOURCE_ROOT.get().cloned().or_else(crate::os_user_home)
+    SOURCE_ROOT
+        .get()
+        .map(|configured| configured.path.clone())
+        .or_else(|| {
+            crate::aicx_home::resolve()
+                .ok()
+                .and_then(|home| configured_source_root_for(&home).ok().flatten())
+        })
+        .or_else(crate::os_user_home)
 }
 
 pub fn source_root_is_explicit() -> bool {
@@ -149,21 +240,37 @@ pub fn provider_roots(agent: crate::session_catalog::AgentKind, home: &Path) -> 
 pub struct SourceAllowlist {
     /// Existing roots, preferred as already-canonical paths when possible.
     roots: Vec<PathBuf>,
+    active_root: Option<PathBuf>,
+    origin: Option<SourceRootOrigin>,
+    aicx_home: Option<PathBuf>,
 }
 
 impl SourceAllowlist {
     /// Build the production allowlist for one operator user + one AICX home.
     pub fn for_operator(user_home: &Path, aicx_home: &Path) -> Self {
-        let user_home = explicit_source_root().unwrap_or(user_home);
-        let mut roots = Vec::with_capacity(DEFAULT_SOURCE_ROOT_RELATIVE.len() + 1);
+        let (effective_root, origin) = if let Some(configured) = explicit_source_root() {
+            (configured.path.clone(), configured.origin)
+        } else if let Ok(Some(configured_root)) = configured_source_root_for(aicx_home) {
+            let canonical = configured_root.canonicalize().unwrap_or(configured_root);
+            (canonical, SourceRootOrigin::Config)
+        } else {
+            (user_home.to_path_buf(), SourceRootOrigin::OsHomeImplicit)
+        };
+        let mut roots = Vec::with_capacity(DEFAULT_SOURCE_ROOT_RELATIVE.len() + 2);
         for rel in DEFAULT_SOURCE_ROOT_RELATIVE {
-            roots.push(user_home.join(rel));
+            roots.push(effective_root.join(rel));
         }
-        if !source_root_is_explicit() {
-            roots.push(crate::session_catalog::copilot_session_root(user_home));
+        if origin == SourceRootOrigin::OsHomeImplicit {
+            roots.push(crate::session_catalog::copilot_session_root(
+                &effective_root,
+            ));
         }
         roots.push(aicx_home.to_path_buf());
-        Self::from_roots(roots)
+        let mut allow = Self::from_roots(roots);
+        allow.active_root = Some(effective_root);
+        allow.origin = Some(origin);
+        allow.aicx_home = Some(aicx_home.to_path_buf());
+        allow
     }
 
     /// Explicit roots (tests, narrow catalog-only reads under AICX home).
@@ -174,7 +281,12 @@ impl SourceAllowlist {
                 seen.push(root);
             }
         }
-        Self { roots: seen }
+        Self {
+            roots: seen,
+            active_root: None,
+            origin: None,
+            aicx_home: None,
+        }
     }
 
     /// Roots currently configured (may not exist yet).
@@ -204,9 +316,31 @@ impl SourceAllowlist {
             ));
         }
         if !self.contains(&canonical)? {
+            let (active_root_display, origin) = match (&self.active_root, self.origin) {
+                (Some(root), Some(origin)) => (root.display().to_string(), origin),
+                _ => match explicit_source_root() {
+                    Some(configured) => (configured.path.display().to_string(), configured.origin),
+                    None => (
+                        self.roots
+                            .first()
+                            .map(|root| root.display().to_string())
+                            .unwrap_or_else(|| "<none>".to_string()),
+                        SourceRootOrigin::OsHomeImplicit,
+                    ),
+                },
+            };
+            let config_path_display = self
+                .aicx_home
+                .as_deref()
+                .map(|home| home.join("config.toml").display().to_string())
+                .unwrap_or_else(|| "<AICX_HOME>/config.toml".to_string());
             return Err(anyhow!(
-                "source path escapes approved roots: {}",
-                canonical.display()
+                "source path escapes approved roots: {} (active root: {} [origin: {:?} / {}]; remediate with --source-root <abs path>, AICX_SOURCE_ROOT=<abs path>, or `[sources]\\nroot = \"<abs path>\"` in {})",
+                canonical.display(),
+                active_root_display,
+                origin,
+                origin.as_str(),
+                config_path_display,
             ));
         }
         Ok(canonical)

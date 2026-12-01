@@ -672,7 +672,8 @@ fn live_delta_uncached(home: &Path, user_home: &Path, cutoff_unix_ns: u128) -> R
             let catalog = match SessionCatalog::new(agent, &root) {
                 Ok(catalog) => catalog,
                 Err(error)
-                    if matches!(agent, AgentKind::Copilot | AgentKind::Omp | AgentKind::Agy) =>
+                    if error.is_permission_denied()
+                        || matches!(agent, AgentKind::Copilot | AgentKind::Omp | AgentKind::Agy) =>
                 {
                     return Err(error.into());
                 }
@@ -681,7 +682,8 @@ fn live_delta_uncached(home: &Path, user_home: &Path, cutoff_unix_ns: u128) -> R
             let scan = match catalog.scan_hot_window_skipping(cutoff_unix_ns, &is_known) {
                 Ok(scan) => scan,
                 Err(error)
-                    if matches!(agent, AgentKind::Copilot | AgentKind::Omp | AgentKind::Agy) =>
+                    if error.is_permission_denied()
+                        || matches!(agent, AgentKind::Copilot | AgentKind::Omp | AgentKind::Agy) =>
                 {
                     return Err(error.into());
                 }
@@ -890,7 +892,8 @@ fn scan_live_entries_with_progress(
             let catalog = match SessionCatalog::new(agent, &root) {
                 Ok(c) => c,
                 Err(error)
-                    if matches!(agent, AgentKind::Copilot | AgentKind::Omp | AgentKind::Agy) =>
+                    if error.is_permission_denied()
+                        || matches!(agent, AgentKind::Copilot | AgentKind::Omp | AgentKind::Agy) =>
                 {
                     return Err(error.into());
                 }
@@ -905,7 +908,8 @@ fn scan_live_entries_with_progress(
             let sources = match scan.result {
                 Ok(s) => s,
                 Err(error)
-                    if matches!(agent, AgentKind::Copilot | AgentKind::Omp | AgentKind::Agy) =>
+                    if error.is_permission_denied()
+                        || matches!(agent, AgentKind::Copilot | AgentKind::Omp | AgentKind::Agy) =>
                 {
                     return Err(error.into());
                 }
@@ -1164,18 +1168,29 @@ fn agent_source_roots(agent: AgentKind, user_home: &Path) -> Vec<PathBuf> {
     crate::source_path::provider_roots(agent, user_home)
 }
 
-/// Missing stores are skipped. Copilot and omp permission errors stay visible.
+/// Missing stores are skipped. PermissionDenied (`EPERM`/`EACCES`) errors always
+/// stay visible with a macOS TCC remediation hint and preserve `io::ErrorKind::PermissionDenied`
+/// in the error chain. Copilot, omp, and agy retain strict inspection errors.
 fn present_agent_roots(agent: AgentKind, user_home: &Path) -> Result<Vec<PathBuf>> {
     let mut present = Vec::new();
     for root in agent_source_roots(agent, user_home) {
-        let exists = if matches!(agent, AgentKind::Copilot | AgentKind::Omp | AgentKind::Agy) {
-            root.try_exists()
-                .with_context(|| format!("inspect {agent} root {}", root.display()))?
-        } else {
-            root.exists()
-        };
-        if exists {
-            present.push(root);
+        match root.try_exists() {
+            Ok(true) => present.push(root),
+            Ok(false) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                let hint = crate::session_catalog::macos_tcc_remediation_hint(&root);
+                return Err(anyhow::Error::new(error).context(format!(
+                    "inspect {agent} root {} ({hint})",
+                    root.display()
+                )));
+            }
+            Err(error)
+                if matches!(agent, AgentKind::Copilot | AgentKind::Omp | AgentKind::Agy) =>
+            {
+                return Err(anyhow::Error::new(error)
+                    .context(format!("inspect {agent} root {}", root.display())));
+            }
+            Err(_) => {}
         }
     }
     Ok(present)
