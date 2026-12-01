@@ -490,6 +490,22 @@ fn canonicalize_source_chunks(target: &mut String) {
     *target = chunks.join(", ");
 }
 
+/// A display copy of `record` with every free-text field redacted. All
+/// formatter exits (markdown, JSON, oracle JSON) render through it.
+fn redacted_record(record: &IntentRecord) -> IntentRecord {
+    let mut owned = record.clone();
+    owned.summary = crate::redact::redact_secrets(&owned.summary);
+    owned.context = owned
+        .context
+        .map(|context| crate::redact::redact_secrets(&context));
+    owned.evidence = owned
+        .evidence
+        .iter()
+        .map(|evidence| crate::redact::redact_secrets(evidence))
+        .collect();
+    owned
+}
+
 pub fn intent_display_header(record: &IntentRecord) -> String {
     let mut kind = record.kind.heading().to_string();
     if record.source.as_deref() == Some("voice_transcript") {
@@ -498,24 +514,26 @@ pub fn intent_display_header(record: &IntentRecord) -> String {
     if let Some(count) = record.count.filter(|count| *count > 1) {
         kind.push_str(&format!(" ({count}x)"));
     }
-    crate::result_format::result_header(
+    crate::redact::redact_secrets(&crate::result_format::result_header(
         &record.project,
         &record.agent,
         &kind,
         &record.date,
         None,
         &record.session_id,
-    )
+    ))
 }
 
 pub fn intent_display_body(record: &IntentRecord, full: bool) -> crate::result_format::ResultBody {
+    // Redact before cutting so a secret straddling the cut leaves no prefix.
+    let summary = crate::redact::redact_secrets(&record.summary);
     if full {
-        return crate::result_format::cut_result_body(&record.summary, 0);
+        return crate::result_format::cut_result_body(&summary, 0);
     }
-    let body = super::truncate_summary_for_display(&record.summary);
-    let body_chars_total = record.summary.chars().count();
+    let body = super::truncate_summary_for_display(&summary);
+    let body_chars_total = summary.chars().count();
     crate::result_format::ResultBody {
-        body_truncated: body != record.summary,
+        body_truncated: body != summary,
         body_chars_total,
         body,
     }
@@ -533,7 +551,7 @@ struct PresentedIntent {
 
 fn present_intent(record: &IntentRecord, full: bool) -> PresentedIntent {
     let shown = intent_display_body(record, full);
-    let mut owned = record.clone();
+    let mut owned = redacted_record(record);
     owned.summary = shown.body.clone();
     PresentedIntent {
         header: intent_display_header(record),
@@ -601,6 +619,7 @@ fn format_intents_records_into(out: &mut String, records: &[&IntentRecord], full
             last_date = Some(record.date.as_str());
         }
 
+        let record = &redacted_record(record);
         let shown = intent_display_body(record, full);
         out.push_str(&format!("### {}\n", intent_display_header(record)));
         out.push_str(&format!("{}: {}\n", record.kind.heading(), shown.body));
