@@ -450,7 +450,26 @@ pub(crate) fn validate_search_frame_kind(
     Ok(())
 }
 
+/// A query whose text holds no searchable terms is a request problem with an
+/// actionable fix, never index corruption. Owns the
+/// `RetrieveError::InvalidQuery` → `SemanticError::InvalidQuery` mapping for
+/// every lexical/hybrid query path.
+fn invalid_lexical_query(err: &anyhow::Error) -> Option<SemanticError> {
+    match err.downcast_ref::<aicx_retrieve::RetrieveError>()? {
+        aicx_retrieve::RetrieveError::InvalidQuery { detail } => Some(SemanticError::InvalidQuery {
+            reason: format!("lexical query rejected: {detail}"),
+            recommendation: "search with words or identifiers; wrap literal punctuation in \
+                             double quotes (\"like:this\") or drop the stray symbols, then retry"
+                .into(),
+        }),
+        _ => None,
+    }
+}
+
 fn index_query_error(path: &std::path::Path, err: anyhow::Error) -> SemanticError {
+    if let Some(invalid) = invalid_lexical_query(&err) {
+        return invalid;
+    }
     let reason = format!("index query failed: {err}");
     if reason.contains("timed out acquiring shared lock") {
         return SemanticError::IndexBusy {
@@ -943,10 +962,12 @@ fn try_lexical_search_native(
             filters: query_filters,
         },
     )
-    .map_err(|err| SemanticError::IndexCorrupt {
-        path: gen_dir.clone(),
-        reason: format!("lexical query failed: {err:#}"),
-        recommendation: "retry; if it persists rebuild with `aicx index`".to_string(),
+    .map_err(|err| {
+        invalid_lexical_query(&err).unwrap_or_else(|| SemanticError::IndexCorrupt {
+            path: gen_dir.clone(),
+            reason: format!("lexical query failed: {err:#}"),
+            recommendation: "retry; if it persists rebuild with `aicx index`".to_string(),
+        })
     })?;
 
     let examined = raw.len();
@@ -1641,9 +1662,12 @@ fn try_semantic_search_native(
         }
     }
 
+    // The embedder may be a remote service: the query leaves the process
+    // only after redaction. Lexical lanes keep the original text locally.
+    let embed_text = crate::redact::redact_secrets(query);
     // Reject caller input without poisoning the backend health cache.
-    aicx_embeddings::enforce_embed_input_budget(query).map_err(query_embedding_failure)?;
-    let query_embedding = engine.embed(query).map_err(query_embedding_failure)?;
+    aicx_embeddings::enforce_embed_input_budget(&embed_text).map_err(query_embedding_failure)?;
+    let query_embedding = engine.embed(&embed_text).map_err(query_embedding_failure)?;
 
     let retrieval_filters = SemanticRetrievalFilters {
         kind: kind_filter,

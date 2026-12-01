@@ -24,7 +24,10 @@ use config::Setting;
 
 const QUERY_BYTES: usize = 4096;
 
-fn checked_query(text: &str) -> Result<&str> {
+/// The query as it may leave the process for a model endpoint: redacted
+/// first, then checked against the input budget.
+fn checked_query(text: &str) -> Result<String> {
+    let text = crate::redact::redact_secrets(text);
     ensure!(
         text.len() <= QUERY_BYTES,
         "query exceeds the model input budget"
@@ -32,6 +35,8 @@ fn checked_query(text: &str) -> Result<&str> {
     Ok(text)
 }
 
+/// One candidate rendered for a model endpoint. Redacted before the budget
+/// check, so the budget measures exactly the bytes that are sent.
 fn document(hit: &FuzzyResult, bytes: usize) -> Result<String> {
     let filename = hit.file.rsplit(['/', '\\']).next().unwrap_or("");
     let metadata = [
@@ -42,10 +47,12 @@ fn document(hit: &FuzzyResult, bytes: usize) -> Result<String> {
         hit.label.as_str(),
     ];
     let lines = hit.matched_lines.iter().map(String::as_str).chain(metadata);
-    let text = lines
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
+    let text = crate::redact::redact_secrets(
+        &lines
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
     // Passage selection belongs to retrieval. Silently cutting the selected
     // evidence at a byte limit changes the answer shown to the model.
     ensure!(
@@ -55,12 +62,70 @@ fn document(hit: &FuzzyResult, bytes: usize) -> Result<String> {
     Ok(text)
 }
 
+/// The candidates one model stage actually sends: those whose focused
+/// evidence fits the per-document budget, in pool order. Oversized
+/// candidates are skipped and counted, never truncated.
+struct ModelBatch {
+    /// Pool index of each sent document; `documents[i]` renders `pool[indices[i]]`.
+    indices: Vec<usize>,
+    documents: Vec<String>,
+    skipped_oversized: usize,
+}
+
+impl ModelBatch {
+    fn coverage(&self) -> Coverage {
+        Coverage {
+            scored: self.documents.len(),
+            skipped_oversized: self.skipped_oversized,
+        }
+    }
+}
+
+/// Partition `pool` against the per-document budget. Fails only when the
+/// pool is non-empty and no candidate fits.
+fn model_batch(pool: &[FuzzyResult], bytes: usize) -> Result<ModelBatch> {
+    let mut batch = ModelBatch {
+        indices: Vec::with_capacity(pool.len()),
+        documents: Vec::with_capacity(pool.len()),
+        skipped_oversized: 0,
+    };
+    for (index, hit) in pool.iter().enumerate() {
+        match document(hit, bytes) {
+            Ok(text) => {
+                batch.indices.push(index);
+                batch.documents.push(text);
+            }
+            Err(_) => batch.skipped_oversized += 1,
+        }
+    }
+    ensure!(
+        pool.is_empty() || !batch.documents.is_empty(),
+        "focused evidence of all {} candidates exceeds the per-document model budget",
+        pool.len()
+    );
+    Ok(batch)
+}
+
+/// How much of the candidate pool a model stage scored.
+#[derive(Clone, Copy)]
+struct Coverage {
+    scored: usize,
+    skipped_oversized: usize,
+}
+
 #[derive(Serialize)]
 struct Stage {
     status: &'static str,
     model: Option<String>,
     elapsed_ms: u128,
     candidate_count: usize,
+    /// Candidates the model actually scored.
+    scored_count: usize,
+    /// Candidates left out because their evidence exceeds the per-document budget.
+    skipped_oversized: usize,
+    /// `full` or `partial` once the stage ran; absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    coverage: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     failure_detail: Option<String>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
@@ -80,9 +145,22 @@ impl Stage {
             model,
             elapsed_ms: 0,
             candidate_count: 0,
+            scored_count: 0,
+            skipped_oversized: 0,
+            coverage: None,
             failure_detail: detail,
             assessment: None,
         }
+    }
+
+    fn record_coverage(&mut self, coverage: Coverage) {
+        self.scored_count = coverage.scored;
+        self.skipped_oversized = coverage.skipped_oversized;
+        self.coverage = Some(if coverage.skipped_oversized > 0 {
+            "partial"
+        } else {
+            "full"
+        });
     }
 
     fn skip(&mut self, reason: &str) {
@@ -114,7 +192,11 @@ async fn rank(setting: &Setting, query: &str, hits: &mut [FuzzyResult]) -> Stage
         if stage.candidate_count > 0 {
             let start = Instant::now();
             let result = rerank::reorder(endpoint, query, &mut hits[..stage.candidate_count]).await;
-            let _ = stage.finish(start, result);
+            // `applied` whenever at least one candidate was scored, so the
+            // decision stage still runs on a partially covered pool.
+            if let Some(coverage) = stage.finish(start, result) {
+                stage.record_coverage(coverage);
+            }
         }
     }
     stage
@@ -226,18 +308,32 @@ impl SearchTelemetry {
         };
         let candidates = &hits[..hits.len().min(endpoint.max_candidates)];
         q.decision.candidate_count = candidates.len();
-        q.served_evidence = candidates
-            .iter()
-            .enumerate()
-            .map(|(i, hit)| {
-                json!({
-                    "id": decision::evidence_id(i), "path": hit.path, "label": hit.label
-                })
-            })
-            .collect();
         let start = Instant::now();
-        let answer = decision::assess(endpoint, query, candidates).await;
-        q.decision.assessment = q.decision.finish(start, answer);
+        let answer = match model_batch(candidates, endpoint.max_doc_bytes) {
+            Ok(batch) => {
+                // `doc<N>` ids name the exact subset sent to the model.
+                q.served_evidence = batch
+                    .indices
+                    .iter()
+                    .enumerate()
+                    .map(|(position, &index)| {
+                        let hit = &candidates[index];
+                        json!({
+                            "id": decision::evidence_id(position), "path": hit.path, "label": hit.label
+                        })
+                    })
+                    .collect();
+                let coverage = batch.coverage();
+                decision::assess(endpoint, query, &batch)
+                    .await
+                    .map(|assessment| (assessment, coverage))
+            }
+            Err(error) => Err(error),
+        };
+        if let Some((assessment, coverage)) = q.decision.finish(start, answer) {
+            q.decision.record_coverage(coverage);
+            q.decision.assessment = Some(assessment);
+        }
         if candidates.is_empty() {
             // Local evidence is conclusive only about the absence of candidates.
             q.decision.status = "skipped";
