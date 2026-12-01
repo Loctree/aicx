@@ -10,6 +10,7 @@
 //! Created by Vetcoders (c)2026
 
 use regex::{Captures, Regex, RegexSet};
+use serde_json::Value;
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
@@ -19,11 +20,13 @@ static RE_BLOCK_PRIVATE_KEY: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static RE_OPENAI_KEY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\bsk-[A-Za-z0-9]{20,}\b").expect("regex"));
+    LazyLock::new(|| Regex::new(r"\bsk-[A-Za-z0-9_-]{20,}").expect("regex"));
+static RE_XAI_KEY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\bxai-[A-Za-z0-9_-]{20,}").expect("regex"));
 static RE_ANTHROPIC_KEY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\bsk-ant-api03-[A-Za-z0-9_-]{20,}\b").expect("regex"));
+    LazyLock::new(|| Regex::new(r"\bsk-ant-api03-[A-Za-z0-9_-]{20,}").expect("regex"));
 static RE_OPENAI_PROJECT_KEY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\bsk-proj-[A-Za-z0-9_-]{20,}\b").expect("regex"));
+    LazyLock::new(|| Regex::new(r"\bsk-proj-[A-Za-z0-9_-]{20,}").expect("regex"));
 static RE_GITHUB_PAT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b").expect("regex"));
 static RE_GITHUB_TOKENS_EXT: LazyLock<Regex> =
@@ -58,33 +61,47 @@ static RE_GCP_PRIVATE_KEY_ID_FIELD: LazyLock<Regex> =
 static RE_GCP_CLIENT_EMAIL_FIELD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?P<prefix>"client_email"\s*:\s*)"[^"]+""#).expect("regex"));
 
-static RE_AUTH_BEARER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\bAuthorization:\s*Bearer\s+\S+").expect("regex"));
+static RE_AUTH_BEARER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)(?P<prefix>\bAuthorization["']?[ \t]*:\s*["']?Bearer[ \t]+)[A-Za-z0-9._~+/\-=]+"#,
+    )
+    .expect("regex")
+});
+
+static RE_BASIC_AUTH_URL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)(\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|https?)://[^:/@\s"'<>?#]+:)[^/@\s"'<>?#]+(@)"#,
+    )
+    .expect("regex")
+});
 
 static SECRET_LOOKUP_SET: LazyLock<RegexSet> = LazyLock::new(|| {
-    // Fast negative path: if nothing matches here (and no env/private-key match),
-    // we can return the input unchanged without running the full replacement pipeline.
+    // Derive the fast path from the replacement patterns so their coverage stays in sync.
     RegexSet::new([
-        r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
-        r"\bsk-[A-Za-z0-9]{20,}\b",
-        r"\bsk-ant-api03-[A-Za-z0-9_-]{20,}\b",
-        r"\bsk-proj-[A-Za-z0-9_-]{20,}\b",
-        r"\bgithub_pat_[A-Za-z0-9_]{20,}\b",
-        r"\bgh[psour]_[A-Za-z0-9]{36}\b",
-        r"\bglpat-[A-Za-z0-9_-]{20,}\b",
-        r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b",
-        r"\bxapp-[0-9]-[A-Za-z0-9-]{10,}\b",
-        r"\bAKIA[0-9A-Z]{16}\b",
-        r"\bASIA[0-9A-Z]{16}\b",
-        r"\bAIza[0-9A-Za-z_-]{35}\b",
-        r"\beyJ[A-Za-z0-9_-]{8,128}\.eyJ[A-Za-z0-9_-]{8,2048}\.[A-Za-z0-9_-]{32,512}\b",
-        r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{24,}\b",
-        r"\bwhsec_[A-Za-z0-9]{20,}\b",
-        r#"(?s)"private_key"\s*:\s*"-----BEGIN[^"]+-----END[^"]+""#,
-        r#""private_key_id"\s*:\s*"[^"]+""#,
-        r#""client_email"\s*:\s*"[^"]+""#,
-        r"(?i)\bAuthorization:\s*Bearer\s+\S+",
-        r"(?i)\b(X-API-KEY|X-Auth-Token|Api-Key|Token)\s*:\s*([^\s]+)",
+        RE_BLOCK_PRIVATE_KEY.as_str(),
+        RE_OPENAI_KEY.as_str(),
+        RE_XAI_KEY.as_str(),
+        RE_ANTHROPIC_KEY.as_str(),
+        RE_OPENAI_PROJECT_KEY.as_str(),
+        RE_GITHUB_PAT.as_str(),
+        RE_GITHUB_TOKENS_EXT.as_str(),
+        RE_GITLAB_PAT.as_str(),
+        RE_SLACK_TOKEN.as_str(),
+        RE_SLACK_APP_TOKEN.as_str(),
+        RE_AWS_ACCESS_KEY.as_str(),
+        RE_AWS_SESSION.as_str(),
+        RE_GOOGLE_API_KEY.as_str(),
+        RE_JWT.as_str(),
+        RE_STRIPE_KEY.as_str(),
+        RE_STRIPE_WEBHOOK_SECRET.as_str(),
+        RE_GCP_JSON_PRIVATE_KEY.as_str(),
+        RE_GCP_PRIVATE_KEY_ID_FIELD.as_str(),
+        RE_GCP_CLIENT_EMAIL_FIELD.as_str(),
+        RE_AUTH_BEARER.as_str(),
+        RE_BASIC_AUTH_URL.as_str(),
+        RE_HEADER_TOKEN.as_str(),
+        RE_ENV_ASSIGNMENT.as_str(),
+        RE_INLINE_SENSITIVE_ASSIGNMENT.as_str(),
     ])
     .expect("regexset")
 });
@@ -96,30 +113,39 @@ static RE_ENV_ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
     // We match "export " optionally, then a UPPERCASE identifier, then "=".
     // The decision whether the key is sensitive is done in code (suffix/prefix checks).
     Regex::new(
-        r"(?m)^(?P<prefix>\s*(?:export\s+)?)?(?P<key>[A-Z][A-Z0-9_]{2,})\s*=\s*(?P<val>[^\s]+)",
+        r#"(?m)^(?P<prefix>[ \t]*(?:export[ \t]+)?)(?P<key>[A-Z][A-Z0-9_]{2,})[ \t]*=[ \t]*(?P<val>[^\s"']+)"#,
     )
     .expect("regex")
 });
 
 static RE_INLINE_SENSITIVE_ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
-    // Redact sensitive assignments that appear inside prose/code spans, not only
-    // line-start env declarations. This catches agent reports such as
-    // `BRAVE_API_KEY="..."` and code snippets like `api_key = "..."`.
+    // Match credential-like keys before consuming quoted values. An unrestricted
+    // key pattern could swallow a string containing its own secret assignment.
     Regex::new(
-        r#"(?P<prefix>\b(?P<key>[A-Za-z_][A-Za-z0-9_-]*)\b\s*[:=]\s*)(?P<quote>["']?)(?P<val>[A-Za-z0-9_./+=:@-]{8,})(?P<suffix>["']?)"#,
+        r#"(?x)
+        (?P<prefix>
+            (?P<key_quote>["'])?
+            \b(?P<key>(?i:(?:[a-z_][a-z0-9_-]*?)?(?:api[-_]?key|private[-_]?key|secret[-_]?key|token|secret|password|pat)(?:[-_][a-z0-9_-]*)?))\b
+            ["']?[\x20\t]*[:=]\s*
+        )
+        (?:
+            "(?P<double>(?:[^"\\\r\n]|\\[^\r\n])+)"
+            | '(?P<single>(?:''|\\[^\r\n]|[^'\\\r\n])+)'
+            | (?P<bare>[A-Za-z0-9_./+=:@-]{8,})
+        )"#,
     )
     .expect("regex")
 });
 
 static RE_HEADER_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(X-API-KEY|X-Auth-Token|Api-Key|Token)\s*:\s*([^\s]+)").expect("regex")
+    Regex::new(
+        r#"(?i)(\b(?:X-API-KEY|X-Auth-Token|Api-Key|Token)[ \t]*:[ \t]*)[^\s"'\[\],;<>]+"#,
+    )
+    .expect("regex")
 });
 
 pub fn redact_secrets(text: &str) -> String {
-    if !SECRET_LOOKUP_SET.is_match(text)
-        && !RE_ENV_ASSIGNMENT.is_match(text)
-        && !RE_INLINE_SENSITIVE_ASSIGNMENT.is_match(text)
-    {
+    if !SECRET_LOOKUP_SET.is_match(text) {
         return text.to_string();
     }
 
@@ -141,7 +167,11 @@ pub fn redact_secrets(text: &str) -> String {
         out = s;
     }
 
-    if let Cow::Owned(s) = RE_AUTH_BEARER.replace_all(&out, "Authorization: Bearer [REDACTED]") {
+    if let Cow::Owned(s) = RE_AUTH_BEARER.replace_all(&out, "$prefix[REDACTED]") {
+        out = s;
+    }
+
+    if let Cow::Owned(s) = RE_BASIC_AUTH_URL.replace_all(&out, "$1[REDACTED]$2") {
         out = s;
     }
 
@@ -159,7 +189,7 @@ pub fn redact_secrets(text: &str) -> String {
             || key.contains("_PAT_")
             || key.ends_with("_PAT");
 
-        if is_sensitive {
+        if (is_sensitive || is_sensitive_assignment_key(key)) && !is_redaction_marker(&caps["val"]) {
             format!("{prefix}{key}=[REDACTED]")
         } else {
             full.to_string()
@@ -171,35 +201,42 @@ pub fn redact_secrets(text: &str) -> String {
     }
 
     let inline_replaced = RE_INLINE_SENSITIVE_ASSIGNMENT.replace_all(&out, |caps: &Captures| {
-        let prefix = caps.name("prefix").map(|m| m.as_str()).unwrap_or("");
-        let key = caps.name("key").map(|m| m.as_str()).unwrap_or("");
-        let full = caps.get(0).map(|m| m.as_str()).unwrap_or("");
-        if !is_sensitive_assignment_key(key) {
+        let (quote, value) = if let Some(value) = caps.name("double") {
+            ("\"", value.as_str())
+        } else if let Some(value) = caps.name("single") {
+            ("'", value.as_str())
+        } else {
+            ("", &caps["bare"])
+        };
+        let full = &caps[0];
+        if !is_sensitive_assignment_key(&caps["key"])
+            || is_redaction_marker(value)
+            || (quote.is_empty() && caps.name("key_quote").is_some())
+        {
             return full.to_string();
         }
-        let quote = caps.name("quote").map(|m| m.as_str()).unwrap_or("");
-        let suffix = caps.name("suffix").map(|m| m.as_str()).unwrap_or(quote);
-        format!("{prefix}{quote}[REDACTED]{suffix}")
+        format!("{}{quote}[REDACTED]{quote}", &caps["prefix"])
     });
 
     if let Cow::Owned(s) = inline_replaced {
         out = s;
     }
 
-    if let Cow::Owned(s) =
-        RE_HEADER_TOKEN.replace_all(&out, |caps: &Captures| format!("{}: [REDACTED]", &caps[1]))
-    {
+    if let Cow::Owned(s) = RE_HEADER_TOKEN.replace_all(&out, "$1[REDACTED]") {
         out = s;
     }
 
-    if let Cow::Owned(s) = RE_OPENAI_KEY.replace_all(&out, "[REDACTED_OPENAI_KEY]") {
-        out = s;
-    }
     if let Cow::Owned(s) = RE_ANTHROPIC_KEY.replace_all(&out, "[REDACTED_ANTHROPIC_KEY]") {
         out = s;
     }
     if let Cow::Owned(s) = RE_OPENAI_PROJECT_KEY.replace_all(&out, "[REDACTED_OPENAI_PROJECT_KEY]")
     {
+        out = s;
+    }
+    if let Cow::Owned(s) = RE_OPENAI_KEY.replace_all(&out, "[REDACTED_OPENAI_KEY]") {
+        out = s;
+    }
+    if let Cow::Owned(s) = RE_XAI_KEY.replace_all(&out, "[REDACTED_XAI_KEY]") {
         out = s;
     }
     if let Cow::Owned(s) = RE_GITHUB_PAT.replace_all(&out, "[REDACTED_GITHUB_PAT]") {
@@ -260,19 +297,73 @@ fn redact_json_string_field(caps: &Captures, replacement: &str) -> String {
 }
 
 fn is_sensitive_assignment_key(key: &str) -> bool {
-    let lower = key.to_ascii_lowercase();
-    let normalized = lower.replace('-', "_");
+    let mut normalized = String::with_capacity(key.len());
+    let mut previous = None::<char>;
+    let mut chars = key.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch.is_ascii_uppercase()
+            && (previous.is_some_and(|prev| prev.is_ascii_lowercase() || prev.is_ascii_digit())
+                || (previous.is_some_and(|prev| prev.is_ascii_uppercase())
+                    && chars.peek().is_some_and(char::is_ascii_lowercase)))
+        {
+            normalized.push('_');
+        }
+        normalized.push(if ch == '-' { '_' } else { ch.to_ascii_lowercase() });
+        previous = Some(ch);
+    }
     normalized == "token"
         || normalized == "secret"
         || normalized == "password"
         || normalized == "pat"
-        || normalized.contains("api_key")
+        || normalized == "authorization"
+        || normalized == "api_key"
+        || normalized.ends_with("_api_key")
+        || normalized == "private_key"
+        || normalized.ends_with("_private_key")
+        || normalized == "secret_key"
+        || normalized.ends_with("_secret_key")
         || normalized.ends_with("_token")
         || normalized.ends_with("_secret")
         || normalized.ends_with("_password")
         || normalized.starts_with("pat_")
         || normalized.contains("_pat_")
         || normalized.ends_with("_pat")
+}
+
+fn is_redaction_marker(value: &str) -> bool {
+    value.strip_prefix("[REDACTED").is_some_and(|suffix| {
+        suffix == "]"
+            || suffix
+                .strip_prefix('_')
+                .and_then(|label| label.strip_suffix(']'))
+                .is_some_and(|label| {
+                    !label.is_empty()
+                        && label.bytes().all(|ch| ch.is_ascii_uppercase() || ch == b'_')
+                })
+    })
+}
+
+/// Redact string values in a JSON payload before crossing a data boundary.
+pub fn redact_json_value(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            for (key, value) in fields {
+                if let Value::String(text) = value
+                    && !text.is_empty()
+                    && is_sensitive_assignment_key(key)
+                {
+                    if !is_redaction_marker(text) {
+                        *text = "[REDACTED]".into();
+                    }
+                } else {
+                    redact_json_value(value);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(redact_json_value),
+        Value::String(text) => *text = redact_secrets(text),
+        _ => {}
+    }
 }
 
 #[cfg(test)]

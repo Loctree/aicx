@@ -63,7 +63,7 @@ const MAX_JSONL_RECORD_BYTES: usize = 2 * 1024 * 1024;
 ///
 /// v8: secret redaction entered the signal boundary. Extracts written by an
 /// earlier version may hold credentials verbatim, so none of them is reusable.
-pub(crate) const SIGNAL_FILTER_VERSION: &str = "signal-v8-secret-redaction";
+pub(crate) const SIGNAL_FILTER_VERSION: &str = "signal-v9-secret-redaction";
 
 const PARSE_STATE_SCHEMA: &str = "aicx.source_parse_state.v1";
 const PARSE_STATE_RELPATH: &str = "indexed/_all/source_parse_state.v1.json";
@@ -1333,7 +1333,7 @@ fn index_parsed_session(
             // frames: gate commands and decision text carry whatever the
             // session typed, credentials included.
             if let Some(block) = metadata.get_mut("distill") {
-                redact_json_strings(block);
+                crate::redact::redact_json_value(block);
             }
             indexed.distilled = true;
         }
@@ -1676,7 +1676,8 @@ pub(crate) fn read_catalog_chunk_reference_at(
     // are checked by this shared path; stale cache files cannot override source.
     let document = read_session_document(aicx_home, entry)?;
     let bytes = document.body.len() as u64;
-    let (content, truncated) = crate::legacy_archive::truncate_chars(document.body, max_chars);
+    let content = crate::redact::redact_secrets(&document.body);
+    let (content, truncated) = crate::legacy_archive::truncate_chars(content, max_chars);
     Ok(Some(crate::legacy_archive::ReadContextChunk {
         relative_path: file
             .path
@@ -2930,14 +2931,8 @@ struct RenderedExtract {
     omitted_frames: usize,
 }
 
-fn redact_json_strings(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::String(text) => *text = crate::redact::redact_secrets(text),
-        serde_json::Value::Array(items) => items.iter_mut().for_each(redact_json_strings),
-        serde_json::Value::Object(fields) => fields.values_mut().for_each(redact_json_strings),
-        _ => {}
-    }
-}
+#[cfg(test)]
+use crate::redact::redact_json_value as redact_json_strings;
 
 fn render_extract(entry: &CatalogEntry, frames: &[TimelineEntry]) -> RenderedExtract {
     let mut out = format!(
@@ -2959,14 +2954,30 @@ fn render_extract(entry: &CatalogEntry, frames: &[TimelineEntry]) -> RenderedExt
             frame.timestamp.to_rfc3339_opts(SecondsFormat::Millis, true),
             role
         );
-        if out.chars().count() + header.chars().count() + frame.message.chars().count()
+        let mut message = String::new();
+        for line in frame.message.trim().split_inclusive('\n') {
+            if line
+                .trim_end_matches(['\r', '\n'])
+                .strip_prefix("## ")
+                .and_then(|heading| heading.split_once(" · "))
+                .is_some_and(|(stamp, role)| {
+                    matches!(role.trim(), "user" | "assistant")
+                        && chrono::DateTime::parse_from_rfc3339(stamp.trim()).is_ok()
+                })
+            {
+                // A message can quote a frame heading without opening a new turn.
+                message.push_str("> ");
+            }
+            message.push_str(line);
+        }
+        if out.chars().count() + header.chars().count() + message.chars().count()
             > MAX_EXTRACT_CHARS
         {
             out.push_str("\n[session extract truncated by source index]\n");
             break;
         }
         out.push_str(&header);
-        out.push_str(frame.message.trim());
+        out.push_str(&message);
         out.push_str("\n\n");
         rendered_frames += 1;
     }
