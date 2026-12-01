@@ -12,7 +12,7 @@
 //! Secrets come from `<AICX_HOME>/secrets.env` (loaded at process start), never
 //! from the service definition.
 //!
-//! Vibecrafted with AI Agents by Vetcoders (c)2026 Vetcoders
+//! 𝚅𝚒𝚋𝚎𝚌𝚛𝚊𝚏𝚝𝚎𝚍. with AI Agents by Vetcoders (c)2024-2026 LibraxisAI
 
 use std::io;
 use std::path::PathBuf;
@@ -43,12 +43,22 @@ struct MaintainReport {
 pub(super) fn run_maintain(scheduled: bool, json: bool) -> Result<()> {
     match maintain(scheduled, json) {
         Ok(()) => Ok(()),
-        Err(error) if is_permission_denied(&error) => {
-            eprintln!("{}", permission_denied_line(&error));
-            std::process::exit(EX_CONFIG)
-        }
-        Err(error) => Err(error),
+        Err(error) => handle_maintain_error(error, scheduled),
     }
+}
+
+/// Handle errors from `configure_source_root` or `maintain` with uniform TCC
+/// exit-78 semantics and single-line scheduled failure formatting.
+pub(super) fn handle_maintain_error(error: anyhow::Error, scheduled: bool) -> Result<()> {
+    if is_permission_denied(&error) {
+        eprintln!("{}", permission_denied_line(&error));
+        std::process::exit(EX_CONFIG)
+    }
+    if scheduled {
+        eprintln!("aicx maintain: failed: {error:#}");
+        std::process::exit(1)
+    }
+    Err(error)
 }
 
 fn maintain(scheduled: bool, json: bool) -> Result<()> {
@@ -174,7 +184,11 @@ fn permission_denied_line(error: &anyhow::Error) -> String {
     let (shown, volumes) = match &path {
         Some(path) => (
             path.display().to_string(),
-            if path.starts_with("/Volumes") {
+            if path.starts_with("/Volumes")
+                || path
+                    .canonicalize()
+                    .is_ok_and(|canonical| canonical.starts_with("/Volumes"))
+            {
                 "path is under /Volumes: the Removable Volumes TCC grant applies"
             } else {
                 "path is not under /Volumes"

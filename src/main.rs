@@ -2738,7 +2738,12 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    aicx::source_path::configure_source_root(cli.source_root)?;
+    if let Err(error) = aicx::source_path::configure_source_root(cli.source_root) {
+        if let Some(Commands::Maintain { scheduled, .. }) = &cli.command {
+            return maintenance::handle_maintain_error(error, *scheduled);
+        }
+        return Err(error);
+    }
     let diagnostics_state_dir = aicx::aicx_home::ensure().ok().map(|d| d.join("state"));
     let _ = aicx::diagnostics::init(cli.verbose, diagnostics_state_dir);
 

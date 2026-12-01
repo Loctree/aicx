@@ -132,8 +132,8 @@ mod tests {
     #[test]
     fn repair_uses_short_lived_indexer_every_8640_seconds() {
         assert_eq!(REINDEX_INTERVAL_SECONDS, "8640");
-        assert!(INSTALL_REINDEX_SCRIPT.contains("catalog refresh --json"));
-        assert!(INSTALL_REINDEX_SCRIPT.contains("catalog_present\": false"));
-        assert!(INSTALL_REINDEX_SCRIPT.contains("index"));
+        assert!(INSTALL_REINDEX_SCRIPT.contains("<string>maintain</string>"));
+        assert!(INSTALL_REINDEX_SCRIPT.contains("<string>--scheduled</string>"));
+        assert!(!INSTALL_REINDEX_SCRIPT.contains("scheduled-refresh.py"));
     }
 }

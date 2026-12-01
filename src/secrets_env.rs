@@ -8,18 +8,19 @@
 //! `mod secrets_env;`, `aicx-mcp` through `#[path]`) because the library crate
 //! has no business mutating its host process environment.
 //!
-//! Vibecrafted with AI Agents by Vetcoders (c)2026 Vetcoders
+//! 𝚅𝚒𝚋𝚎𝚌𝚛𝚊𝚏𝚝𝚎𝚍. with AI Agents by Vetcoders (c)2024-2026 LibraxisAI
 
+use std::io::Read;
 use std::path::Path;
 
-const SECRETS_FILENAME: &str = "secrets.env";
+const MAX_SECRETS_ENV_BYTES: u64 = 128 * 1024;
 
 /// Load `<AICX_HOME>/secrets.env` into the process environment.
 ///
 /// Contract:
 /// - absent file: silent no-op;
-/// - Unix: a file readable by group or others (`mode & 0o077 != 0`) is refused
-///   with one warning naming the path and `chmod 600`;
+/// - Unix: symlinks and files readable by group or others (`mode & 0o077 != 0`)
+///   are refused with one warning naming the path and `chmod 600`;
 /// - lines are `KEY=VALUE` (optional `export ` prefix, optional matching single
 ///   or double quotes); blanks and `#` comments are ignored;
 /// - only variables that are not already set in the process are applied, so an
@@ -33,15 +34,51 @@ pub fn load_secrets_env() {
     let Ok(home) = aicx::aicx_home::resolve() else {
         return;
     };
-    load_secrets_env_from(&home.join(SECRETS_FILENAME));
+    load_secrets_env_from(&aicx::aicx_home::secrets_env_path(&home));
 }
 
-fn load_secrets_env_from(path: &Path) {
-    let Ok(metadata) = std::fs::metadata(path) else {
-        return;
+fn read_secrets_env_text(path: &Path) -> Option<String> {
+    let link_meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            eprintln!("aicx: cannot stat {}: {error}", path.display());
+            return None;
+        }
+    };
+    if link_meta.file_type().is_symlink() {
+        eprintln!(
+            "aicx: ignoring {} because symlinks are not allowed for secrets.env",
+            path.display()
+        );
+        return None;
+    }
+    if !link_meta.is_file() {
+        return None;
+    }
+    let mut open_opts = std::fs::OpenOptions::new();
+    open_opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open_opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = match open_opts.open(path) {
+        Ok(file) => file,
+        Err(error) => {
+            eprintln!("aicx: cannot open {}: {error}", path.display());
+            return None;
+        }
+    };
+    let metadata = match file.metadata() {
+        Ok(meta) => meta,
+        Err(error) => {
+            eprintln!("aicx: cannot inspect {}: {error}", path.display());
+            return None;
+        }
     };
     if !metadata.is_file() {
-        return;
+        return None;
     }
     #[cfg(unix)]
     {
@@ -52,15 +89,37 @@ fn load_secrets_env_from(path: &Path) {
                 path.display(),
                 path.display()
             );
-            return;
+            return None;
         }
     }
-    let raw = match aicx::sanitize::read_to_string_validated(path) {
-        Ok(raw) => raw,
-        Err(error) => {
-            eprintln!("aicx: cannot read {}: {error}", path.display());
-            return;
+    let mut buf = Vec::new();
+    if let Err(error) = file.take(MAX_SECRETS_ENV_BYTES + 1).read_to_end(&mut buf) {
+        eprintln!("aicx: cannot read {}: {error}", path.display());
+        return None;
+    }
+    if buf.len() as u64 > MAX_SECRETS_ENV_BYTES {
+        eprintln!(
+            "aicx: ignoring {} because it exceeds {} bytes",
+            path.display(),
+            MAX_SECRETS_ENV_BYTES
+        );
+        return None;
+    }
+    match String::from_utf8(buf) {
+        Ok(raw) => Some(raw),
+        Err(_) => {
+            eprintln!(
+                "aicx: ignoring {} because it is not valid UTF-8",
+                path.display()
+            );
+            None
         }
+    }
+}
+
+fn load_secrets_env_from(path: &Path) {
+    let Some(raw) = read_secrets_env_text(path) else {
+        return;
     };
     for (key, value) in parse_secrets_env(&raw) {
         if std::env::var_os(&key).is_some() {
@@ -112,4 +171,57 @@ fn unquote(value: &str) -> &str {
         }
     }
     value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_secrets_env_handles_comments_export_and_quotes() {
+        let parsed = parse_secrets_env(
+            "# comment\n\nexport FOO_API_KEY=\"val1\"\nBAR_TOKEN='val2'\nBAZ=plain\n1INVALID=nope\n",
+        );
+        assert_eq!(
+            parsed,
+            vec![
+                ("FOO_API_KEY".to_string(), "val1".to_string()),
+                ("BAR_TOKEN".to_string(), "val2".to_string()),
+                ("BAZ".to_string(), "plain".to_string()),
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_secrets_env_text_enforces_0600_and_rejects_symlinks() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "aicx-secrets-env-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("secrets.env");
+        std::fs::write(&file, "TEST_SECRET_KEY=ok\n").unwrap();
+
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(read_secrets_env_text(&file).is_none());
+
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            read_secrets_env_text(&file).as_deref(),
+            Some("TEST_SECRET_KEY=ok\n")
+        );
+
+        let link = dir.join("link.env");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(read_secrets_env_text(&link).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

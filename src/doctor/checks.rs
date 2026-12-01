@@ -1102,11 +1102,11 @@ struct SourceRootReadability {
 
 impl SourceRootReadability {
     fn summary(&self) -> String {
-        let root = self
-            .root
-            .as_ref()
-            .map_or_else(|| "<unresolved>".to_string(), |root| root.display().to_string());
-        let origin = self.origin.label();
+        let root = self.root.as_ref().map_or_else(
+            || "<unresolved>".to_string(),
+            |root| root.display().to_string(),
+        );
+        let origin = self.origin.as_str();
         if self.denied.is_empty() {
             format!(
                 "source root {root} [{origin}]: {} provider dir(s) readable",
@@ -1139,7 +1139,7 @@ impl SourceRootReadability {
 /// directory and records only `PermissionDenied`. Absent directories are normal.
 fn source_root_readability() -> SourceRootReadability {
     let root = crate::source_path::discovery_home();
-    let origin = crate::source_path::source_root_origin();
+    let origin = crate::source_path::active_source_root_origin();
     let mut report = SourceRootReadability {
         root: root.clone(),
         origin,
@@ -1231,11 +1231,14 @@ pub(crate) fn check_binary_pair() -> CheckResult {
 /// Informational: report where the HTTP auth token resolves from, without
 /// reading the token value or generating one. Diagnostic only.
 pub(crate) fn check_http_auth_token() -> CheckResult {
+    let home = crate::os_user_home();
+    check_http_auth_token_for_home(home.as_deref())
+}
+
+pub(crate) fn check_http_auth_token_for_home(home: Option<&Path>) -> CheckResult {
     let probe = crate::auth::probe_token_source();
     let mut detail = format!("HTTP auth token source: {}", probe.describe());
-    let findings = crate::os_user_home()
-        .map(|home| service_hygiene_findings(&home))
-        .unwrap_or_default();
+    let findings = home.map(service_hygiene_findings).unwrap_or_default();
     if findings.is_empty() {
         return CheckResult {
             name: "http_auth_token".to_string(),
@@ -1339,9 +1342,11 @@ fn service_first_program(text: &str) -> Option<String> {
     let exec = text
         .lines()
         .find_map(|line| line.trim().strip_prefix("ExecStart="))?;
-    let mut tokens = exec
-        .split_whitespace()
-        .map(|token| token.trim_matches('"').trim_start_matches(['-', '@', '+', '!']));
+    let mut tokens = exec.split_whitespace().map(|token| {
+        token
+            .trim_matches('"')
+            .trim_start_matches(['-', '@', '+', '!'])
+    });
     let first = tokens.next()?;
     if first.rsplit('/').next() == Some("env") {
         return tokens

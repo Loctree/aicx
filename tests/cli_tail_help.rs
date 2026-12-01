@@ -124,6 +124,9 @@ fn top_level_help_drops_layer_1_jargon_and_store_command() {
     let bin = ensure_aicx_binary_exists();
     let output = Command::new(&bin)
         .args(["--help"])
+        .env("NO_COLOR", "1")
+        .env_remove("CLICOLOR_FORCE")
+        .env_remove("FORCE_COLOR")
         .output()
         .expect("run aicx --help");
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -146,6 +149,9 @@ fn top_level_help_drops_layer_1_jargon_and_store_command() {
 
     let output = Command::new(&bin)
         .args(["--help-full"])
+        .env("NO_COLOR", "1")
+        .env_remove("CLICOLOR_FORCE")
+        .env_remove("FORCE_COLOR")
         .output()
         .expect("run aicx --help-full");
     assert!(

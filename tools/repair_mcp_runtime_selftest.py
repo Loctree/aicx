@@ -295,27 +295,17 @@ def test_clean_reader_and_scheduler(tmp: Path) -> None:
     )
     scheduler_path = agents / "com.loctree.aicx.reindex.plist"
     scheduler = plistlib.loads(scheduler_path.read_bytes())
-    scheduled_command = scheduler["ProgramArguments"][2]
-    assert "catalog refresh --json" in scheduled_command
-    assert '"catalog_present": false' in scheduled_command
-    assert "catalog rebuild" in scheduled_command
+    assert scheduler["ProgramArguments"] == [str(launcher), "maintain", "--scheduled"]
+    scheduler_env = scheduler.get("EnvironmentVariables") or {}
+    assert not any(
+        key.upper().endswith(("API_KEY", "TOKEN", "SECRET", "PASSWORD"))
+        for key in scheduler_env
+    ), f"scheduler plist must not carry secret env keys: {scheduler_env}"
 
     calls = Path(env["AICX_SELFTEST_CALLS"])
     subprocess.run(scheduler["ProgramArguments"], env=env, check=True, capture_output=True)
     assert calls.read_text(encoding="utf-8").splitlines() == [
-        "catalog refresh --json",
-        "catalog rebuild",
-        "index",
-    ]
-
-    calls.unlink()
-    current_env = env | {"AICX_SELFTEST_CATALOG_PRESENT": "true"}
-    subprocess.run(
-        scheduler["ProgramArguments"], env=current_env, check=True, capture_output=True
-    )
-    assert calls.read_text(encoding="utf-8").splitlines() == [
-        "catalog refresh --json",
-        "index",
+        "maintain --scheduled",
     ]
 
 
@@ -354,7 +344,6 @@ def test_experimental_writer_becomes_reader(tmp: Path) -> None:
         "8044",
         "--allowed-host",
         "localhost",
-        "--no-require-auth",
         "--refresh-interval-seconds",
         "17",
         "--no-auto-refresh",
@@ -421,7 +410,6 @@ def test_legacy_missing_serve_uses_native_subcommand(tmp: Path) -> None:
         "127.0.0.1",
         "--port",
         "8044",
-        "--no-require-auth",
         "--no-auto-refresh",
     ]
     assert not legacy_path.exists()

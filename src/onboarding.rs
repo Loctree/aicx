@@ -338,12 +338,14 @@ pub fn write_embedder_choice(home: &Path, backend: &str, cloud_url: Option<&str>
 /// `<AICX_HOME>/secrets.env`.
 pub fn is_secret_env_key(name: &str) -> bool {
     let upper = name.trim().to_ascii_uppercase();
-    ["API_KEY", "TOKEN", "SECRET", "PASSWORD"].iter().any(|word| {
-        upper == *word
-            || upper
-                .strip_suffix(word)
-                .is_some_and(|prefix| prefix.ends_with('_'))
-    })
+    ["API_KEY", "TOKEN", "SECRET", "PASSWORD"]
+        .iter()
+        .any(|word| {
+            upper == *word
+                || upper
+                    .strip_suffix(word)
+                    .is_some_and(|prefix| prefix.ends_with('_'))
+        })
 }
 
 /// Secret-named environment keys declared in a launchd plist (`<key>NAME</key>`)
@@ -2788,12 +2790,12 @@ mod tests {
         };
         let body = if cfg!(windows) {
             format!(
-                "$utf8 = New-Object System.Text.UTF8Encoding $false\n[System.IO.File]::WriteAllText('{}', $env:AICX_BIN, $utf8)\n[System.IO.File]::WriteAllText($env:AICX_SERVICE_UNIT, \"--transport http --host 127.0.0.1 --port 8044 --no-require-auth --no-auto-refresh`n\", $utf8)\nexit 0\n",
+                "$utf8 = New-Object System.Text.UTF8Encoding $false\n[System.IO.File]::WriteAllText('{}', $env:AICX_BIN, $utf8)\n[System.IO.File]::WriteAllText($env:AICX_SERVICE_UNIT, \"--transport http --host 127.0.0.1 --port 8044 --no-auto-refresh`n\", $utf8)\nexit 0\n",
                 log.display().to_string().replace('\'', "''")
             )
         } else {
             format!(
-                "#!/bin/sh\nprintf '%s' \"$AICX_BIN\" > '{}'\nprintf '%s\\n' '--transport http --host 127.0.0.1 --port 8044 --no-require-auth --no-auto-refresh' > \"$AICX_SERVICE_UNIT\"\n",
+                "#!/bin/sh\nprintf '%s' \"$AICX_BIN\" > '{}'\nprintf '%s\\n' '--transport http --host 127.0.0.1 --port 8044 --no-auto-refresh' > \"$AICX_SERVICE_UNIT\"\n",
                 log.display().to_string().replace('\'', "'\\''")
             )
         };
@@ -2953,17 +2955,23 @@ mod tests {
 
     #[test]
     fn loopback_service_contract_accepts_readers_and_rejects_embedded_writer() {
-        let reader = "--transport http --host 127.0.0.1 --port 8044 --no-require-auth";
+        let reader = "--transport http --host 127.0.0.1 --port 8044";
         assert!(service_definition_meets_contract(reader));
         assert!(service_definition_meets_contract(&format!(
             "{reader} --no-auto-refresh"
         )));
         assert!(!service_definition_meets_contract(&format!(
+            "{reader} --no-require-auth"
+        )));
+        assert!(!service_definition_meets_contract(&format!(
             "{reader} --experimental-auto-refresh"
         )));
         assert!(!service_definition_meets_contract(
-            "--transport http --host 0.0.0.0 --port 8044 --no-require-auth"
+            "--transport http --host 0.0.0.0 --port 8044"
         ));
+        assert!(!service_definition_meets_contract(&format!(
+            "{reader}\n<key>EnvironmentVariables</key><dict><key>LIBRAXIS_API_KEY</key><string>x</string></dict>"
+        )));
     }
 
     #[test]
@@ -3104,12 +3112,12 @@ mod tests {
                 "127.0.0.1".to_string(),
                 "--port".to_string(),
                 "8044".to_string(),
-                "--no-require-auth".to_string(),
                 "--no-auto-refresh".to_string(),
             ]
         );
         assert!(!argv.iter().any(|arg| arg == "0.0.0.0"));
         assert!(!argv.iter().any(|arg| arg == "--experimental-auto-refresh"));
+        assert!(!argv.iter().any(|arg| arg == "--no-require-auth"));
 
         let body = std::fs::read_to_string(&script).expect("read installer");
         assert_eq!(body, embedded);
@@ -3118,7 +3126,7 @@ mod tests {
             assert!(body.contains("PORT=\"${AICX_MCP_PORT:-8044}\""));
         }
         assert!(body.contains("--no-auto-refresh"));
-        assert!(body.contains("--no-require-auth"));
+        assert!(!body.contains("--no-require-auth"));
         assert!(!body.contains("0.0.0.0"));
         let program_args = EMBEDDED_MCP_SERVICE_INSTALLER
             .split("<key>ProgramArguments</key>")
@@ -3219,7 +3227,7 @@ mod tests {
         let unit = root.join("aicx-mcp.plist");
         std::fs::write(
             &unit,
-            "--transport http --host 127.0.0.1 --port 18044 --no-require-auth --no-auto-refresh\n",
+            "--transport http --host 127.0.0.1 --port 18044 --no-auto-refresh\n",
         )
         .unwrap();
         let previous_unit = std::env::var_os("AICX_SERVICE_UNIT");
@@ -3788,9 +3796,7 @@ mod tests {
         let unit = root.join("service-unit");
         write_file(
             &unit,
-            &format!(
-                "--transport http --host 127.0.0.1 --port {service_port} --no-require-auth --no-auto-refresh\n"
-            ),
+            &format!("--transport http --host 127.0.0.1 --port {service_port} --no-auto-refresh\n"),
         );
         let _unit = ServiceUnitOverride::set(&unit);
         write_file(&reindex_unit_path(&user_home), "<plist/>\n");

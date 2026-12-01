@@ -109,15 +109,7 @@ pub fn configure_source_root(cli: Option<PathBuf>) -> Result<()> {
         Some((path, SourceRootOrigin::Env))
     } else {
         let aicx_home = crate::aicx_home::resolve()?;
-        match configured_source_root_for(&aicx_home)? {
-            Some(path) => Some((path, SourceRootOrigin::Config)),
-            None => {
-                if crate::aicx_home::is_explicit_env() {
-                    emit_implicit_home_notice_once(&aicx_home, crate::os_user_home().as_deref());
-                }
-                None
-            }
-        }
+        configured_source_root_for(&aicx_home)?.map(|path| (path, SourceRootOrigin::Config))
     };
     let Some((path, origin)) = configured else {
         return Ok(());
@@ -220,7 +212,15 @@ pub fn discovery_home() -> Option<PathBuf> {
                 .ok()
                 .and_then(|home| configured_source_root_for(&home).ok().flatten())
         })
-        .or_else(crate::os_user_home)
+        .or_else(|| {
+            let os_home = crate::os_user_home();
+            if crate::aicx_home::is_explicit_env()
+                && let Ok(aicx_home) = crate::aicx_home::resolve()
+            {
+                emit_implicit_home_notice_once(&aicx_home, os_home.as_deref());
+            }
+            os_home
+        })
 }
 
 pub fn source_root_is_explicit() -> bool {
