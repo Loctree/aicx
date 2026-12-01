@@ -673,7 +673,10 @@ fn live_delta_uncached(home: &Path, user_home: &Path, cutoff_unix_ns: u128) -> R
                 Ok(catalog) => catalog,
                 Err(error)
                     if error.is_permission_denied()
-                        || matches!(agent, AgentKind::Copilot | AgentKind::Omp | AgentKind::Agy) =>
+                        || matches!(
+                            agent,
+                            AgentKind::Copilot | AgentKind::Omp | AgentKind::Agy
+                        ) =>
                 {
                     return Err(error.into());
                 }
@@ -683,7 +686,10 @@ fn live_delta_uncached(home: &Path, user_home: &Path, cutoff_unix_ns: u128) -> R
                 Ok(scan) => scan,
                 Err(error)
                     if error.is_permission_denied()
-                        || matches!(agent, AgentKind::Copilot | AgentKind::Omp | AgentKind::Agy) =>
+                        || matches!(
+                            agent,
+                            AgentKind::Copilot | AgentKind::Omp | AgentKind::Agy
+                        ) =>
                 {
                     return Err(error.into());
                 }
@@ -893,7 +899,10 @@ fn scan_live_entries_with_progress(
                 Ok(c) => c,
                 Err(error)
                     if error.is_permission_denied()
-                        || matches!(agent, AgentKind::Copilot | AgentKind::Omp | AgentKind::Agy) =>
+                        || matches!(
+                            agent,
+                            AgentKind::Copilot | AgentKind::Omp | AgentKind::Agy
+                        ) =>
                 {
                     return Err(error.into());
                 }
@@ -909,7 +918,10 @@ fn scan_live_entries_with_progress(
                 Ok(s) => s,
                 Err(error)
                     if error.is_permission_denied()
-                        || matches!(agent, AgentKind::Copilot | AgentKind::Omp | AgentKind::Agy) =>
+                        || matches!(
+                            agent,
+                            AgentKind::Copilot | AgentKind::Omp | AgentKind::Agy
+                        ) =>
                 {
                     return Err(error.into());
                 }
@@ -1179,14 +1191,10 @@ fn present_agent_roots(agent: AgentKind, user_home: &Path) -> Result<Vec<PathBuf
             Ok(false) => {}
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
                 let hint = crate::session_catalog::macos_tcc_remediation_hint(&root);
-                return Err(anyhow::Error::new(error).context(format!(
-                    "inspect {agent} root {} ({hint})",
-                    root.display()
-                )));
+                return Err(anyhow::Error::new(error)
+                    .context(format!("inspect {agent} root {} ({hint})", root.display())));
             }
-            Err(error)
-                if matches!(agent, AgentKind::Copilot | AgentKind::Omp | AgentKind::Agy) =>
-            {
+            Err(error) if matches!(agent, AgentKind::Copilot | AgentKind::Omp | AgentKind::Agy) => {
                 return Err(anyhow::Error::new(error)
                     .context(format!("inspect {agent} root {}", root.display())));
             }

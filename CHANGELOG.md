@@ -5,6 +5,62 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-01
+
+### Security
+
+- Enforce mandatory HTTP Bearer authentication across every data endpoint on
+  both loopback and remote listeners (`/api/*`, `/mcp`, Dashboard, Continuity,
+  Wizard). `--no-require-auth` is retired and ignored with a warning; loopback
+  browser launches pass the token via `#token=` URL fragments instead of
+  stdout/stderr.
+- Close secret-redaction gaps: redact JSON quoted key-value pairs, camelCase
+  secret fields (without false-positiving `cloud_api_key_env` or bare `*_key`
+  identifiers), `sk-lbrx-*`, `xai-*`, and URL Basic Auth credentials; add
+  recursive `redact_json_value`; redact MCP tool outputs and error payloads,
+  Dashboard/Continuity/Wizard payloads, outbound embedding/reranker/decision
+  model inputs, and `read` outputs before truncation; bump `SIGNAL_FILTER_VERSION`
+  to `signal-v9`.
+- Stop storing plaintext API keys or tokens in launchd plists and systemd units.
+  Add a `0600`-enforced `<AICX_HOME>/secrets.env` loader invoked at single-threaded
+  startup in `aicx` and `aicx-mcp`, and strip secret-named environment keys in
+  `tools/repair-mcp-runtime.sh` and `aicx doctor`.
+
+### Added
+
+- Native `aicx maintain [--scheduled] [--json]` command replacing the external
+  Python/shell scheduled refresh loop: acquires `index.lock` non-blocking,
+  runs catalog refresh/rebuild + incremental index in-process, and reports
+  macOS TCC `PermissionDenied` on source roots with exit code `78` (`EX_CONFIG`).
+- Actionable path and source-root diagnostics naming allowed root classes,
+  `SourceRootOrigin`, `AICX_ALLOW_TMP=1` for `/tmp`/`$TMPDIR`, per-home
+  `[sources].root` lookup across CLI/MCP invocations, and macOS Full Disk
+  Access / Removable Volumes guidance in `aicx doctor` and catalog walks.
+- `--ensure-token` bootstrap in `tools/configure_mcp_clients.py` so MCP client
+  configs are only wired after a `0600` Bearer token exists.
+
+### Changed
+
+- Consolidate repository git hooks into a single canonical directory
+  (`tools/git-hooks/`), retaining `tools/install-githooks.sh` as a thin wrapper.
+- Prune Loctree-verified dead helpers (`steer_lock_path`,
+  `query_steer_index_count`, `stable_siphasher13`, `probe_backend_label`).
+- Relocate `crates/aicx-retrieve` mmap tests into `adapter_mmap_tests.rs` so
+  `cargo clippy --workspace --all-targets -- -D warnings` passes cleanly.
+
+### Fixed
+
+- Prevent a single oversized retrieval candidate from aborting the entire
+  reranker batch: skip oversized candidates individually with coverage
+  accounting (`scored_count`, `skipped_oversized`, `coverage`).
+- Fall back to literal term search on Tantivy query syntax errors (such as
+  pasted JSON or brackets) and return typed `RetrieveError::InvalidQuery`
+  rather than misclassifying syntax errors as `IndexCorrupt`.
+- Enforce human-only provenance for `Decision` promotion in the `user_msg`
+  intents lane, require matching human corroboration for `[signals]` decisions,
+  keep explicit `Some(provenance)` on every record, and preserve assistant
+  decisions as `agent_claim` in `agent_reply`.
+
 ## [0.17.0] - 2026-11-29
 
 ### Added
