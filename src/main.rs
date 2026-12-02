@@ -86,7 +86,6 @@ fn print_intent_schema_migration_report(report: &intents::MigrationReport) {
     }
 }
 
-
 /// Doctor mode routing: any remediation, script-rendering, full-scan
 /// analysis (`--check-dedup`), or oracle-readiness request needs the deep
 /// forensic pass — the fast pass can neither fix nor certify. Everything
@@ -9259,8 +9258,9 @@ fn run_dashboard_server(args: DashboardServerRunArgs) -> Result<()> {
         allow_no_origin: args.allow_no_origin,
     };
 
-    // Loopback only: the `#token=` fragment logs the browser in without the
-    // token ever being printed or sent as part of an HTTP request.
+    // Loopback only: `login_url` mints a single-use 30 s `/auth/exchange?code=`
+    // handoff so the master Bearer token never appears in process `argv`,
+    // shell history, or browser storage.
     if !args.no_open && host.is_loopback() {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let url = dashboard_server::login_url(host, args.port, &config.auth);

@@ -35,6 +35,14 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+tomllib: Any
+try:
+    import tomllib as _tomllib  # Python 3.11+
+except ModuleNotFoundError:  # pragma: no cover - Python < 3.11 fallback
+    tomllib = None
+else:
+    tomllib = _tomllib
+
 
 # (display name, config path, kind). kind picks the on-disk shape:
 #   json    generic JSON `mcpServers.aicx` (used by --settings)
@@ -544,6 +552,11 @@ def apply_toml_entry(path: Path, fields: list[tuple[str, Any]], drop: set[str]) 
         raw = path.read_text(encoding="utf-8") if path.is_file() else ""
     except OSError as exc:
         return f"failed (cannot read: {exc.strerror or exc})"
+    if raw.strip() and tomllib is not None:
+        try:
+            tomllib.loads(raw)
+        except tomllib.TOMLDecodeError:
+            return "failed (invalid toml)"
     updated, reason = upsert_toml_table(raw, ["mcp_servers", "aicx"], fields, drop)
     if updated is None:
         return reason or "failed (toml)"
@@ -816,6 +829,15 @@ def self_test() -> int:
         inline_status = apply_toml_entry(inline, fields, drop)
         check("inline toml aicx is refused", inline_status.startswith("failed"))
         check("inline toml left untouched", inline.read_text(encoding="utf-8") == inline_text)
+
+        # Syntactically corrupt TOML is refused and left untouched.
+        if tomllib is not None:
+            bad_toml = root / "corrupt.toml"
+            bad_toml_text = "[mcp_servers\nurl = \"http://127.0.0.1:8044/mcp\"\n"
+            bad_toml.write_text(bad_toml_text, encoding="utf-8")
+            bad_toml_status = apply_toml_entry(bad_toml, fields, drop)
+            check("invalid toml is refused", bad_toml_status == "failed (invalid toml)")
+            check("invalid toml left untouched", bad_toml.read_text(encoding="utf-8") == bad_toml_text)
 
         # A missing client is skipped, not created.
         empty_home = root / "empty_home"

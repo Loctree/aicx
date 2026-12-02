@@ -925,7 +925,7 @@ fn make_evidence_ref(
     RawUnitRef {
         evidence_event_id: eid,
         coverage_ordinal: ordinal,
-        physical_ordinal: ordinal,
+        physical_ordinal: unit.physical_ordinal,
         locator,
         unit_kind: unit_kind.to_owned(),
         artifact: unit.artifact_name.clone(),

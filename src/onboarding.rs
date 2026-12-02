@@ -1402,9 +1402,13 @@ fn client_mcp_url(port: u16) -> String {
 /// persistent token file wins (it is what a LaunchAgent/systemd service reads),
 /// then `AICX_HTTP_AUTH_TOKEN`. `None` means no token exists yet.
 fn mcp_bearer_token() -> Option<String> {
-    let from_file = crate::aicx_home::resolve().ok().and_then(|home| {
-        crate::sanitize::read_to_string_validated(&home.join("auth-token")).ok()
-    });
+    let resolved = crate::aicx_home::resolve().ok();
+    mcp_bearer_token_at(resolved.as_deref())
+}
+
+fn mcp_bearer_token_at(aicx_home: Option<&Path>) -> Option<String> {
+    let from_file = aicx_home
+        .and_then(|home| crate::sanitize::read_to_string_validated(&home.join("auth-token")).ok());
     from_file
         .or_else(|| std::env::var("AICX_HTTP_AUTH_TOKEN").ok())
         .map(|raw| raw.trim().to_string())
@@ -1525,7 +1529,10 @@ fn codex_entry_is_wired(entry: &toml::Value, port: u16, token: Option<&str>) -> 
 /// sits in `$HOME`, so its parent always exists and cannot tell.
 fn client_present(path: &Path, spec: &McpClientSpec) -> bool {
     if spec.id == "claude" {
-        return path.is_file() || path.parent().is_some_and(|home| home.join(".claude").is_dir());
+        return path.is_file()
+            || path
+                .parent()
+                .is_some_and(|home| home.join(".claude").is_dir());
     }
     path.parent().is_some_and(Path::is_dir)
 }
@@ -1561,10 +1568,31 @@ fn write_client_config(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     crate::legacy_archive::atomic_write::atomic_write_private(&target, bytes)
 }
 
+/// Drop group/other permissions on an already-wired config that holds a token.
+#[cfg(unix)]
+fn tighten_client_config_mode(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let Ok(meta) = std::fs::metadata(&target) else {
+        return Ok(());
+    };
+    if meta.is_file() && (meta.permissions().mode() & 0o077) != 0 {
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn tighten_client_config_mode(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// Point one client at the service. `Ok(false)` means the client is not here.
 ///
-/// A matching entry is left byte-for-byte alone. A file this code cannot read
-/// as the client's format is refused rather than overwritten.
+/// A matching entry is left byte-for-byte alone (permissions tightened to `0600`
+/// if it carries a token). A file this code cannot read as the client's format
+/// is refused rather than overwritten.
 fn wire_one_client(
     path: &Path,
     spec: &McpClientSpec,
@@ -1584,6 +1612,10 @@ fn wire_one_client(
         McpConfigFormat::Toml => wire_toml_entry(path, &raw, port, token)?,
     };
     let Some(bytes) = bytes else {
+        if token.is_some() {
+            tighten_client_config_mode(path)
+                .map_err(|err| format!("cannot chmod {}: {err}", path.display()))?;
+        }
         return Ok(true);
     };
     write_client_config(path, &bytes)
@@ -1690,7 +1722,10 @@ fn toml_basic_string(value: &str) -> String {
 
 #[derive(Debug, PartialEq, Eq)]
 enum TomlLine {
-    Header { parts: Vec<String>, array: bool },
+    Header {
+        parts: Vec<String>,
+        array: bool,
+    },
     Key(Vec<String>),
     /// Continuation of a multi-line value.
     Cont,
@@ -1879,9 +1914,7 @@ fn upsert_toml_table(
             TomlLine::Key(parts) => {
                 let full: Vec<String> = current.iter().chain(parts.iter()).cloned().collect();
                 if toml_path_starts_with(&full, table) && !toml_path_starts_with(&current, table) {
-                    return Err(
-                        "aicx is defined inline in the TOML; edit it by hand".to_string()
-                    );
+                    return Err("aicx is defined inline in the TOML; edit it by hand".to_string());
                 }
             }
             _ => {}
@@ -1892,9 +1925,8 @@ fn upsert_toml_table(
         .iter()
         .map(|(key, value)| (*key, format!("{key} = {value}{newline}")))
         .collect();
-    let is_managed = |key: &str| {
-        set_lines.iter().any(|(set, _)| *set == key) || drop.contains(&key)
-    };
+    let is_managed =
+        |key: &str| set_lines.iter().any(|(set, _)| *set == key) || drop.contains(&key);
 
     let start = infos.iter().position(|info| {
         matches!(info, TomlLine::Header { parts, array: false }
@@ -1965,7 +1997,10 @@ fn upsert_toml_table(
     if !header.ends_with(['\n', '\r']) {
         header.push_str(newline);
     }
-    let mut out: Vec<String> = lines[..start].iter().map(|line| (*line).to_string()).collect();
+    let mut out: Vec<String> = lines[..start]
+        .iter()
+        .map(|line| (*line).to_string())
+        .collect();
     out.push(header);
     out.extend(
         set_lines
@@ -1984,7 +2019,12 @@ fn upsert_toml_table(
 /// nothing else.
 pub fn wire_mcp_clients(port: u16, selected_clients: &[String]) -> McpWiringReport {
     match crate::os_user_home() {
-        Some(user_home) => wire_mcp_clients_in(&user_home, port, selected_clients),
+        Some(user_home) => wire_mcp_clients_with_token(
+            &user_home,
+            port,
+            selected_clients,
+            mcp_bearer_token().as_deref(),
+        ),
         None => McpWiringReport {
             failed: vec!["all: no home directory".to_string()],
             ..McpWiringReport::default()
@@ -1993,6 +2033,7 @@ pub fn wire_mcp_clients(port: u16, selected_clients: &[String]) -> McpWiringRepo
 }
 
 fn wire_mcp_clients_in(
+    aicx_home: &Path,
     user_home: &Path,
     port: u16,
     selected_clients: &[String],
@@ -2001,7 +2042,7 @@ fn wire_mcp_clients_in(
         user_home,
         port,
         selected_clients,
-        mcp_bearer_token().as_deref(),
+        mcp_bearer_token_at(Some(aicx_home)).as_deref(),
     )
 }
 
@@ -2166,7 +2207,7 @@ fn inspect_onboarding_readiness_in(
         sources: inspect_sources(user_home),
         phrases: inspect_phrases(home),
         embedder: inspect_embedder(home),
-        mcp_clients: inspect_mcp_clients(user_home, services.mcp_port),
+        mcp_clients: inspect_mcp_clients(Some(home), user_home, services.mcp_port),
         services,
         index,
     }
@@ -2411,8 +2452,12 @@ fn inspect_services(home: &Path, user_home: &Path, port: u16) -> OnboardingServi
     }
 }
 
-fn inspect_mcp_clients(user_home: &Path, port: u16) -> Vec<OnboardingMcpClient> {
-    let token = mcp_bearer_token();
+fn inspect_mcp_clients(
+    aicx_home: Option<&Path>,
+    user_home: &Path,
+    port: u16,
+) -> Vec<OnboardingMcpClient> {
+    let token = mcp_bearer_token_at(aicx_home);
     MCP_CLIENTS
         .iter()
         .map(|spec| {
@@ -3065,7 +3110,7 @@ fn apply_onboarding_request_in(
             .selected_mcp_clients
             .clone()
             .unwrap_or_else(|| MCP_CLIENTS.iter().map(|spec| spec.id.to_string()).collect());
-        let report = wire_mcp_clients_in(user_home, port, &selected);
+        let report = wire_mcp_clients_in(home, user_home, port, &selected);
         warnings.extend(
             report
                 .skipped
@@ -4091,93 +4136,144 @@ mod tests {
     #[test]
     fn wiring_points_selected_clients_at_the_service_and_keeps_everything_else() {
         let user_home = scratch_dir("wire");
-        let claude = user_home.join(".claude/settings.json");
+        let aicx_home = scratch_dir("wire-aicx");
+        write_file(&aicx_home.join("auth-token"), "unit-test-token\n");
+        let claude = user_home.join(".claude.json");
         write_file(
             &claude,
             r#"{"theme":"dark","mcpServers":{"aicx":{"command":"/old/aicx-mcp","args":[]},"other":{"command":"keep-me"}}}"#,
         );
-        let agy = user_home.join(".gemini/config/mcp_config.json");
+        let codex = user_home.join(".codex/config.toml");
         write_file(
-            &agy,
+            &codex,
+            "[mcp_servers.other]\nurl = \"https://other.example/mcp\"\n\n[mcp_servers.aicx]\ncommand = \"/old/aicx-mcp\"\nargs = [\"serve\"]\n\n[mcp_servers.aicx.tools.aicx_search]\napproval_mode = \"approve\"\n",
+        );
+        let agy_cfg = user_home.join(".gemini/config/mcp_config.json");
+        write_file(
+            &agy_cfg,
             r#"{"mcpServers":{"aicx":{"disabled":true,"serverUrl":"http://127.0.0.1:1/mcp"},"context7":{"disabled":false,"serverUrl":"https://example.test/mcp"}}}"#,
         );
+        let agy_antigravity = user_home.join(".gemini/antigravity/mcp_config.json");
+        write_file(&agy_antigravity, "{}\n");
         let selected: Vec<String> = ["claude", "codex", "gemini", "agy"]
             .into_iter()
             .map(String::from)
             .collect();
 
-        let report = wire_mcp_clients_in(&user_home, 18044, &selected);
-        assert_eq!(report.wired, ["claude", "gemini", "agy"]);
-        assert_eq!(report.skipped, ["codex"]);
+        let report = wire_mcp_clients_in(&aicx_home, &user_home, 18044, &selected);
+        assert_eq!(report.wired, ["claude", "codex", "gemini", "agy"]);
+        assert!(report.skipped.is_empty(), "{:?}", report.skipped);
         assert!(report.failed.is_empty(), "{:?}", report.failed);
-        assert!(
-            !user_home.join(".codex").exists(),
-            "a client that is not installed gets nothing created for it"
-        );
 
+        let expected_headers = serde_json::json!({ "Authorization": "Bearer unit-test-token" });
         let wired = read_json(&claude);
         assert_eq!(
             wired["mcpServers"]["aicx"],
-            serde_json::json!({ "url": "http://127.0.0.1:18044/mcp" })
+            serde_json::json!({
+                "type": "http",
+                "url": "http://127.0.0.1:18044/mcp",
+                "headers": expected_headers,
+            })
         );
         assert_eq!(wired["mcpServers"]["other"]["command"], "keep-me");
         assert_eq!(wired["theme"], "dark");
+
+        let codex_raw = std::fs::read_to_string(&codex).unwrap();
+        let codex_toml = read_toml(&codex);
+        assert_eq!(
+            codex_toml["mcp_servers"]["aicx"]["url"].as_str(),
+            Some("http://127.0.0.1:18044/mcp")
+        );
+        assert_eq!(
+            codex_toml["mcp_servers"]["aicx"]["http_headers"]["Authorization"].as_str(),
+            Some("Bearer unit-test-token")
+        );
+        assert!(codex_toml["mcp_servers"]["aicx"].get("command").is_none());
+        assert_eq!(
+            codex_toml["mcp_servers"]["aicx"]["tools"]["aicx_search"]["approval_mode"].as_str(),
+            Some("approve"),
+            "Codex [mcp_servers.aicx.tools.*] subsection must be preserved"
+        );
+        assert_eq!(
+            codex_toml["mcp_servers"]["other"]["url"].as_str(),
+            Some("https://other.example/mcp")
+        );
+
         let gemini = user_home.join(".gemini/settings.json");
         assert_eq!(
             read_json(&gemini)["mcpServers"]["aicx"],
-            serde_json::json!({ "url": "http://127.0.0.1:18044/mcp" })
+            serde_json::json!({
+                "httpUrl": "http://127.0.0.1:18044/mcp",
+                "url": "http://127.0.0.1:18044/mcp",
+                "headers": expected_headers,
+            })
         );
-        let wired = read_json(&agy);
+        for agy_path in [&agy_cfg, &agy_antigravity] {
+            let wired = read_json(agy_path);
+            assert_eq!(
+                wired["mcpServers"]["aicx"],
+                serde_json::json!({
+                    "serverUrl": "http://127.0.0.1:18044/mcp",
+                    "headers": expected_headers,
+                    "disabled": false,
+                })
+            );
+        }
         assert_eq!(
-            wired["mcpServers"]["aicx"],
-            serde_json::json!({ "serverUrl": "http://127.0.0.1:18044/mcp", "disabled": false })
-        );
-        assert_eq!(
-            wired["mcpServers"]["context7"]["serverUrl"],
+            read_json(&agy_cfg)["mcpServers"]["context7"]["serverUrl"],
             "https://example.test/mcp"
         );
 
-        let before: Vec<String> = [&claude, &gemini, &agy]
+        let before: Vec<String> = [&claude, &codex, &gemini, &agy_cfg, &agy_antigravity]
             .iter()
             .map(|path| std::fs::read_to_string(path).unwrap())
             .collect();
-        let again = wire_mcp_clients_in(&user_home, 18044, &selected);
+        let again = wire_mcp_clients_in(&aicx_home, &user_home, 18044, &selected);
         assert_eq!(again, report, "wiring twice changes nothing");
-        let after: Vec<String> = [&claude, &gemini, &agy]
+        let after: Vec<String> = [&claude, &codex, &gemini, &agy_cfg, &agy_antigravity]
             .iter()
             .map(|path| std::fs::read_to_string(path).unwrap())
             .collect();
         assert_eq!(before, after);
+        assert_eq!(std::fs::read_to_string(&codex).unwrap(), codex_raw);
 
-        let clients = inspect_mcp_clients(&user_home, 18044);
+        let clients = inspect_mcp_clients(Some(&aicx_home), &user_home, 18044);
         let ids: Vec<&str> = clients.iter().map(|client| client.id).collect();
         assert_eq!(ids, ["claude", "codex", "gemini", "agy"]);
-        assert!(clients[0].detected && clients[0].wired);
-        assert!(!clients[1].detected && !clients[1].wired);
-        assert!(clients[2].detected && clients[2].wired);
-        assert!(clients[3].detected && clients[3].wired);
+        assert!(clients.iter().all(|client| client.detected && client.wired));
         assert!(
-            inspect_mcp_clients(&user_home, 18045)
+            inspect_mcp_clients(Some(&aicx_home), &user_home, 18045)
                 .iter()
                 .all(|client| !client.wired),
             "an entry on another port is not wired to this service"
         );
+
+        // An absent client (including Claude whose parent is $HOME) is skipped, not created.
+        let empty_user = scratch_dir("wire-empty-user");
+        let empty_report = wire_mcp_clients_in(&aicx_home, &empty_user, 18044, &selected);
+        assert!(empty_report.wired.is_empty());
+        assert_eq!(empty_report.skipped, ["claude", "codex", "gemini", "agy"]);
+        assert!(!empty_user.join(".claude.json").exists());
+        assert!(!empty_user.join(".codex").exists());
         let _ = std::fs::remove_dir_all(&user_home);
+        let _ = std::fs::remove_dir_all(&aicx_home);
+        let _ = std::fs::remove_dir_all(&empty_user);
     }
 
     #[test]
     fn wiring_keeps_an_existing_token_on_a_matching_entry() {
         let user_home = scratch_dir("wire-token");
-        let claude = user_home.join(".claude/settings.json");
-        let body = r#"{"mcpServers":{"aicx":{"url":"http://127.0.0.1:18044/mcp","headers":{"Authorization":"Bearer unit-test-token"}}}}"#;
+        let claude = user_home.join(".claude.json");
+        let body = r#"{"mcpServers":{"aicx":{"type":"http","url":"http://127.0.0.1:18044/mcp","headers":{"Authorization":"Bearer unit-test-token"}}}}"#;
         write_file(&claude, body);
-        let report = wire_mcp_clients_in(&user_home, 18044, &["claude".to_string()]);
+        let report = wire_mcp_clients_with_token(&user_home, 18044, &["claude".to_string()], None);
         assert_eq!(report.wired, ["claude"]);
         assert_eq!(std::fs::read_to_string(&claude).unwrap(), body);
 
-        let moved = wire_mcp_clients_in(&user_home, 18045, &["claude".to_string()]);
+        let moved = wire_mcp_clients_with_token(&user_home, 18045, &["claude".to_string()], None);
         assert_eq!(moved.wired, ["claude"]);
         let entry = read_json(&claude)["mcpServers"]["aicx"].clone();
+        assert_eq!(entry["type"], "http");
         assert_eq!(entry["url"], "http://127.0.0.1:18045/mcp");
         assert_eq!(entry["headers"]["Authorization"], "Bearer unit-test-token");
         let _ = std::fs::remove_dir_all(&user_home);
@@ -4186,11 +4282,11 @@ mod tests {
     #[test]
     fn wiring_refuses_what_it_cannot_read_and_ignores_unknown_clients() {
         let user_home = scratch_dir("wire-refuse");
-        let broken = user_home.join(".codex/settings.json");
-        write_file(&broken, "{ not json");
-        let not_object = user_home.join(".claude/settings.json");
+        let broken = user_home.join(".codex/config.toml");
+        write_file(&broken, "[mcp_servers\nnot valid toml");
+        let not_object = user_home.join(".claude.json");
         write_file(&not_object, "[1, 2]");
-        let report = wire_mcp_clients_in(
+        let report = wire_mcp_clients_with_token(
             &user_home,
             18044,
             &[
@@ -4198,31 +4294,39 @@ mod tests {
                 "claude".to_string(),
                 "../../etc/passwd".to_string(),
             ],
+            Some("unit-test-token"),
         );
         assert!(report.wired.is_empty());
         assert_eq!(report.failed.len(), 3, "{:?}", report.failed);
         assert!(report.failed[0].starts_with("codex:"));
         assert!(report.failed[1].starts_with("claude:"));
         assert!(report.failed[2].contains("unknown MCP client"));
-        assert_eq!(std::fs::read_to_string(&broken).unwrap(), "{ not json");
+        assert_eq!(
+            std::fs::read_to_string(&broken).unwrap(),
+            "[mcp_servers\nnot valid toml"
+        );
         assert_eq!(std::fs::read_to_string(&not_object).unwrap(), "[1, 2]");
         let _ = std::fs::remove_dir_all(&user_home);
     }
 
     #[cfg(unix)]
     #[test]
-    fn wiring_writes_through_a_symlink_and_keeps_the_file_mode() {
+    fn wiring_writes_through_a_symlink_and_tightens_mode_to_0600() {
         use std::os::unix::fs::PermissionsExt;
 
         let user_home = scratch_dir("wire-symlink");
-        let real = user_home.join("dotfiles/claude-settings.json");
+        let real = user_home.join("dotfiles/claude.json");
         write_file(&real, "{}\n");
         std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o640)).unwrap();
-        let link = user_home.join(".claude/settings.json");
-        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        let link = user_home.join(".claude.json");
         std::os::unix::fs::symlink(&real, &link).unwrap();
 
-        let report = wire_mcp_clients_in(&user_home, 18044, &["claude".to_string()]);
+        let report = wire_mcp_clients_with_token(
+            &user_home,
+            18044,
+            &["claude".to_string()],
+            Some("unit-test-token"),
+        );
         assert_eq!(report.wired, ["claude"]);
         assert!(
             std::fs::symlink_metadata(&link)
@@ -4236,7 +4340,21 @@ mod tests {
         );
         assert_eq!(
             std::fs::metadata(&real).unwrap().permissions().mode() & 0o777,
-            0o640
+            0o600
+        );
+
+        // Even if permissions loosen later while the entry stays wired, a rerun re-tightens to 0600.
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let rerun = wire_mcp_clients_with_token(
+            &user_home,
+            18044,
+            &["claude".to_string()],
+            Some("unit-test-token"),
+        );
+        assert_eq!(rerun.wired, ["claude"]);
+        assert_eq!(
+            std::fs::metadata(&real).unwrap().permissions().mode() & 0o777,
+            0o600
         );
         let _ = std::fs::remove_dir_all(&user_home);
     }
@@ -4354,9 +4472,9 @@ mod tests {
         let _unit = ServiceUnitOverride::set(&unit);
         write_file(&reindex_unit_path(&user_home), "<plist/>\n");
         write_file(
-            &user_home.join(".claude/settings.json"),
+            &user_home.join(".claude.json"),
             &format!(
-                r#"{{"mcpServers":{{"aicx":{{"url":"{}"}}}}}}"#,
+                r#"{{"mcpServers":{{"aicx":{{"type":"http","url":"{}"}}}}}}"#,
                 client_mcp_url(service_port)
             ),
         );
@@ -4672,8 +4790,12 @@ mod tests {
             Some("dev")
         );
         assert_eq!(
-            read_json(&user_home.join(".claude/settings.json"))["mcpServers"]["aicx"]["url"],
+            read_json(&user_home.join(".claude.json"))["mcpServers"]["aicx"]["url"],
             "http://127.0.0.1:8044/mcp"
+        );
+        assert_eq!(
+            read_json(&user_home.join(".claude.json"))["mcpServers"]["aicx"]["type"],
+            "http"
         );
         restore_embedded_phrases();
         let _ = std::fs::remove_dir_all(&root);
@@ -4768,7 +4890,7 @@ mod tests {
         assert!(error.starts_with("install:"), "{error}");
         assert!(!home.join(MARKER_REL).exists());
         assert!(
-            !user_home.join(".claude/settings.json").exists(),
+            !user_home.join(".claude.json").exists(),
             "no client is wired to a service that did not install"
         );
         let _ = std::fs::remove_dir_all(&root);
