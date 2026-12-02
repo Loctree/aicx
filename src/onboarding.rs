@@ -93,41 +93,56 @@ const PHRASE_CATEGORIES: [(&str, &str); 5] = [
 struct McpClientSpec {
     id: &'static str,
     label: &'static str,
-    config_rel: &'static str,
-    /// The key this client reads its endpoint from.
-    url_key: &'static str,
+    /// Files this client reads MCP servers from, relative to the user's home.
+    /// The first one is the path reported to the dashboard.
+    config_rels: &'static [&'static str],
+    format: McpConfigFormat,
     /// Keys that already count as wired when they hold our endpoint.
     accepted_url_keys: &'static [&'static str],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum McpConfigFormat {
+    Json,
+    Toml,
+}
+
+/// The files each client really reads (not a `settings.json` it ignores).
 static MCP_CLIENTS: [McpClientSpec; 4] = [
+    // Claude Code keeps user-scope MCP servers in `~/.claude.json`.
     McpClientSpec {
         id: "claude",
         label: "Claude Code",
-        config_rel: ".claude/settings.json",
-        url_key: "url",
+        config_rels: &[".claude.json"],
+        format: McpConfigFormat::Json,
         accepted_url_keys: &["url"],
     },
+    // Codex reads `[mcp_servers.aicx]` from `~/.codex/config.toml`.
     McpClientSpec {
         id: "codex",
         label: "OpenAI Codex",
-        config_rel: ".codex/settings.json",
-        url_key: "url",
+        config_rels: &[".codex/config.toml"],
+        format: McpConfigFormat::Toml,
         accepted_url_keys: &["url"],
     },
+    // Gemini CLI: `httpUrl` selects Streamable HTTP, `url` alone would be SSE.
     McpClientSpec {
         id: "gemini",
         label: "Gemini CLI",
-        config_rel: ".gemini/settings.json",
-        url_key: "url",
-        accepted_url_keys: &["url", "httpUrl"],
+        config_rels: &[".gemini/settings.json"],
+        format: McpConfigFormat::Json,
+        accepted_url_keys: &["httpUrl"],
     },
-    // Antigravity keeps HTTP servers as `{ "serverUrl", "disabled" }` on disk.
+    // Antigravity keeps HTTP servers as `{ "serverUrl", "disabled" }` on disk,
+    // in two places depending on the build.
     McpClientSpec {
         id: "agy",
         label: "Antigravity (AGY)",
-        config_rel: ".gemini/config/mcp_config.json",
-        url_key: "serverUrl",
+        config_rels: &[
+            ".gemini/config/mcp_config.json",
+            ".gemini/antigravity/mcp_config.json",
+        ],
+        format: McpConfigFormat::Json,
         accepted_url_keys: &["serverUrl"],
     },
 ];
@@ -290,8 +305,7 @@ pub fn write_embedder_choice(home: &Path, backend: &str, cloud_url: Option<&str>
         "refusing unexpected config path"
     );
     let mut value: toml::Value = if path.is_file() {
-        // nosemgrep: rust.actix.path-traversal.tainted-path.tainted-path
-        let raw = std::fs::read_to_string(&path)?;
+        let raw = crate::sanitize::read_to_string_validated(&path)?;
         toml::from_str(&raw)?
     } else {
         toml::Value::Table(toml::map::Map::new())
@@ -1193,8 +1207,7 @@ fn render_embedder_config(home: &Path, selection: &EmbedderOnboardingSelection) 
     // Basename is a fixed constant under operator-owned AICX_HOME (not request input).
     let path = home.join("config.toml");
     let mut value: toml::Value = if path.is_file() {
-        // nosemgrep: rust.actix.path-traversal.tainted-path.tainted-path
-        let raw = std::fs::read_to_string(&path).context("read config.toml")?;
+        let raw = crate::sanitize::read_to_string_validated(&path).context("read config.toml")?;
         toml::from_str(&raw).context("config.toml is not valid TOML; it was left untouched")?
     } else {
         toml::Value::Table(toml::map::Map::new())
@@ -1385,37 +1398,180 @@ fn client_mcp_url(port: u16) -> String {
     format!("http://127.0.0.1:{port}/mcp")
 }
 
-fn mcp_entry_is_wired(entry: &serde_json::Value, spec: &McpClientSpec, port: u16) -> bool {
+/// The Bearer token the service enforces, for the client entries. The
+/// persistent token file wins (it is what a LaunchAgent/systemd service reads),
+/// then `AICX_HTTP_AUTH_TOKEN`. `None` means no token exists yet.
+fn mcp_bearer_token() -> Option<String> {
+    let from_file = crate::aicx_home::resolve().ok().and_then(|home| {
+        crate::sanitize::read_to_string_validated(&home.join("auth-token")).ok()
+    });
+    from_file
+        .or_else(|| std::env::var("AICX_HTTP_AUTH_TOKEN").ok())
+        .map(|raw| raw.trim().to_string())
+        .filter(|token| !token.is_empty())
+}
+
+fn bearer_header(token: &str) -> String {
+    format!("Bearer {token}")
+}
+
+fn url_is_ours(url: &str, port: u16) -> bool {
+    let url = url.trim_end_matches('/');
+    url == client_mcp_url(port) || url == format!("http://localhost:{port}/mcp")
+}
+
+fn mcp_entry_is_wired(
+    entry: &serde_json::Value,
+    spec: &McpClientSpec,
+    port: u16,
+    token: Option<&str>,
+) -> bool {
     if entry.get("disabled").and_then(serde_json::Value::as_bool) == Some(true) {
         return false;
     }
-    let loopback = client_mcp_url(port);
-    let localhost = format!("http://localhost:{port}/mcp");
-    spec.accepted_url_keys
+    // Claude Code rejects a url entry that does not say `"type": "http"`.
+    if spec.id == "claude" && entry.get("type").and_then(serde_json::Value::as_str) != Some("http")
+    {
+        return false;
+    }
+    let url_matches = spec
+        .accepted_url_keys
         .iter()
         .filter_map(|key| entry.get(*key).and_then(serde_json::Value::as_str))
-        .map(|url| url.trim_end_matches('/'))
-        .any(|url| url == loopback || url == localhost)
+        .any(|url| url_is_ours(url, port));
+    if !url_matches {
+        return false;
+    }
+    match token {
+        Some(token) => {
+            entry
+                .get("headers")
+                .and_then(|headers| headers.get("Authorization"))
+                .and_then(serde_json::Value::as_str)
+                == Some(bearer_header(token).as_str())
+        }
+        None => true,
+    }
 }
 
-fn client_is_wired(path: &Path, spec: &McpClientSpec, port: u16) -> bool {
+/// The JSON entry a client reads. Without a token the client's existing
+/// `headers` survive, so a hand-set credential is never dropped.
+fn build_mcp_entry(
+    spec: &McpClientSpec,
+    port: u16,
+    token: Option<&str>,
+    existing: &serde_json::Value,
+) -> serde_json::Value {
+    let url = client_mcp_url(port);
+    let mut entry = serde_json::Map::new();
+    match spec.id {
+        "claude" => {
+            entry.insert("type".to_string(), "http".into());
+            entry.insert("url".to_string(), url.into());
+        }
+        "gemini" => {
+            entry.insert("httpUrl".to_string(), url.clone().into());
+            entry.insert("url".to_string(), url.into());
+        }
+        _ => {
+            entry.insert("serverUrl".to_string(), url.into());
+        }
+    }
+    match token {
+        Some(token) => {
+            entry.insert(
+                "headers".to_string(),
+                serde_json::json!({ "Authorization": bearer_header(token) }),
+            );
+        }
+        None => {
+            if let Some(headers) = existing.get("headers") {
+                entry.insert("headers".to_string(), headers.clone());
+            }
+        }
+    }
+    if spec.id == "agy" {
+        entry.insert("disabled".to_string(), serde_json::Value::Bool(false));
+    }
+    serde_json::Value::Object(entry)
+}
+
+fn codex_entry_is_wired(entry: &toml::Value, port: u16, token: Option<&str>) -> bool {
+    if entry.get("enabled").and_then(toml::Value::as_bool) == Some(false)
+        || entry.get("command").is_some()
+    {
+        return false;
+    }
+    let url_matches = entry
+        .get("url")
+        .and_then(toml::Value::as_str)
+        .is_some_and(|url| url_is_ours(url, port));
+    if !url_matches {
+        return false;
+    }
+    match token {
+        Some(token) => {
+            entry
+                .get("http_headers")
+                .and_then(|headers| headers.get("Authorization"))
+                .and_then(toml::Value::as_str)
+                == Some(bearer_header(token).as_str())
+        }
+        None => true,
+    }
+}
+
+/// Whether the client this config belongs to looks installed. `~/.claude.json`
+/// sits in `$HOME`, so its parent always exists and cannot tell.
+fn client_present(path: &Path, spec: &McpClientSpec) -> bool {
+    if spec.id == "claude" {
+        return path.is_file() || path.parent().is_some_and(|home| home.join(".claude").is_dir());
+    }
+    path.parent().is_some_and(Path::is_dir)
+}
+
+fn client_is_wired(path: &Path, spec: &McpClientSpec, port: u16, token: Option<&str>) -> bool {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return false;
     };
-    let Ok(root) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return false;
-    };
-    root.get("mcpServers")
-        .and_then(|servers| servers.get("aicx"))
-        .is_some_and(|entry| mcp_entry_is_wired(entry, spec, port))
+    match spec.format {
+        McpConfigFormat::Json => serde_json::from_str::<serde_json::Value>(&raw)
+            .ok()
+            .and_then(|root| {
+                root.get("mcpServers")
+                    .and_then(|servers| servers.get("aicx"))
+                    .map(|entry| mcp_entry_is_wired(entry, spec, port, token))
+            })
+            .unwrap_or(false),
+        McpConfigFormat::Toml => toml::from_str::<toml::Value>(&raw)
+            .ok()
+            .and_then(|root| {
+                root.get("mcp_servers")
+                    .and_then(|servers| servers.get("aicx"))
+                    .map(|entry| codex_entry_is_wired(entry, port, token))
+            })
+            .unwrap_or(false),
+    }
+}
+
+/// Write a client config. The entry can hold the Bearer token, so the file is
+/// replaced atomically and ends up `0600` whatever it was before.
+fn write_client_config(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    crate::legacy_archive::atomic_write::atomic_write_private(&target, bytes)
 }
 
 /// Point one client at the service. `Ok(false)` means the client is not here.
 ///
 /// A matching entry is left byte-for-byte alone. A file this code cannot read
-/// as a JSON object is refused rather than overwritten.
-fn wire_one_client(path: &Path, spec: &McpClientSpec, port: u16) -> Result<bool, String> {
-    if !path.parent().is_some_and(Path::is_dir) {
+/// as the client's format is refused rather than overwritten.
+fn wire_one_client(
+    path: &Path,
+    spec: &McpClientSpec,
+    port: u16,
+    token: Option<&str>,
+) -> Result<bool, String> {
+    if !client_present(path, spec) || !path.parent().is_some_and(Path::is_dir) {
         return Ok(false);
     }
     let raw = match std::fs::read_to_string(path) {
@@ -1423,10 +1579,30 @@ fn wire_one_client(path: &Path, spec: &McpClientSpec, port: u16) -> Result<bool,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(err) => return Err(format!("cannot read {}: {err}", path.display())),
     };
+    let bytes = match spec.format {
+        McpConfigFormat::Json => wire_json_entry(path, &raw, spec, port, token)?,
+        McpConfigFormat::Toml => wire_toml_entry(path, &raw, port, token)?,
+    };
+    let Some(bytes) = bytes else {
+        return Ok(true);
+    };
+    write_client_config(path, &bytes)
+        .map_err(|err| format!("cannot write {}: {err}", path.display()))?;
+    Ok(true)
+}
+
+/// New file bytes for a JSON client, or `None` when it is already wired.
+fn wire_json_entry(
+    path: &Path,
+    raw: &str,
+    spec: &McpClientSpec,
+    port: u16,
+    token: Option<&str>,
+) -> Result<Option<Vec<u8>>, String> {
     let mut root = if raw.trim().is_empty() {
         serde_json::Value::Object(serde_json::Map::new())
     } else {
-        serde_json::from_str::<serde_json::Value>(&raw)
+        serde_json::from_str::<serde_json::Value>(raw)
             .map_err(|_| format!("{} is not valid JSON; left untouched", path.display()))?
     };
     let Some(root_object) = root.as_object_mut() else {
@@ -1447,31 +1623,365 @@ fn wire_one_client(path: &Path, spec: &McpClientSpec, port: u16) -> Result<bool,
     let entry = servers
         .entry("aicx")
         .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
-    if mcp_entry_is_wired(entry, spec, port) {
-        return Ok(true);
+    if mcp_entry_is_wired(entry, spec, port, token) {
+        return Ok(None);
     }
-    let mut wired = serde_json::Map::new();
-    wired.insert(
-        spec.url_key.to_string(),
-        serde_json::Value::String(client_mcp_url(port)),
-    );
-    if let Some(headers) = entry.get("headers") {
-        wired.insert("headers".to_string(), headers.clone());
-    }
-    if spec.id == "agy" {
-        wired.insert("disabled".to_string(), serde_json::Value::Bool(false));
-    }
-    *entry = serde_json::Value::Object(wired);
+    *entry = build_mcp_entry(spec, port, token, entry);
     let mut bytes = serde_json::to_vec_pretty(&root)
         .map_err(|err| format!("cannot render {}: {err}", path.display()))?;
     bytes.push(b'\n');
-    write_user_file(path, &bytes)
-        .map_err(|err| format!("cannot write {}: {err}", path.display()))?;
-    Ok(true)
+    Ok(Some(bytes))
+}
+
+/// New file bytes for `~/.codex/config.toml`, or `None` when already wired.
+fn wire_toml_entry(
+    path: &Path,
+    raw: &str,
+    port: u16,
+    token: Option<&str>,
+) -> Result<Option<Vec<u8>>, String> {
+    if !raw.trim().is_empty() {
+        let parsed = toml::from_str::<toml::Value>(raw)
+            .map_err(|_| format!("{} is not valid TOML; left untouched", path.display()))?;
+        let wired = parsed
+            .get("mcp_servers")
+            .and_then(|servers| servers.get("aicx"))
+            .is_some_and(|entry| codex_entry_is_wired(entry, port, token));
+        if wired {
+            return Ok(None);
+        }
+    }
+    let mut fields = vec![("url", toml_basic_string(&client_mcp_url(port)))];
+    if let Some(token) = token {
+        fields.push((
+            "http_headers",
+            format!(
+                "{{ Authorization = {} }}",
+                toml_basic_string(&bearer_header(token))
+            ),
+        ));
+    }
+    // HTTP replaces stdio, so stdio-only keys go. With a token written, a
+    // second credential source (env header, bearer env var) would fight it.
+    let mut stale: Vec<&str> = CODEX_STDIO_KEYS.to_vec();
+    if token.is_some() {
+        stale.extend(CODEX_COMPETING_AUTH_KEYS);
+    }
+    let updated = upsert_toml_table(raw, &["mcp_servers", "aicx"], &fields, &stale)
+        .map_err(|reason| format!("{}: {reason}", path.display()))?;
+    Ok(Some(updated.into_bytes()))
+}
+
+// ── Surgical TOML table updater ─────────────────────────────────────
+//
+// `toml::to_string` would reflow the user's whole config.toml and eat its
+// comments. This edits one table's keys in place and leaves every other line,
+// section and subsection (e.g. `[mcp_servers.aicx.tools.*]`) byte-for-byte.
+// Mirrors `tools/configure_mcp_clients.py`.
+
+/// Codex keys that only make sense for a stdio server.
+const CODEX_STDIO_KEYS: [&str; 5] = ["command", "args", "env", "env_vars", "cwd"];
+/// Credential sources that would compete with an `http_headers` Authorization.
+const CODEX_COMPETING_AUTH_KEYS: [&str; 2] = ["env_http_headers", "bearer_token_env_var"];
+
+fn toml_basic_string(value: &str) -> String {
+    toml::Value::String(value.to_string()).to_string()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum TomlLine {
+    Header { parts: Vec<String>, array: bool },
+    Key(Vec<String>),
+    /// Continuation of a multi-line value.
+    Cont,
+    Other,
+}
+
+/// Scan state across lines: an open multi-line string delimiter, and the
+/// bracket depth of a value that spans lines.
+#[derive(Default)]
+struct TomlScan {
+    multiline: Option<&'static str>,
+    depth: i32,
+}
+
+fn toml_advance(line: &str, state: &mut TomlScan) {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if let Some(delim) = state.multiline {
+            if delim == "\"\"\"" && bytes[i] == b'\\' {
+                i += 2;
+            } else if bytes[i..].starts_with(delim.as_bytes()) {
+                state.multiline = None;
+                i += 3;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        match bytes[i] {
+            b'#' => return,
+            quote @ (b'"' | b'\'') => {
+                if bytes[i..].starts_with(&[quote; 3]) {
+                    state.multiline = Some(if quote == b'"' { "\"\"\"" } else { "'''" });
+                    i += 3;
+                } else if quote == b'"' {
+                    i += 1;
+                    while i < bytes.len() && bytes[i] != b'"' {
+                        i += if bytes[i] == b'\\' { 2 } else { 1 };
+                    }
+                    i += 1;
+                } else {
+                    i = match line[i + 1..].find('\'') {
+                        Some(end) => i + end + 2,
+                        None => bytes.len(),
+                    };
+                }
+            }
+            b'[' | b'{' => {
+                state.depth += 1;
+                i += 1;
+            }
+            b']' | b'}' => {
+                state.depth -= 1;
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+}
+
+/// Parse a bare/quoted dotted key at `text[start..]`: the parts and the index
+/// right after the key (whitespace skipped).
+fn toml_key_path(text: &str, start: usize) -> Option<(Vec<String>, usize)> {
+    let bytes = text.as_bytes();
+    let mut parts = Vec::new();
+    let mut i = start;
+    loop {
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+            i += 1;
+        }
+        match *bytes.get(i)? {
+            b'"' => {
+                let mut j = i + 1;
+                let mut buf = Vec::new();
+                while j < bytes.len() && bytes[j] != b'"' {
+                    if bytes[j] == b'\\' && j + 1 < bytes.len() {
+                        buf.push(bytes[j + 1]);
+                        j += 2;
+                    } else {
+                        buf.push(bytes[j]);
+                        j += 1;
+                    }
+                }
+                if j >= bytes.len() {
+                    return None;
+                }
+                parts.push(String::from_utf8(buf).ok()?);
+                i = j + 1;
+            }
+            b'\'' => {
+                let end = i + 1 + text[i + 1..].find('\'')?;
+                parts.push(text[i + 1..end].to_string());
+                i = end + 1;
+            }
+            _ => {
+                let mut j = i;
+                while j < bytes.len()
+                    && (bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b'_' | b'-'))
+                {
+                    j += 1;
+                }
+                if j == i {
+                    return None;
+                }
+                parts.push(text[i..j].to_string());
+                i = j;
+            }
+        }
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+            i += 1;
+        }
+        if bytes.get(i) == Some(&b'.') {
+            i += 1;
+            continue;
+        }
+        return Some((parts, i));
+    }
+}
+
+/// Classify a line that starts at bracket depth 0 outside any string.
+fn toml_classify(line: &str) -> TomlLine {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return TomlLine::Other;
+    }
+    if trimmed.starts_with('[') {
+        let array = trimmed.starts_with("[[");
+        let closer = if array { "]]" } else { "]" };
+        let Some((parts, end)) = toml_key_path(trimmed, closer.len()) else {
+            return TomlLine::Other;
+        };
+        if !trimmed[end..].starts_with(closer) {
+            return TomlLine::Other;
+        }
+        let rest = trimmed[end + closer.len()..].trim();
+        if !rest.is_empty() && !rest.starts_with('#') {
+            return TomlLine::Other;
+        }
+        return TomlLine::Header { parts, array };
+    }
+    match toml_key_path(trimmed, 0) {
+        Some((parts, end)) if trimmed[end..].starts_with('=') => TomlLine::Key(parts),
+        _ => TomlLine::Other,
+    }
+}
+
+fn toml_path_starts_with(path: &[String], prefix: &[&str]) -> bool {
+    path.len() >= prefix.len()
+        && path
+            .iter()
+            .zip(prefix)
+            .all(|(part, wanted)| part.as_str() == *wanted)
+}
+
+/// Set `fields` (`key`, rendered value) under `[table]` and drop stale `drop`
+/// keys. Keys already present are replaced in place, missing ones land right
+/// under the header, a missing table is appended (before its own subsections
+/// when only those exist). `Err` carries a reason and nothing is rewritten.
+fn upsert_toml_table(
+    raw: &str,
+    table: &[&str],
+    fields: &[(&str, String)],
+    drop: &[&str],
+) -> Result<String, String> {
+    let newline = if raw.contains("\r\n") { "\r\n" } else { "\n" };
+    let lines: Vec<&str> = raw.split_inclusive('\n').collect();
+    let mut scan = TomlScan::default();
+    let mut infos = Vec::with_capacity(lines.len());
+    for line in &lines {
+        let info = if scan.multiline.is_none() && scan.depth == 0 {
+            toml_classify(line)
+        } else {
+            TomlLine::Cont
+        };
+        infos.push(info);
+        toml_advance(line, &mut scan);
+    }
+
+    // `aicx = { .. }` under [mcp_servers] (or a dotted root key) would be
+    // duplicated by a `[mcp_servers.aicx]` header, so refuse it.
+    let mut current: Vec<String> = Vec::new();
+    for info in &infos {
+        match info {
+            TomlLine::Header { parts, .. } => current = parts.clone(),
+            TomlLine::Key(parts) => {
+                let full: Vec<String> = current.iter().chain(parts.iter()).cloned().collect();
+                if toml_path_starts_with(&full, table) && !toml_path_starts_with(&current, table) {
+                    return Err(
+                        "aicx is defined inline in the TOML; edit it by hand".to_string()
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let set_lines: Vec<(&str, String)> = fields
+        .iter()
+        .map(|(key, value)| (*key, format!("{key} = {value}{newline}")))
+        .collect();
+    let is_managed = |key: &str| {
+        set_lines.iter().any(|(set, _)| *set == key) || drop.contains(&key)
+    };
+
+    let start = infos.iter().position(|info| {
+        matches!(info, TomlLine::Header { parts, array: false }
+            if parts.len() == table.len() && toml_path_starts_with(parts, table))
+    });
+
+    let Some(start) = start else {
+        let mut block = vec![format!("[{}]{newline}", table.join("."))];
+        block.extend(set_lines.iter().map(|(_, line)| line.clone()));
+        let sub = infos.iter().position(|info| {
+            matches!(info, TomlLine::Header { parts, .. }
+                if parts.len() > table.len() && toml_path_starts_with(parts, table))
+        });
+        let mut out: Vec<String> = lines.iter().map(|line| (*line).to_string()).collect();
+        if let Some(sub) = sub {
+            let tail = out.split_off(sub);
+            out.extend(block);
+            out.push(newline.to_string());
+            out.extend(tail);
+            return Ok(out.concat());
+        }
+        if let Some(last) = out.last_mut()
+            && !last.ends_with(['\n', '\r'])
+        {
+            last.push_str(newline);
+        }
+        if out.last().is_some_and(|last| !last.trim().is_empty()) {
+            out.push(newline.to_string());
+        }
+        out.extend(block);
+        return Ok(out.concat());
+    };
+
+    let end = infos
+        .iter()
+        .enumerate()
+        .skip(start + 1)
+        .find(|(_, info)| matches!(info, TomlLine::Header { .. }))
+        .map_or(lines.len(), |(index, _)| index);
+
+    let mut written: Vec<&str> = Vec::new();
+    let mut body: Vec<String> = Vec::new();
+    let mut index = start + 1;
+    while index < end {
+        if let TomlLine::Key(parts) = &infos[index]
+            && is_managed(parts[0].as_str())
+        {
+            let key = parts[0].as_str();
+            let mut next = index + 1;
+            while next < end && infos[next] == TomlLine::Cont {
+                next += 1;
+            }
+            if parts.len() == 1
+                && !written.contains(&key)
+                && let Some((_, line)) = set_lines.iter().find(|(set, _)| *set == key)
+            {
+                body.push(line.clone());
+                written.push(key);
+            }
+            index = next;
+            continue;
+        }
+        body.push(lines[index].to_string());
+        index += 1;
+    }
+
+    let mut header = lines[start].to_string();
+    if !header.ends_with(['\n', '\r']) {
+        header.push_str(newline);
+    }
+    let mut out: Vec<String> = lines[..start].iter().map(|line| (*line).to_string()).collect();
+    out.push(header);
+    out.extend(
+        set_lines
+            .iter()
+            .filter(|(key, _)| !written.contains(key))
+            .map(|(_, line)| line.clone()),
+    );
+    out.extend(body);
+    out.extend(lines[end..].iter().map(|line| (*line).to_string()));
+    Ok(out.concat())
 }
 
 /// Point the selected MCP clients at `http://127.0.0.1:<port>/mcp`. Idempotent.
-/// Every other server in those files stays, and no API key is ever written.
+/// Every other server in those files stays. The service's Bearer token is
+/// written into each entry (the service rejects calls without it), and into
+/// nothing else.
 pub fn wire_mcp_clients(port: u16, selected_clients: &[String]) -> McpWiringReport {
     match crate::os_user_home() {
         Some(user_home) => wire_mcp_clients_in(&user_home, port, selected_clients),
@@ -1487,6 +1997,20 @@ fn wire_mcp_clients_in(
     port: u16,
     selected_clients: &[String],
 ) -> McpWiringReport {
+    wire_mcp_clients_with_token(
+        user_home,
+        port,
+        selected_clients,
+        mcp_bearer_token().as_deref(),
+    )
+}
+
+fn wire_mcp_clients_with_token(
+    user_home: &Path,
+    port: u16,
+    selected_clients: &[String],
+    token: Option<&str>,
+) -> McpWiringReport {
     let mut report = McpWiringReport::default();
     for id in selected_clients {
         let id = id.trim();
@@ -1497,14 +2021,30 @@ fn wire_mcp_clients_in(
             continue;
         };
         let already_handled = report.wired.iter().any(|seen| seen == spec.id)
-            || report.skipped.iter().any(|seen| seen == spec.id);
+            || report.skipped.iter().any(|seen| seen == spec.id)
+            || report
+                .failed
+                .iter()
+                .any(|seen| seen.starts_with(&format!("{}:", spec.id)));
         if already_handled {
             continue;
         }
-        match wire_one_client(&user_home.join(spec.config_rel), spec, port) {
-            Ok(true) => report.wired.push(spec.id.to_string()),
-            Ok(false) => report.skipped.push(spec.id.to_string()),
-            Err(reason) => report.failed.push(format!("{}: {reason}", spec.id)),
+        let mut wired_any = false;
+        let mut failed_any = false;
+        for rel in spec.config_rels {
+            match wire_one_client(&user_home.join(rel), spec, port, token) {
+                Ok(true) => wired_any = true,
+                Ok(false) => {}
+                Err(reason) => {
+                    failed_any = true;
+                    report.failed.push(format!("{}: {reason}", spec.id));
+                }
+            }
+        }
+        if wired_any {
+            report.wired.push(spec.id.to_string());
+        } else if !failed_any {
+            report.skipped.push(spec.id.to_string());
         }
     }
     report
@@ -1872,16 +2412,29 @@ fn inspect_services(home: &Path, user_home: &Path, port: u16) -> OnboardingServi
 }
 
 fn inspect_mcp_clients(user_home: &Path, port: u16) -> Vec<OnboardingMcpClient> {
+    let token = mcp_bearer_token();
     MCP_CLIENTS
         .iter()
         .map(|spec| {
-            let path = user_home.join(spec.config_rel);
+            let paths: Vec<PathBuf> = spec
+                .config_rels
+                .iter()
+                .map(|rel| user_home.join(rel))
+                .collect();
+            let present: Vec<&PathBuf> = paths
+                .iter()
+                .filter(|path| client_present(path, spec))
+                .collect();
             OnboardingMcpClient {
                 id: spec.id,
                 label: spec.label,
-                detected: path.parent().is_some_and(Path::is_dir),
-                wired: client_is_wired(&path, spec, port),
-                config_path: path.display().to_string(),
+                detected: !present.is_empty(),
+                // Every config this client has on this machine must be wired.
+                wired: !present.is_empty()
+                    && present
+                        .iter()
+                        .all(|path| client_is_wired(path, spec, port, token.as_deref())),
+                config_path: paths[0].display().to_string(),
             }
         })
         .collect()
