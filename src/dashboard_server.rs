@@ -253,7 +253,7 @@ pub async fn run_dashboard_server(config: DashboardServerConfig) -> Result<()> {
     eprintln!("  CORS: {}", config.cors_policy.label());
     eprintln!("  Auth: Bearer required on data routes (source: {auth_source_label})");
     eprintln!(
-        "  Browser: enter the Bearer token from AICX_HOME/auth-token or your configured override"
+        "  Browser: loopback launches sign in through a one-time link; otherwise paste the Bearer token from AICX_HOME/auth-token on /auth"
     );
     if let Some(msg) = auth::proxy_rate_limit_warning(config.host) {
         eprintln!("  ⚠ Rate-limit (proxy): {msg}");
@@ -267,12 +267,21 @@ pub async fn run_dashboard_server(config: DashboardServerConfig) -> Result<()> {
     .context("Dashboard server runtime terminated unexpectedly")
 }
 
-/// Browser launch URL. The fragment is consumed by the shell and kept out of HTTP requests.
+/// Browser launch URL.
+///
+/// On loopback with auth enforced this is a one-time `/auth/exchange` link: a
+/// random code (30 s, single use) that the server turns into an `HttpOnly`
+/// session cookie. The master token is never put in the URL, so it cannot leak
+/// through `argv` (`ps`), shell history or the browser address bar.
+/// Registering the code lives in this process, so the launcher and the server
+/// must be the same process, as they are for `aicx dashboard`.
 pub fn login_url(host: IpAddr, port: u16, auth: &AuthConfig) -> String {
     let addr = SocketAddr::new(host, port);
-    if let Some(token) = auth.token.as_deref().filter(|_| auth.is_enforced()) {
-        let token = operator::urlencoding_min(token);
-        format!("http://{addr}/#token={token}")
+    if auth.is_enforced()
+        && host.is_loopback()
+        && let Some(code) = auth::issue_login_nonce()
+    {
+        format!("http://{addr}/auth/exchange?code={code}")
     } else {
         format!("http://{addr}/")
     }
@@ -332,11 +341,7 @@ fn assemble_router(state: Arc<DashboardServerState>, mount_health: bool) -> Rout
         .route("/manifest.webmanifest", get(get_manifest))
         .route("/service-worker.js", get(get_service_worker))
         .route("/auth", get(operator::get_auth_page))
-        .route("/auth/tailscale", get(operator::auth_tailscale))
-        .route("/auth/google", get(operator::auth_google_start))
-        .route("/auth/github", get(operator::auth_github_start))
-        .route("/auth/google/callback", get(operator::auth_google_callback))
-        .route("/auth/github/callback", get(operator::auth_github_callback));
+        .route("/auth/exchange", get(operator::get_auth_exchange));
     if mount_health {
         public_router = public_router
             .route("/health", get(get_health))
@@ -373,9 +378,18 @@ fn assemble_router(state: Arc<DashboardServerState>, mount_health: bool) -> Rout
         )
         .route("/api/index", post(operator::post_index));
 
-    let api_router = auth::require_auth_layer(api_router, state.config.auth.clone());
+    let api_router = auth::require_session_auth_layer(api_router, state.config.auth.clone());
+
+    // Login and logout are the only unauthenticated POSTs. They sit outside the
+    // auth layer (nobody has a session yet) but inside the rate limit.
+    let session_router: Router<Arc<DashboardServerState>> = auth::rate_limited(
+        Router::new()
+            .route("/api/auth/login", post(operator::post_auth_login))
+            .route("/api/auth/logout", post(operator::post_auth_logout)),
+    );
 
     public_router
+        .merge(session_router)
         .merge(api_router)
         .layer(middleware::from_fn_with_state(
             state.clone(),

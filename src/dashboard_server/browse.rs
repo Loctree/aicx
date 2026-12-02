@@ -91,7 +91,14 @@ pub(super) struct BrowseParams {
     #[serde(default = "default_browse_sort")]
     sort: String,
     since: Option<String>,
+    /// Cap on `records` after filtering and sorting, clamped to
+    /// `1..=BROWSE_LIMIT_MAX`. `projects`, `agents`, `kinds` and `stats` still
+    /// describe the whole corpus.
+    limit: Option<usize>,
 }
+
+/// Largest `?limit=` `/api/browse` honors.
+const BROWSE_LIMIT_MAX: usize = 400;
 
 fn default_browse_sort() -> String {
     "newest".to_string()
@@ -200,6 +207,9 @@ pub(super) async fn get_browse(
     match params.sort.as_str() {
         "oldest" => records.sort_by_key(|r| r.sort_ts),
         _ => records.sort_by_key(|b| std::cmp::Reverse(b.sort_ts)),
+    }
+    if let Some(limit) = params.limit {
+        records.truncate(limit.clamp(1, BROWSE_LIMIT_MAX));
     }
 
     (

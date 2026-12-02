@@ -2,7 +2,8 @@
 
 /// JavaScript for the server-mode shell — all data fetched via API.
 /// v6.1: real filters, sort, inline markdown, URL state, expand/collapse,
-/// human Bearer login (localStorage) so `/api/*` auth works in a browser.
+/// human Bearer login exchanged for an HttpOnly session cookie, so `/api/*`
+/// auth works in a browser without the token ever reaching page script.
 pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -95,24 +96,30 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
 
   const renderMarkdown = AicxMarkdown.renderMarkdown;
 
-  /* --- browser Bearer auth (human UX; server still owns cascade) -------- */
-  const AUTH_KEY = 'aicx_dashboard_token';
-  let browserToken;
-  const getToken = () => {
-    if (browserToken !== undefined) return browserToken;
-    try { return localStorage.getItem(AUTH_KEY) || ''; } catch (_) { return ''; }
-  };
-  const clearToken = () => {
-    browserToken = '';
-    try { localStorage.removeItem(AUTH_KEY); } catch (_) {}
-  };
-  const saveToken = (tok) => {
-    browserToken = tok;
-    try { localStorage.setItem(AUTH_KEY, tok); } catch (_) {}
+  /* --- browser auth: HttpOnly session cookie -------------------------------
+     The Bearer token is typed once into the login form and exchanged for an
+     HttpOnly cookie at /api/auth/login. Page script never holds the token and
+     nothing is kept in localStorage; fetch() sends the cookie by itself. */
+  const signOut = () => {
+    return fetch('/api/auth/logout', {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'x-ai-contexters-action': 'regenerate' },
+    }).catch(function() {}).then(function() { showLogin('Signed out.'); });
   };
   const setAuthState = (authenticated) => {
     const access = $('ctx-access');
-    if (access) access.textContent = authenticated ? 'Authenticated · Bearer token' : 'Bearer token required';
+    if (access) access.textContent = authenticated ? 'Authenticated \u00b7 session' : 'Bearer token required';
+    let out = $('ctx-signout');
+    if (authenticated && access && !out) {
+      out = document.createElement('a');
+      out.id = 'ctx-signout';
+      out.setAttribute('href', '/auth');
+      out.textContent = 'Sign out';
+      out.style.marginLeft = '0.5em';
+      out.addEventListener('click', function(e) { e.preventDefault(); signOut(); });
+      access.after(out);
+    }
+    if (out) out.hidden = !authenticated;
   };
   const ensureLoginDom = () => {
     if (document.getElementById('aicx-auth-overlay')) return;
@@ -131,13 +138,18 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     document.body.appendChild(overlay);
     document.getElementById('aicx-auth-form').addEventListener('submit', function(e) {
       e.preventDefault();
-      const tok = (document.getElementById('aicx-auth-tok').value || '').trim();
+      const tokInput = document.getElementById('aicx-auth-tok');
+      const tok = (tokInput.value || '').trim();
       if (!tok) return;
       const err = document.getElementById('aicx-auth-err');
       const btn = document.getElementById('aicx-auth-btn');
       btn.disabled = true;
       if (err) err.style.display = 'none';
-      fetch('/api/status', { headers: { 'Authorization': 'Bearer ' + tok } })
+      fetch('/api/auth/login', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'content-type': 'application/json', 'x-ai-contexters-action': 'regenerate' },
+        body: JSON.stringify({ token: tok }),
+      })
         .then(function(r) {
           if (!r.ok) {
             if (err) {
@@ -146,19 +158,19 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
             }
             return null;
           }
-          return r.json();
+          tokInput.value = '';
+          return apiFetch('/api/status').then(function(r2) { return r2.json(); });
         })
         .then(function(data) {
           if (!data) return;
-          saveToken(tok);
           hideLogin();
           applyStatus(data);
           if (state.view === 'setup') showSetup();
           else loadBrowseData();
         })
         .catch(function(ex) {
-          if (err) {
-            err.textContent = 'Auth probe failed: ' + ex.message;
+          if (err && ex.status !== 401) {
+            err.textContent = 'Sign-in failed: ' + ex.message;
             err.style.display = 'block';
           }
         })
@@ -186,14 +198,10 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     if (tok) { tok.value = ''; setTimeout(function() { tok.focus(); }, 0); }
   };
   const apiFetch = (url, opts) => {
-    opts = opts || {};
-    const headers = Object.assign({}, opts.headers || {});
-    const t = getToken();
-    if (t) headers['Authorization'] = 'Bearer ' + t;
-    return fetch(url, Object.assign({}, opts, { headers: headers })).then(function(r) {
+    opts = Object.assign({}, opts || {}, { credentials: 'same-origin' });
+    return fetch(url, opts).then(function(r) {
       if (r.status === 401) {
-        clearToken();
-        showLogin('Unauthorized. Paste a valid token and try again.');
+        showLogin('Session expired or not signed in. Paste a valid token and try again.');
         const err = new Error('unauthorized');
         err.status = 401;
         throw err;
@@ -438,7 +446,11 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     apiFetch('/api/search/semantic?' + params.toString(), { signal: searchAbort.signal })
       .then(function(r) { return r.json(); })
       .then(function(data) {
-        if (!data.ok) { ui.summary.textContent = 'Search error: ' + (data.error || 'unknown'); return; }
+        if (!data.ok) {
+          const detail = [data.reason || data.error || 'unknown', data.recommendation].filter(Boolean).join(' \u2014 ');
+          ui.summary.textContent = 'Search error: ' + detail;
+          return;
+        }
         let rows = data.results.map(function(r) { return { record: r, score: r.score || 0 }; });
         rows = rows.filter(function(r) {
           if (state.agent && r.record.agent !== state.agent) return false;
@@ -648,19 +660,17 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
       });
   };
 
-  const consumeQueryToken = () => {
+  /* Old launch links carried the token in the URL. Drop it from the address
+     bar and history; it is never read or stored. */
+  const scrubLegacyToken = () => {
     try {
       const url = new URL(location.href);
       const fragment = new URLSearchParams(url.hash.slice(1));
       if (!fragment.has('token') && !url.searchParams.has('token')) return;
-      const token = (fragment.get('token') || url.searchParams.get('token') || '').trim();
       url.searchParams.delete('token');
-      if (fragment.has('token')) {
-        fragment.delete('token');
-        url.hash = fragment.toString();
-      }
+      fragment.delete('token');
+      url.hash = fragment.toString();
       history.replaceState(null, '', url.pathname + url.search + url.hash);
-      if (token) saveToken(token);
     } catch (_) {}
   };
 
@@ -1153,13 +1163,9 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
   if (navSetup) navSetup.addEventListener('click', showSetup);
 
   const boot = () => {
-    consumeQueryToken();
+    scrubLegacyToken();
     readUrlState();
     studio();
-    if (!getToken()) {
-      showLogin();
-      return;
-    }
     apiFetch('/api/status')
       .then(function(r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -1173,7 +1179,7 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
         if (state.view !== 'setup') loadBrowseData();
       })
       .catch(function(error) {
-        if (error.status !== 401) showLogin('Could not verify the token. Try again.');
+        if (error.status !== 401) showLogin('Could not verify the session. Try again.');
       });
   };
 
@@ -1183,7 +1189,8 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     registerHook: function(name, fn) { if (!hooks[name] || typeof fn !== 'function') return false; hooks[name].push(fn); return true; },
     refresh: refresh,
     reload: loadBrowseData,
-    clearAuth: function() { clearToken(); showLogin('Token cleared.'); },
+    signOut: signOut,
+    clearAuth: signOut,
   };
 
   boot();
