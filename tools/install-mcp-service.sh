@@ -38,6 +38,64 @@ PORT="${AICX_MCP_PORT:-8044}"
 
 note() { printf '  %s\n' "$*"; }
 
+# Follow symlinks without python or `readlink -f` (portable to old macOS).
+resolve_symlinks() {
+  local target="$1" link
+  while [ -L "$target" ]; do
+    link="$(readlink "$target")"
+    case "$link" in
+      /*) target="$link" ;;
+      *) target="$(dirname "$target")/$link" ;;
+    esac
+  done
+  printf '%s' "$target"
+}
+
+# macOS TCC (Full Disk Access, Removable Volumes) attributes a launchd job to the
+# executable it runs. The npm install puts a `#!/usr/bin/env node` shim on PATH,
+# so a plist pointing at it would make the grant target `node`, not `aicx`. When
+# AICX_BIN is that shim and the platform package's native Mach-O sits beside it,
+# return the Mach-O. Anything else (a real binary, a custom stub, a missing
+# sibling) is returned untouched.
+resolve_native_aicx_bin() {
+  local bin="$1" real first pkg_dir arch candidate
+  if [ "$(uname -s)" != "Darwin" ]; then
+    printf '%s' "$bin"
+    return 0
+  fi
+  real="$(resolve_symlinks "$bin")"
+  first="$(head -n 1 "$real" 2>/dev/null | tr -d '\000' | head -c 64 || true)"
+  case "$first" in
+    '#!/usr/bin/env node'*) ;;
+    *)
+      printf '%s' "$bin"
+      return 0
+      ;;
+  esac
+  case "$(uname -m)" in
+    arm64) arch="darwin-arm64" ;;
+    x86_64) arch="darwin-x64" ;;
+    *)
+      printf '%s' "$bin"
+      return 0
+      ;;
+  esac
+  # <...>/node_modules/@loctree/aicx/bin/aicx -> <...>/node_modules/@loctree/aicx
+  pkg_dir="$(cd "$(dirname "$real")/.." 2>/dev/null && pwd || true)"
+  if [ -n "$pkg_dir" ]; then
+    # Nested (global installs) first, then hoisted next to the wrapper package.
+    for candidate in \
+      "$pkg_dir/node_modules/@loctree/aicx-$arch/bin/aicx" \
+      "$(dirname "$pkg_dir")/aicx-$arch/bin/aicx"; do
+      if [ -x "$candidate" ] && [ -f "$candidate" ]; then
+        printf '%s' "$candidate"
+        return 0
+      fi
+    done
+  fi
+  printf '%s' "$bin"
+}
+
 if [ "$(uname -s)" != "Darwin" ]; then
   note "mcp service: skipped (launchd-only; this host is $(uname -s))"
   exit 0
@@ -90,7 +148,8 @@ if [ "$(basename "$AICX_BIN")" = "aicx-mcp" ]; then
     exit 1
   fi
 fi
-RUN_BIN="$AICX_BIN"
+# The plist runs the native Mach-O, never the npm `node` shim (see above).
+RUN_BIN="$(resolve_native_aicx_bin "$AICX_BIN")"
 
 # Local-only is the product default. Tailnet exposure is an explicit operator
 # decision via AICX_MCP_HOST. Auth is mandatory on every bind.

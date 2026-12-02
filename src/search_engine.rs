@@ -226,6 +226,88 @@ pub struct HybridRetrievalStatus {
     pub freshness_reason: &'static str,
 }
 
+/// What re-admits a generation after a privacy-policy change. A lexical-only
+/// generation (no dense vectors) is rebuilt by plain `aicx index`; pointing it
+/// at `--semantic` would ask for an embedder it never used.
+fn privacy_policy_recommendation(manifest: &aicx_retrieve::Manifest) -> String {
+    if manifest.dense_count == 0 {
+        "run aicx index (or click Build index in the dashboard) to admit the current privacy policy"
+            .into()
+    } else {
+        "run aicx index --semantic to admit the current privacy policy".into()
+    }
+}
+
+/// Default budget for the live-source freshness probe.
+const FRESHNESS_PROBE_TIMEOUT_MS_DEFAULT: u64 = 1500;
+/// Probe threads allowed to be stuck at once. A source root on a volume the
+/// process cannot open can block a thread inside the kernel with no way to
+/// cancel it; past this many, new probes report a timeout without spawning.
+const FRESHNESS_PROBES_MAX_IN_FLIGHT: usize = 4;
+
+static FRESHNESS_PROBES_IN_FLIGHT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+fn freshness_probe_timeout() -> std::time::Duration {
+    let millis = std::env::var("AICX_FRESHNESS_PROBE_TIMEOUT_MS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .unwrap_or(FRESHNESS_PROBE_TIMEOUT_MS_DEFAULT);
+    std::time::Duration::from_millis(millis)
+}
+
+/// Releases a probe slot even if the probe panics.
+struct FreshnessProbeSlot;
+
+impl Drop for FreshnessProbeSlot {
+    fn drop(&mut self) {
+        FRESHNESS_PROBES_IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Source freshness of a published generation, without ever stalling a search.
+///
+/// The check stats every source file against `[sources].root`. Under launchd
+/// without TCC access to a `/Volumes/*` root that walk can sit in the kernel's
+/// `open` indefinitely. The walk runs on a worker thread; if it has not answered
+/// within `AICX_FRESHNESS_PROBE_TIMEOUT_MS` (default 1500 ms) the search goes on
+/// with the already-published results and reports `freshness_verified: false`
+/// with reason `source_probe_timed_out`.
+fn bounded_generation_freshness(
+    manifest: &aicx_retrieve::Manifest,
+) -> (&'static str, &'static str) {
+    use std::sync::atomic::Ordering;
+
+    const TIMED_OUT: (&str, &str) = ("unknown", "source_probe_timed_out");
+    if FRESHNESS_PROBES_IN_FLIGHT.fetch_add(1, Ordering::SeqCst) >= FRESHNESS_PROBES_MAX_IN_FLIGHT {
+        FRESHNESS_PROBES_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+        return TIMED_OUT;
+    }
+    let slot = FreshnessProbeSlot;
+    let owned = manifest.clone();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("aicx-freshness-probe".to_string())
+        .spawn(move || {
+            let _slot = slot;
+            // The receiver is gone after a timeout; nobody is waiting for this.
+            let _ = sender.send(crate::source_index::generation_freshness_observation(
+                &owned,
+            ));
+        });
+    if spawned.is_err() {
+        // The unspawned closure was dropped with its slot, so the count is released.
+        return ("unknown", "source_observation_unavailable");
+    }
+    match receiver.recv_timeout(freshness_probe_timeout()) {
+        Ok(observation) => observation,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => TIMED_OUT,
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            ("unknown", "source_observation_unavailable")
+        }
+    }
+}
+
 impl HybridRetrievalStatus {
     pub fn freshness_warning(&self) -> Option<&'static str> {
         match self.freshness_reason {
@@ -237,6 +319,9 @@ impl HybridRetrievalStatus {
             }
             "source_observation_unavailable" => Some(
                 "AICX could not read the current catalog, sources or policy to verify freshness.",
+            ),
+            "source_probe_timed_out" => Some(
+                "Checking the source files for changes timed out (a slow or unreadable source volume). Results come from the published index; freshness is unverified.",
             ),
             _ => None,
         }
@@ -898,8 +983,7 @@ fn try_lexical_search_native(
                     reason:
                         "privacy policy changed since this generation; stored text cannot be served"
                             .into(),
-                    recommendation: "run aicx index --semantic to admit the current privacy policy"
-                        .into(),
+                    recommendation: privacy_policy_recommendation(&manifest),
                 });
             }
         }
@@ -1710,8 +1794,7 @@ fn try_semantic_search_native(
             SemanticError::RetrievalManifestStale {
                 path: path.clone(),
                 reason: format!("{error:#}"),
-                recommendation: "run aicx index --semantic to admit the current privacy policy"
-                    .into(),
+                recommendation: privacy_policy_recommendation(manifest),
             }
         })?;
         if let Some(expected) = &manifest.semantic_input_contract {
@@ -2230,8 +2313,7 @@ fn hybrid_score_pct(score: f32) -> u8 {
 
 impl From<&aicx_retrieve::Manifest> for HybridRetrievalStatus {
     fn from(manifest: &aicx_retrieve::Manifest) -> Self {
-        let (freshness, freshness_reason) =
-            crate::source_index::generation_freshness_observation(manifest);
+        let (freshness, freshness_reason) = bounded_generation_freshness(manifest);
         Self {
             generation_id: manifest.generation_id.clone(),
             source_chunk_count: manifest.source_chunk_count,
