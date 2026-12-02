@@ -109,17 +109,19 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
   const setAuthState = (authenticated) => {
     const access = $('ctx-access');
     if (access) access.textContent = authenticated ? 'Authenticated \u00b7 session' : 'Bearer token required';
-    let out = $('ctx-signout');
-    if (authenticated && access && !out) {
-      out = document.createElement('a');
-      out.id = 'ctx-signout';
-      out.setAttribute('href', '/auth');
-      out.textContent = 'Sign out';
-      out.style.marginLeft = '0.5em';
-      out.addEventListener('click', function(e) { e.preventDefault(); signOut(); });
-      access.after(out);
+    const link = document.querySelector('a[href="/auth"]');
+    if (!link) return;
+    if (!link.dataset.aicxAuthBound) {
+      link.dataset.aicxAuthBound = '1';
+      link.addEventListener('click', function(e) {
+        if (link.dataset.aicxSignedIn === '1') {
+          e.preventDefault();
+          signOut();
+        }
+      });
     }
-    if (out) out.hidden = !authenticated;
+    link.dataset.aicxSignedIn = authenticated ? '1' : '0';
+    link.textContent = authenticated ? 'Sign out' : 'Sign in';
   };
   const ensureLoginDom = () => {
     if (document.getElementById('aicx-auth-overlay')) return;
@@ -660,9 +662,10 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
       });
   };
 
-  /* Old launch links carried the token in the URL. Drop it from the address
-     bar and history; it is never read or stored. */
+  /* Old launch links carried the token in the URL and stored it in localStorage.
+     Drop both on boot; the browser session now lives in an HttpOnly cookie. */
   const scrubLegacyToken = () => {
+    try { localStorage.removeItem('aicx_dashboard_token'); } catch (_) {}
     try {
       const url = new URL(location.href);
       const fragment = new URLSearchParams(url.hash.slice(1));

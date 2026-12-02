@@ -341,7 +341,10 @@ fn assemble_router(state: Arc<DashboardServerState>, mount_health: bool) -> Rout
         .route("/manifest.webmanifest", get(get_manifest))
         .route("/service-worker.js", get(get_service_worker))
         .route("/auth", get(operator::get_auth_page))
-        .route("/auth/exchange", get(operator::get_auth_exchange));
+        .route(
+            "/auth/exchange",
+            get(operator::get_auth_exchange).head(|| async { StatusCode::METHOD_NOT_ALLOWED }),
+        );
     if mount_health {
         public_router = public_router
             .route("/health", get(get_health))

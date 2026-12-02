@@ -307,16 +307,25 @@ fn server_onboarding_dom_references_resolve_in_both_shell_variants() {
 }
 
 #[test]
-fn server_shell_includes_browser_bearer_auth_wiring() {
+fn server_shell_includes_browser_session_cookie_auth_wiring() {
     let html = render_server_shell_html("AI Context Browser");
 
-    // Storage + inject path (human can authenticate without a separate IdP).
-    assert!(html.contains("aicx_dashboard_token"));
+    // Cookie-session auth path: master token is exchanged at /api/auth/login
+    // for an HttpOnly cookie and never persisted in localStorage or injected
+    // into script-managed Authorization headers.
+    assert!(!html.contains("localStorage.setItem('aicx_dashboard_token'"));
+    assert!(!html.contains("localStorage.getItem('aicx_dashboard_token'"));
+    assert!(!html.contains("headers['Authorization'] = 'Bearer '"));
+    assert!(html.contains("localStorage.removeItem('aicx_dashboard_token')"));
+    assert!(html.contains("credentials: 'same-origin'"));
+    assert!(html.contains("fetch('/api/auth/login'"));
+    assert!(html.contains("fetch('/api/auth/logout'"));
     assert!(html.contains("const apiFetch = (url, opts) => {"));
-    assert!(html.contains("headers['Authorization'] = 'Bearer ' + t;"));
     assert!(html.contains("const showLogin = (msg) => {"));
     assert!(html.contains("aicx-auth-overlay"));
-    assert!(html.contains("const consumeQueryToken = () => {"));
+    assert!(html.contains("const scrubLegacyToken = () => {"));
+    assert!(html.contains("data.reason || data.error"));
+    assert!(html.contains("data.recommendation"));
     assert!(html.contains("const boot = () => {"));
     assert!(html.contains("scanStatus: 'unknown'"));
     assert!(html.contains("data.scan_status === 'not_scanned'"));

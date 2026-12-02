@@ -439,7 +439,11 @@ pub(super) async fn post_auth_login(
         );
     };
     with_cookie(
-        (StatusCode::OK, redacted_json(serde_json::json!({ "ok": true }))).into_response(),
+        (
+            StatusCode::OK,
+            redacted_json(serde_json::json!({ "ok": true })),
+        )
+            .into_response(),
         Some(auth::session_set_cookie(master).as_str()),
     )
 }
@@ -453,7 +457,11 @@ pub(super) async fn post_auth_logout(
         return response;
     }
     with_cookie(
-        (StatusCode::OK, redacted_json(serde_json::json!({ "ok": true }))).into_response(),
+        (
+            StatusCode::OK,
+            redacted_json(serde_json::json!({ "ok": true })),
+        )
+            .into_response(),
         Some(auth::session_clear_cookie().as_str()),
     )
 }
@@ -478,11 +486,7 @@ pub(super) async fn get_auth_exchange(
         .token
         .as_deref()
         .filter(|_| state.config.auth.is_enforced());
-    let redeemed = peer_is_loopback
-        && query
-            .code
-            .as_deref()
-            .is_some_and(auth::consume_login_nonce);
+    let redeemed = peer_is_loopback && query.code.as_deref().is_some_and(auth::consume_login_nonce);
     let (target, cookie) = match session_master {
         Some(master) if redeemed => ("/", Some(auth::session_set_cookie(master))),
         _ => ("/auth", None),
@@ -638,11 +642,12 @@ mod tests {
     fn auth_router(host: std::net::IpAddr) -> Router {
         Router::new()
             .route("/auth", get(get_auth_page))
-            .route("/auth/tailscale", get(auth_tailscale))
-            .route("/auth/google", get(auth_google_start))
-            .route("/auth/github", get(auth_github_start))
-            .route("/auth/google/callback", get(auth_google_callback))
-            .route("/auth/github/callback", get(auth_github_callback))
+            .route(
+                "/auth/exchange",
+                get(get_auth_exchange).head(|| async { StatusCode::METHOD_NOT_ALLOWED }),
+            )
+            .route("/api/auth/login", axum::routing::post(post_auth_login))
+            .route("/api/auth/logout", axum::routing::post(post_auth_logout))
             .with_state(super::super::test_server_state(host))
     }
 
@@ -1140,7 +1145,7 @@ mod tests {
     }
 
     #[test]
-    fn auth_routes_respond() {
+    fn auth_page_is_bearer_only_and_enforces_loopback_boundary() {
         runtime().block_on(async {
             let app = auth_router("127.0.0.1".parse().unwrap());
             let page = app
@@ -1156,23 +1161,14 @@ mod tests {
             assert_eq!(page.status(), StatusCode::OK);
             let html = text_of(page).await;
             assert!(html.contains("id=\"aicx-mark\""));
-            assert!(html.contains("aria-label=\"Loctree\""));
             assert!(html.contains("class=\"brand-word\">AICX</span>"));
-            assert_eq!(html.matches("id=\"aicx-mark\"").count(), 1);
-            assert!(html.contains("/auth/tailscale"));
-            assert!(html.contains("/auth/google"));
-            assert!(html.contains("/auth/github"));
-            assert!(html.contains("Tailscale-User-Login"));
-            assert!(html.contains("provider sign-in is not supported yet"));
-            assert!(html.contains("Not yet supported: Tailscale"));
-            assert!(html.contains("Not yet supported: Google"));
-            assert!(html.contains("Not yet supported: GitHub"));
+            assert!(!html.contains("/auth/tailscale"));
+            assert!(!html.contains("/auth/google"));
+            assert!(!html.contains("/auth/github"));
             assert!(!html.contains("Continue with "));
-            assert_eq!(html.matches("auth-mark").count(), 3);
-            assert!(html.contains("M24 12a3 3 0"));
-            assert!(html.contains("background:transparent"));
-            assert!(html.contains("text-align:center"));
-            assert!(!html.contains("passphrase-open"));
+            assert!(!html.contains("Not yet supported:"));
+            assert!(!html.contains("aicx_dashboard_token"));
+            assert!(!html.contains("id=\"login-form\""));
 
             let local = app
                 .clone()
@@ -1186,12 +1182,12 @@ mod tests {
                 .await
                 .unwrap();
             let local_html = text_of(local).await;
-            assert!(local_html.contains("id=\"passphrase-open\""));
-            assert!(local_html.contains("id=\"passphrase-token\""));
-            assert!(local_html.contains("id=\"passphrase-go\""));
-            assert!(local_html.contains("aicx_dashboard_token"));
-            assert_eq!(local_html.matches("auth-mark").count(), 4);
-            assert_eq!(local_html.matches("id=\"aicx-mark\"").count(), 1);
+            assert!(local_html.contains("id=\"login-form\""));
+            assert!(local_html.contains("id=\"login-token\""));
+            assert!(local_html.contains("id=\"login-go\""));
+            assert!(local_html.contains("/api/auth/login"));
+            assert!(!local_html.contains("localStorage"));
+            assert!(!local_html.contains("aicx_dashboard_token"));
 
             let remote = app
                 .clone()
@@ -1205,7 +1201,7 @@ mod tests {
                 .await
                 .unwrap();
             let remote_html = text_of(remote).await;
-            assert!(!remote_html.contains("passphrase-open"));
+            assert!(!remote_html.contains("id=\"login-form\""));
 
             let public_bind = auth_router("0.0.0.0".parse().unwrap());
             let spoofed = public_bind
@@ -1220,90 +1216,378 @@ mod tests {
                 .unwrap();
             let spoofed_html = text_of(spoofed).await;
             assert!(
-                !spoofed_html.contains("passphrase-open"),
-                "0.0.0.0 must not render the passphrase form"
+                !spoofed_html.contains("id=\"login-form\""),
+                "0.0.0.0 must not render the login form"
             );
 
-            let missing = app
-                .clone()
-                .oneshot(
-                    axum::http::Request::builder()
-                        .uri("/auth/tailscale")
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
-            assert!(session_cookie(&missing).is_none());
-
-            let signed = app
-                .clone()
-                .oneshot(
-                    axum::http::Request::builder()
-                        .uri("/auth/tailscale")
-                        .header("Tailscale-User-Login", "ada@example.com")
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(signed.status(), StatusCode::NOT_IMPLEMENTED);
-            assert!(session_cookie(&signed).is_none());
-            assert!(text_of(signed).await.contains("No dashboard session"));
-
-            for path in ["/auth/google/callback", "/auth/github/callback"] {
-                let refused = app
+            for removed in [
+                "/auth/tailscale",
+                "/auth/google",
+                "/auth/github",
+                "/auth/google/callback",
+                "/auth/github/callback",
+            ] {
+                let res = app
                     .clone()
                     .oneshot(
                         axum::http::Request::builder()
-                            .uri(path)
+                            .uri(removed)
                             .body(Body::empty())
                             .unwrap(),
                     )
                     .await
                     .unwrap();
-                assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
-                assert!(session_cookie(&refused).is_none());
+                assert_eq!(
+                    res.status(),
+                    StatusCode::NOT_FOUND,
+                    "phantom OAuth route {removed} must be 404"
+                );
+                assert!(session_cookie(&res).is_none());
             }
         });
     }
 
     #[test]
-    fn failed_exchange_does_not_mint_a_session() {
-        let response = session_or_refuse(Err("no identity".to_string()));
-        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
-        assert!(session_cookie(&response).is_none());
+    fn loopback_exchange_is_single_use_rejects_head_and_remote_peers() {
+        runtime().block_on(async {
+            let app = auth_router("127.0.0.1".parse().unwrap());
+            let state = super::super::test_server_state("127.0.0.1".parse().unwrap());
+            let launch =
+                super::super::login_url("127.0.0.1".parse().unwrap(), 8044, &state.config.auth);
+            assert!(
+                launch.starts_with("http://127.0.0.1:8044/auth/exchange?code="),
+                "loopback login_url must use /auth/exchange?code=, got {launch}"
+            );
+            assert!(
+                !launch.contains("test-dashboard-token"),
+                "master Bearer token must never appear in login_url"
+            );
+            let uri = launch.trim_start_matches("http://127.0.0.1:8044");
+
+            // HEAD must return 405 WITHOUT burning the single-use code.
+            let head = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method(axum::http::Method::HEAD)
+                        .uri(uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(head.status(), StatusCode::METHOD_NOT_ALLOWED);
+            assert!(session_cookie(&head).is_none());
+
+            // Non-loopback ConnectInfo must never redeem the code.
+            let mut remote_req = axum::http::Request::builder()
+                .uri(uri)
+                .body(Body::empty())
+                .unwrap();
+            remote_req
+                .extensions_mut()
+                .insert(axum::extract::ConnectInfo(
+                    "203.0.113.5:51000".parse::<std::net::SocketAddr>().unwrap(),
+                ));
+            let remote_res = app.clone().oneshot(remote_req).await.unwrap();
+            assert_eq!(remote_res.status(), StatusCode::SEE_OTHER);
+            assert_eq!(remote_res.headers().get(header::LOCATION).unwrap(), "/auth");
+            assert!(session_cookie(&remote_res).is_none());
+
+            // Valid loopback GET redeems the code once and sets an HttpOnly cookie.
+            let mut ok_req = axum::http::Request::builder()
+                .uri(uri)
+                .body(Body::empty())
+                .unwrap();
+            ok_req.extensions_mut().insert(axum::extract::ConnectInfo(
+                "127.0.0.1:51000".parse::<std::net::SocketAddr>().unwrap(),
+            ));
+            let ok_res = app.clone().oneshot(ok_req).await.unwrap();
+            assert_eq!(ok_res.status(), StatusCode::SEE_OTHER);
+            assert_eq!(ok_res.headers().get(header::LOCATION).unwrap(), "/");
+            assert_eq!(
+                ok_res.headers().get(header::REFERRER_POLICY).unwrap(),
+                "no-referrer"
+            );
+            assert_eq!(
+                ok_res.headers().get(header::CACHE_CONTROL).unwrap(),
+                "no-store"
+            );
+            let set_cookie = ok_res
+                .headers()
+                .get(header::SET_COOKIE)
+                .and_then(|v| v.to_str().ok())
+                .expect("Set-Cookie header");
+            assert!(set_cookie.contains("HttpOnly"));
+            assert!(set_cookie.contains("SameSite=Strict"));
+            assert!(set_cookie.contains("Path=/"));
+            assert!(!set_cookie.contains("test-dashboard-token"));
+
+            // Replay of the same code fails cleanly with 303 -> /auth and no cookie.
+            let replay = app
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri(uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(replay.status(), StatusCode::SEE_OTHER);
+            assert_eq!(replay.headers().get(header::LOCATION).unwrap(), "/auth");
+            assert!(session_cookie(&replay).is_none());
+        });
     }
 
     #[test]
-    fn successful_exchange_does_not_mint_unsupported_session() {
-        let response = session_or_refuse(Ok("github:operator".to_string()));
-        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
-        assert!(session_cookie(&response).is_none());
-        assert!(!response.headers().contains_key(header::LOCATION));
+    fn api_auth_login_logout_and_cookie_vs_bearer_separation() {
+        runtime().block_on(async {
+            let app = auth_router("127.0.0.1".parse().unwrap());
+
+            // Missing action header -> 403 CSRF guard.
+            let no_csrf = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method("POST")
+                        .uri("/api/auth/login")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(r#"{"token":"test-dashboard-token"}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(no_csrf.status(), StatusCode::FORBIDDEN);
+            assert!(session_cookie(&no_csrf).is_none());
+
+            // Wrong token and malformed JSON return identical 401 bodies.
+            let bad_tok = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method("POST")
+                        .uri("/api/auth/login")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header(REGENERATE_HEADER_NAME, REGENERATE_HEADER_VALUE)
+                        .body(Body::from(r#"{"token":"wrong"}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(bad_tok.status(), StatusCode::UNAUTHORIZED);
+            let bad_tok_body = text_of(bad_tok).await;
+
+            let bad_json = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method("POST")
+                        .uri("/api/auth/login")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header(REGENERATE_HEADER_NAME, REGENERATE_HEADER_VALUE)
+                        .body(Body::from("not json"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(bad_json.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(text_of(bad_json).await, bad_tok_body);
+
+            // Valid token sets HttpOnly session cookie.
+            let login = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method("POST")
+                        .uri("/api/auth/login")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header(REGENERATE_HEADER_NAME, REGENERATE_HEADER_VALUE)
+                        .body(Body::from(r#"{"token":"test-dashboard-token"}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(login.status(), StatusCode::OK);
+            let cookie = session_cookie(&login).expect("session cookie");
+            assert!(!cookie.is_empty());
+            assert_ne!(cookie, "test-dashboard-token");
+
+            // Logout clears the session cookie with Max-Age=0.
+            let logout = app
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method("POST")
+                        .uri("/api/auth/logout")
+                        .header(REGENERATE_HEADER_NAME, REGENERATE_HEADER_VALUE)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(logout.status(), StatusCode::OK);
+            let clear = logout
+                .headers()
+                .get(header::SET_COOKIE)
+                .and_then(|v| v.to_str().ok())
+                .expect("clear cookie");
+            assert!(clear.contains("Max-Age=0"));
+
+            // Session cookie works on dashboard routes (require_session_auth_layer),
+            // including when preceded by an empty `aicx_session=` cookie,
+            // and is REJECTED on Bearer-only /mcp (require_auth_layer).
+            let auth_cfg = super::super::test_server_state("127.0.0.1".parse().unwrap())
+                .config
+                .auth
+                .clone();
+            let ok_handler = || async { StatusCode::OK };
+            let dash_api = auth::require_session_auth_layer(
+                Router::new().route("/api/ping", get(ok_handler)),
+                auth_cfg.clone(),
+            );
+            let mcp_api =
+                auth::require_auth_layer(Router::new().route("/mcp", get(ok_handler)), auth_cfg);
+
+            let with_peer = |mut req: axum::http::Request<Body>| {
+                req.extensions_mut().insert(axum::extract::ConnectInfo(
+                    "127.0.0.1:51000".parse::<std::net::SocketAddr>().unwrap(),
+                ));
+                req
+            };
+
+            let with_cookie = dash_api
+                .clone()
+                .oneshot(with_peer(
+                    axum::http::Request::builder()
+                        .uri("/api/ping")
+                        .header(
+                            header::COOKIE,
+                            format!("aicx_session=; aicx_session={cookie}"),
+                        )
+                        .body(Body::empty())
+                        .unwrap(),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(with_cookie.status(), StatusCode::OK);
+
+            let missing_auth = dash_api
+                .clone()
+                .oneshot(with_peer(
+                    axum::http::Request::builder()
+                        .uri("/api/ping")
+                        .body(Body::empty())
+                        .unwrap(),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(missing_auth.status(), StatusCode::UNAUTHORIZED);
+            let missing_body = text_of(missing_auth).await;
+
+            let invalid_cookie = dash_api
+                .oneshot(with_peer(
+                    axum::http::Request::builder()
+                        .uri("/api/ping")
+                        .header(header::COOKIE, "aicx_session=bogus")
+                        .body(Body::empty())
+                        .unwrap(),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(invalid_cookie.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                text_of(invalid_cookie).await,
+                missing_body,
+                "invalid cookie and missing auth must return identical 401 bodies"
+            );
+
+            let mcp_with_cookie = mcp_api
+                .oneshot(with_peer(
+                    axum::http::Request::builder()
+                        .uri("/mcp")
+                        .header(header::COOKIE, format!("aicx_session={cookie}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(
+                mcp_with_cookie.status(),
+                StatusCode::UNAUTHORIZED,
+                "/mcp must remain Bearer-only and reject browser session cookies"
+            );
+        });
     }
 
     #[test]
-    fn provider_identity_parsers() {
-        assert_eq!(
-            google_identity(r#"{"email":"ada@example.com"}"#).as_deref(),
-            Some("google:ada@example.com")
-        );
-        assert_eq!(
-            github_identity(r#"{"login":"ada"}"#).as_deref(),
-            Some("github:ada")
-        );
-        assert!(google_identity("{}").is_none());
-        assert!(tailscale_identity("").is_none());
-        let url = oauth_authorize_url(
-            "https://accounts.google.com/o/oauth2/v2/auth",
-            "client",
-            "https://host/auth/google/callback",
-            "openid email",
-            "state",
-        );
-        assert!(url.contains("client_id=client"));
-        assert!(url.contains("scope=openid%20email"));
+    fn browse_honors_and_clamps_limit_while_preserving_corpus_stats() {
+        runtime().block_on(async {
+            let state = super::super::test_server_state("127.0.0.1".parse().unwrap());
+            {
+                let mut snap = state.snapshot.write().await;
+                snap.payload.records = (0..5)
+                    .map(|idx| crate::dashboard::DashboardRecord {
+                        id: idx,
+                        project: "proj".to_string(),
+                        agent: "claude".to_string(),
+                        date: format!("2026-12-0{}", idx + 1),
+                        time: "10:00".to_string(),
+                        kind: "conversations".to_string(),
+                        extension: "md".to_string(),
+                        file_name: format!("f{idx}.md"),
+                        relative_path: format!("proj/f{idx}.md"),
+                        absolute_path: format!("/tmp/proj/f{idx}.md"),
+                        bytes: 100,
+                        size_human: "100 B".to_string(),
+                        modified_utc: "2026-12-01T10:00:00Z".to_string(),
+                        sort_ts: 1000 + idx as i64,
+                        entry_count: Some(1),
+                        preview: "preview".to_string(),
+                        session_id: format!("s{idx}"),
+                        header: format!("h{idx}"),
+                        search_blob: String::new(),
+                        detail_text: String::new(),
+                        body_chars_total: 7,
+                        body_truncated: false,
+                        catalog_entry: None,
+                    })
+                    .collect();
+                snap.payload.stats.total_files = 5;
+                snap.stats.total_files = 5;
+                snap.payload.projects = vec!["proj".to_string()];
+            }
+            let app = Router::new()
+                .route("/api/browse", get(super::super::browse::get_browse))
+                .with_state(state);
+
+            let res = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri("/api/browse?limit=2")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            let body: serde_json::Value = serde_json::from_str(&text_of(res).await).unwrap();
+            assert_eq!(body["records"].as_array().unwrap().len(), 2);
+            assert_eq!(body["stats"]["total_files"], 5);
+            assert_eq!(body["projects"], serde_json::json!(["proj"]));
+
+            let clamped = app
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri("/api/browse?limit=0")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(clamped.status(), StatusCode::OK);
+            let clamped_body: serde_json::Value =
+                serde_json::from_str(&text_of(clamped).await).unwrap();
+            assert_eq!(clamped_body["records"].as_array().unwrap().len(), 1);
+        });
     }
 }

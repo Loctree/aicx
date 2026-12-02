@@ -801,7 +801,9 @@ fn with_exchange_store<T>(act: impl FnOnce(&mut ExchangeStore) -> T) -> T {
     let store = EXCHANGE_STORE.get_or_init(|| Mutex::new(ExchangeStore::default()));
     // A poisoned lock only means another request panicked mid-update; the
     // list of codes is still a valid list, so keep serving.
-    let mut guard = store.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut guard = store
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     act(&mut guard)
 }
 
@@ -838,8 +840,8 @@ fn session_cookie_from(headers: &axum::http::HeaderMap) -> Option<&str> {
             part.trim()
                 .strip_prefix(SESSION_COOKIE)
                 .and_then(|rest| rest.strip_prefix('='))
+                .filter(|value| !value.is_empty())
         })
-        .filter(|value| !value.is_empty())
 }
 
 async fn auth_middleware(
