@@ -78,6 +78,46 @@ def darwin_installer(root: Path) -> None:
     result = subprocess.run(["bash", str(script)], env=deferred_env | {"AICX_BIN": str(standalone)}, capture_output=True)
     assert result.returncode != 0
 
+    # macOS npm wrapper unwrap contract: a `#!/usr/bin/env node` shim pointing
+    # at @loctree/aicx/bin/aicx must resolve to the sibling native Mach-O binary
+    # in BOTH mcp and reindex plists, while non-node stubs stay untouched.
+    arch = "darwin-arm64" if os.uname().machine == "arm64" else "darwin-x64"
+    for layout in ("nested", "hoisted"):
+        npm_root = root / f"npm-{layout}"
+        wrapper = npm_root / "lib/node_modules/@loctree/aicx/bin/aicx"
+        wrapper.parent.mkdir(parents=True)
+        wrapper.write_text("#!/usr/bin/env node\nconsole.log('shim');\n")
+        wrapper.chmod(0o755)
+        if layout == "nested":
+            native = wrapper.parent.parent / f"node_modules/@loctree/aicx-{arch}/bin/aicx"
+        else:
+            native = wrapper.parent.parent.parent / f"aicx-{arch}/bin/aicx"
+        native.parent.mkdir(parents=True)
+        native.write_text("#!/bin/sh\nexit 0\n")
+        native.chmod(0o755)
+        bin_link = npm_root / "bin/aicx"
+        bin_link.parent.mkdir(parents=True)
+        bin_link.symlink_to(wrapper)
+
+        subprocess.run(["bash", str(script)], env=deferred_env | {"AICX_BIN": str(bin_link)}, check=True, capture_output=True)
+        mcp_plist = plistlib.loads((agents / "com.loctree.aicx.mcp.plist").read_bytes())
+        assert Path(mcp_plist["ProgramArguments"][0]).resolve() == native.resolve(), (
+            f"mcp plist ({layout}) should unwrap node shim to {native}, got {mcp_plist['ProgramArguments'][0]}"
+        )
+
+        reindex_script = root / f"install-reindex-schedule-{layout}.sh"
+        shutil.copyfile(ROOT / "tools/install-reindex-schedule.sh", reindex_script)
+        subprocess.run(
+            ["bash", str(reindex_script)],
+            env=env | {"AICX_BIN": str(bin_link)},
+            check=True,
+            capture_output=True,
+        )
+        reindex_plist = plistlib.loads((agents / "com.loctree.aicx.reindex.plist").read_bytes())
+        assert Path(reindex_plist["ProgramArguments"][0]).resolve() == native.resolve(), (
+            f"reindex plist ({layout}) should unwrap node shim to {native}, got {reindex_plist['ProgramArguments'][0]}"
+        )
+
 
 def main() -> None:
     if os.name == "nt":

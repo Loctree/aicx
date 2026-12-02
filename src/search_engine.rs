@@ -240,6 +240,8 @@ fn privacy_policy_recommendation(manifest: &aicx_retrieve::Manifest) -> String {
 
 /// Default budget for the live-source freshness probe.
 const FRESHNESS_PROBE_TIMEOUT_MS_DEFAULT: u64 = 1500;
+/// Hard ceiling for `AICX_FRESHNESS_PROBE_TIMEOUT_MS` so a typo cannot stall search.
+const FRESHNESS_PROBE_TIMEOUT_MS_MAX: u64 = 30_000;
 /// Probe threads allowed to be stuck at once. A source root on a volume the
 /// process cannot open can block a thread inside the kernel with no way to
 /// cancel it; past this many, new probes report a timeout without spawning.
@@ -252,7 +254,8 @@ fn freshness_probe_timeout() -> std::time::Duration {
     let millis = std::env::var("AICX_FRESHNESS_PROBE_TIMEOUT_MS")
         .ok()
         .and_then(|raw| raw.trim().parse::<u64>().ok())
-        .unwrap_or(FRESHNESS_PROBE_TIMEOUT_MS_DEFAULT);
+        .unwrap_or(FRESHNESS_PROBE_TIMEOUT_MS_DEFAULT)
+        .min(FRESHNESS_PROBE_TIMEOUT_MS_MAX);
     std::time::Duration::from_millis(millis)
 }
 
@@ -278,6 +281,9 @@ fn bounded_generation_freshness(
 ) -> (&'static str, &'static str) {
     use std::sync::atomic::Ordering;
 
+    if manifest.source_policy_fingerprint.is_none() {
+        return ("unknown", "missing_policy_fingerprint");
+    }
     const TIMED_OUT: (&str, &str) = ("unknown", "source_probe_timed_out");
     if FRESHNESS_PROBES_IN_FLIGHT.fetch_add(1, Ordering::SeqCst) >= FRESHNESS_PROBES_MAX_IN_FLIGHT {
         FRESHNESS_PROBES_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
@@ -1168,24 +1174,29 @@ fn try_lexical_search_native(
     rank_lexical_candidates(query, &mut results);
     let mut results = dedupe_semantic_results(results);
     results.truncate(limit);
+    let retrieval_status = HybridRetrievalStatus::from(&manifest);
+    let source_probe_timed_out = retrieval_status.freshness_reason == "source_probe_timed_out";
     // Prefer indexed preview metadata. Only open source files when preview is
-    // empty and the path exists — cold project-scoped searches were paying
-    // multi-hundred-ms for optional body peeks on every top hit.
-    for result in &mut results {
-        if !result.matched_lines.is_empty() {
-            continue;
-        }
-        if result.frame_kind.as_deref() == Some("conversation") {
-            continue;
-        }
-        let path = std::path::Path::new(&result.path);
-        if path.exists() {
-            result.matched_lines = semantic_preview_lines(path);
-            sanitize_lexical_preview_lines(result);
+    // empty, the path exists, and the source freshness probe did not time out —
+    // otherwise a wedged volume (e.g. TCC-blocked `/Volumes/*`) would stall
+    // search right after the bounded probe timed out.
+    if !source_probe_timed_out {
+        for result in &mut results {
+            if !result.matched_lines.is_empty() {
+                continue;
+            }
+            if result.frame_kind.as_deref() == Some("conversation") {
+                continue;
+            }
+            let path = std::path::Path::new(&result.path);
+            if path.exists() {
+                result.matched_lines = semantic_preview_lines(path);
+                sanitize_lexical_preview_lines(result);
+            }
         }
     }
 
-    let retrieval_status = Some(HybridRetrievalStatus::from(&manifest));
+    let retrieval_status = Some(retrieval_status);
     let boundary = CandidateBoundary {
         examined,
         saturated: examined >= window && results.len() < limit,
@@ -5676,5 +5687,81 @@ mod tests {
         assert_eq!(hybrid[0].session_id.as_deref(), Some("lexical-winner"));
         assert_eq!(hybrid[0].matched_lines, lexical.matched_lines);
         assert_eq!(hybrid.len(), 12);
+    }
+
+    fn stub_manifest(generation_id: &str, dense_count: usize) -> aicx_retrieve::Manifest {
+        let now = chrono::Utc::now();
+        aicx_retrieve::Manifest {
+            schema_version: "3.0".to_string(),
+            generation_id: generation_id.to_string(),
+            writer_version: String::new(),
+            build_id: String::new(),
+            source_chunk_count: 10,
+            source_hash_blake3: "0".repeat(64),
+            semantic_input_contract: None,
+            source_policy_fingerprint: None,
+            dense_payload_blake3: None,
+            dense_payload_identity: None,
+            embedder_model: "test-model".to_string(),
+            embedder_url_hash: String::new(),
+            embedder_dim: 0,
+            embedder_distance: "cosine".to_string(),
+            dense_count,
+            dense_kind: String::new(),
+            lexical_commit_id: "commit-1".to_string(),
+            lexical_doc_count: 10,
+            build_started_at: now,
+            build_completed_at: now,
+            build_wall_seconds: 1,
+            fusion_algorithm: "rrf".to_string(),
+            fusion_k: 60,
+        }
+    }
+
+    #[test]
+    fn privacy_policy_recommendation_matches_generation_mode() {
+        let mut manifest = stub_manifest("g-lexical", 0);
+        let lexical_rec = privacy_policy_recommendation(&manifest);
+        assert!(
+            lexical_rec.contains("aicx index"),
+            "lexical generation should recommend `aicx index`, got: {lexical_rec}"
+        );
+        assert!(
+            !lexical_rec.contains("--semantic"),
+            "lexical generation must not push `--semantic`, got: {lexical_rec}"
+        );
+
+        manifest.dense_count = 42;
+        let dense_rec = privacy_policy_recommendation(&manifest);
+        assert!(
+            dense_rec.contains("aicx index --semantic"),
+            "dense generation should recommend `aicx index --semantic`, got: {dense_rec}"
+        );
+    }
+
+    #[test]
+    fn bounded_freshness_probe_fast_paths_missing_policy_and_warns_on_timeout() {
+        let manifest = stub_manifest("g-no-policy", 0);
+        assert_eq!(
+            bounded_generation_freshness(&manifest),
+            ("unknown", "missing_policy_fingerprint")
+        );
+
+        let status = HybridRetrievalStatus {
+            corpus_freshness: "unknown".into(),
+            freshness_reason: "source_probe_timed_out",
+            generation_id: "g-timeout".to_string(),
+            source_chunk_count: 10,
+            dense_count: 0,
+            lexical_doc_count: 10,
+            fusion_algorithm: "lexical".to_string(),
+            dense_kind: String::new(),
+        };
+        let warning = status
+            .freshness_warning()
+            .expect("source_probe_timed_out must produce an operator warning");
+        assert!(warning.contains("timed out"));
+        assert_eq!(status.corpus_freshness, "unknown");
+        assert_eq!(status.freshness_reason, "source_probe_timed_out");
     }
 }

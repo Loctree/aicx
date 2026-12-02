@@ -38,13 +38,14 @@ xml_escape() {
 
 # Follow symlinks without python or `readlink -f` (portable to old macOS).
 resolve_symlinks() {
-  local target="$1" link
-  while [ -L "$target" ]; do
-    link="$(readlink "$target")"
+  local target="$1" link hops=0
+  while [ -L "$target" ] && [ "$hops" -lt 40 ]; do
+    link="$(readlink "$target")" || break
     case "$link" in
       /*) target="$link" ;;
       *) target="$(dirname "$target")/$link" ;;
     esac
+    hops=$((hops + 1))
   done
   printf '%s' "$target"
 }
