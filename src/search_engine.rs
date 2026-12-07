@@ -226,6 +226,94 @@ pub struct HybridRetrievalStatus {
     pub freshness_reason: &'static str,
 }
 
+/// What re-admits a generation after a privacy-policy change. A lexical-only
+/// generation (no dense vectors) is rebuilt by plain `aicx index`; pointing it
+/// at `--semantic` would ask for an embedder it never used.
+fn privacy_policy_recommendation(manifest: &aicx_retrieve::Manifest) -> String {
+    if manifest.dense_count == 0 {
+        "run aicx index (or click Build index in the dashboard) to admit the current privacy policy"
+            .into()
+    } else {
+        "run aicx index --semantic to admit the current privacy policy".into()
+    }
+}
+
+/// Default budget for the live-source freshness probe.
+const FRESHNESS_PROBE_TIMEOUT_MS_DEFAULT: u64 = 1500;
+/// Hard ceiling for `AICX_FRESHNESS_PROBE_TIMEOUT_MS` so a typo cannot stall search.
+const FRESHNESS_PROBE_TIMEOUT_MS_MAX: u64 = 30_000;
+/// Probe threads allowed to be stuck at once. A source root on a volume the
+/// process cannot open can block a thread inside the kernel with no way to
+/// cancel it; past this many, new probes report a timeout without spawning.
+const FRESHNESS_PROBES_MAX_IN_FLIGHT: usize = 4;
+
+static FRESHNESS_PROBES_IN_FLIGHT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+fn freshness_probe_timeout() -> std::time::Duration {
+    let millis = std::env::var("AICX_FRESHNESS_PROBE_TIMEOUT_MS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .unwrap_or(FRESHNESS_PROBE_TIMEOUT_MS_DEFAULT)
+        .min(FRESHNESS_PROBE_TIMEOUT_MS_MAX);
+    std::time::Duration::from_millis(millis)
+}
+
+/// Releases a probe slot even if the probe panics.
+struct FreshnessProbeSlot;
+
+impl Drop for FreshnessProbeSlot {
+    fn drop(&mut self) {
+        FRESHNESS_PROBES_IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Source freshness of a published generation, without ever stalling a search.
+///
+/// The check stats every source file against `[sources].root`. Under launchd
+/// without TCC access to a `/Volumes/*` root that walk can sit in the kernel's
+/// `open` indefinitely. The walk runs on a worker thread; if it has not answered
+/// within `AICX_FRESHNESS_PROBE_TIMEOUT_MS` (default 1500 ms) the search goes on
+/// with the already-published results and reports `freshness_verified: false`
+/// with reason `source_probe_timed_out`.
+fn bounded_generation_freshness(
+    manifest: &aicx_retrieve::Manifest,
+) -> (&'static str, &'static str) {
+    use std::sync::atomic::Ordering;
+
+    if manifest.source_policy_fingerprint.is_none() {
+        return ("unknown", "missing_policy_fingerprint");
+    }
+    const TIMED_OUT: (&str, &str) = ("unknown", "source_probe_timed_out");
+    if FRESHNESS_PROBES_IN_FLIGHT.fetch_add(1, Ordering::SeqCst) >= FRESHNESS_PROBES_MAX_IN_FLIGHT {
+        FRESHNESS_PROBES_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+        return TIMED_OUT;
+    }
+    let slot = FreshnessProbeSlot;
+    let owned = manifest.clone();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("aicx-freshness-probe".to_string())
+        .spawn(move || {
+            let _slot = slot;
+            // The receiver is gone after a timeout; nobody is waiting for this.
+            let _ = sender.send(crate::source_index::generation_freshness_observation(
+                &owned,
+            ));
+        });
+    if spawned.is_err() {
+        // The unspawned closure was dropped with its slot, so the count is released.
+        return ("unknown", "source_observation_unavailable");
+    }
+    match receiver.recv_timeout(freshness_probe_timeout()) {
+        Ok(observation) => observation,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => TIMED_OUT,
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            ("unknown", "source_observation_unavailable")
+        }
+    }
+}
+
 impl HybridRetrievalStatus {
     pub fn freshness_warning(&self) -> Option<&'static str> {
         match self.freshness_reason {
@@ -237,6 +325,9 @@ impl HybridRetrievalStatus {
             }
             "source_observation_unavailable" => Some(
                 "AICX could not read the current catalog, sources or policy to verify freshness.",
+            ),
+            "source_probe_timed_out" => Some(
+                "Checking the source files for changes timed out (a slow or unreadable source volume). Results come from the published index; freshness is unverified.",
             ),
             _ => None,
         }
@@ -450,7 +541,28 @@ pub(crate) fn validate_search_frame_kind(
     Ok(())
 }
 
+/// A query whose text holds no searchable terms is a request problem with an
+/// actionable fix, never index corruption. Owns the
+/// `RetrieveError::InvalidQuery` → `SemanticError::InvalidQuery` mapping for
+/// every lexical/hybrid query path.
+fn invalid_lexical_query(err: &anyhow::Error) -> Option<SemanticError> {
+    match err.downcast_ref::<aicx_retrieve::RetrieveError>()? {
+        aicx_retrieve::RetrieveError::InvalidQuery { detail } => {
+            Some(SemanticError::InvalidQuery {
+                reason: format!("lexical query rejected: {detail}"),
+                recommendation: "search with words or identifiers; wrap literal punctuation in \
+                             double quotes (\"like:this\") or drop the stray symbols, then retry"
+                    .into(),
+            })
+        }
+        _ => None,
+    }
+}
+
 fn index_query_error(path: &std::path::Path, err: anyhow::Error) -> SemanticError {
+    if let Some(invalid) = invalid_lexical_query(&err) {
+        return invalid;
+    }
     let reason = format!("index query failed: {err}");
     if reason.contains("timed out acquiring shared lock") {
         return SemanticError::IndexBusy {
@@ -590,6 +702,15 @@ fn try_semantic_search_with_boundary(
     merged_results.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| b.date.cmp(&a.date)));
     let mut merged_results = dedupe_semantic_results(merged_results);
     merged_results.truncate(limit);
+    // Read-side guard. Generations published before the index redacted at
+    // write time still hold credentials in stored text and preview metadata;
+    // every lexical, dense and hybrid result leaves through this point, so
+    // nothing reaches a terminal, an MCP client or a reranker unredacted.
+    for result in &mut merged_results {
+        for line in &mut result.matched_lines {
+            *line = crate::redact::redact_secrets(line);
+        }
+    }
     Ok((
         SemanticOutcome {
             results: merged_results,
@@ -868,8 +989,7 @@ fn try_lexical_search_native(
                     reason:
                         "privacy policy changed since this generation; stored text cannot be served"
                             .into(),
-                    recommendation: "run aicx index --semantic to admit the current privacy policy"
-                        .into(),
+                    recommendation: privacy_policy_recommendation(&manifest),
                 });
             }
         }
@@ -934,10 +1054,12 @@ fn try_lexical_search_native(
             filters: query_filters,
         },
     )
-    .map_err(|err| SemanticError::IndexCorrupt {
-        path: gen_dir.clone(),
-        reason: format!("lexical query failed: {err:#}"),
-        recommendation: "retry; if it persists rebuild with `aicx index`".to_string(),
+    .map_err(|err| {
+        invalid_lexical_query(&err).unwrap_or_else(|| SemanticError::IndexCorrupt {
+            path: gen_dir.clone(),
+            reason: format!("lexical query failed: {err:#}"),
+            recommendation: "retry; if it persists rebuild with `aicx index`".to_string(),
+        })
     })?;
 
     let examined = raw.len();
@@ -1052,24 +1174,29 @@ fn try_lexical_search_native(
     rank_lexical_candidates(query, &mut results);
     let mut results = dedupe_semantic_results(results);
     results.truncate(limit);
+    let retrieval_status = HybridRetrievalStatus::from(&manifest);
+    let source_probe_timed_out = retrieval_status.freshness_reason == "source_probe_timed_out";
     // Prefer indexed preview metadata. Only open source files when preview is
-    // empty and the path exists — cold project-scoped searches were paying
-    // multi-hundred-ms for optional body peeks on every top hit.
-    for result in &mut results {
-        if !result.matched_lines.is_empty() {
-            continue;
-        }
-        if result.frame_kind.as_deref() == Some("conversation") {
-            continue;
-        }
-        let path = std::path::Path::new(&result.path);
-        if path.exists() {
-            result.matched_lines = semantic_preview_lines(path);
-            sanitize_lexical_preview_lines(result);
+    // empty, the path exists, and the source freshness probe did not time out —
+    // otherwise a wedged volume (e.g. TCC-blocked `/Volumes/*`) would stall
+    // search right after the bounded probe timed out.
+    if !source_probe_timed_out {
+        for result in &mut results {
+            if !result.matched_lines.is_empty() {
+                continue;
+            }
+            if result.frame_kind.as_deref() == Some("conversation") {
+                continue;
+            }
+            let path = std::path::Path::new(&result.path);
+            if path.exists() {
+                result.matched_lines = semantic_preview_lines(path);
+                sanitize_lexical_preview_lines(result);
+            }
         }
     }
 
-    let retrieval_status = Some(HybridRetrievalStatus::from(&manifest));
+    let retrieval_status = Some(retrieval_status);
     let boundary = CandidateBoundary {
         examined,
         saturated: examined >= window && results.len() < limit,
@@ -1632,9 +1759,12 @@ fn try_semantic_search_native(
         }
     }
 
+    // The embedder may be a remote service: the query leaves the process
+    // only after redaction. Lexical lanes keep the original text locally.
+    let embed_text = crate::redact::redact_secrets(query);
     // Reject caller input without poisoning the backend health cache.
-    aicx_embeddings::enforce_embed_input_budget(query).map_err(query_embedding_failure)?;
-    let query_embedding = engine.embed(query).map_err(query_embedding_failure)?;
+    aicx_embeddings::enforce_embed_input_budget(&embed_text).map_err(query_embedding_failure)?;
+    let query_embedding = engine.embed(&embed_text).map_err(query_embedding_failure)?;
 
     let retrieval_filters = SemanticRetrievalFilters {
         kind: kind_filter,
@@ -1675,8 +1805,7 @@ fn try_semantic_search_native(
             SemanticError::RetrievalManifestStale {
                 path: path.clone(),
                 reason: format!("{error:#}"),
-                recommendation: "run aicx index --semantic to admit the current privacy policy"
-                    .into(),
+                recommendation: privacy_policy_recommendation(manifest),
             }
         })?;
         if let Some(expected) = &manifest.semantic_input_contract {
@@ -2195,8 +2324,7 @@ fn hybrid_score_pct(score: f32) -> u8 {
 
 impl From<&aicx_retrieve::Manifest> for HybridRetrievalStatus {
     fn from(manifest: &aicx_retrieve::Manifest) -> Self {
-        let (freshness, freshness_reason) =
-            crate::source_index::generation_freshness_observation(manifest);
+        let (freshness, freshness_reason) = bounded_generation_freshness(manifest);
         Self {
             generation_id: manifest.generation_id.clone(),
             source_chunk_count: manifest.source_chunk_count,
@@ -5559,5 +5687,81 @@ mod tests {
         assert_eq!(hybrid[0].session_id.as_deref(), Some("lexical-winner"));
         assert_eq!(hybrid[0].matched_lines, lexical.matched_lines);
         assert_eq!(hybrid.len(), 12);
+    }
+
+    fn stub_manifest(generation_id: &str, dense_count: usize) -> aicx_retrieve::Manifest {
+        let now = chrono::Utc::now();
+        aicx_retrieve::Manifest {
+            schema_version: "3.0".to_string(),
+            generation_id: generation_id.to_string(),
+            writer_version: String::new(),
+            build_id: String::new(),
+            source_chunk_count: 10,
+            source_hash_blake3: "0".repeat(64),
+            semantic_input_contract: None,
+            source_policy_fingerprint: None,
+            dense_payload_blake3: None,
+            dense_payload_identity: None,
+            embedder_model: "test-model".to_string(),
+            embedder_url_hash: String::new(),
+            embedder_dim: 0,
+            embedder_distance: "cosine".to_string(),
+            dense_count,
+            dense_kind: String::new(),
+            lexical_commit_id: "commit-1".to_string(),
+            lexical_doc_count: 10,
+            build_started_at: now,
+            build_completed_at: now,
+            build_wall_seconds: 1,
+            fusion_algorithm: "rrf".to_string(),
+            fusion_k: 60,
+        }
+    }
+
+    #[test]
+    fn privacy_policy_recommendation_matches_generation_mode() {
+        let mut manifest = stub_manifest("g-lexical", 0);
+        let lexical_rec = privacy_policy_recommendation(&manifest);
+        assert!(
+            lexical_rec.contains("aicx index"),
+            "lexical generation should recommend `aicx index`, got: {lexical_rec}"
+        );
+        assert!(
+            !lexical_rec.contains("--semantic"),
+            "lexical generation must not push `--semantic`, got: {lexical_rec}"
+        );
+
+        manifest.dense_count = 42;
+        let dense_rec = privacy_policy_recommendation(&manifest);
+        assert!(
+            dense_rec.contains("aicx index --semantic"),
+            "dense generation should recommend `aicx index --semantic`, got: {dense_rec}"
+        );
+    }
+
+    #[test]
+    fn bounded_freshness_probe_fast_paths_missing_policy_and_warns_on_timeout() {
+        let manifest = stub_manifest("g-no-policy", 0);
+        assert_eq!(
+            bounded_generation_freshness(&manifest),
+            ("unknown", "missing_policy_fingerprint")
+        );
+
+        let status = HybridRetrievalStatus {
+            corpus_freshness: "unknown".into(),
+            freshness_reason: "source_probe_timed_out",
+            generation_id: "g-timeout".to_string(),
+            source_chunk_count: 10,
+            dense_count: 0,
+            lexical_doc_count: 10,
+            fusion_algorithm: "lexical".to_string(),
+            dense_kind: String::new(),
+        };
+        let warning = status
+            .freshness_warning()
+            .expect("source_probe_timed_out must produce an operator warning");
+        assert!(warning.contains("timed out"));
+        assert_eq!(status.corpus_freshness, "unknown");
+        assert_eq!(status.freshness_reason, "source_probe_timed_out");
     }
 }

@@ -925,7 +925,7 @@ fn make_evidence_ref(
     RawUnitRef {
         evidence_event_id: eid,
         coverage_ordinal: ordinal,
-        physical_ordinal: ordinal,
+        physical_ordinal: unit.physical_ordinal,
         locator,
         unit_kind: unit_kind.to_owned(),
         artifact: unit.artifact_name.clone(),
@@ -1001,10 +1001,19 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
     fn grok_adapter_accepts_explicit_source_handle_only() {
-        // API / call-graph verifier: source of this file must not contain discovery.
-        let src = include_str!("grok.rs");
+        // API / call-graph verifier: the adapter code must not contain discovery.
+        // Only the code above this module is scanned; the forbidden words below
+        // live in this module and would otherwise match themselves.
+        let whole = include_str!("grok.rs");
+        let src = whole
+            .split("#[cfg(test)]")
+            .next()
+            .expect("split always yields a first part");
+        assert!(
+            src.len() < whole.len(),
+            "the scan must stop before the test module"
+        );
         for forbidden in [
             "read_dir",
             "walkdir",
@@ -1021,7 +1030,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
     fn grok_minimal_fixture_roundtrips_to_model() {
         let chat = r#"{"type":"user","content":[{"type":"text","text":"Build the Grok oracle."}]}
 {"type":"assistant","model_id":"grok-test","content":"The Grok oracle is ready."}
@@ -1043,7 +1051,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
     fn grok_summary_metadata_is_used() {
         let summary = r#"{"info":{"id":"44444444-4444-4444-8444-444444444444","cwd":"/repo/oracle"},"session_summary":"Build Grok oracle","created_at":"2026-07-13T00:00:00Z","updated_at":"2026-07-13T00:00:01Z","current_model_id":"grok-test","git_root_dir":"/repo/oracle/","head_branch":"main","agent_name":"grok"}"#;
         let chat = r#"{"type":"user","content":[{"type":"text","text":"hi"}]}
@@ -1063,7 +1070,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
     fn grok_adapter_is_deterministic_across_runs() {
         let chat = r#"{"type":"user","content":[{"type":"text","text":"a"}]}
 {"type":"assistant","content":"b"}

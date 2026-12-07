@@ -13,8 +13,11 @@ closed marker use the ordinary hook policy.
 
 ## Installation
 
-Run `tools/git-hooks/install.sh` once in the checkout. It idempotently sets
-`core.hooksPath` to `tools/git-hooks`; it does not copy files into `.git/hooks`.
+`tools/git-hooks/` is the single hooks home. Run `make git-hooks` (or
+`tools/git-hooks/install.sh` directly; `tools/install-githooks.sh` is a thin
+compatibility wrapper around it) once in the checkout. It idempotently sets
+`core.hooksPath` to `tools/git-hooks`; it does not copy files into `.git/hooks`
+and removes dangling symlinks the retired `tools/githooks` installer left there.
 That `pre-push` then runs for every push, including when no embargo marker is
 open. On the first push of a branch the comparison base is the destination
 remote. For `origin`, that is `origin/HEAD`, and a missing or `develop`
@@ -26,7 +29,7 @@ instead of treating the push as the delta from `origin/main` or looking only
 at the tip commit. It does not use `origin/develop`.
 Run `tools/git-hooks/selftest.sh` to exercise the commit, push, and installer
 contract in disposable repositories. The provenance selftest
-(`make hooks-test`) checks that this pre-push does not merge-base against
+(`make hooks-test`, `tools/git-hooks/commit-msg-selftest.sh`) checks that this pre-push does not merge-base against
 `origin/develop` and that a non-origin remote supplies its own baseline.
 
 ## Recovery ref

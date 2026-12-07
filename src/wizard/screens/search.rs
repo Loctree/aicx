@@ -47,8 +47,8 @@ impl SearchHit {
             session_id: result.session_id,
             cwd: result.cwd,
             path: result.path,
-            snippet,
-            label: result.label,
+            snippet: crate::redact::redact_secrets(&snippet),
+            label: crate::redact::redact_secrets(&result.label),
         }
     }
 
@@ -64,14 +64,14 @@ impl SearchHit {
                 }
             })
             .unwrap_or_else(|| "—".to_string());
-        format!(
+        crate::redact::redact_secrets(&format!(
             "[{:>3}] {} | {} | {} | {}",
             self.score,
             self.agent,
-            truncate(&self.project, 28),
+            truncate(&crate::redact::redact_secrets(&self.project), 28),
             self.date,
             session
-        )
+        ))
     }
 }
 
@@ -195,6 +195,7 @@ impl SearchScreen {
         let path = PathBuf::from(&hit.path);
         self.preview = match sanitize::read_to_string_validated(&path) {
             Ok(raw) => {
+                let raw = crate::redact::redact_secrets(&raw);
                 let head: Vec<&str> = raw.lines().take(100).collect();
                 format!(
                     "{} | {} | {}\nsession: {}\ncwd: {}\npath: {}\n\n{}\n\n--- source (first lines) ---\n{}",
@@ -213,24 +214,26 @@ impl SearchScreen {
                 hit.agent, hit.project, hit.date, hit.snippet, hit.path
             ),
         };
+        self.preview = crate::redact::redact_secrets(&self.preview);
     }
 
     pub fn selected_preview(&self) -> String {
         if !self.preview.is_empty() {
-            return self.preview.clone();
+            return crate::redact::redact_secrets(&self.preview);
         }
         if let Some(banner) = &self.drift_banner
             && self.hits.is_empty()
         {
-            return format!(
+            return crate::redact::redact_secrets(&format!(
                 "{banner}\n\n{}\n\n{}",
                 self.backend_line,
                 self.repair_hint.as_deref().unwrap_or(
                     "Run bounded refresh first: aicx catalog refresh; rebuild is only the full-census repair."
                 )
-            );
+            ));
         }
-        self.hits
+        let preview = self
+            .hits
             .get(self.selected)
             .map(|hit| {
                 format!(
@@ -253,7 +256,8 @@ impl SearchScreen {
                         .or_else(|| self.drift_banner.clone())
                         .unwrap_or_else(|| "No results. Press / to enter a query.".to_string())
                 )
-            })
+            });
+        crate::redact::redact_secrets(&preview)
     }
 
     pub fn refresh_drift(&mut self) {

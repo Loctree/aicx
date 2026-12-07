@@ -307,16 +307,25 @@ fn server_onboarding_dom_references_resolve_in_both_shell_variants() {
 }
 
 #[test]
-fn server_shell_includes_browser_bearer_auth_wiring() {
+fn server_shell_includes_browser_session_cookie_auth_wiring() {
     let html = render_server_shell_html("AI Context Browser");
 
-    // Storage + inject path (human can authenticate without a separate IdP).
-    assert!(html.contains("aicx_dashboard_token"));
+    // Cookie-session auth path: master token is exchanged at /api/auth/login
+    // for an HttpOnly cookie and never persisted in localStorage or injected
+    // into script-managed Authorization headers.
+    assert!(!html.contains("localStorage.setItem('aicx_dashboard_token'"));
+    assert!(!html.contains("localStorage.getItem('aicx_dashboard_token'"));
+    assert!(!html.contains("headers['Authorization'] = 'Bearer '"));
+    assert!(html.contains("localStorage.removeItem('aicx_dashboard_token')"));
+    assert!(html.contains("credentials: 'same-origin'"));
+    assert!(html.contains("fetch('/api/auth/login'"));
+    assert!(html.contains("fetch('/api/auth/logout'"));
     assert!(html.contains("const apiFetch = (url, opts) => {"));
-    assert!(html.contains("headers['Authorization'] = 'Bearer ' + t;"));
     assert!(html.contains("const showLogin = (msg) => {"));
     assert!(html.contains("aicx-auth-overlay"));
-    assert!(html.contains("const consumeQueryToken = () => {"));
+    assert!(html.contains("const scrubLegacyToken = () => {"));
+    assert!(html.contains("data.reason || data.error"));
+    assert!(html.contains("data.recommendation"));
     assert!(html.contains("const boot = () => {"));
     assert!(html.contains("scanStatus: 'unknown'"));
     assert!(html.contains("data.scan_status === 'not_scanned'"));
@@ -655,9 +664,9 @@ fn test_render_server_shell_html_contains_csp_meta() {
 #[test]
 fn local_open_shell_states_this_machine_and_does_not_offer_sign_in() {
     let html = render_server_shell_html_for("AICX Dashboard", true, true);
-    assert!(html.contains("This machine. No sign-in."));
-    assert!(html.contains("This dashboard is on this machine. No sign-in."));
-    assert!(!html.contains("href=\"/auth\">Sign in"));
+    assert!(html.contains("Bearer token required"));
+    assert!(!html.contains("This machine. No sign-in."));
+    assert!(html.contains("href=\"/auth\">Sign in"));
     assert!(html.contains("class=\"server-dash\""));
     assert!(html.contains("class=\"main-body\""));
     assert!(html.contains("class=\"rail-search\""));
@@ -708,7 +717,7 @@ fn configured_home_shell_omits_survey_markup() {
     let unit = home.join("service-unit");
     fs::write(
         &unit,
-        "--transport http --host 127.0.0.1 --port 8044 --no-require-auth --no-auto-refresh\n",
+        "--transport http --host 127.0.0.1 --port 8044 --no-auto-refresh\n",
     )
     .unwrap();
     let prev_unit = std::env::var_os("AICX_SERVICE_UNIT");
@@ -758,10 +767,10 @@ fn unconfigured_home_shell_includes_survey_markup() {
         home.join("install-mcp-service.sh")
     };
     let stub = if cfg!(windows) {
-        "$utf8 = New-Object System.Text.UTF8Encoding $false\n[System.IO.File]::WriteAllText($env:AICX_SERVICE_UNIT, \"--transport http --host 127.0.0.1 --port 8044 --no-require-auth --no-auto-refresh`n\", $utf8)\nexit 0\n"
+        "$utf8 = New-Object System.Text.UTF8Encoding $false\n[System.IO.File]::WriteAllText($env:AICX_SERVICE_UNIT, \"--transport http --host 127.0.0.1 --port 8044 --no-auto-refresh`n\", $utf8)\nexit 0\n"
             .to_string()
     } else {
-        "#!/bin/sh\nprintf '%s\\n' '--transport http --host 127.0.0.1 --port 8044 --no-require-auth --no-auto-refresh' > \"$AICX_SERVICE_UNIT\"\n"
+        "#!/bin/sh\nprintf '%s\\n' '--transport http --host 127.0.0.1 --port 8044 --no-auto-refresh' > \"$AICX_SERVICE_UNIT\"\n"
             .to_string()
     };
     fs::write(&script, stub).unwrap();
@@ -831,8 +840,10 @@ fn unconfigured_home_shell_includes_survey_markup() {
 fn remote_or_auth_shell_still_offers_sign_in() {
     let html = render_server_shell_html("AICX Dashboard");
     assert!(html.contains("href=\"/auth\">Sign in"));
-    assert!(html.contains("id=\"ctx-access\">Search. <a href=\"/auth\">Sign in</a>"));
-    assert!(!html.contains("id=\"ctx-access\">This machine. No sign-in."));
+    assert!(html.contains(
+        "<span id=\"ctx-access\">Bearer token required</span> · <a href=\"/auth\">Sign in</a>"
+    ));
+    assert!(!html.contains("This machine. No sign-in."));
 }
 
 #[test]

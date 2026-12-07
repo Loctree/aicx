@@ -13,6 +13,7 @@ use super::{
     DashboardPayload, DashboardRecord, DashboardScope, DashboardStats, ScanResult,
     parse_rfc3339_timestamp, project_matches_filter, sort_ts_matches_hours_scope,
 };
+use crate::redact::{redact_json_value, redact_secrets, redact_secrets_truncated};
 
 const MAX_JSON_PARSE_BYTES: u64 = 8 * 1024 * 1024;
 const SEARCH_READ_BYTES: u64 = 256 * 1024;
@@ -168,7 +169,7 @@ pub(super) fn scan_legacy_archive(
             .unwrap_or_else(|_| file_path.display().to_string());
 
         let search_blob = trim_chars(
-            &collapse_ws(&format!(
+            &collapse_ws(&redact_secrets(&format!(
                 "{} {} {} {} {} {}",
                 stored_file.project,
                 stored_file.agent,
@@ -176,7 +177,7 @@ pub(super) fn scan_legacy_archive(
                 relative_path,
                 stored_file.kind.dir_name(),
                 search_excerpt
-            ))
+            )))
             .to_lowercase(),
             MAX_SEARCH_TEXT_CHARS,
         );
@@ -394,7 +395,7 @@ fn scan_catalog_sessions(
             .unwrap_or("session")
             .to_string();
         let search_blob = trim_chars(
-            &collapse_ws(&format!(
+            &collapse_ws(&redact_secrets(&format!(
                 "{} {} {} {} {} {}",
                 project,
                 entry.agent,
@@ -402,7 +403,7 @@ fn scan_catalog_sessions(
                 entry.session_id,
                 entry.cwd.as_deref().unwrap_or(""),
                 search_excerpt
-            ))
+            )))
             .to_lowercase(),
             MAX_SEARCH_TEXT_CHARS,
         );
@@ -562,7 +563,7 @@ fn is_dashboard_noise_turn(message: &str) -> bool {
 
 /// One readable `[stamp] role: message` line, or `None` for dashboard noise.
 fn readable_turn(frame: &crate::extraction::TimelineEntry) -> Option<String> {
-    let message = strip_dashboard_pollution(&frame.message);
+    let message = redact_secrets(&strip_dashboard_pollution(&frame.message));
     if is_dashboard_noise_turn(&message) {
         return None;
     }
@@ -702,20 +703,16 @@ fn read_preview_and_search_excerpt(
 
 fn read_json_preview_and_search(path: &Path, size: u64, max_preview_chars: usize) -> NotePreview {
     if size > MAX_JSON_PARSE_BYTES {
-        let raw = read_text_limited(path, SEARCH_READ_BYTES);
-        let collapsed = collapse_ws(&raw);
         let source = format!(
-            "JSON file too large to parse structurally; using raw excerpt ({}). {}",
-            human_size(size),
-            trim_chars(&collapsed, max_preview_chars)
+            "JSON file too large to parse structurally ({}).",
+            human_size(size)
         );
-        let detail = trim_chars(&sanitize_detail_text(&raw), MAX_DETAIL_CHARS);
         return note_preview(
             None,
             &source,
             max_preview_chars,
-            trim_chars(&collapsed, MAX_SEARCH_TEXT_CHARS),
-            detail,
+            String::new(),
+            source.clone(),
             None,
         );
     }
@@ -734,10 +731,10 @@ fn read_json_preview_and_search(path: &Path, size: u64, max_preview_chars: usize
         }
     };
 
-    let value: Value = match serde_json::from_slice(&bytes) {
+    let mut value: Value = match serde_json::from_slice(&bytes) {
         Ok(v) => v,
         Err(_) => {
-            let raw = String::from_utf8_lossy(&bytes).to_string();
+            let raw = redact_secrets(&String::from_utf8_lossy(&bytes));
             let collapsed = collapse_ws(&raw);
             return note_preview(
                 None,
@@ -750,6 +747,7 @@ fn read_json_preview_and_search(path: &Path, size: u64, max_preview_chars: usize
         }
     };
 
+    redact_json_value(&mut value);
     let entry_count = value.as_array().map(|a| a.len());
 
     let mut strings = Vec::new();
@@ -903,11 +901,21 @@ fn read_text_limited(path: &Path, max_bytes: u64) -> String {
     };
 
     let mut buf = Vec::new();
-    if file.by_ref().take(max_bytes).read_to_end(&mut buf).is_err() {
+    if file
+        .by_ref()
+        .take(max_bytes + 1)
+        .read_to_end(&mut buf)
+        .is_err()
+    {
         return String::new();
     }
-
-    String::from_utf8_lossy(&buf).to_string()
+    if buf.len() as u64 > max_bytes {
+        buf.truncate(max_bytes as usize);
+        // A byte boundary can cut a credential before its format is recognizable.
+        let last_line = buf.iter().rposition(|&byte| byte == b'\n');
+        buf.truncate(last_line.map_or(0, |index| index + 1));
+    }
+    redact_secrets_truncated(&String::from_utf8_lossy(&buf))
 }
 
 fn sanitize_detail_text(input: &str) -> String {
@@ -993,5 +1001,30 @@ mod pollution_tests {
             strip_dashboard_pollution("Keep this. <rules>Unclosed, but keep the actual ask."),
             "Keep this. <rules>Unclosed, but keep the actual ask."
         );
+    }
+
+    #[test]
+    fn read_text_limited_redacts_truncated_private_key_block() {
+        let dir = std::env::temp_dir().join(format!(
+            "aicx-scan-truncated-pem-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("truncated-pem.md");
+        let canary = "M".repeat(64);
+        let content = format!(
+            "header line\n-----BEGIN OPENSSH PRIVATE KEY-----\n{canary}\n{}\n-----END OPENSSH PRIVATE KEY-----\n",
+            "N".repeat(256)
+        );
+        std::fs::write(&path, &content).expect("write fixture");
+        let out = super::read_text_limited(&path, 140);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(out.contains("header line"));
+        assert!(out.contains("[REDACTED_PRIVATE_KEY_BLOCK]"));
+        assert!(!out.contains(&canary));
     }
 }

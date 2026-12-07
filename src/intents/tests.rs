@@ -2227,7 +2227,7 @@ RED LIGHT: checklist detected (open: 1, done: 0)
 [/signals]
 
 [12:00:00] user: Let's ship the intention engine this week
-[12:01:00] assistant: [decision] Reuse normalize_key from src/chunker.rs:508 for overlap dedup
+[12:01:00] user: [decision] Reuse normalize_key from src/chunker.rs:508 for overlap dedup
 [12:02:00] assistant: [skill_outcome] p0=0 after cargo test
 "#;
 
@@ -2303,7 +2303,7 @@ fn extraction_stats_report_scanned_chunks_and_candidates_before_display_filters(
         "demo",
         "2026-03-15",
         "120000_codex-001.md",
-        "[signals]\nDecision:\n- [decision] Keep canonical corpus first\n[/signals]\n",
+        "[signals]\nDecision:\n- [decision] Keep canonical corpus first\n[/signals]\n\n[12:00:00] user: [decision] Keep canonical corpus first\n",
     );
     write_chunk(
         &tmp,
@@ -2411,7 +2411,7 @@ fn extracts_raw_lines_and_keeps_surviving_open_tasks() {
 
 [11:00:00] user: Proponuję uprościć parser chunków
 Bo overlap robi bałagan.
-[11:01:00] assistant: decision: keep parser flat around src/intents.rs:1
+[11:01:00] user: decision: keep parser flat around src/intents.rs:1
 commit abcdef1 proves the old path was wrong.
 [11:02:00] assistant: validation: p1=0 and score=9 after checks
 [11:03:00] assistant: - [ ] add CLI polish
@@ -6181,4 +6181,92 @@ fn dispatch_envelope_head_is_judged_on_the_first_non_blank_line() {
     );
     assert!(is_reingested_charter_block(&charter));
     assert!(!is_reingested_charter_block(envelope));
+}
+
+#[test]
+fn wave_a_decisions_enforce_human_provenance_and_redact_display() {
+    let tmp = migration_test_root("wave-a-decision-provenance-redaction");
+    let _ = fs::remove_dir_all(&tmp);
+
+    let chunk = r#"[project: demo | agent: claude | date: 2026-03-15]
+
+[signals]
+Decision:
+- [decision] Uncorroborated signal-only decision should not become human truth
+[/signals]
+
+[12:00:00] assistant: decision: assistant-only architecture claim
+[12:01:00] tool: decision: tool-output synthetic decision
+[12:02:00] user: decision: keep Bearer auth mandatory with sk-lbrx-1234567890abcdef1234567890abcdef
+"#;
+    write_chunk(&tmp, "demo", "2026-03-15", "120000_claude-001.md", chunk);
+
+    let now = DateTime::<Utc>::from_naive_utc_and_offset(
+        NaiveDate::from_ymd_opt(2026, 3, 15)
+            .expect("date")
+            .and_hms_opt(13, 0, 0)
+            .expect("time"),
+        Utc,
+    );
+
+    let user_cfg = IntentsConfig {
+        project: "demo".to_string(),
+        hours: 24,
+        strict: false,
+        min_confidence: None,
+        kind_filter: None,
+        frame_kind: Some(FrameKind::UserMsg),
+        live: false,
+    };
+    let user_records = extract_intents_from_root_at(&user_cfg, &tmp, now).expect("user_msg");
+    let user_decisions: Vec<_> = user_records
+        .iter()
+        .filter(|record| record.kind == IntentKind::Decision)
+        .collect();
+    assert_eq!(
+        user_decisions.len(),
+        1,
+        "only human decision must survive: {user_decisions:?}"
+    );
+    let human_dec = user_decisions[0];
+    let prov = human_dec.provenance.as_ref().expect("explicit provenance");
+    assert_eq!(prov.role, "user");
+    assert_eq!(prov.attribution, "human_candidate");
+    assert!(
+        !human_dec.summary.contains("sk-lbrx-1234567890"),
+        "display summary must redact credentials: {}",
+        human_dec.summary
+    );
+
+    let agent_chunk = r#"[project: demo | agent: claude | date: 2026-03-15]
+
+[12:05:00] assistant: decision: assistant-only architecture claim
+"#;
+    write_chunk_with_sidecar(
+        &tmp,
+        "demo",
+        "2026-03-15",
+        "120500_claude-002.md",
+        agent_chunk,
+        Some(FrameKind::AgentReply),
+    );
+
+    let agent_cfg = IntentsConfig {
+        frame_kind: Some(FrameKind::AgentReply),
+        ..user_cfg
+    };
+    let agent_records = extract_intents_from_root_at(&agent_cfg, &tmp, now).expect("agent_reply");
+    assert!(
+        agent_records.iter().any(|record| {
+            record.kind == IntentKind::Decision
+                && record.summary.contains("assistant-only architecture claim")
+                && record
+                    .provenance
+                    .as_ref()
+                    .is_some_and(|p| p.attribution == "agent_claim")
+        }),
+        "agent_reply lane should retain assistant decision as agent_claim: {agent_records:?}"
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
 }

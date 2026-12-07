@@ -1,6 +1,5 @@
 use super::{SeenHashSet, StateManager};
 use anyhow::{Context, Result};
-use siphasher::sip::SipHasher13;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
@@ -25,10 +24,6 @@ pub struct BucketCaseMerge {
 pub struct BucketCaseMergeScript {
     pub merges: Vec<BucketCaseMerge>,
     pub script: String,
-}
-
-pub fn stable_siphasher13() -> SipHasher13 {
-    SipHasher13::new()
 }
 
 pub fn stable_blake3_128(input: &[u8]) -> String {

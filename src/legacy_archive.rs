@@ -460,6 +460,7 @@ pub fn read_context_chunk_at(
     let path = sanitize::validate_read_path(&file.path)?;
     let bytes = path.metadata().map(|meta| meta.len()).unwrap_or(0);
     let content = sanitize::read_to_string_validated(&path)?;
+    let content = crate::redact::redact_secrets(&content);
     let (content, truncated) = truncate_chars(content, max_chars);
 
     Ok(ReadContextChunk {

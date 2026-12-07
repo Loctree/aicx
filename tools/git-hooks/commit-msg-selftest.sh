@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Self-test for the commit provenance hooks: tools/githooks/commit-msg
-# (validator) and tools/githooks/prepare-commit-msg (generator).
+# Self-test for the commit provenance hooks: tools/git-hooks/commit-msg
+# (validator) and tools/git-hooks/prepare-commit-msg (generator).
 #
 # Run via `make hooks-test`.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
-hook="$root/tools/githooks/commit-msg"
-prepare="$root/tools/githooks/prepare-commit-msg"
+hook="$root/tools/git-hooks/commit-msg"
+prepare="$root/tools/git-hooks/prepare-commit-msg"
 
 # Measurement env must not leak from the shell running the test into the
 # hooks. An inherited CODEX_THREAD_ID or a live `aicx` would rewrite fixtures.
@@ -1376,24 +1376,11 @@ runtime: iterm2
 EOF
 )" "session_id"
 
-# --- parity between the two installable hook sets ---------------------------
+# --- pre-push contract (single hook home: tools/git-hooks) -------------------
 
-# tools/githooks (symlink install) and tools/git-hooks (core.hooksPath embargo
-# install) are separate delivery paths that each ship their own copy. Drift
-# between them means one install mode silently enforces an older standard.
-for name in commit-msg prepare-commit-msg; do
-    if ! cmp -s "$root/tools/githooks/$name" "$root/tools/git-hooks/$name"; then
-        printf 'FAIL parity: tools/githooks/%s != tools/git-hooks/%s\n' "$name" "$name" >&2
-        diff -u "$root/tools/git-hooks/$name" "$root/tools/githooks/$name" >&2 || true
-        exit 1
-    fi
-    printf 'ok parity: %s\n' "$name"
-done
-
-# pre-push is intentionally not byte-identical: the embargo copy also owns
-# the compile-embargo gate. Both copies must map a develop symref to
+# pre-push also owns the compile-embargo gate. It must map a develop symref to
 # origin/main and must not merge-base against origin/develop directly.
-for copy in "$root/tools/githooks/pre-push" "$root/tools/git-hooks/pre-push"; do
+for copy in "$root/tools/git-hooks/pre-push"; do
     if grep -q 'merge-base "$lsha" origin/develop' "$copy"; then
         printf 'FAIL pre-push: %s still merge-bases against origin/develop\n' "$copy" >&2
         exit 1
@@ -1427,12 +1414,10 @@ printf 'ok pre-push: default branch is not origin/develop\n'
 
 # A prose token in front of >8 must not be treated as Git's scissors marker.
 for name in commit-msg prepare-commit-msg; do
-    for dir in githooks git-hooks; do
-        if grep -F -q '[^[:space:]]+[[:space:]]*-{2,}' "$root/tools/$dir/$name"; then
-            printf 'FAIL scissors: %s/%s still accepts any word as the cut prefix\n' "$dir" "$name" >&2
-            exit 1
-        fi
-    done
+    if grep -F -q '[^[:space:]]+[[:space:]]*-{2,}' "$root/tools/git-hooks/$name"; then
+        printf 'FAIL scissors: git-hooks/%s still accepts any word as the cut prefix\n' "$name" >&2
+        exit 1
+    fi
 done
 printf 'ok scissors: cut prefix is not an arbitrary word\n'
 

@@ -674,7 +674,7 @@ fn claim_line(record: &IntentRecord, label: &str, indent: &str) -> String {
             .unwrap_or("not_verified_by_aicx"),
         record.honesty.claim_scope.as_deref().unwrap_or("unknown"),
         printed_path(&record.source_chunk),
-        record.summary
+        crate::redact::redact_secrets(&record.summary)
     );
     format!("{}\n", line.replace('\r', "\\r").replace('\n', "\\n"))
 }
@@ -1058,7 +1058,9 @@ pub fn render_as(
         section.push_str(&format!(
             "- [{}] {} · {} · recipients={} · source={}\n",
             kind,
-            message.text.replace('\r', "\\r").replace('\n', "\\n"),
+            crate::redact::redact_secrets(&message.text)
+                .replace('\r', "\\r")
+                .replace('\n', "\\n"),
             message.at.to_rfc3339(),
             recipients,
             ledgers
@@ -1362,6 +1364,7 @@ fn render_with_addressed(pack: &ContinuityPack, for_inject: bool, addressed: &st
     if health.pending > 0 || health.sessions_newer_than_chunks > 0 {
         out.push_str(&format!("- warning: chunk lag (pending={}, sessions_newer_than_chunks={}); run `aicx catalog rebuild --with-chunks` or `aicx index` — empty NOW/PEERS is not proof of a quiet window\n", health.pending, health.sessions_newer_than_chunks));
     }
+    let out = crate::redact::redact_secrets(&out);
     if for_inject { bounded_inject(out) } else { out }
 }
 
@@ -1620,7 +1623,9 @@ fn render_addressed_section_for_targets(
         section.push_str(&format!(
             "- [{}] {} · {} · recipients={} · source={}\n",
             kind,
-            message.text.replace('\r', "\\r").replace('\n', "\\n"),
+            crate::redact::redact_secrets(&message.text)
+                .replace('\r', "\\r")
+                .replace('\n', "\\n"),
             message.at.to_rfc3339(),
             recipients,
             ledgers
@@ -1927,6 +1932,7 @@ fn render_handoff_or_summary(
             if source.live { " [unadmitted]" } else { "" }
         ));
     }
+    let out = crate::redact::redact_secrets(&out);
     if for_inject { bounded_inject(out) } else { out }
 }
 
@@ -1988,20 +1994,21 @@ fn record_dedup_fingerprint(record: &IntentRecord) -> String {
         .as_ref()
         .map(|p| p.locator.as_str())
         .unwrap_or(record.source_chunk.as_str());
-    let summary = record
-        .summary
+    let summary = crate::redact::redact_secrets(&record.summary)
         .replace('\r', "\\r")
         .replace('\n', "\\n")
         .trim()
         .to_string();
-    format!(
-        "[{} · {}]|locator={}|{}",
-        record.agent, record.session_id, locator, summary
-    )
+    crate::redact::redact_secrets(&format!(
+        "[{} · {}]|locator={locator}|{summary}",
+        record.agent, record.session_id
+    ))
 }
 
 fn bus_message_fingerprint(text: &str, timestamp_rfc3339: &str) -> String {
-    let clean_text = text.replace('\r', "\\r").replace('\n', "\\n");
+    let clean_text = crate::redact::redact_secrets(text)
+        .replace('\r', "\\r")
+        .replace('\n', "\\n");
     format!("{clean_text} · {timestamp_rfc3339}")
 }
 
@@ -2105,7 +2112,7 @@ pub fn write_continuity_file(
 
     let cleaned = normalize_targets(targets)?;
     let (seen_claims, seen_bus, latest_written_at) =
-        extract_existing_fingerprints(&existing_content);
+        extract_existing_fingerprints(&crate::redact::redact_secrets(&existing_content));
     let prior_watermark = latest_written_at.filter(|wm| written_at > *wm);
     let mut new_records = Vec::new();
     let mut deduplicated_claims = 0usize;
@@ -2258,11 +2265,11 @@ pub fn write_continuity_file(
     }
 
     let mut combined = existing_content;
-    combined.push_str(&append_block);
+    combined.push_str(&crate::redact::redact_secrets(&append_block));
     fs::write(path, &combined)?;
 
     Ok(ContinuityWriteReport {
-        content: combined,
+        content: crate::redact::redact_secrets(&combined),
         appended: true,
         new_claims: delta_pack.records.len(),
         deduplicated_claims,

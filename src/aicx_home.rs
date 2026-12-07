@@ -99,6 +99,16 @@ pub fn root_for(home: &Path) -> PathBuf {
     home.to_path_buf()
 }
 
+/// Return true when `AICX_HOME` is explicitly set to a non-empty value in the environment.
+pub fn is_explicit_env() -> bool {
+    std::env::var_os("AICX_HOME").is_some_and(|value| !value.is_empty())
+}
+
+/// Canonical path to the optional secrets file inside an AICX home.
+pub fn secrets_env_path(home: &Path) -> PathBuf {
+    home.join("secrets.env")
+}
+
 /// Resolve and create the AICX runtime root.
 pub fn ensure() -> Result<PathBuf> {
     let dir = root_for(&resolve()?);

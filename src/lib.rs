@@ -99,7 +99,6 @@ mod process_liveness;
 pub mod progress;
 #[cfg(feature = "app")]
 pub mod rank;
-#[cfg(feature = "app")]
 pub mod redact;
 #[cfg(feature = "app")]
 pub mod reports_extractor;

@@ -665,7 +665,82 @@ impl fmt::Display for CatalogError {
     }
 }
 
-impl std::error::Error for CatalogError {}
+/// Concise macOS TCC remediation hint when walking or reading a provider root fails with EPERM/EACCES.
+pub fn macos_tcc_remediation_hint(path: &Path) -> String {
+    let exe = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "aicx".to_string());
+    let scope = if path.starts_with("/Volumes") {
+        "Removable Volumes or Full Disk Access"
+    } else {
+        "Full Disk Access (or Removable Volumes if on an external disk)"
+    };
+    format!(
+        "macOS TCC hint: grant {scope} to `{exe}` in System Settings -> Privacy & Security, or move `[sources].root` to a readable location"
+    )
+}
+
+/// True when a formatted I/O error message indicates EPERM/EACCES / PermissionDenied.
+pub fn is_permission_denied_message(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("permission denied")
+        || lower.contains("operation not permitted")
+        || lower.contains("access is denied")
+        || (cfg!(unix) && (lower.contains("(os error 1)") || lower.contains("(os error 13)")))
+        || (cfg!(windows) && lower.contains("(os error 5)"))
+}
+
+fn is_permission_denied_anyhow(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::PermissionDenied)
+    }) || is_permission_denied_message(&format!("{error:#}"))
+}
+
+fn catalog_io_error(path: PathBuf, error: anyhow::Error) -> CatalogError {
+    let raw = error.to_string();
+    let message = if is_permission_denied_anyhow(&error) && !raw.contains("Full Disk Access") {
+        format!("{raw}; {}", macos_tcc_remediation_hint(&path))
+    } else {
+        raw
+    };
+    CatalogError::Io { path, message }
+}
+
+fn catalog_io_error_from_io(path: PathBuf, error: std::io::Error) -> CatalogError {
+    let is_perm = error.kind() == std::io::ErrorKind::PermissionDenied;
+    let raw = error.to_string();
+    let message = if is_perm && !raw.contains("Full Disk Access") {
+        format!("{raw}; {}", macos_tcc_remediation_hint(&path))
+    } else {
+        raw
+    };
+    CatalogError::Io { path, message }
+}
+
+impl CatalogError {
+    pub fn is_permission_denied(&self) -> bool {
+        match self {
+            Self::Io { message, .. } => is_permission_denied_message(message),
+            _ => false,
+        }
+    }
+}
+
+static PERMISSION_DENIED_CAUSE: std::sync::OnceLock<std::io::Error> = std::sync::OnceLock::new();
+
+impl std::error::Error for CatalogError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        if self.is_permission_denied() {
+            Some(PERMISSION_DENIED_CAUSE.get_or_init(|| {
+                std::io::Error::new(std::io::ErrorKind::PermissionDenied, "permission denied")
+            }))
+        } else {
+            None
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CatalogIoStats {
@@ -709,10 +784,8 @@ struct CandidatePath {
 impl SessionCatalog {
     pub fn new(agent: AgentKind, root: impl AsRef<Path>) -> Result<Self, CatalogError> {
         let requested = root.as_ref();
-        let root = sanitize::validate_dir_path(requested).map_err(|error| CatalogError::Io {
-            path: requested.to_path_buf(),
-            message: error.to_string(),
-        })?;
+        let root = sanitize::validate_dir_path(requested)
+            .map_err(|error| catalog_io_error(requested.to_path_buf(), error))?;
         Ok(Self {
             agent,
             root,
@@ -910,12 +983,16 @@ impl SessionCatalog {
 
         while let Some((directory, depth)) = pending.pop() {
             stats.directories_visited += 1;
-            let entries =
-                sanitize::read_dir_validated(&directory).map_err(|error| CatalogError::Io {
-                    path: directory.clone(),
-                    message: error.to_string(),
-                })?;
-            for entry in entries.flatten() {
+            let entries = sanitize::read_dir_validated(&directory)
+                .map_err(|error| catalog_io_error(directory.clone(), error))?;
+            for entry in entries {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                        return Err(catalog_io_error_from_io(directory.clone(), error));
+                    }
+                    Err(_) => continue,
+                };
                 let Ok(file_type) = entry.file_type() else {
                     stats.rejected_paths += 1;
                     continue;
@@ -950,15 +1027,13 @@ impl SessionCatalog {
             let fingerprint = match source_bundle_fingerprint(&path) {
                 Ok(fingerprint) => fingerprint,
                 Err(error)
-                    if matches!(
-                        self.agent,
-                        AgentKind::Copilot | AgentKind::Omp | AgentKind::Agy
-                    ) =>
+                    if error.kind() == std::io::ErrorKind::PermissionDenied
+                        || matches!(
+                            self.agent,
+                            AgentKind::Copilot | AgentKind::Omp | AgentKind::Agy
+                        ) =>
                 {
-                    return Err(CatalogError::Io {
-                        path,
-                        message: error.to_string(),
-                    });
+                    return Err(catalog_io_error_from_io(path, error));
                 }
                 Err(_) => {
                     stats.rejected_paths += 1;
@@ -1116,10 +1191,11 @@ impl SessionCatalog {
             match self.probe_candidate(candidate, stats) {
                 Ok(Some(source)) => sources.push(source),
                 Err(error @ CatalogError::Io { .. })
-                    if matches!(
-                        self.agent,
-                        AgentKind::Copilot | AgentKind::Omp | AgentKind::Agy
-                    ) =>
+                    if error.is_permission_denied()
+                        || matches!(
+                            self.agent,
+                            AgentKind::Copilot | AgentKind::Omp | AgentKind::Agy
+                        ) =>
                 {
                     return Err(error);
                 }
@@ -1171,11 +1247,8 @@ impl SessionCatalog {
                 header_truncated: false,
             }));
         }
-        let file =
-            sanitize::open_file_validated(&candidate.path).map_err(|error| CatalogError::Io {
-                path: candidate.path.clone(),
-                message: error.to_string(),
-            })?;
+        let file = sanitize::open_file_validated(&candidate.path)
+            .map_err(|error| catalog_io_error(candidate.path.clone(), error))?;
         stats.files_opened += 1;
         let mut reader = BufReader::new(file.take(MAX_HEADER_BYTES as u64));
         let mut root_ids = Vec::new();
@@ -1185,10 +1258,7 @@ impl SessionCatalog {
 
         for _ in 0..MAX_HEADER_LINES {
             let Some(line) = sanitize::read_line_capped(&mut reader, MAX_HEADER_LINE_BYTES)
-                .map_err(|error| CatalogError::Io {
-                    path: candidate.path.clone(),
-                    message: error.to_string(),
-                })?
+                .map_err(|error| catalog_io_error_from_io(candidate.path.clone(), error))?
             else {
                 break;
             };
@@ -1894,5 +1964,25 @@ mod copilot_tests {
             &root.join(".hidden").join("events.jsonl")
         ));
         fs::remove_dir_all(root.parent().unwrap().parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn permission_denied_message_gates_numeric_os_errors_by_platform() {
+        assert!(is_permission_denied_message("Permission denied"));
+        assert!(is_permission_denied_message("Operation not permitted"));
+        assert!(is_permission_denied_message("Access is denied."));
+        if cfg!(unix) {
+            assert!(is_permission_denied_message("open failed (os error 1)"));
+            assert!(is_permission_denied_message("open failed (os error 13)"));
+            assert!(!is_permission_denied_message(
+                "Input/output error (os error 5)"
+            ));
+        }
+        if cfg!(windows) {
+            assert!(is_permission_denied_message("open failed (os error 5)"));
+            assert!(!is_permission_denied_message(
+                "Incorrect function (os error 1)"
+            ));
+        }
     }
 }

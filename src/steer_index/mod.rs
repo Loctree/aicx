@@ -10,10 +10,6 @@ use anyhow::{Context, Result, bail};
 
 pub use crate::steer_index_contract::SteerFilter;
 
-pub async fn query_steer_index_count() -> Result<usize> {
-    Ok(open_current_adapter()?.doc_count)
-}
-
 pub async fn search_steer_index(
     filter: &SteerFilter<'_>,
     limit: usize,

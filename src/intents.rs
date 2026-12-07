@@ -579,8 +579,30 @@ fn extract_intents_from_files_with_stats(
         // oś 3: stamp records with the chunk's canonical bucket (file.project),
         // not the query filter (config.project) — empty/aliased filters must not
         // leak into record provenance.
-        let (signal_candidates, signal_tasks) =
+        let (mut signal_candidates, signal_tasks) =
             extract_signal_candidates(&file, &file.project, &source_chunk, &signal_lines);
+        let (raw_candidates, raw_tasks) = extract_transcript_candidates(
+            &file,
+            &file.project,
+            &source_chunk,
+            &transcript_entries,
+            config.effective_frame_kind(),
+        );
+        // A `[signals]` Decision is a derived summary, not the human speaking.
+        // In the human (user_msg) lane it stands only when a human-attributed
+        // Decision in the same chunk corroborates that specific decision.
+        if config.effective_frame_kind() == FrameKind::UserMsg {
+            let human_decision_keys: std::collections::HashSet<String> = raw_candidates
+                .iter()
+                .filter(|candidate| is_human_decision_candidate(candidate))
+                .map(|candidate| crate::chunker::normalize_key(&candidate.record.summary))
+                .collect();
+            signal_candidates.retain(|candidate| {
+                candidate.record.kind != IntentKind::Decision
+                    || human_decision_keys
+                        .contains(&crate::chunker::normalize_key(&candidate.record.summary))
+            });
+        }
         dropped_candidates += extend_with_cap(
             &mut candidates,
             signal_candidates,
@@ -594,8 +616,6 @@ fn extract_intents_from_files_with_stats(
             "task_events",
         );
 
-        let (raw_candidates, raw_tasks) =
-            extract_transcript_candidates(&file, &file.project, &source_chunk, &transcript_entries);
         dropped_candidates += extend_with_cap(
             &mut candidates,
             raw_candidates,
@@ -2682,7 +2702,7 @@ fn extract_signal_candidates(
     // checklist syntax) must not be picked up as real tasks.
     let mut in_fence = false;
 
-    for raw_line in signal_lines {
+    for (line_index, raw_line) in signal_lines.iter().enumerate() {
         let line = raw_line.trim();
         if line.is_empty() {
             continue;
@@ -2731,7 +2751,7 @@ fn extract_signal_candidates(
         }
 
         if let Some((is_done, task)) = parse_checklist_task(line) {
-            if let Some(event) = build_task_event(
+            if let Some(mut event) = build_task_event(
                 &task,
                 None,
                 file,
@@ -2741,6 +2761,8 @@ fn extract_signal_candidates(
                 true,
                 None,
             ) {
+                event.candidate.record.provenance =
+                    Some(signal_provenance(source_chunk, line_index));
                 task_events.push(event);
             }
             continue;
@@ -2787,7 +2809,7 @@ fn extract_signal_candidates(
             }),
             // No section header: classify the line, but still tag it as
             // signal-sourced (it came from the [signals] block).
-            None => infer_kind_from_line(payload, false).and_then(|kind| {
+            None => infer_kind_from_line(payload, false, false).and_then(|kind| {
                 build_candidate(
                     kind,
                     payload,
@@ -2801,7 +2823,8 @@ fn extract_signal_candidates(
             }),
         };
 
-        if let Some(candidate) = built {
+        if let Some(mut candidate) = built {
+            candidate.record.provenance = Some(signal_provenance(source_chunk, line_index));
             candidates.push(candidate);
         }
     }
@@ -2897,6 +2920,7 @@ fn extract_transcript_candidates(
     project: &str,
     source_chunk: &str,
     transcript_entries: &[TranscriptEntry],
+    frame_kind: FrameKind,
 ) -> (Vec<IntentCandidate>, Vec<TaskEvent>) {
     let mut candidates = Vec::new();
     let mut task_events = Vec::new();
@@ -3006,10 +3030,18 @@ fn extract_transcript_candidates(
                 continue;
             }
 
-            let Some(kind) = infer_kind_from_line(line, is_user) else {
+            let allow_agent_decision =
+                frame_kind == FrameKind::AgentReply && !role_is_tool_or_system(&entry.role);
+            let Some(kind) = infer_kind_from_line(line, is_user, allow_agent_decision) else {
                 continue;
             };
             if role_suppresses_outcome_promotion(&entry.role) && kind == IntentKind::Outcome {
+                continue;
+            }
+            if kind == IntentKind::Decision
+                && !decision_promotion_allowed(is_user, &entry.role)
+                && !allow_agent_decision
+            {
                 continue;
             }
 
@@ -3123,6 +3155,45 @@ fn role_suppresses_outcome_promotion(role: &str) -> bool {
     role == "agent_reply" || role.starts_with("tool_") || role == "tool"
 }
 
+fn role_is_tool_or_system(role: &str) -> bool {
+    let role = role.trim().to_ascii_lowercase();
+    matches!(role.as_str(), "tool" | "system" | "system_note") || role.starts_with("tool_")
+}
+
+/// Roles whose lines may never become a `Decision` record: only a verified
+/// human turn decides. Agent replies, tool output and system notes are
+/// claims at most.
+fn role_suppresses_decision_promotion(role: &str) -> bool {
+    let role = role.trim().to_ascii_lowercase();
+    matches!(role.as_str(), "agent_reply" | "assistant") || role_is_tool_or_system(&role)
+}
+
+/// Decision promotion gate shared by the record and schema-entry paths.
+fn decision_promotion_allowed(is_user: bool, role: &str) -> bool {
+    is_user && !role_suppresses_decision_promotion(role)
+}
+
+fn is_human_decision_candidate(candidate: &IntentCandidate) -> bool {
+    candidate.record.kind == IntentKind::Decision
+        && candidate
+            .record
+            .provenance
+            .as_ref()
+            .is_some_and(|provenance| provenance.attribution == "human_candidate")
+}
+
+/// Provenance for a record distilled from a `[signals]` block: a derived
+/// summary, never a human utterance.
+fn signal_provenance(source_chunk: &str, line: usize) -> IntentProvenance {
+    IntentProvenance {
+        role: SIGNAL_SOURCE.into(),
+        locator: format!("{source_chunk}#signals-line:{}", line + 1),
+        scope: None,
+        timestamp_basis: "document_date".into(),
+        attribution: "derived_signal".into(),
+    }
+}
+
 fn is_reingested_charter_line(line: &str) -> bool {
     let trimmed = strip_signal_bullet(line)
         .trim_start_matches('>')
@@ -3175,7 +3246,11 @@ fn charter_head_markers() -> &'static [&'static str] {
     ]
 }
 
-fn infer_kind_from_line(line: &str, is_user_line: bool) -> Option<IntentKind> {
+fn infer_kind_from_line(
+    line: &str,
+    is_user_line: bool,
+    allow_agent_decision: bool,
+) -> Option<IntentKind> {
     let modality = if is_user_line {
         intent_line_modality("user", line)
     } else {
@@ -3193,7 +3268,11 @@ fn infer_kind_from_line(line: &str, is_user_line: bool) -> Option<IntentKind> {
         return Some(kind);
     }
 
-    if is_decision_tag(line) {
+    // A decision tag is promoted in the human lane only on a human turn: an
+    // agent, tool or `[signals]` line that says "decision:" is a claim, not
+    // the Founder's decision. In an explicit `AgentReply` lane, assistant
+    // decision tags remain visible with `agent_claim` attribution.
+    if (is_user_line || allow_agent_decision) && is_decision_tag(line) {
         return Some(IntentKind::Decision);
     }
     if is_user_line && looks_like_operator_decision_line(line) {
@@ -3705,13 +3784,16 @@ fn build_candidate(
     is_signal: bool,
     source_provenance: Option<String>,
 ) -> Option<IntentCandidate> {
-    let summary = normalize_display_text(&clean_summary(kind, raw_summary));
+    // Summary, context and the evidence derived from them are raw session
+    // text: redact before anything is keyed, deduplicated or rendered.
+    let summary =
+        crate::redact::redact_secrets(&normalize_display_text(&clean_summary(kind, raw_summary)));
     if summary.is_empty() || is_metadata_only_summary(&summary) {
         return None;
     }
 
     let context = context
-        .map(|value| normalize_display_text(&value))
+        .map(|value| crate::redact::redact_secrets(&normalize_display_text(&value)))
         .filter(|value| !value.is_empty() && normalize_key(value) != normalize_key(&summary))
         .filter(|value| !is_section_heading_noise(value))
         .map(|value| truncate_signal_line(&value));
@@ -4675,7 +4757,7 @@ pub fn classify_chunk_entries(
         if let Some((entry_type, conf)) = classify_signal_line(trimmed)
             && conf >= CLASSIFIER_ABSTAIN_THRESHOLD
         {
-            let title = clean_entry_title(entry_type, trimmed);
+            let title = crate::redact::redact_secrets(&clean_entry_title(entry_type, trimmed));
             if !title.is_empty() {
                 let id = IntentEntry::stable_id(source_chunk, byte_offset, entry_type);
                 let evidence = extract_evidence(&title);
@@ -4721,7 +4803,15 @@ pub fn classify_chunk_entries(
                 {
                     continue;
                 }
-                let title = clean_entry_title(entry_type, trimmed);
+                // Agent/tool/system lines never become decision entries; the
+                // offset still advances so later stable ids stay aligned.
+                let decision_suppressed = entry_type == EntryType::Decision
+                    && !decision_promotion_allowed(is_user, &entry.role);
+                let title = if decision_suppressed {
+                    String::new()
+                } else {
+                    crate::redact::redact_secrets(&clean_entry_title(entry_type, trimmed))
+                };
                 if !title.is_empty() {
                     let id = IntentEntry::stable_id(source_chunk, byte_offset, entry_type);
                     let evidence = extract_evidence(&title);
@@ -5265,7 +5355,7 @@ mod universal_phrases_tests {
                 "{line}"
             );
             assert!(
-                infer_kind_from_line(line, true).is_some(),
+                infer_kind_from_line(line, true, false).is_some(),
                 "timeline dropped {line}"
             );
         }
@@ -5308,7 +5398,7 @@ mod universal_phrases_tests {
         ] {
             assert!(!looks_like_intent_line(line), "{line}");
             assert_eq!(classify_line_entry_type(line, true), None, "{line}");
-            assert_eq!(infer_kind_from_line(line, true), None, "{line}");
+            assert_eq!(infer_kind_from_line(line, true, false), None, "{line}");
         }
     }
 
@@ -5397,7 +5487,10 @@ mod universal_phrases_tests {
                 .any(|entry| entry.entry_type == EntryType::Question && entry.title == line),
             "{entries:?}"
         );
-        assert_eq!(infer_kind_from_line(line, true), Some(IntentKind::Intent));
+        assert_eq!(
+            infer_kind_from_line(line, true, false),
+            Some(IntentKind::Intent)
+        );
     }
 }
 

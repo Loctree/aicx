@@ -1283,9 +1283,3 @@ fn finalize_segments(drafts: Vec<SegmentDraft>, turns: &[Turn]) -> Vec<Segment> 
         })
         .collect()
 }
-
-// small helpers to satisfy when compiled under shadow
-#[allow(unused)]
-fn has_counter_semantics() -> bool {
-    true
-}

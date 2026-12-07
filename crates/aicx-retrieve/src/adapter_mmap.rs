@@ -777,48 +777,6 @@ impl Ord for Candidate {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ChunkRef;
-    use serde_json::json;
-
-    #[test]
-    fn partitioned_exact_scan_keeps_serial_hits_order_and_counts() {
-        let directory = tempfile::tempdir().unwrap();
-        let mut adapter = MmapDenseAdapter::create(
-            directory.path().join("dense.mmap"),
-            2,
-            Distance::Cosine,
-            [0; 32],
-        );
-        let chunks: Vec<_> = (0..31)
-            .map(|row| DenseChunkRef {
-                chunk: ChunkRef {
-                    id: format!("row-{row}"),
-                    source_path: "fixture.md".into(),
-                    text: String::new(),
-                    metadata: json!({"project": if row % 2 == 0 { "alpha" } else { "beta" }}),
-                },
-                embedding: vec![1.0, (row % 4) as f32],
-            })
-            .collect();
-        adapter.build(&chunks).unwrap();
-
-        let mut filtered = FilterSet::default();
-        filtered.values.insert("project".into(), json!("beta"));
-        for filters in [FilterSet::default(), filtered] {
-            let (serial, serial_stats) =
-                adapter.query_top(&[1.0, 0.0], 1.0, 5, &filters, 1).unwrap();
-            let (partitioned, partitioned_stats) =
-                adapter.query_top(&[1.0, 0.0], 1.0, 5, &filters, 4).unwrap();
-            assert_eq!(serial.len(), 5);
-            assert_eq!(serial.into_sorted_vec(), partitioned.into_sorted_vec());
-            assert_eq!(serial_stats, partitioned_stats);
-        }
-    }
-}
-
 fn parse_header(data: &[u8], path: &Path) -> Result<Header> {
     if data.len() < MMAP_DENSE_HEADER_LEN {
         bail!(
@@ -1089,4 +1047,46 @@ fn usize_to_u64(value: usize, label: &str) -> Result<u64> {
 
 fn u64_to_usize(value: u64, label: &str) -> Result<usize> {
     usize::try_from(value).with_context(|| format!("mmap dense {label} exceeds usize"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ChunkRef;
+    use serde_json::json;
+
+    #[test]
+    fn partitioned_exact_scan_keeps_serial_hits_order_and_counts() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut adapter = MmapDenseAdapter::create(
+            directory.path().join("dense.mmap"),
+            2,
+            Distance::Cosine,
+            [0; 32],
+        );
+        let chunks: Vec<_> = (0..31)
+            .map(|row| DenseChunkRef {
+                chunk: ChunkRef {
+                    id: format!("row-{row}"),
+                    source_path: "fixture.md".into(),
+                    text: String::new(),
+                    metadata: json!({"project": if row % 2 == 0 { "alpha" } else { "beta" }}),
+                },
+                embedding: vec![1.0, (row % 4) as f32],
+            })
+            .collect();
+        adapter.build(&chunks).unwrap();
+
+        let mut filtered = FilterSet::default();
+        filtered.values.insert("project".into(), json!("beta"));
+        for filters in [FilterSet::default(), filtered] {
+            let (serial, serial_stats) =
+                adapter.query_top(&[1.0, 0.0], 1.0, 5, &filters, 1).unwrap();
+            let (partitioned, partitioned_stats) =
+                adapter.query_top(&[1.0, 0.0], 1.0, 5, &filters, 4).unwrap();
+            assert_eq!(serial.len(), 5);
+            assert_eq!(serial.into_sorted_vec(), partitioned.into_sorted_vec());
+            assert_eq!(serial_stats, partitioned_stats);
+        }
+    }
 }

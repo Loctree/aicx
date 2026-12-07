@@ -2147,10 +2147,6 @@ impl AicxMcpServer {
 #[rmcp::tool_handler]
 impl rmcp::handler::server::ServerHandler for AicxMcpServer {
     fn get_info(&self) -> ServerConfig {
-        // `tool_router` is read by the `#[tool_handler]`-expanded `call_tool`,
-        // `list_tools`, and `get_tool` methods; rust 1.95 dead_code analysis
-        // doesn't traverse macro expansions, so anchor the read here.
-        let _ = &self.tool_router;
         ServerConfig::new(
             ServerCapabilities::builder()
                 .enable_tools()
@@ -2158,6 +2154,50 @@ impl rmcp::handler::server::ServerHandler for AicxMcpServer {
                 .build(),
         )
         .with_server_info(Implementation::new("aicx-mcp", crate::BUILD_VERSION))
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let context = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        match self.tool_router.call(context).await {
+            Ok(mut response) => {
+                if let CallToolResponse::Complete(result) = &mut response {
+                    redact_tool_result(result);
+                }
+                Ok(response)
+            }
+            Err(mut error) => {
+                error.message = crate::redact::redact_secrets(&error.message).into();
+                if let Some(data) = &mut error.data {
+                    crate::redact::redact_json_value(data);
+                }
+                Err(error)
+            }
+        }
+    }
+}
+
+fn redact_tool_result(result: &mut CallToolResult) {
+    if let Some(value) = &mut result.structured_content {
+        crate::redact::redact_json_value(value);
+    }
+    for block in &mut result.content {
+        let ContentBlock::Text(text) = block else {
+            continue;
+        };
+        if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&text.text) {
+            crate::redact::redact_json_value(&mut value);
+            text.text = if text.text.contains('\n') {
+                format!("{value:#}")
+            } else {
+                value.to_string()
+            };
+        } else {
+            text.text = crate::redact::redact_secrets(&text.text);
+        }
     }
 }
 
@@ -2338,13 +2378,7 @@ pub async fn run_http_config_with_lifecycle(
             allowed_hosts.join(", ")
         );
     }
-    if auth_enforced {
-        eprintln!("  Auth: enabled on /mcp (source: {auth_source_label})");
-    } else {
-        eprintln!(
-            "  Auth: DISABLED on /mcp ({auth_source_label}) — anyone who reaches {addr} can invoke MCP tools"
-        );
-    }
+    eprintln!("  Auth: Bearer required on /mcp (source: {auth_source_label})");
 
     axum::serve(
         listener,
@@ -2387,18 +2421,22 @@ fn validate_http_auth_policy(
     host: std::net::IpAddr,
     auth_config: &AuthConfig,
 ) -> anyhow::Result<()> {
-    if host.is_loopback() || auth_config.is_enforced() {
+    if auth_config.is_enforced() {
         return Ok(());
     }
 
     anyhow::bail!(
-        "Refusing to bind MCP HTTP without auth on non-loopback host {host}. \
-         Use loopback for --no-require-auth, or provide --auth-token / AICX_HTTP_AUTH_TOKEN."
+        "Refusing to bind MCP HTTP without auth on {host}. \
+         Configure AICX_HOME/auth-token or provide --auth-token / AICX_HTTP_AUTH_TOKEN."
     );
 }
 
-async fn mcp_health() -> axum::http::StatusCode {
-    axum::http::StatusCode::OK
+async fn mcp_health() -> axum::Json<serde_json::Value> {
+    axum::Json(serde_json::json!({
+        "ok": true,
+        "service": "aicx-mcp",
+        "version": crate::BUILD_VERSION,
+    }))
 }
 
 /// Legacy compatibility wrapper for callers that still use the old `run_sse` name.
@@ -3317,7 +3355,12 @@ mod tests {
     #[test]
     fn test_mcp_http_policy_allows_loopback_without_auth() {
         let host = std::net::IpAddr::from([127u8, 0, 0, 1]);
-        assert!(validate_http_auth_policy(host, &AuthConfig::disabled()).is_ok());
+        assert!(validate_http_auth_policy(host, &AuthConfig::disabled()).is_err());
+        let auth = AuthConfig {
+            token: Some("loopback-token".to_string()),
+            source: AuthSource::Cli,
+        };
+        assert!(validate_http_auth_policy(host, &auth).is_ok());
     }
 
     #[test]
@@ -3443,7 +3486,10 @@ mod tests {
             let mcp = axum::Router::new().route("/mcp", axum::routing::get(|| async { "mcp" }));
             let app = super::hybrid_http_app(
                 McpHttpConfig::localhost(8044),
-                AuthConfig::disabled(),
+                AuthConfig {
+                    token: Some("hybrid-loopback-token".to_string()),
+                    source: AuthSource::Cli,
+                },
                 mcp,
                 home.clone(),
             )
@@ -3469,8 +3515,24 @@ mod tests {
             assert!(html.contains("Type the phrases you actually use"));
             assert!(!html.contains("intent_phrases.toml"));
 
+            let mut unauth_status = axum::http::Request::builder()
+                .uri("/api/status")
+                .body(axum::body::Body::empty())
+                .unwrap();
+            unauth_status
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    std::net::SocketAddr::from(([127, 0, 0, 1], 9)),
+                ));
+            let unauth_resp = app.clone().oneshot(unauth_status).await.unwrap();
+            assert_eq!(unauth_resp.status(), axum::http::StatusCode::UNAUTHORIZED);
+
             let mut status_request = axum::http::Request::builder()
                 .uri("/api/status")
+                .header(
+                    axum::http::header::AUTHORIZATION,
+                    "Bearer hybrid-loopback-token",
+                )
                 .body(axum::body::Body::empty())
                 .unwrap();
             status_request

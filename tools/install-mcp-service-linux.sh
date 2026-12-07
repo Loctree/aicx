@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # systemd --user unit for the AICX loopback listener.
-# Same reader-only contract as the macOS LaunchAgent: 127.0.0.1, no bearer.
+# Same reader-only contract as the macOS LaunchAgent: 127.0.0.1, Bearer auth
+# always enforced. The token lives in <AICX_HOME>/auth-token (0600), generated on
+# first start; the unit never carries a secret. Optional secrets belong in
+# <AICX_HOME>/secrets.env, which aicx loads itself.
 set -euo pipefail
 
 if [ "$(uname -s)" != "Linux" ]; then
@@ -41,6 +44,18 @@ EXEC_BIN="${EXEC_BIN//\"/\\\"}"
 EXEC_BIN="${EXEC_BIN//%/%%}"
 EXEC_BIN="${EXEC_BIN//\$/\$\$}"
 
+AICX_HOME_ENV_LINE=""
+if [ -n "${AICX_HOME:-}" ]; then
+  if [[ "$AICX_HOME" == *$'\n'* || "$AICX_HOME" == *$'\r'* || "$AICX_HOME" == *$'\t'* || "$AICX_HOME" == *[[:cntrl:]]* ]]; then
+    echo "mcp service: AICX_HOME contains unsupported control characters" >&2
+    exit 1
+  fi
+  ENV_HOME="${AICX_HOME//\\/\\\\}"
+  ENV_HOME="${ENV_HOME//\"/\\\"}"
+  ENV_HOME="${ENV_HOME//%/%%}"
+  AICX_HOME_ENV_LINE=$'\n'"Environment=\"AICX_HOME=$ENV_HOME\""
+fi
+
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 mkdir -p "$UNIT_DIR"
 UNIT="$UNIT_DIR/aicx-mcp.service"
@@ -49,7 +64,7 @@ cat > "$UNIT" <<UNIT
 Description=AICX dashboard and MCP
 
 [Service]
-ExecStart=/usr/bin/env "$EXEC_BIN" serve --transport http --host 127.0.0.1 --port $PORT --no-require-auth --no-auto-refresh
+ExecStart=/usr/bin/env "$EXEC_BIN" serve --transport http --host 127.0.0.1 --port $PORT --no-auto-refresh$AICX_HOME_ENV_LINE
 Restart=on-failure
 
 [Install]

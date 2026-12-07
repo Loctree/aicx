@@ -42,6 +42,17 @@ pub struct IntentProvenance {
     pub locator: String,
     pub scope: Option<String>,
     pub timestamp_basis: String,
+    /// Who the line is honestly attributed to:
+    /// - `human_candidate`: a verified human turn (the only lane that may
+    ///   carry a `Decision`),
+    /// - `agent_claim`: agent, tool or system text; never a Founder decision,
+    /// - `derived_signal`: distilled from a `[signals]` block; a `Decision`
+    ///   from it survives the human lane only when a `human_candidate`
+    ///   decision in the same chunk corroborates it,
+    /// - `dispatch_brief`: a launcher envelope under a user role.
+    ///
+    /// Mixed-workstream scope is reported separately (evidence line
+    /// `scope_status=mixed_candidate`), never by upgrading attribution.
     pub attribution: String,
 }
 

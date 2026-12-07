@@ -8,8 +8,9 @@ Smoke-test an existing AICX streamable HTTP MCP endpoint.
 Required:
   AICX_MCP_URL      MCP endpoint, e.g. http://100.75.30.90:8067/mcp
 
-Usually required for non-loopback:
-  AICX_MCP_TOKEN    Bearer token for /mcp
+Bearer token for /mcp (Bearer auth is enforced on every bind, loopback included):
+  AICX_MCP_TOKEN        token value; when unset it is read from
+  AICX_MCP_TOKEN_FILE   token file (default: ${AICX_HOME:-$HOME/.aicx}/auth-token)
 
 Optional assertions:
   AICX_MCP_EXPECT_ROWS              exact semantic_index_rows value
@@ -51,6 +52,16 @@ command -v python3 >/dev/null || {
 
 url="${AICX_MCP_URL}"
 token="${AICX_MCP_TOKEN:-}"
+if [[ -z "$token" ]]; then
+  token_file="${AICX_MCP_TOKEN_FILE:-${AICX_HOME:-$HOME/.aicx}/auth-token}"
+  if [[ -r "$token_file" ]]; then
+    token="$(tr -d '[:space:]' < "$token_file")"
+  fi
+fi
+if [[ -z "$token" ]]; then
+  echo "ERROR: no Bearer token: set AICX_MCP_TOKEN or provide ${AICX_MCP_TOKEN_FILE:-${AICX_HOME:-$HOME/.aicx}/auth-token}" >&2
+  exit 2
+fi
 timeout="${AICX_MCP_TIMEOUT:-8}"
 query="${AICX_MCP_QUERY:-why does host-a need an embedding model}"
 expect_rows="${AICX_MCP_EXPECT_ROWS:-}"

@@ -273,6 +273,34 @@ fn is_under_allowed_base(path: &Path) -> Result<bool> {
     Ok(false)
 }
 
+fn is_under_tmp_or_tmpdir(path: &Path) -> bool {
+    let plain = strip_verbatim_prefix(path);
+    if is_temp_allowlist_path(&plain) {
+        return true;
+    }
+    if let Some(tmpdir) = std::env::var_os("TMPDIR").filter(|value| !value.is_empty()) {
+        let tmp_path = PathBuf::from(tmpdir);
+        let canonical_tmp = tmp_path.canonicalize().unwrap_or(tmp_path);
+        if plain.starts_with(strip_verbatim_prefix(&canonical_tmp)) {
+            return true;
+        }
+    }
+    let std_tmp = std::env::temp_dir();
+    let canonical_std_tmp = std_tmp.canonicalize().unwrap_or(std_tmp);
+    plain.starts_with(strip_verbatim_prefix(&canonical_std_tmp))
+}
+
+fn outside_allowed_directories_hint(path: &Path) -> String {
+    let mut hint = String::from(
+        "(allowed roots: $HOME, $AICX_HOME, or registered AICX_SOURCE_ROOT / [sources].root",
+    );
+    if is_under_tmp_or_tmpdir(path) {
+        hint.push_str("; for /tmp or $TMPDIR paths set AICX_ALLOW_TMP=1");
+    }
+    hint.push(')');
+    hint
+}
+
 // ============================================================================
 // Public API: path validation
 // ============================================================================
@@ -297,8 +325,9 @@ pub fn validate_read_path(path: &Path) -> Result<PathBuf> {
 
     if session_read_base(&canonical).is_none() && !is_under_allowed_base(&canonical)? {
         return Err(anyhow!(
-            "Cannot read from path outside allowed directories: {}",
-            canonical.display()
+            "Cannot read from path outside allowed directories: {} {}",
+            canonical.display(),
+            outside_allowed_directories_hint(&canonical)
         ));
     }
 
@@ -340,8 +369,9 @@ pub fn validate_write_path(path: &Path) -> Result<PathBuf> {
         let canonical = canonicalize_existing(path)?;
         if !is_under_allowed_base(&canonical)? {
             return Err(anyhow!(
-                "Cannot write to path outside allowed directories: {}",
-                canonical.display()
+                "Cannot write to path outside allowed directories: {} {}",
+                canonical.display(),
+                outside_allowed_directories_hint(&canonical)
             ));
         }
         return Ok(canonical);
@@ -375,8 +405,9 @@ pub fn validate_write_path(path: &Path) -> Result<PathBuf> {
 
     if !is_under_allowed_base(&canonical_base)? {
         return Err(anyhow!(
-            "Path '{}' would be created outside allowed directories",
-            path.display()
+            "Path '{}' would be created outside allowed directories {}",
+            path.display(),
+            outside_allowed_directories_hint(&canonical_base)
         ));
     }
 
@@ -1215,6 +1246,7 @@ pub const CLI_SUBCOMMAND_NAMES: &[&str] = &[
     "init",
     "intents",
     "list",
+    "maintain",
     "migrate",
     "migrate-intent-schema",
     "open",

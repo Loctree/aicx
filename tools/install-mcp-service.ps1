@@ -65,7 +65,9 @@ $ownership = "AICX per-user dashboard and MCP ($sid)"
 $powershell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
 $encodedPrefix = "-NoProfile -NonInteractive -EncodedCommand "
 $wrapperHeader = "# AICX-MCP per-user task v1 ($sid)"
-$arguments = "serve --transport http --host 127.0.0.1 --port $port --no-require-auth --no-auto-refresh"
+# Bearer auth is always enforced (token: <AICX_HOME>/auth-token, generated on first
+# start). Never put a secret into this task's arguments or wrapper script.
+$arguments = "serve --transport http --host 127.0.0.1 --port $port --no-auto-refresh"
 $description = "$ownership; $arguments"
 $homeSetup = if ($env:AICX_HOME) {
   $aicxHome = [IO.Path]::GetFullPath($env:AICX_HOME)

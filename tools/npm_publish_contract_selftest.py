@@ -60,14 +60,17 @@ def main() -> None:
             "-e",
             r"""
 const { plistMatchesLoopbackContract, childFailureExit } = require("./distribution/npm/aicx/index.js");
-const loopbackReader = "<string>--host</string>\n<string>127.0.0.1</string>\n<string>--no-require-auth</string>\n<string>--no-auto-refresh</string>\n";
+const loopbackReader = "<string>--host</string>\n<string>127.0.0.1</string>\n<string>--no-auto-refresh</string>\n";
 const implicitReader = loopbackReader.replace("<string>--no-auto-refresh</string>\n", "");
 const embeddedWriter = implicitReader + "<string>--experimental-auto-refresh</string>\n";
+const legacyNoAuth = loopbackReader + "<string>--no-require-auth</string>\n";
+const secretBearing = loopbackReader + "<key>EnvironmentVariables</key><dict><key>LIBRAXIS_API_KEY</key><string>x</string></dict>\n";
 if (!plistMatchesLoopbackContract(loopbackReader)) process.exit(2);
 if (!plistMatchesLoopbackContract(implicitReader)) process.exit(3);
 if (plistMatchesLoopbackContract(embeddedWriter)) process.exit(4);
 if (plistMatchesLoopbackContract(loopbackReader.replace("<string>127.0.0.1</string>", "<string>0.0.0.0</string>"))) process.exit(5);
-if (plistMatchesLoopbackContract(loopbackReader.replace("--no-require-auth", "--allowed-host"))) process.exit(6);
+if (plistMatchesLoopbackContract(legacyNoAuth)) process.exit(6);
+if (plistMatchesLoopbackContract(secretBearing)) process.exit(9);
 const killed = childFailureExit({ status: null, signal: "SIGKILL" });
 if (!killed || killed.code === 0 || !killed.line.includes("code signature invalid")) process.exit(7);
 const exited = childFailureExit({ status: 2, signal: null });

@@ -5,14 +5,90 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-07
+
+### Security
+
+- Enforce mandatory authentication across every data endpoint on both loopback
+  and remote listeners (`/api/*`, `/mcp`, Dashboard, Continuity, Wizard).
+  `--no-require-auth` and the unimplemented `/auth/{tailscale,google,github}`
+  routes are retired; `/mcp` requires HTTP Bearer authentication while the
+  browser dashboard uses per-boot derived `HttpOnly; SameSite=Strict` session
+  cookies issued via single-use loopback `/auth/exchange` nonces (`HEAD`
+  guarded, 30 s TTL) or `POST /api/auth/login` (`POST /api/auth/logout` clears
+  the session and legacy `#token=` / `localStorage` tokens are scrubbed).
+- Close secret-redaction gaps: redact JSON quoted key-value pairs, camelCase
+  secret fields (without false-positiving `cloud_api_key_env` or bare `*_key`
+  identifiers), `sk-lbrx-*`, `xai-*`, and URL Basic Auth credentials; add
+  recursive `redact_json_value`; redact MCP tool outputs and error payloads,
+  Dashboard/Continuity/Wizard payloads, outbound embedding/reranker/decision
+  model inputs, and `read` outputs before truncation; bump `SIGNAL_FILTER_VERSION`
+  to `signal-v9`.
+- Stop storing plaintext API keys or tokens in launchd plists and systemd units.
+  Add a `0600`-enforced `<AICX_HOME>/secrets.env` loader invoked at single-threaded
+  startup in `aicx` and `aicx-mcp`, and strip secret-named environment keys in
+  `tools/repair-mcp-runtime.sh` and `aicx doctor`.
+
+### Added
+
+- Native `aicx maintain [--scheduled] [--json]` command replacing the external
+  Python/shell scheduled refresh loop: acquires `index.lock` non-blocking,
+  runs catalog refresh/rebuild + incremental index in-process, and reports
+  macOS TCC `PermissionDenied` on source roots with exit code `78` (`EX_CONFIG`).
+- Actionable path and source-root diagnostics naming allowed root classes,
+  `SourceRootOrigin`, `AICX_ALLOW_TMP=1` for `/tmp`/`$TMPDIR`, per-home
+  `[sources].root` lookup across CLI/MCP invocations, and macOS Full Disk
+  Access / Removable Volumes guidance in `aicx doctor` and catalog walks.
+- Real MCP client configuration wiring in onboarding and
+  `tools/configure_mcp_clients.py` (`--ensure-token`, `0600` atomic writes, and
+  `tomllib` pre-validation) targeting `~/.claude.json`, `~/.codex/config.toml`
+  (preserving `[mcp_servers.aicx.tools.*]` subsections), `~/.gemini/settings.json`,
+  and Antigravity `mcp_config.json`.
+- `/api/browse?limit=N` server-side pagination limit (`1..=400`) after sorting
+  while preserving full-corpus totals.
+
+### Changed
+
+- Unwrap npm `node` shims to the sibling native `@loctree/aicx-darwin-<arch>/bin/aicx`
+  Mach-O binary in `tools/install-mcp-service.sh` and
+  `tools/install-reindex-schedule.sh` so macOS TCC attribution targets `aicx`
+  directly rather than `node`.
+- Bound source-freshness filesystem probes on a worker thread with a
+  configurable `1500 ms` timeout (`AICX_FRESHNESS_PROBE_TIMEOUT_MS`, capped at
+  `30000 ms` and `4` live probe threads), serving published results with
+  `source_probe_timed_out` diagnostics instead of stalling searches on slow or
+  unmounted volumes.
+- Consolidate repository git hooks into a single canonical directory
+  (`tools/git-hooks/`), retaining `tools/install-githooks.sh` as a thin wrapper.
+- Extract the CLI grammar definitions (`Cli`, `Commands`, and subcommand/argument
+  types) from `src/main.rs` into `src/main/cli.rs`, and prune Loctree-verified
+  dead helpers and unused silencers.
+- Relocate `crates/aicx-retrieve` mmap tests into `adapter_mmap_tests.rs` so
+  `cargo clippy --workspace --all-targets -- -D warnings` passes cleanly.
+
 ### Fixed
 
 - The bus and dictation importers also read the x9bus app's current locations,
   `~/.x9bus/agent-bridge/buses` and `~/.x9bus/transcriptions`, next to the
-  pre-rename `~/.codescribe` ones. Since the app was renamed to x9bus, new bus
-  messages and dictated takes land only under `~/.x9bus`, so they were missing
-  from the index. Both locations are approved source roots; a file reachable
-  under both is read once. Source and agent names stay `codescribe`.
+  pre-rename `~/.codescribe` ones, streaming large event ledgers line-by-line
+  and preserving distinct cross-root and canonical linked-root catalog
+  identities. Both locations are approved source roots; source and agent names
+  stay `codescribe`.
+- Prevent a single oversized retrieval candidate from aborting the entire
+  reranker batch: skip oversized candidates individually with coverage
+  accounting (`scored_count`, `skipped_oversized`, `coverage`).
+- Fall back to literal term search on Tantivy query syntax errors (such as
+  pasted JSON or brackets) and return typed `RetrieveError::InvalidQuery`
+  rather than misclassifying syntax errors as `IndexCorrupt`.
+- Enforce human-only provenance for `Decision` promotion in the `user_msg`
+  intents lane, require matching human corroboration for `[signals]` decisions,
+  keep explicit `Some(provenance)` on every record, and preserve assistant
+  decisions as `agent_claim` in `agent_reply`.
+- Use `unit.physical_ordinal` in `GrokAdapter::make_evidence_ref` and un-ignore
+  the Grok adapter contract tests.
+- Clear forced ANSI color environment variables (`NO_COLOR=1`, unset
+  `CLICOLOR_FORCE` / `FORCE_COLOR`) in `tools/dump_helps.sh` so help-lens
+  regeneration stays deterministic under forced-color callers.
 
 ## [0.17.0] - 2026-11-29
 

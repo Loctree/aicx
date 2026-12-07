@@ -9,7 +9,8 @@ Thanks for your interest in contributing to aicx.
 
 ## Development
 
-Install the repo-local Git hooks:
+Install the repo-local Git hooks (single home: `tools/git-hooks/`, activated
+through `core.hooksPath`):
 
 ```bash
 make git-hooks
@@ -114,7 +115,7 @@ The validator never requires it, so manual commits and amends made outside an
 agent process stay possible. Humans commit on a `manual` runtime lane and keep a
 human address rather than the shared agent mailbox.
 
-Verify both hooks:
+Verify the commit provenance and pre-push hooks:
 
 ```bash
 make hooks-test

@@ -2,7 +2,8 @@
 
 /// JavaScript for the server-mode shell — all data fetched via API.
 /// v6.1: real filters, sort, inline markdown, URL state, expand/collapse,
-/// human Bearer login (localStorage) so `/api/*` auth works in a browser.
+/// human Bearer login exchanged for an HttpOnly session cookie, so `/api/*`
+/// auth works in a browser without the token ever reaching page script.
 pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -95,19 +96,32 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
 
   const renderMarkdown = AicxMarkdown.renderMarkdown;
 
-  /* --- browser Bearer auth (human UX; server still owns cascade) -------- */
-  const AUTH_KEY = 'aicx_dashboard_token';
-  const getToken = () => {
-    try { return localStorage.getItem(AUTH_KEY) || ''; } catch (_) { return ''; }
+  /* --- browser auth: HttpOnly session cookie -------------------------------
+     The Bearer token is typed once into the login form and exchanged for an
+     HttpOnly cookie at /api/auth/login. Page script never holds the token and
+     nothing is kept in localStorage; fetch() sends the cookie by itself. */
+  const signOut = () => {
+    return fetch('/api/auth/logout', {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'x-ai-contexters-action': 'regenerate' },
+    }).catch(function() {}).then(function() { showLogin('Signed out.'); });
   };
-  const clearToken = () => {
-    try { localStorage.removeItem(AUTH_KEY); } catch (_) {}
-  };
-  const saveToken = (tok) => {
-    try {
-      if (tok) localStorage.setItem(AUTH_KEY, tok);
-      else clearToken();
-    } catch (_) {}
+  const setAuthState = (authenticated) => {
+    const access = $('ctx-access');
+    if (access) access.textContent = authenticated ? 'Authenticated \u00b7 session' : 'Bearer token required';
+    const link = document.querySelector('a[href="/auth"]');
+    if (!link) return;
+    if (!link.dataset.aicxAuthBound) {
+      link.dataset.aicxAuthBound = '1';
+      link.addEventListener('click', function(e) {
+        if (link.dataset.aicxSignedIn === '1') {
+          e.preventDefault();
+          signOut();
+        }
+      });
+    }
+    link.dataset.aicxSignedIn = authenticated ? '1' : '0';
+    link.textContent = authenticated ? 'Sign out' : 'Sign in';
   };
   const ensureLoginDom = () => {
     if (document.getElementById('aicx-auth-overlay')) return;
@@ -117,7 +131,7 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     overlay.innerHTML =
       '<div class="aicx-auth-card">' +
       '<h2>AICX Dashboard</h2>' +
-      '<p>This server protects <code>/api/*</code> with a Bearer token. Paste the token from <code>~/.aicx/auth-token</code> (or <code>AICX_HTTP_AUTH_TOKEN</code>). It stays in this browser only (localStorage).</p>' +
+      '<p>Paste the Bearer token from <code>AICX_HOME/auth-token</code> (defaults to <code>~/.aicx/auth-token</code>) or your configured override.</p>' +
       '<div class="aicx-auth-err" id="aicx-auth-err" style="display:none"></div>' +
       '<form id="aicx-auth-form">' +
       '<input type="password" id="aicx-auth-tok" placeholder="Bearer token" autocomplete="off" autofocus />' +
@@ -126,13 +140,18 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     document.body.appendChild(overlay);
     document.getElementById('aicx-auth-form').addEventListener('submit', function(e) {
       e.preventDefault();
-      const tok = (document.getElementById('aicx-auth-tok').value || '').trim();
+      const tokInput = document.getElementById('aicx-auth-tok');
+      const tok = (tokInput.value || '').trim();
       if (!tok) return;
       const err = document.getElementById('aicx-auth-err');
       const btn = document.getElementById('aicx-auth-btn');
       btn.disabled = true;
       if (err) err.style.display = 'none';
-      fetch('/api/status', { headers: { 'Authorization': 'Bearer ' + tok } })
+      fetch('/api/auth/login', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'content-type': 'application/json', 'x-ai-contexters-action': 'regenerate' },
+        body: JSON.stringify({ token: tok }),
+      })
         .then(function(r) {
           if (!r.ok) {
             if (err) {
@@ -141,19 +160,19 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
             }
             return null;
           }
-          return r.json();
+          tokInput.value = '';
+          return apiFetch('/api/status').then(function(r2) { return r2.json(); });
         })
         .then(function(data) {
           if (!data) return;
-          saveToken(tok);
           hideLogin();
           applyStatus(data);
           if (state.view === 'setup') showSetup();
           else loadBrowseData();
         })
         .catch(function(ex) {
-          if (err) {
-            err.textContent = 'Auth probe failed: ' + ex.message;
+          if (err && ex.status !== 401) {
+            err.textContent = 'Sign-in failed: ' + ex.message;
             err.style.display = 'block';
           }
         })
@@ -161,10 +180,14 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     });
   };
   const hideLogin = () => {
+    setAuthState(true);
     const el = document.getElementById('aicx-auth-overlay');
     if (el) el.style.display = 'none';
   };
   const showLogin = (msg) => {
+    setAuthState(false);
+    const survey = $('ctx-onboarding');
+    if (survey) survey.hidden = true;
     ensureLoginDom();
     const el = document.getElementById('aicx-auth-overlay');
     const err = document.getElementById('aicx-auth-err');
@@ -177,14 +200,10 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     if (tok) { tok.value = ''; setTimeout(function() { tok.focus(); }, 0); }
   };
   const apiFetch = (url, opts) => {
-    opts = opts || {};
-    const headers = Object.assign({}, opts.headers || {});
-    const t = getToken();
-    if (t) headers['Authorization'] = 'Bearer ' + t;
-    return fetch(url, Object.assign({}, opts, { headers: headers })).then(function(r) {
+    opts = Object.assign({}, opts || {}, { credentials: 'same-origin' });
+    return fetch(url, opts).then(function(r) {
       if (r.status === 401) {
-        clearToken();
-        showLogin('Unauthorized. Paste a valid token and try again.');
+        showLogin('Session expired or not signed in. Paste a valid token and try again.');
         const err = new Error('unauthorized');
         err.status = 401;
         throw err;
@@ -429,7 +448,11 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     apiFetch('/api/search/semantic?' + params.toString(), { signal: searchAbort.signal })
       .then(function(r) { return r.json(); })
       .then(function(data) {
-        if (!data.ok) { ui.summary.textContent = 'Search error: ' + (data.error || 'unknown'); return; }
+        if (!data.ok) {
+          const detail = [data.reason || data.error || 'unknown', data.recommendation].filter(Boolean).join(' \u2014 ');
+          ui.summary.textContent = 'Search error: ' + detail;
+          return;
+        }
         let rows = data.results.map(function(r) { return { record: r, score: r.score || 0 }; });
         rows = rows.filter(function(r) {
           if (state.agent && r.record.agent !== state.agent) return false;
@@ -639,15 +662,18 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
       });
   };
 
-  const consumeQueryToken = () => {
+  /* Old launch links carried the token in the URL and stored it in localStorage.
+     Drop both on boot; the browser session now lives in an HttpOnly cookie. */
+  const scrubLegacyToken = () => {
+    try { localStorage.removeItem('aicx_dashboard_token'); } catch (_) {}
     try {
-      const p = new URLSearchParams(location.search);
-      if (!p.has('token')) return;
-      const t = (p.get('token') || '').trim();
-      if (t) saveToken(t);
-      p.delete('token');
-      const qs = p.toString();
-      history.replaceState(null, '', qs ? (location.pathname + '?' + qs) : location.pathname);
+      const url = new URL(location.href);
+      const fragment = new URLSearchParams(url.hash.slice(1));
+      if (!fragment.has('token') && !url.searchParams.has('token')) return;
+      url.searchParams.delete('token');
+      fragment.delete('token');
+      url.hash = fragment.toString();
+      history.replaceState(null, '', url.pathname + url.search + url.hash);
     } catch (_) {}
   };
 
@@ -669,6 +695,11 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
   };
   const setOnboardingReadiness = (required) => {
     obBadge('ctx-ob-readiness', required ? 'Setup needed' : 'Configured', required ? 'attention' : 'ready');
+    const survey = $('ctx-onboarding');
+    if (survey) {
+      if (required && survey.hidden) survey.open = true;
+      survey.hidden = !required;
+    }
   };
   const onboardingJson = async (url, payload) => {
     const opts = payload === undefined ? {} : {
@@ -1135,35 +1166,24 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
   if (navSetup) navSetup.addEventListener('click', showSetup);
 
   const boot = () => {
+    scrubLegacyToken();
     readUrlState();
-    consumeQueryToken();
     studio();
-    const headers = {};
-    const t = getToken();
-    if (t) headers['Authorization'] = 'Bearer ' + t;
-    // /api/status is Bearer-gated when auth is on; public when --no-require-auth.
-    fetch('/api/status', { headers: headers })
+    apiFetch('/api/status')
       .then(function(r) {
-        if (r.status === 401) {
-          showLogin();
-          return null;
-        }
+        if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();
       })
       .then(function(data) {
         if (!data) return;
+        hideLogin();
         applyStatus(data);
-        const host = location.hostname;
-        if (host === '127.0.0.1' || host === 'localhost' || host === '::1') {
-          const access = document.getElementById('ctx-access');
-          if (access) access.textContent = 'This machine. No sign-in.';
-        }
-        const onboard = $('ctx-onboarding');
-        if (onboard && data.survey_required) onboard.open = true;
         if (data.rebuilding) showCorpusBusy();
         if (state.view !== 'setup') loadBrowseData();
       })
-      .catch(function() { loadBrowseData(); });
+      .catch(function(error) {
+        if (error.status !== 401) showLogin('Could not verify the session. Try again.');
+      });
   };
 
   window.AIContextersDashboard = {
@@ -1172,7 +1192,8 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     registerHook: function(name, fn) { if (!hooks[name] || typeof fn !== 'function') return false; hooks[name].push(fn); return true; },
     refresh: refresh,
     reload: loadBrowseData,
-    clearAuth: function() { clearToken(); showLogin('Token cleared.'); },
+    signOut: signOut,
+    clearAuth: signOut,
   };
 
   boot();

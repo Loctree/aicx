@@ -22,7 +22,7 @@ use tantivy::tokenizer::{
 use tantivy::{DocAddress, Index, IndexWriter, Score, Searcher, Term, doc};
 use tantivy_stemmers::algorithms;
 
-use crate::{ChunkRef, FilterSet, Hit, LexicalCommitId, LexicalIndex, LexicalQuery};
+use crate::{ChunkRef, FilterSet, Hit, LexicalCommitId, LexicalIndex, LexicalQuery, RetrieveError};
 
 pub const TANTIVY_KIND: &str = "tantivy_lexical";
 pub const TANTIVY_SCHEMA_VERSION: &str = "tantivy_lexical_v3_folded_dictation";
@@ -35,6 +35,19 @@ const MAX_DICTATION_QUERY_TERMS: usize = 16;
 const MIN_DICTATION_JOIN_CHARS: usize = 4;
 const MAX_DICTATION_JOIN_CHARS: usize = 48;
 const WRITER_HEAP_BYTES: usize = 50_000_000;
+
+/// Parser diagnostic without the query text: only the error class before the
+/// first `:` survives, so pasted secrets or huge payloads never reach logs.
+fn query_error_detail(error: &tantivy::query::QueryParserError) -> String {
+    let rendered = error.to_string();
+    let class = rendered.split(':').next().unwrap_or("").trim();
+    let class = if class.is_empty() || class.len() > 80 {
+        "query syntax error"
+    } else {
+        class
+    };
+    format!("{class} (query text withheld); no searchable terms remain")
+}
 
 /// Query-time evidence class used to keep durable decisions above narration.
 ///
@@ -356,9 +369,17 @@ impl TantivyAdapter {
             return Ok(Box::new(AllQuery));
         }
         let parser = QueryParser::for_index(&self.index, vec![self.fields.body, self.fields.id]);
-        let parsed = parser
-            .parse_query(text)
-            .with_context(|| format!("parse lexical query {text:?}"))?;
+        // Pasted multiline text, JSON, code or stray punctuation is not query
+        // syntax. A strict parse failure is a request shape, never index
+        // corruption: fall back to the lenient parse and let the literal
+        // analyzer-token lanes below carry recall.
+        let (parsed, strict_error) = match parser.parse_query(text) {
+            Ok(parsed) => (parsed, None),
+            Err(error) => {
+                let (lenient, _) = parser.parse_query_lenient(text);
+                (lenient, Some(error))
+            }
+        };
 
         // Score bands are intentionally non-overlapping. A hit satisfying the
         // original field lane also satisfies the shadows, so additive union
@@ -366,7 +387,8 @@ impl TantivyAdapter {
         // BM25 length normalization.
         let mut lanes = vec![parsed];
         let body_terms = self.field_terms(self.fields.body, text)?;
-        if !body_terms.is_empty() {
+        let has_body_terms = !body_terms.is_empty();
+        if has_body_terms {
             let coverage = BooleanQuery::union(
                 body_terms
                     .iter()
@@ -391,7 +413,8 @@ impl TantivyAdapter {
 
         let folded = normalize_query(text);
         let folded_terms = self.field_terms(self.fields.search_folded, &folded)?;
-        if !folded_terms.is_empty() {
+        let has_folded_terms = !folded_terms.is_empty();
+        if has_folded_terms {
             lanes.push(required_terms_query(folded_terms.clone(), 5_000.0));
             if folded_terms.len() >= 2 {
                 lanes.push(Box::new(ConstScoreQuery::new(
@@ -400,7 +423,17 @@ impl TantivyAdapter {
                 )));
             }
         }
-        lanes.extend(dictation_query_lanes(self.fields.search_compact, &folded));
+        let dictation = dictation_query_lanes(self.fields.search_compact, &folded);
+        let has_literal_terms = has_body_terms || has_folded_terms || !dictation.is_empty();
+        lanes.extend(dictation);
+
+        if let Some(error) = strict_error
+            && !has_literal_terms
+        {
+            return Err(anyhow::Error::new(RetrieveError::InvalidQuery {
+                detail: query_error_detail(&error),
+            }));
+        }
 
         Ok(Box::new(BooleanQuery::union(lanes)))
     }
