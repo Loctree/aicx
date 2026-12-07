@@ -20,13 +20,14 @@
 //! reassembled.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::Read;
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::extraction::{TimelineEntryMeta, build_timeline_entry};
+use crate::extraction::{MAX_LINE_BYTES, TimelineEntryMeta, build_timeline_entry};
 use crate::sanitize;
 use crate::timeline::{FrameKind, TimelineEntry};
 
@@ -50,9 +51,11 @@ const SESSION_ENDED: &str = "session_ended";
 const CHANNEL_SESSION_PREFIX: &str = "agent-channel-";
 const TIMESTAMP_SOURCE: &str = "codescribe_bus";
 
-/// Largest ledger replayed. Observed generations stay under 7 MiB; a bigger
-/// file is skipped rather than read without bound.
-const MAX_LEDGER_BYTES: u64 = 64 * 1024 * 1024;
+#[derive(Deserialize)]
+struct LedgerRowSchema {
+    #[serde(default)]
+    schema: String,
+}
 
 /// One end of a bus delivery: an agent session as the bridge names it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -330,30 +333,40 @@ impl Replayer {
         self.replay.messages.sort_by_key(|message| message.at);
         self.replay
     }
-}
 
-/// Replay one bus ledger body (a generation file or a live channel file).
-pub fn replay_bus_ledger(body: &str) -> BusReplay {
-    let mut replayer = Replayer::default();
-    for line in body.lines() {
+    fn replay_line(&mut self, line: &str) {
         let line = line.trim();
         if line.is_empty() {
-            continue;
+            return;
+        }
+        let Ok(probe) = serde_json::from_str::<LedgerRowSchema>(line) else {
+            self.replay.malformed_lines += 1;
+            return;
+        };
+        match probe.schema.as_str() {
+            BUS_CHUNK_SCHEMA => {
+                self.replay.chunk_records += 1;
+                return;
+            }
+            EVIDENCE_SCHEMA
+            | CHANNEL_SESSION_SCHEMA
+            | AGENT_USER_MESSAGE_SCHEMA
+            | AGENT_REPLY_SCHEMA => {}
+            _ => return,
         }
         let Ok(Value::Object(row)) = serde_json::from_str::<Value>(line) else {
-            replayer.replay.malformed_lines += 1;
-            continue;
+            self.replay.malformed_lines += 1;
+            return;
         };
-        match str_field(&row, "schema").unwrap_or_default() {
-            BUS_CHUNK_SCHEMA => replayer.replay.chunk_records += 1,
-            EVIDENCE_SCHEMA => replayer.evidence(&row),
-            CHANNEL_SESSION_SCHEMA => replayer.channel_session(&row),
+        match probe.schema.as_str() {
+            EVIDENCE_SCHEMA => self.evidence(&row),
+            CHANNEL_SESSION_SCHEMA => self.channel_session(&row),
             AGENT_USER_MESSAGE_SCHEMA => {
                 let mut recipients = parties(row.get("recipients"));
                 if recipients.is_empty() {
                     recipients.extend(BusParty::from_object(&row));
                 }
-                replayer.push(
+                self.push(
                     BusMessageKind::Typed,
                     timestamp_field(&row, "emitted_at"),
                     str_field(&row, "text").unwrap_or_default(),
@@ -369,7 +382,7 @@ pub fn replay_bus_ledger(body: &str) -> BusReplay {
                     .and_then(Value::as_object)
                     .and_then(BusParty::from_object)
                     .or_else(|| BusParty::from_object(&row));
-                replayer.push(
+                self.push(
                     BusMessageKind::AgentReply,
                     timestamp_field(&row, "emitted_at"),
                     str_field(&row, "text").unwrap_or_default(),
@@ -382,7 +395,35 @@ pub fn replay_bus_ledger(body: &str) -> BusReplay {
             _ => {}
         }
     }
+}
+
+/// Replay one bus ledger body (a generation file or a live channel file).
+pub fn replay_bus_ledger(body: &str) -> BusReplay {
+    let mut replayer = Replayer::default();
+    for line in body.lines() {
+        replayer.replay_line(line);
+    }
     replayer.finish()
+}
+
+/// Stream and replay one bus ledger reader with bounded per-line memory.
+///
+/// Archived x9bus event ledgers carrying `codescribe.bus-chunk.v1` or attachment
+/// rows can exceed 64 MiB on disk while individual JSONL records stay well
+/// within [`MAX_LINE_BYTES`]. Streaming line-by-line avoids whole-file heap
+/// allocations and never aborts `aicx continuity` or drops valid speech from
+/// large archived generations.
+pub fn replay_bus_reader(reader: impl Read) -> anyhow::Result<BusReplay> {
+    let mut reader = BufReader::new(reader);
+    let mut replayer = Replayer::default();
+    while let Some(capped) = sanitize::read_line_capped(&mut reader, MAX_LINE_BYTES)? {
+        if capped.exceeded {
+            replayer.replay.malformed_lines += 1;
+            continue;
+        }
+        replayer.replay_line(&capped.line);
+    }
+    Ok(replayer.finish())
 }
 
 /// Every bus root for one operator home, the current product first.
@@ -436,19 +477,10 @@ fn ledger_stem(ledger: &Path) -> Option<&str> {
     Some(stem.strip_suffix(".compressed").unwrap_or(stem))
 }
 
-/// Read and replay one ledger under the size cap.
+/// Stream and replay one ledger on disk with bounded per-line memory.
 pub fn read_bus_ledger(ledger: &Path) -> anyhow::Result<BusReplay> {
     let file = sanitize::open_file_validated(ledger)?;
-    let mut bytes = Vec::new();
-    file.take(MAX_LEDGER_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_LEDGER_BYTES {
-        anyhow::bail!(
-            "bus ledger {} exceeds {} bytes",
-            ledger.display(),
-            MAX_LEDGER_BYTES
-        );
-    }
-    Ok(replay_bus_ledger(&String::from_utf8_lossy(&bytes)))
+    replay_bus_reader(file)
 }
 
 fn ledger_is_under_x9bus(canonical_ledger: &Path) -> bool {

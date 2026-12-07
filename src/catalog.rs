@@ -2846,10 +2846,10 @@ mod tests {
         rebuild(&home, &user).unwrap();
         let mut seeded = read_entries_at(&home).unwrap();
         assert_eq!(seeded.len(), 2);
-        seeded[0].session_id = "legacy-noncanonical-take-codescribe-2026-11-12".to_string();
-        if seeded[0].source_path.contains("agent-bridge") {
-            seeded.swap(0, 1);
-            seeded[0].session_id = "legacy-noncanonical-take-codescribe-2026-11-12".to_string();
+        for row in &mut seeded {
+            if !row.source_path.contains("agent-bridge") {
+                row.session_id = "legacy-noncanonical-take-codescribe-2026-11-12".to_string();
+            }
         }
         let body: String = seeded
             .iter()
