@@ -114,6 +114,9 @@ pub struct Manifest {
     /// Integrity of the actual immutable dense payload, not just its header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dense_payload_blake3: Option<String>,
+    /// Strong file identity sampled around a full writer-side validation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dense_payload_identity: Option<String>,
     pub embedder_model: String,
     pub embedder_url_hash: String,
     pub embedder_dim: usize,
@@ -147,11 +150,14 @@ impl Manifest {
             "euclidean" => Distance::Euclidean,
             other => anyhow::bail!("unsupported dense distance: {other}"),
         };
-        let dense = MmapDenseAdapter::open(
-            generation_dir.join(MMAP_DENSE_PAYLOAD_FILE_NAME),
+        let payload = generation_dir.join(MMAP_DENSE_PAYLOAD_FILE_NAME);
+        let verified = self.matches_dense_payload_identity(generation_dir)?;
+        let dense = MmapDenseAdapter::open_bound(
+            &payload,
             self.embedder_dim,
             distance,
             Some(decode_source_hash_blake3(&self.source_hash_blake3)?),
+            verified,
         )?;
         if dense.count() != self.dense_count {
             return Err(crate::RetrieveError::DenseCountMismatch {
@@ -160,8 +166,44 @@ impl Manifest {
             }
             .into());
         }
-        self.verify_dense_payload_checksum(generation_dir)?;
+        if verified {
+            anyhow::ensure!(
+                self.matches_dense_payload_identity(generation_dir)?,
+                "dense payload changed while opening"
+            );
+        } else {
+            self.verify_dense_payload_checksum(generation_dir)?;
+        }
         Ok(dense)
+    }
+
+    fn matches_dense_payload_identity(&self, generation_dir: &Path) -> Result<bool> {
+        let Some(expected) = &self.dense_payload_identity else {
+            return Ok(false);
+        };
+        if self.dense_payload_blake3.is_none() {
+            return Ok(false);
+        }
+        let payload = generation_dir.join(MMAP_DENSE_PAYLOAD_FILE_NAME);
+        let payload = validate_manifest_path(&payload)?;
+        Ok(crate::file_integrity::file_identity_receipt(payload)?.as_ref() == Some(expected))
+    }
+
+    pub fn seal_dense_payload(&mut self, generation_dir: &Path) -> Result<()> {
+        self.dense_payload_identity = None;
+        let payload = generation_dir.join(MMAP_DENSE_PAYLOAD_FILE_NAME);
+        let payload = validate_manifest_path(&payload)?;
+        let before = crate::file_integrity::file_identity_receipt(payload)?;
+        self.dense_payload_blake3 = Some(Self::dense_payload_checksum(generation_dir)?);
+        if self.dense_count > 0 {
+            self.open_dense_payload(generation_dir)?;
+        }
+        anyhow::ensure!(
+            before == crate::file_integrity::file_identity_receipt(payload)?,
+            "dense payload changed during publication"
+        );
+        self.dense_payload_identity = before;
+        Ok(())
     }
 
     pub fn dense_payload_checksum(generation_dir: &Path) -> Result<String> {
@@ -172,6 +214,9 @@ impl Manifest {
 
     pub fn verify_dense_payload_checksum(&self, generation_dir: &Path) -> Result<()> {
         if let Some(expected) = &self.dense_payload_blake3 {
+            if self.matches_dense_payload_identity(generation_dir)? {
+                return Ok(());
+            }
             let actual = Self::dense_payload_checksum(generation_dir)?;
             if *expected != actual {
                 return Err(crate::RetrieveError::DensePayloadModified {

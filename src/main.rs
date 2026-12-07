@@ -111,6 +111,11 @@ struct Cli {
     #[arg(long, global = true)]
     project_fuzzy: bool,
 
+    /// Read provider logs under this home-shaped directory (e.g. .codex/sessions).
+    /// Overrides AICX_SOURCE_ROOT and [sources].root without moving AICX_HOME.
+    #[arg(long, global = true, value_name = "PATH")]
+    source_root: Option<PathBuf>,
+
     /// Show every command, including the power-user surfaces hidden from
     /// the short help (catalog internals, per-agent extractors, intents,
     /// migrations, archive readers).
@@ -227,33 +232,10 @@ impl ExtractAgent {
         }
     }
 
-    /// Agent source root scanned by the catalog locator for `--session`.
-    fn session_root(self, home: &Path) -> PathBuf {
-        match self {
-            Self::Codex => home.join(".codex").join("sessions"),
-            Self::Claude => home.join(".claude").join("projects"),
-            Self::Cursor => home.join(".cursor").join("projects"),
-            Self::Gemini => home.join(".gemini").join("tmp"),
-            // Match durable catalog rebuild: sessions live under
-            // `~/.grok/sessions/<cwd-encoded>/<uuid>/…`, not the bare `~/.grok`
-            // tree (config, relocations, assets).
-            Self::Grok => home.join(".grok").join("sessions"),
-            Self::Junie => home.join(".junie").join("sessions"),
-            Self::Kimi => home.join(".kimi-code").join("sessions"),
-            Self::Copilot => aicx::session_catalog::copilot_session_root(home),
-            Self::Omp => aicx::session_catalog::omp_session_root(home),
-            Self::Agy => aicx::session_catalog::agy_session_root(home),
-        }
-    }
-
     /// Every on-disk store this agent may occupy. omp also reads upstream pi.
     /// agy reads the CLI store and the IDE store.
     fn session_roots(self, home: &Path) -> Vec<PathBuf> {
-        match self {
-            Self::Omp => aicx::session_catalog::omp_session_roots(home),
-            Self::Agy => aicx::session_catalog::agy_session_roots(home),
-            other => vec![other.session_root(home)],
-        }
+        aicx::source_path::provider_roots(self.catalog_kind(), home)
     }
 
     fn from_str(value: &str) -> Option<Self> {
@@ -2097,6 +2079,14 @@ enum Commands {
         #[arg(long)]
         deep: bool,
 
+        /// Rerank published candidates with the configured cross-encoder.
+        #[arg(long, conflicts_with = "session")]
+        rerank: bool,
+
+        /// Assess evidence with the configured decision model.
+        #[arg(long, conflicts_with = "session")]
+        decide: bool,
+
         /// Dialogue view of hits: delayed human speech (echo-bus / queue)
         /// rendered as speech, with its seals.
         #[arg(long)]
@@ -2722,6 +2712,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    aicx::source_path::configure_source_root(cli.source_root)?;
     let diagnostics_state_dir = aicx::aicx_home::ensure().ok().map(|d| d.join("state"));
     let _ = aicx::diagnostics::init(cli.verbose, diagnostics_state_dir);
 
@@ -3505,6 +3496,8 @@ fn run_command(command: Option<Commands>, project_fuzzy: bool) -> Result<()> {
             json,
             legacy_dense,
             deep,
+            rerank,
+            decide,
             dialog,
             result,
             lineage,
@@ -3540,6 +3533,8 @@ fn run_command(command: Option<Commands>, project_fuzzy: bool) -> Result<()> {
                 no_semantic,
                 evidence,
                 deep,
+                rerank,
+                decide,
                 project_match,
                 projection,
             })?;
@@ -4789,7 +4784,7 @@ fn run_sessions_list(
         None
     };
 
-    let home = aicx::os_user_home().context("No home dir")?;
+    let home = aicx::source_path::discovery_home().context("No source home")?;
     // Gate discovery by --agent so e.g. `--agent gemini` scans only gemini
     // instead of reading every claude+codex file and filtering afterwards.
     let want_agent = agent.as_deref();
@@ -7957,7 +7952,7 @@ fn run_extract_session(
     explicit_project: Option<String>,
     options: ExtractFileOptions,
 ) -> Result<()> {
-    let home = aicx::os_user_home().context("No home dir")?;
+    let home = aicx::source_path::discovery_home().context("No source home")?;
     let (catalog, resolved, lookup_stats) =
         resolve_extract_session(agent, &home, session_reference)
             .unwrap_or_else(|error| emit_catalog_failure(agent, error));
@@ -9564,7 +9559,7 @@ fn parse_date_filter(s: &str) -> Result<(Option<String>, Option<String>)> {
 fn run_catalog_rebuild(json: bool, with_chunks: bool) -> Result<()> {
     let aicx_home = aicx::aicx_home::resolve()?;
     let aicx_home_for_status = aicx_home.clone();
-    let user_home = aicx::os_user_home().context("No home dir")?;
+    let user_home = aicx::source_path::discovery_home().context("No source home")?;
     let progress = Arc::new(Mutex::new(aicx::catalog::RebuildProgress::preparing()));
     let worker_progress = Arc::clone(&progress);
     let worker = thread::spawn(move || {
@@ -9704,7 +9699,7 @@ fn render_catalog_progress(
 
 fn run_catalog_refresh(hours: u64, json: bool) -> Result<()> {
     let aicx_home = aicx::aicx_home::resolve()?;
-    let user_home = aicx::os_user_home().context("No home dir")?;
+    let user_home = aicx::source_path::discovery_home().context("No source home")?;
     let cutoff = lookback_cutoff(hours);
     let cutoff_ns = cutoff
         .timestamp_nanos_opt()
@@ -9732,7 +9727,7 @@ fn run_catalog_refresh(hours: u64, json: bool) -> Result<()> {
 
 fn run_catalog_status(json: bool) -> Result<()> {
     let aicx_home = aicx::aicx_home::resolve()?;
-    let user_home = aicx::os_user_home().context("No home dir")?;
+    let user_home = aicx::source_path::discovery_home().context("No source home")?;
     let report = aicx::catalog::status(&aicx_home, &user_home)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
@@ -9947,6 +9942,8 @@ struct SearchRunArgs<'a> {
     no_semantic: bool,
     evidence: bool,
     deep: bool,
+    rerank: bool,
+    decide: bool,
     project_match: legacy_archive::ProjectMatchMode,
     /// Output projection for hit rendering (W2-T13). Retrieval flags stay
     /// retrieval; this only decides how an admitted hit looks.
@@ -10148,10 +10145,17 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
         no_semantic,
         evidence,
         deep,
+        rerank,
+        decide,
         project_match,
         projection,
     } = args;
     if let Some(session) = session {
+        if rerank || decide {
+            anyhow::bail!(
+                "--session searches passages directly; --rerank and --decide require indexed search"
+            );
+        }
         let root = aicx::aicx_home::resolve()?;
         return run_session_passage_search(&root, session, query, context, literal, json);
     }
@@ -10225,87 +10229,117 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
         index_filters.deep = false;
         index_filters.legacy_dense = false;
     }
-    let (results, scanned, semantic_status, pushdown_diagnostic, semantic_fallback) =
-        match aicx::search_engine::try_semantic_search_filtered(
-            &root,
-            &search_query,
-            limit,
-            &scopes,
-            filters.frame_kind.map(Into::into),
-            if distill_kind {
-                Some("distill:decision")
-            } else {
-                kind_filter.map(|kind| kind.dir_name())
-            },
-            &index_filters,
-        ) {
-            Ok(filtered) => {
-                let aicx::search_engine::FilteredSemanticOutcome {
-                    outcome,
-                    diagnostic,
-                } = filtered;
-                let status = (
-                    outcome.backend_label,
-                    outcome.model_id.clone(),
-                    outcome.scanned,
-                    outcome.retrieval_status.clone(),
-                );
-                (
-                    outcome.results,
-                    outcome.scanned,
-                    Some(status),
-                    diagnostic,
-                    None,
-                )
-            }
-            Err(err) => {
-                if no_semantic {
-                    eprintln!("{}", coverage.render_line());
-                    anyhow::bail!(
-                        "aicx search --no-semantic requires the published CURRENT lexical index: \
-                         {} ({})\n  recommendation: {}",
-                        err.kind(),
-                        err.reason(),
-                        err.recommendation()
-                    );
-                }
-                // Filesystem-fuzzy ONLY when no hybrid index exists.
-                // Corrupt / stale / busy / embedder / empty → honest error.
-                if !err.allows_filesystem_fallback() {
-                    if !json {
-                        eprintln!("aicx search: hybrid retrieval failed (no fuzzy swallow).");
-                        eprintln!("  kind:           {}", err.kind());
-                        eprintln!("  reason:         {}", err.reason());
-                        eprintln!("  recommendation: {}", err.recommendation());
+    let quality = aicx::retrieval_quality::QualityConfig::load(
+        &root,
+        rerank.then_some(true),
+        decide.then_some(true),
+    );
+    let mut telemetry = aicx::retrieval_quality::SearchTelemetry::new(&quality, &search_query);
+    let request = aicx::search_engine::PublishedSearch {
+        home: root.clone(),
+        projects: scopes.iter().map(|p| p.map(str::to_owned)).collect(),
+        limit,
+        frame: filters.frame_kind.map(Into::into),
+        kind: if distill_kind {
+            Some("distill:decision")
+        } else {
+            kind_filter.map(|k| k.dir_name())
+        },
+        filters: index_filters,
+        embedder_cached_unavailable: false,
+    };
+    let (results, scanned, semantic_status, pushdown_diagnostic, semantic_fallback) = match request
+        .retrieve(&search_query)
+    {
+        Ok(mut pass) => {
+            telemetry.record_base(&pass);
+            if quality.active() {
+                match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(runtime) => {
+                        runtime.block_on(telemetry.apply(
+                            &quality,
+                            &search_query,
+                            &request,
+                            &mut pass,
+                        ));
                     }
-                    eprintln!("{}", coverage.render_line());
-                    anyhow::bail!(
-                        "aicx search failed: {} ({})\n  recommendation: {}",
-                        err.kind(),
-                        err.reason(),
-                        err.recommendation()
-                    );
+                    Err(_) => telemetry.skip("could not initialize optional HTTP runtime"),
                 }
-                let fallback = SemanticFallbackNotice::from_error(&err);
-                let (results, scanned) = aicx::search_engine::fuzzy_search_with_post_filters(
-                    &root,
-                    &search_query,
-                    limit,
-                    &scopes,
-                    filters.frame_kind.map(Into::into),
-                    &post_filters,
-                )?;
+            }
+            let aicx::search_engine::FilteredSemanticOutcome {
+                outcome,
+                diagnostic,
+            } = pass.filtered;
+            let status = (
+                outcome.backend_label,
+                outcome.model_id.clone(),
+                outcome.scanned,
+                outcome.retrieval_status.clone(),
+            );
+            (
+                outcome.results,
+                outcome.scanned,
+                Some(status),
+                diagnostic,
+                None,
+            )
+        }
+        Err(err) => {
+            if no_semantic {
+                eprintln!("{}", coverage.render_line());
+                anyhow::bail!(
+                    "aicx search --no-semantic requires the published CURRENT lexical index: \
+                         {} ({})\n  recommendation: {}",
+                    err.kind(),
+                    err.reason(),
+                    err.recommendation()
+                );
+            }
+            // Filesystem-fuzzy ONLY when no hybrid index exists.
+            // Corrupt / stale / busy / embedder / empty → honest error.
+            if !err.allows_filesystem_fallback() {
                 if !json {
-                    eprintln!(
-                        "aicx search: index not built; falling back to filesystem fuzzy (recency-ranked)."
-                    );
+                    eprintln!("aicx search: hybrid retrieval failed (no fuzzy swallow).");
                     eprintln!("  kind:           {}", err.kind());
                     eprintln!("  reason:         {}", err.reason());
                     eprintln!("  recommendation: {}", err.recommendation());
                 }
-                (results, scanned, None, None, Some(fallback))
+                eprintln!("{}", coverage.render_line());
+                anyhow::bail!(
+                    "aicx search failed: {} ({})\n  recommendation: {}",
+                    err.kind(),
+                    err.reason(),
+                    err.recommendation()
+                );
             }
-        };
+            telemetry.skip("published index unavailable; serving the filesystem fallback");
+            let fallback = SemanticFallbackNotice::from_error(&err);
+            let (results, scanned) = aicx::search_engine::fuzzy_search_with_post_filters(
+                &root,
+                &search_query,
+                limit,
+                &scopes,
+                filters.frame_kind.map(Into::into),
+                &post_filters,
+            )?;
+            if !json {
+                eprintln!(
+                    "aicx search: index not built; falling back to filesystem fuzzy (recency-ranked)."
+                );
+                eprintln!("  kind:           {}", err.kind());
+                eprintln!("  reason:         {}", err.reason());
+                eprintln!("  recommendation: {}", err.recommendation());
+            }
+            (results, scanned, None, None, Some(fallback))
+        }
+    };
+
+    if !json {
+        telemetry.print_summary();
+    }
 
     // Defensive kind retain ahead of the evidence path: the shared finalize
     // below retains too, but `--evidence` consumes `results` before finalize
@@ -10316,7 +10350,7 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
     }
 
     if evidence {
-        let report = aicx::evidence::build_evidence_report(&search_query, results, limit);
+        let report = telemetry.evidence(&search_query, results, limit);
         let source_paths_verified = aicx::oracle::verify_paths(
             aicx::evidence::evidence_source_paths(&report).map(Path::to_path_buf),
         );
@@ -10342,6 +10376,7 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
                     !source_paths_verified,
                 ),
             };
+            let base = telemetry.retrieval(base);
             if pushdown_diagnostic.is_some() {
                 base.mark_partial()
             } else {
@@ -10384,7 +10419,7 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
             }
             payload = inject_search_coverage(&payload, &coverage)?;
             eprintln!("{}", coverage.render_line());
-            println!("{}", payload);
+            println!("{}", telemetry.attach(payload)?);
             return Ok(());
         }
 
@@ -10447,7 +10482,7 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
         SortOrder::Oldest => "oldest",
         SortOrder::Score => "score",
     });
-    let results = aicx::search_engine::finalize_fuzzy_results(
+    let results = telemetry.finalize(
         results,
         kind_filter.map(|kind| kind.dir_name()),
         sort_label,
@@ -10487,6 +10522,7 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
                 !source_paths_verified,
             ),
         };
+        let base = telemetry.retrieval(base);
         if pushdown_diagnostic.is_some() {
             base.mark_partial()
         } else {
@@ -10530,7 +10566,7 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
         }
         payload = inject_search_coverage(&payload, &coverage)?;
         eprintln!("{}", coverage.render_line());
-        println!("{}", payload);
+        println!("{}", telemetry.attach(payload)?);
         return Ok(());
     }
 
@@ -10622,14 +10658,19 @@ const INDEX_CENSUS_HOURS: u64 = 48;
 /// only the refresh and seeing no new search hits was the most common
 /// "aicx does nothing" report.
 fn run_index_census(aicx_home: &Path, reporter: Arc<dyn aicx::progress::Reporter>) -> Result<()> {
-    let user_home = aicx::os_user_home().context("No home dir")?;
+    let user_home = aicx::source_path::discovery_home().context("No source home")?;
+    let catalog_matches = aicx::catalog::sessions_path_for(aicx_home).is_file()
+        && (!aicx::source_path::source_root_is_explicit()
+            || aicx::catalog::read_entries_at(aicx_home)?
+                .iter()
+                .all(|entry| Path::new(&entry.source_path).starts_with(&user_home)));
     let phase = aicx::progress::Phase::start(reporter, "census", None);
     let hb = aicx::progress::Heartbeat::spawn_with_backoff(
         phase.clone(),
         Duration::from_secs(2),
         Duration::from_secs(15),
     );
-    let outcome = if aicx::catalog::sessions_path_for(aicx_home).is_file() {
+    let outcome = if catalog_matches {
         let cutoff_ns = lookback_cutoff(INDEX_CENSUS_HOURS)
             .timestamp_nanos_opt()
             .map(|value| value.max(0) as u128)

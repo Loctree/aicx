@@ -663,6 +663,23 @@ fn residual_store_surface_present(base: &Path) -> bool {
 /// so callers can fall back to residual store/NDJSON status for migration.
 #[cfg(feature = "app")]
 fn hybrid_current_index_status(base: &Path, project: Option<&str>) -> Result<Option<IndexStatus>> {
+    hybrid_current_index_status_scoped(base, project, None)
+}
+
+#[cfg(feature = "app")]
+pub(crate) fn hybrid_index_status_for_projects(
+    base: &Path,
+    projects: &[String],
+) -> Result<Option<IndexStatus>> {
+    hybrid_current_index_status_scoped(base, None, Some(projects))
+}
+
+#[cfg(feature = "app")]
+fn hybrid_current_index_status_scoped(
+    base: &Path,
+    project: Option<&str>,
+    projects: Option<&[String]>,
+) -> Result<Option<IndexStatus>> {
     // Source-driven publish always lands in the global `_all` bucket; project
     // is a search-time filter, not a separate generation.
     let hybrid_root = base.join("indexed").join("_all").join("hybrid");
@@ -688,17 +705,23 @@ fn hybrid_current_index_status(base: &Path, project: Option<&str>) -> Result<Opt
     let catalog_rows = catalog_rows_for_status(base);
     let catalog_total = catalog_rows.len();
     let project_filter = project.map(str::trim).filter(|value| !value.is_empty());
-    let in_scope: Vec<&(Option<String>, Option<u64>)> = match project_filter {
-        None => catalog_rows.iter().collect(),
-        Some(filter) => catalog_rows
-            .iter()
-            .filter(|(project, _)| {
-                project
+    let in_scope: Vec<_> = catalog_rows
+        .iter()
+        .filter(|(label, _)| {
+            if let Some(projects) = projects.filter(|projects| !projects.is_empty()) {
+                return label.as_deref().is_some_and(|label| {
+                    projects
+                        .iter()
+                        .any(|project| label.eq_ignore_ascii_case(project))
+                });
+            }
+            project_filter.is_none_or(|filter| {
+                label
                     .as_deref()
-                    .is_some_and(|project| project.eq_ignore_ascii_case(filter))
+                    .is_some_and(|label| label.eq_ignore_ascii_case(filter))
             })
-            .collect(),
-    };
+        })
+        .collect();
     let catalog_in_scope = in_scope.len();
 
     // Census fingerprints are the zero-walk freshness truth: the newest
@@ -1295,6 +1318,7 @@ mod tests {
             semantic_input_contract: None,
             source_policy_fingerprint: None,
             dense_payload_blake3: None,
+            dense_payload_identity: None,
             source_hash_blake3: "abc".to_string(),
             embedder_model: "optional".to_string(),
             embedder_url_hash: "not_built".to_string(),
@@ -1372,6 +1396,7 @@ mod tests {
             semantic_input_contract: None,
             source_policy_fingerprint: None,
             dense_payload_blake3: None,
+            dense_payload_identity: None,
             source_hash_blake3: "abc".to_string(),
             embedder_model: "optional".to_string(),
             embedder_url_hash: "not_built".to_string(),

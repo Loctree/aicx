@@ -168,6 +168,11 @@ fn main() -> ExitCode {
 
     let args = Args::parse();
 
+    if let Err(error) = aicx::source_path::configure_source_root(None) {
+        safe_stderr_log(&format!("[aicx-mcp] {error:#}"));
+        return ExitCode::FAILURE;
+    }
+
     if let Ok(home) = aicx::aicx_home::resolve()
         && let Err(error) = aicx::parser::intent_phrases::load_operator_or_embedded(
             &home.join("intent_phrases.toml"),

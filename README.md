@@ -82,6 +82,20 @@ aicx search --deep '…'       # needs --semantic on this home
 aicx search -p vetcoders/vibecrafted 'routing strzałek taby'
 ```
 
+To index a different source layout, use an absolute directory containing the
+provider folders, such as `.codex/sessions`, `.codex/archived_sessions`, and
+`.claude/projects`.
+
+```bash
+aicx index --source-root /Volumes/Archive/FrontierVault --semantic
+aicx --source-root /Volumes/Archive/FrontierVault extract codex --session ID --conversation
+```
+
+Use `[sources].root` in `config.toml` for a persistent selection.
+`AICX_SOURCE_ROOT` and `--source-root` can override it. `AICX_HOME` remains
+the location of the catalog, extracts, and indexes. Set a separate `AICX_HOME`
+when testing a new corpus alongside an existing installation.
+
 Multi-machine session sync, dense owner host, and HTTP serve:
 see [docs/MULTI_MACHINE.md](./docs/MULTI_MACHINE.md).
 

@@ -9,13 +9,14 @@
 //! reads vector bytes straight off the map; full metadata is decoded only for
 //! the final top-`limit` rows.
 
-use std::cell::Cell;
+use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::fs::{self, File};
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::mem::size_of;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
@@ -83,7 +84,7 @@ pub struct MmapDenseAdapter {
     header: Header,
     refs: Vec<MetadataRef>,
     data: OwnedBytes,
-    last_query_stats: Cell<MmapQueryStats>,
+    last_query_stats: Mutex<MmapQueryStats>,
 }
 
 impl MmapDenseAdapter {
@@ -111,7 +112,7 @@ impl MmapDenseAdapter {
             },
             refs: Vec::new(),
             data: OwnedBytes::empty(),
-            last_query_stats: Cell::new(MmapQueryStats::default()),
+            last_query_stats: Mutex::new(MmapQueryStats::default()),
         }
     }
 
@@ -123,7 +124,24 @@ impl MmapDenseAdapter {
         expected_distance: Distance,
         expected_source_hash: Option<[u8; 32]>,
     ) -> Result<Self> {
-        let path = validate_index_path(path.as_ref())?.to_path_buf();
+        Self::open_bound(
+            path.as_ref(),
+            expected_dim,
+            expected_distance,
+            expected_source_hash,
+            false,
+        )
+    }
+
+    /// The caller has a matching full validation receipt for this payload.
+    pub(crate) fn open_bound(
+        path: &Path,
+        expected_dim: usize,
+        expected_distance: Distance,
+        expected_source_hash: Option<[u8; 32]>,
+        verified: bool,
+    ) -> Result<Self> {
+        let path = validate_index_path(path)?.to_path_buf();
         let parent = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -160,13 +178,13 @@ impl MmapDenseAdapter {
             bail!("mmap dense source hash mismatch in {}", path.display());
         }
 
-        let refs = parse_and_validate_refs(&data, &header, &path)?;
+        let refs = parse_and_validate_refs(&data, &header, &path, verified)?;
         Ok(Self {
             path,
             header,
             refs,
             data,
-            last_query_stats: Cell::new(MmapQueryStats::default()),
+            last_query_stats: Mutex::new(MmapQueryStats::default()),
         })
     }
 
@@ -185,7 +203,10 @@ impl MmapDenseAdapter {
     }
 
     pub fn last_query_stats(&self) -> MmapQueryStats {
-        self.last_query_stats.get()
+        *self
+            .last_query_stats
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn metadata_slice(&self, row: usize) -> Result<&[u8]> {
@@ -274,13 +295,177 @@ impl MmapDenseAdapter {
         Ok(score)
     }
 
-    fn write_chunks(&self, chunks: &[DenseChunkRef]) -> Result<()> {
+    fn record_query_stats(&self, stats: MmapQueryStats) {
+        *self
+            .last_query_stats
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = stats;
+    }
+
+    fn query_top(
+        &self,
+        embedding: &[f32],
+        query_norm_sq: f32,
+        limit: usize,
+        filters: &FilterSet,
+        workers: usize,
+    ) -> Result<(BinaryHeap<Candidate>, MmapQueryStats)> {
+        let count = self.header.count;
+        if workers <= 1 || count <= 1 {
+            return self.scan_top(0..count, embedding, query_norm_sq, limit, filters);
+        }
+        let block = count.div_ceil(workers);
+        std::thread::scope(|scope| {
+            let jobs: Vec<_> = (0..count)
+                .step_by(block)
+                .map(|start| {
+                    scope.spawn(move || {
+                        self.scan_top(
+                            start..start.saturating_add(block).min(count),
+                            embedding,
+                            query_norm_sq,
+                            limit,
+                            filters,
+                        )
+                    })
+                })
+                .collect();
+            let mut top = BinaryHeap::with_capacity(limit.saturating_add(1));
+            let mut stats = MmapQueryStats::default();
+            for job in jobs {
+                let (hits, shard_stats) = job
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("dense scan worker panicked"))??;
+                for hit in hits {
+                    admit_candidate(&mut top, hit, limit);
+                }
+                stats.metadata_examined += shard_stats.metadata_examined;
+                stats.vectors_scored += shard_stats.vectors_scored;
+            }
+            Ok((top, stats))
+        })
+    }
+
+    fn scan_top(
+        &self,
+        rows: std::ops::Range<usize>,
+        embedding: &[f32],
+        query_norm_sq: f32,
+        limit: usize,
+        filters: &FilterSet,
+    ) -> Result<(BinaryHeap<Candidate>, MmapQueryStats)> {
+        let mut stats = MmapQueryStats {
+            metadata_examined: rows.len(),
+            vectors_scored: 0,
+        };
+        let mut heap = BinaryHeap::with_capacity(limit.saturating_add(1));
+        for row in rows {
+            if !filters.values.is_empty()
+                && !filter_matches(&self.metadata_filter_value(row)?, filters)
+            {
+                continue;
+            }
+            let score = self.vector_score(row, embedding, query_norm_sq)?;
+            stats.vectors_scored += 1;
+            admit_candidate(&mut heap, Candidate { score, row }, limit);
+        }
+        Ok((heap, stats))
+    }
+
+    /// Write sequential rows without retaining the vector or metadata payloads.
+    pub fn build_from_rows<T: Borrow<DenseChunkRef>>(
+        &mut self,
+        count: usize,
+        rows: impl IntoIterator<Item = Result<T>>,
+    ) -> Result<()> {
+        let tmp_path = temporary_path(&self.path)?;
+        let staged = (|| {
+            if let Some(parent) = self.path.parent() {
+                fs::create_dir_all(parent)
+                    .with_context(|| format!("create mmap dense parent {}", parent.display()))?;
+            }
+            let vectors = File::create(&tmp_path)
+                .with_context(|| format!("create mmap dense tmp {}", tmp_path.display()))?;
+            let metadata = fs::OpenOptions::new().write(true).open(&tmp_path)?;
+            self.write_rows(vectors, metadata, count, rows)
+        })();
+        if let Err(error) = staged {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(error);
+        }
+        // Windows cannot replace the file while the old mapping is open.
+        let old_count = self.header.count;
+        self.data = OwnedBytes::empty();
+        self.refs.clear();
+        self.header.count = 0;
+        if let Err(error) = fs::rename(&tmp_path, &self.path) {
+            let _ = fs::remove_file(&tmp_path);
+            if old_count != 0
+                && let Ok(previous) = Self::open(
+                    &self.path,
+                    self.header.dim,
+                    self.header.distance,
+                    Some(self.header.source_hash),
+                )
+            {
+                *self = previous;
+            }
+            return Err(error).with_context(|| {
+                format!(
+                    "commit mmap dense file {} -> {}",
+                    tmp_path.display(),
+                    self.path.display()
+                )
+            });
+        }
+        *self = Self::open(
+            &self.path,
+            self.header.dim,
+            self.header.distance,
+            Some(self.header.source_hash),
+        )?;
+        Ok(())
+    }
+
+    fn write_rows<T: Borrow<DenseChunkRef>>(
+        &self,
+        vector_file: File,
+        metadata_file: File,
+        count: usize,
+        rows: impl IntoIterator<Item = Result<T>>,
+    ) -> Result<()> {
         if self.header.dim == 0 {
             bail!("mmap dense dimension must be non-zero");
         }
-        let mut metadata_blobs = Vec::with_capacity(chunks.len());
-        let mut metadata_len = 0usize;
-        for chunk in chunks {
+        let refs_len = checked_mul(count, MMAP_METADATA_REF_LEN, "metadata refs length")?;
+        let vectors_len = checked_mul(
+            checked_mul(count, self.header.dim, "vector component count")?,
+            size_of::<f32>(),
+            "vectors length",
+        )?;
+        let refs_offset = MMAP_DENSE_HEADER_LEN;
+        let vectors_offset = checked_add(refs_offset, refs_len, "vectors offset")?;
+        let metadata_offset = checked_add(vectors_offset, vectors_len, "metadata offset")?;
+
+        // Independent handles write disjoint ranges of the same staged file.
+        let mut vectors = BufWriter::with_capacity(128 * 1024, vector_file);
+        vectors.seek(SeekFrom::Start(usize_to_u64(
+            vectors_offset,
+            "vectors offset",
+        )?))?;
+        let mut metadata = BufWriter::with_capacity(128 * 1024, metadata_file);
+        metadata.seek(SeekFrom::Start(usize_to_u64(
+            metadata_offset,
+            "metadata offset",
+        )?))?;
+
+        let mut refs = Vec::with_capacity(count);
+        let mut metadata_len = 0;
+        let mut blob = Vec::new();
+        for row in rows {
+            anyhow::ensure!(refs.len() < count, "more dense rows than declared");
+            let row = row?;
+            let chunk = row.borrow();
             if chunk.embedding.len() != self.header.dim {
                 bail!(
                     "build: chunk {} has dim {}, adapter dim {}",
@@ -295,11 +480,15 @@ impl MmapDenseAdapter {
                     chunk.chunk.id
                 );
             }
-            let blob = serde_json::to_vec(&StoredMetadata {
-                chunk_id: chunk.chunk.id.clone(),
-                source_path: chunk.chunk.source_path.clone(),
-                metadata: chunk.chunk.metadata.clone(),
-            })?;
+            blob.clear();
+            serde_json::to_writer(
+                &mut blob,
+                &StoredMetadata {
+                    chunk_id: chunk.chunk.id.clone(),
+                    source_path: chunk.chunk.source_path.clone(),
+                    metadata: chunk.chunk.metadata.clone(),
+                },
+            )?;
             if blob.is_empty() || blob.len() > MAX_METADATA_RECORD_BYTES {
                 bail!(
                     "build: chunk {} metadata size {} is outside 1..={MAX_METADATA_RECORD_BYTES}",
@@ -307,20 +496,19 @@ impl MmapDenseAdapter {
                     blob.len()
                 );
             }
+            refs.push(MetadataRef {
+                offset: metadata_len,
+                len: blob.len(),
+            });
             metadata_len = checked_add(metadata_len, blob.len(), "metadata payload length")?;
-            metadata_blobs.push(blob);
+            metadata.write_all(&blob)?;
+            for value in &chunk.embedding {
+                vectors.write_all(&value.to_le_bytes())?;
+            }
         }
-
-        let count = chunks.len();
-        let refs_len = checked_mul(count, MMAP_METADATA_REF_LEN, "metadata refs length")?;
-        let vectors_len = checked_mul(
-            checked_mul(count, self.header.dim, "vector component count")?,
-            size_of::<f32>(),
-            "vectors length",
-        )?;
-        let refs_offset = MMAP_DENSE_HEADER_LEN;
-        let vectors_offset = checked_add(refs_offset, refs_len, "vectors offset")?;
-        let metadata_offset = checked_add(vectors_offset, vectors_len, "metadata offset")?;
+        anyhow::ensure!(refs.len() == count, "fewer dense rows than declared");
+        metadata.flush()?;
+        drop(metadata);
         let file_len = checked_add(metadata_offset, metadata_len, "file length")?;
         let header = Header {
             dim: self.header.dim,
@@ -334,45 +522,21 @@ impl MmapDenseAdapter {
             metadata_offset,
             metadata_len,
         };
-
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("create mmap dense parent {}", parent.display()))?;
-        }
-        let tmp_path = temporary_path(&self.path)?;
-        let file = File::create(&tmp_path)
-            .with_context(|| format!("create mmap dense tmp {}", tmp_path.display()))?;
-        let mut writer = BufWriter::new(file);
-        writer.write_all(&encode_header(&header, file_len)?)?;
-
-        let mut metadata_cursor = 0usize;
-        for blob in &metadata_blobs {
+        vectors.seek(SeekFrom::Start(0))?;
+        vectors.write_all(&encode_header(&header, file_len)?)?;
+        for reference in refs {
             write_u64(
-                &mut writer,
-                usize_to_u64(metadata_cursor, "metadata offset")?,
+                &mut vectors,
+                usize_to_u64(reference.offset, "metadata offset")?,
             )?;
-            write_u32(&mut writer, usize_to_u32(blob.len(), "metadata length")?)?;
-            write_u32(&mut writer, 0)?;
-            metadata_cursor += blob.len();
+            write_u32(
+                &mut vectors,
+                usize_to_u32(reference.len, "metadata length")?,
+            )?;
+            write_u32(&mut vectors, 0)?;
         }
-        for chunk in chunks {
-            for value in &chunk.embedding {
-                writer.write_all(&value.to_le_bytes())?;
-            }
-        }
-        for blob in metadata_blobs {
-            writer.write_all(&blob)?;
-        }
-        writer.flush()?;
-        writer.get_ref().sync_all()?;
-        drop(writer);
-        fs::rename(&tmp_path, &self.path).with_context(|| {
-            format!(
-                "commit mmap dense file {} -> {}",
-                tmp_path.display(),
-                self.path.display()
-            )
-        })?;
+        vectors.flush()?;
+        vectors.get_ref().sync_all()?;
         Ok(())
     }
 
@@ -511,19 +675,7 @@ impl DenseIndex for MmapDenseAdapter {
     }
 
     fn build(&mut self, chunks: &[DenseChunkRef]) -> Result<()> {
-        // Drop an existing mapping before atomic replacement. This matters on
-        // Windows, where a mapped file cannot be renamed over in place.
-        self.data = OwnedBytes::empty();
-        self.refs.clear();
-        self.header.count = 0;
-        self.write_chunks(chunks)?;
-        *self = Self::open(
-            &self.path,
-            self.header.dim,
-            self.header.distance,
-            Some(self.header.source_hash),
-        )?;
-        Ok(())
+        self.build_from_rows(chunks.len(), chunks.iter().map(Ok))
     }
 
     fn insert(&mut self, chunk: &DenseChunkRef) -> Result<()> {
@@ -542,7 +694,7 @@ impl DenseIndex for MmapDenseAdapter {
             bail!("query embedding contains non-finite components");
         }
         if limit == 0 {
-            self.last_query_stats.set(MmapQueryStats::default());
+            self.record_query_stats(MmapQueryStats::default());
             return Ok(Vec::new());
         }
 
@@ -551,25 +703,14 @@ impl DenseIndex for MmapDenseAdapter {
             query_norm_sq += query_component * query_component;
         }
 
-        let apply_filters = !filters.values.is_empty();
-        let mut stats = MmapQueryStats::default();
-        let mut heap = BinaryHeap::with_capacity(limit.saturating_add(1));
-        for row in 0..self.header.count {
-            stats.metadata_examined += 1;
-            if apply_filters && !filter_matches(&self.metadata_filter_value(row)?, filters) {
-                continue;
-            }
-            let score = self.vector_score(row, embedding, query_norm_sq)?;
-            stats.vectors_scored += 1;
-            let candidate = Candidate { score, row };
-            if heap.len() < limit {
-                heap.push(candidate);
-            } else if heap.peek().is_some_and(|worst| candidate < *worst) {
-                heap.pop();
-                heap.push(candidate);
-            }
-        }
-        self.last_query_stats.set(stats);
+        let work = self.header.count.saturating_mul(self.header.dim);
+        let workers = if work >= 16_777_216 {
+            std::thread::available_parallelism().map_or(1, |cpus| (cpus.get() / 2).clamp(1, 4))
+        } else {
+            1
+        };
+        let (heap, stats) = self.query_top(embedding, query_norm_sq, limit, filters, workers)?;
+        self.record_query_stats(stats);
 
         let mut top = heap.into_vec();
         top.sort_by(|left, right| {
@@ -595,6 +736,15 @@ impl DenseIndex for MmapDenseAdapter {
 
     fn count(&self) -> usize {
         self.header.count
+    }
+}
+
+fn admit_candidate(heap: &mut BinaryHeap<Candidate>, candidate: Candidate, limit: usize) {
+    if heap.len() < limit {
+        heap.push(candidate);
+    } else if heap.peek().is_some_and(|worst| candidate < *worst) {
+        heap.pop();
+        heap.push(candidate);
     }
 }
 
@@ -624,6 +774,48 @@ impl Ord for Candidate {
             .score
             .total_cmp(&self.score)
             .then_with(|| self.row.cmp(&other.row))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ChunkRef;
+    use serde_json::json;
+
+    #[test]
+    fn partitioned_exact_scan_keeps_serial_hits_order_and_counts() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut adapter = MmapDenseAdapter::create(
+            directory.path().join("dense.mmap"),
+            2,
+            Distance::Cosine,
+            [0; 32],
+        );
+        let chunks: Vec<_> = (0..31)
+            .map(|row| DenseChunkRef {
+                chunk: ChunkRef {
+                    id: format!("row-{row}"),
+                    source_path: "fixture.md".into(),
+                    text: String::new(),
+                    metadata: json!({"project": if row % 2 == 0 { "alpha" } else { "beta" }}),
+                },
+                embedding: vec![1.0, (row % 4) as f32],
+            })
+            .collect();
+        adapter.build(&chunks).unwrap();
+
+        let mut filtered = FilterSet::default();
+        filtered.values.insert("project".into(), json!("beta"));
+        for filters in [FilterSet::default(), filtered] {
+            let (serial, serial_stats) =
+                adapter.query_top(&[1.0, 0.0], 1.0, 5, &filters, 1).unwrap();
+            let (partitioned, partitioned_stats) =
+                adapter.query_top(&[1.0, 0.0], 1.0, 5, &filters, 4).unwrap();
+            assert_eq!(serial.len(), 5);
+            assert_eq!(serial.into_sorted_vec(), partitioned.into_sorted_vec());
+            assert_eq!(serial_stats, partitioned_stats);
+        }
     }
 }
 
@@ -709,7 +901,12 @@ fn parse_header(data: &[u8], path: &Path) -> Result<Header> {
     })
 }
 
-fn parse_and_validate_refs(data: &[u8], header: &Header, path: &Path) -> Result<Vec<MetadataRef>> {
+fn parse_and_validate_refs(
+    data: &[u8],
+    header: &Header,
+    path: &Path,
+    verified: bool,
+) -> Result<Vec<MetadataRef>> {
     let mut refs = Vec::with_capacity(header.count);
     let mut expected_offset = 0usize;
     for row in 0..header.count {
@@ -738,13 +935,15 @@ fn parse_and_validate_refs(data: &[u8], header: &Header, path: &Path) -> Result<
         let absolute_start =
             checked_add(header.metadata_offset, offset, "metadata absolute start")?;
         let absolute_end = checked_add(absolute_start, len, "metadata absolute end")?;
-        serde_json::from_slice::<StoredMetadata>(&data[absolute_start..absolute_end])
-            .with_context(|| {
-                format!(
-                    "validate mmap dense metadata row {row} in {}",
-                    path.display()
-                )
-            })?;
+        if !verified {
+            serde_json::from_slice::<StoredMetadata>(&data[absolute_start..absolute_end])
+                .with_context(|| {
+                    format!(
+                        "validate mmap dense metadata row {row} in {}",
+                        path.display()
+                    )
+                })?;
+        }
         refs.push(MetadataRef { offset, len });
         expected_offset = end;
     }

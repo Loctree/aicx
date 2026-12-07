@@ -37,6 +37,7 @@ use anyhow::{Context, Result, anyhow};
 pub const DEFAULT_SOURCE_ROOT_RELATIVE: &[&str] = &[
     ".claude/projects",
     ".codex/sessions",
+    ".codex/archived_sessions",
     ".cursor/projects",
     ".grok/sessions",
     ".gemini/tmp",
@@ -56,6 +57,98 @@ pub const DEFAULT_SOURCE_ROOT_RELATIVE: &[&str] = &[
     ".codescribe/transcriptions",
 ];
 
+static SOURCE_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Resolve the session source layout once at CLI or server startup.
+pub fn configure_source_root(cli: Option<PathBuf>) -> Result<()> {
+    let configured = match cli.or_else(|| {
+        std::env::var_os("AICX_SOURCE_ROOT")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    }) {
+        Some(path) => Some(path),
+        None => configured_source_root(&crate::aicx_home::resolve()?)?,
+    };
+    let Some(path) = configured else {
+        return Ok(());
+    };
+    reject_traversal(&path)?;
+    anyhow::ensure!(
+        path.is_absolute(),
+        "source root must be absolute: {}",
+        path.display()
+    );
+    let root = path
+        .canonicalize()
+        .with_context(|| format!("source root is unavailable: {}", path.display()))?;
+    anyhow::ensure!(
+        root.is_dir(),
+        "source root is not a directory: {}",
+        root.display()
+    );
+
+    let mut provider_roots = Vec::new();
+    for relative in DEFAULT_SOURCE_ROOT_RELATIVE {
+        let candidate = root.join(relative);
+        if !candidate.try_exists()? {
+            continue;
+        }
+        let canonical = candidate.canonicalize()?;
+        anyhow::ensure!(
+            canonical.starts_with(&root) && canonical.is_dir(),
+            "provider directory escapes source root or is not a directory: {}",
+            candidate.display()
+        );
+        provider_roots.push(canonical);
+    }
+    anyhow::ensure!(
+        !provider_roots.is_empty(),
+        "no recognized provider directories under source root: {}",
+        root.display()
+    );
+    aicx_parser::sanitize::register_session_read_roots(provider_roots)?;
+    SOURCE_ROOT
+        .set(root)
+        .map_err(|_| anyhow!("source root has already been configured"))
+}
+
+fn configured_source_root(aicx_home: &Path) -> Result<Option<PathBuf>> {
+    let config = aicx_home.join("config.toml");
+    if !config.try_exists()? {
+        return Ok(None);
+    }
+    let body = read_under_aicx_home(aicx_home, &config)?;
+    let value: toml::Value = toml::from_str(&body).context("parse AICX source configuration")?;
+    let Some(root) = value.get("sources").and_then(|sources| sources.get("root")) else {
+        return Ok(None);
+    };
+    let root = root
+        .as_str()
+        .context("[sources].root must be an absolute path")?;
+    Ok(Some(PathBuf::from(root)))
+}
+
+fn explicit_source_root() -> Option<&'static Path> {
+    SOURCE_ROOT.get().map(PathBuf::as_path)
+}
+
+/// The home-shaped source layout, independent of the AICX output directory.
+pub fn discovery_home() -> Option<PathBuf> {
+    SOURCE_ROOT.get().cloned().or_else(crate::os_user_home)
+}
+
+pub fn source_root_is_explicit() -> bool {
+    SOURCE_ROOT.get().is_some()
+}
+
+pub fn provider_roots(agent: crate::session_catalog::AgentKind, home: &Path) -> Vec<PathBuf> {
+    if agent == crate::session_catalog::AgentKind::Copilot && source_root_is_explicit() {
+        vec![home.join(".copilot/session-state")]
+    } else {
+        agent.session_roots(home)
+    }
+}
+
 /// Allowlist of approved roots for readable session/catalog artifacts.
 #[derive(Debug, Clone)]
 pub struct SourceAllowlist {
@@ -66,11 +159,14 @@ pub struct SourceAllowlist {
 impl SourceAllowlist {
     /// Build the production allowlist for one operator user + one AICX home.
     pub fn for_operator(user_home: &Path, aicx_home: &Path) -> Self {
+        let user_home = explicit_source_root().unwrap_or(user_home);
         let mut roots = Vec::with_capacity(DEFAULT_SOURCE_ROOT_RELATIVE.len() + 1);
         for rel in DEFAULT_SOURCE_ROOT_RELATIVE {
             roots.push(user_home.join(rel));
         }
-        roots.push(crate::session_catalog::copilot_session_root(user_home));
+        if !source_root_is_explicit() {
+            roots.push(crate::session_catalog::copilot_session_root(user_home));
+        }
         roots.push(aicx_home.to_path_buf());
         Self::from_roots(roots)
     }
@@ -163,14 +259,14 @@ impl SourceAllowlist {
 
 /// Convenience: resolve + open using the live operator home + AICX home.
 pub fn open_operator_source(candidate: &Path) -> Result<File> {
-    let user_home = crate::os_user_home().context("resolve operator home")?;
+    let user_home = discovery_home().context("resolve source home")?;
     let aicx_home = crate::aicx_home::resolve()?;
     SourceAllowlist::for_operator(&user_home, &aicx_home).open_file(candidate)
 }
 
 /// Convenience: resolve a catalog entry source path under the live allowlist.
 pub fn resolve_operator_source(candidate: &Path) -> Result<PathBuf> {
-    let user_home = crate::os_user_home().context("resolve operator home")?;
+    let user_home = discovery_home().context("resolve source home")?;
     let aicx_home = crate::aicx_home::resolve()?;
     SourceAllowlist::for_operator(&user_home, &aicx_home).resolve_file(candidate)
 }
