@@ -15,6 +15,8 @@
 #
 # 𝚅𝚒𝚋𝚎𝚌𝚛𝚊𝚏𝚝𝚎𝚍. with AI Agents by Vetcoders (c)2024-2026 LibraxisAI
 set -euo pipefail
+export NO_COLOR=1
+unset CLICOLOR_FORCE FORCE_COLOR
 
 usage() {
   echo "usage: $0 <out-dir> [aicx-binary]" >&2

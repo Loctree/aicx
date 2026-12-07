@@ -1,6 +1,5 @@
 use anyhow::{Context, Result, anyhow};
 use axum::{
-    Json,
     extract::{Query, State, rejection::QueryRejection},
     http::StatusCode,
     response::{IntoResponse, Response},
@@ -17,6 +16,7 @@ use crate::{
     sanitize,
 };
 
+use super::redacted_json;
 use super::{DashboardServerState, ErrorResponse};
 
 /// Lightweight record for browse listing (no search_blob, no detail_text).
@@ -91,7 +91,14 @@ pub(super) struct BrowseParams {
     #[serde(default = "default_browse_sort")]
     sort: String,
     since: Option<String>,
+    /// Cap on `records` after filtering and sorting, clamped to
+    /// `1..=BROWSE_LIMIT_MAX`. `projects`, `agents`, `kinds` and `stats` still
+    /// describe the whole corpus.
+    limit: Option<usize>,
 }
+
+/// Largest `?limit=` `/api/browse` honors.
+const BROWSE_LIMIT_MAX: usize = 400;
 
 fn default_browse_sort() -> String {
     "newest".to_string()
@@ -143,7 +150,7 @@ pub(super) async fn get_browse(
         Err(rejection) => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(ErrorResponse {
+                redacted_json(ErrorResponse {
                     ok: false,
                     error: format!("Invalid query parameters: {rejection}"),
                 }),
@@ -157,7 +164,7 @@ pub(super) async fn get_browse(
         Err(_) => {
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
-                Json(ErrorResponse {
+                redacted_json(ErrorResponse {
                     ok: false,
                     error: "still_reading".to_string(),
                 }),
@@ -201,10 +208,13 @@ pub(super) async fn get_browse(
         "oldest" => records.sort_by_key(|r| r.sort_ts),
         _ => records.sort_by_key(|b| std::cmp::Reverse(b.sort_ts)),
     }
+    if let Some(limit) = params.limit {
+        records.truncate(limit.clamp(1, BROWSE_LIMIT_MAX));
+    }
 
     (
         StatusCode::OK,
-        Json(BrowseResponse {
+        redacted_json(BrowseResponse {
             ok: true,
             generated_at: snapshot.payload.generated_at.clone(),
             stats: snapshot.stats.clone(),
@@ -242,7 +252,7 @@ pub(super) async fn get_detail(
         Err(rejection) => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(ErrorResponse {
+                redacted_json(ErrorResponse {
                     ok: false,
                     error: format!("Invalid query parameters: {rejection}"),
                 }),
@@ -275,7 +285,7 @@ pub(super) async fn get_detail(
         };
         (
             StatusCode::OK,
-            Json(DetailResponse {
+            redacted_json(DetailResponse {
                 ok: true,
                 id: params.id,
                 detail_text,
@@ -285,7 +295,7 @@ pub(super) async fn get_detail(
     } else {
         (
             StatusCode::NOT_FOUND,
-            Json(ErrorResponse {
+            redacted_json(ErrorResponse {
                 ok: false,
                 error: format!("Record id {} not found", params.id),
             }),
@@ -303,7 +313,7 @@ pub(super) async fn get_chunk(
         Err(rejection) => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(ErrorResponse {
+                redacted_json(ErrorResponse {
                     ok: false,
                     error: format!("Invalid query parameters: {rejection}"),
                 }),
@@ -326,7 +336,7 @@ pub(super) async fn get_chunk(
     } else {
         return (
             StatusCode::BAD_REQUEST,
-            Json(ErrorResponse {
+            redacted_json(ErrorResponse {
                 ok: false,
                 error: "Either 'id' or 'path' parameter is required".to_string(),
             }),
@@ -337,7 +347,7 @@ pub(super) async fn get_chunk(
     let Some(record) = record else {
         return (
             StatusCode::NOT_FOUND,
-            Json(ErrorResponse {
+            redacted_json(ErrorResponse {
                 ok: false,
                 error: "Chunk not found".to_string(),
             }),
@@ -351,7 +361,7 @@ pub(super) async fn get_chunk(
         Err(err) => {
             return (
                 StatusCode::FORBIDDEN,
-                Json(ErrorResponse {
+                redacted_json(ErrorResponse {
                     ok: false,
                     error: format!("Path resolution rejected: {err}"),
                 }),
@@ -361,11 +371,11 @@ pub(super) async fn get_chunk(
     };
 
     let content = match sanitize::read_to_string_validated(&file_path) {
-        Ok(c) => c,
+        Ok(c) => crate::redact::redact_secrets(&c),
         Err(err) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ErrorResponse {
+                redacted_json(ErrorResponse {
                     ok: false,
                     error: format!("Failed to read chunk: {err}"),
                 }),
@@ -376,7 +386,7 @@ pub(super) async fn get_chunk(
 
     (
         StatusCode::OK,
-        Json(ChunkResponse {
+        redacted_json(ChunkResponse {
             ok: true,
             id: Some(record.id),
             path: record.relative_path.clone(),

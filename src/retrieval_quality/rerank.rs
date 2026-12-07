@@ -4,7 +4,7 @@ use anyhow::{Result, anyhow, ensure};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{checked_query, config::Endpoint, document, http};
+use super::{Coverage, checked_query, config::Endpoint, http, model_batch};
 use crate::rank::FuzzyResult;
 
 #[derive(Deserialize)]
@@ -20,22 +20,26 @@ struct Response {
     data: Option<Vec<Ranked>>,
 }
 
+/// Rerank the candidates whose evidence fits the per-document budget.
+///
+/// Only the fitting, redacted subset is sent. Reranked candidates come first
+/// in score order; over-budget candidates keep their original relative
+/// order after them. Fails only when no candidate fits (or the endpoint
+/// misbehaves), so a partially covered pool still counts as applied.
 pub(super) async fn reorder(
     endpoint: &Endpoint,
     query: &str,
     pool: &mut [FuzzyResult],
-) -> Result<()> {
-    let documents: Vec<_> = pool
-        .iter()
-        .map(|hit| document(hit, endpoint.max_doc_bytes))
-        .collect::<Result<Vec<_>>>()?;
+) -> Result<Coverage> {
+    let batch = model_batch(pool, endpoint.max_doc_bytes)?;
+    let sent = batch.documents.len();
     let response: Response = http::post(
         endpoint,
         &json!({
             "model": endpoint.model, "query": checked_query(query)?,
             // Reranker servers use both names for the same requested limit.
             // MLX ignores top_n and otherwise silently returns only ten rows.
-            "documents": documents, "top_n": pool.len(), "top_k": pool.len(),
+            "documents": batch.documents, "top_n": sent, "top_k": sent,
         }),
     )
     .await?;
@@ -44,10 +48,10 @@ pub(super) async fn reorder(
         .or(response.data)
         .ok_or_else(|| anyhow!("missing rerank results"))?;
     ensure!(
-        rows.len() == pool.len(),
+        rows.len() == sent,
         "reranker returned an incomplete permutation"
     );
-    let mut scores = vec![None; pool.len()];
+    let mut scores = vec![None; sent];
     for row in rows {
         let score = row
             .relevance_score
@@ -62,14 +66,24 @@ pub(super) async fn reorder(
 
     // Stable ties follow the original local order, even if the server shuffled its rows.
     // Validate the complete mapping before moving a single candidate.
-    let mut order: Vec<_> = (0..pool.len()).collect();
-    order.sort_by(|&a, &b| {
+    let mut ranked: Vec<_> = (0..sent).collect();
+    ranked.sort_by(|&a, &b| {
         scores[b]
             .partial_cmp(&scores[a])
             .unwrap_or(std::cmp::Ordering::Equal)
     });
+    // Final order in pool indices: scored candidates by score, then every
+    // skipped (over-budget) candidate in its original relative order.
+    let mut is_scored = vec![false; pool.len()];
+    for &index in &batch.indices {
+        is_scored[index] = true;
+    }
+    let order = ranked
+        .into_iter()
+        .map(|position| batch.indices[position])
+        .chain((0..pool.len()).filter(|&index| !is_scored[index]));
     let mut destination = vec![0; pool.len()];
-    for (rank, index) in order.into_iter().enumerate() {
+    for (rank, index) in order.enumerate() {
         destination[index] = rank;
     }
     for i in 0..pool.len() {
@@ -79,5 +93,5 @@ pub(super) async fn reorder(
             destination.swap(i, j);
         }
     }
-    Ok(())
+    Ok(batch.coverage())
 }

@@ -182,9 +182,14 @@ async fn continuity_requires_the_same_bearer_as_status() {
         )
         .await;
         assert_eq!(continuity, status);
-        assert_eq!(
-            continuity,
-            (StatusCode::UNAUTHORIZED, json!({"error":"unauthorized"}))
+        assert_eq!(continuity.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(continuity.1["error"], json!("unauthorized"));
+        assert!(
+            continuity.1["hint"]
+                .as_str()
+                .is_some_and(|hint| hint.contains("Authorization: Bearer")),
+            "401 should include actionable Bearer hint: {:?}",
+            continuity.1
         );
     }
 }

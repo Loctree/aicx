@@ -146,11 +146,11 @@ install-cargo:
 
 git-hooks:
 	@echo "Installing git hooks..."
-	@bash ./tools/install-githooks.sh
-	@echo "✓ pre-commit + pre-push + commit provenance hooks installed"
+	@bash ./tools/git-hooks/install.sh
+	@echo "✓ pre-commit + pre-push + commit provenance hooks active (core.hooksPath = tools/git-hooks)"
 
 hooks-test:
-	@bash ./tools/githooks/commit-msg-selftest.sh
+	@bash ./tools/git-hooks/commit-msg-selftest.sh
 
 precheck:
 	cargo check --locked -p aicx --all-targets

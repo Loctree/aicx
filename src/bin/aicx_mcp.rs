@@ -24,6 +24,11 @@ use std::time::Duration;
 
 use clap::Parser;
 
+// Shared with the `aicx` binary; the library crate must not mutate the process
+// environment, so each binary owns a private copy of the loader.
+#[path = "../secrets_env.rs"]
+mod secrets_env;
+
 /// aicx MCP server — AI session context as MCP tools
 #[derive(Parser)]
 #[command(name = "aicx-mcp")]
@@ -54,7 +59,8 @@ struct Args {
     #[arg(long, value_name = "TOKEN")]
     auth_token: Option<String>,
 
-    /// Require Bearer auth on HTTP transport (default: true). Pass `--no-require-auth` to opt out.
+    /// Bearer auth on HTTP transport is always enforced (default: true). The
+    /// opt-out was retired in 0.17.1 and is ignored with a warning.
     #[arg(
         long,
         default_value_t = true,
@@ -63,7 +69,7 @@ struct Args {
     )]
     require_auth: bool,
 
-    /// Disable Bearer auth on HTTP transport. Only allowed on loopback binds.
+    /// Retired in 0.17.1 and ignored: Bearer auth is always enforced.
     #[arg(long = "no-require-auth", action = clap::ArgAction::SetTrue)]
     no_require_auth: bool,
 
@@ -165,6 +171,8 @@ fn ignore_sigpipe() {}
 fn main() -> ExitCode {
     ignore_sigpipe();
     install_panic_hook();
+    // First, while single-threaded: `<AICX_HOME>/secrets.env` replaces secrets in service units.
+    secrets_env::load_secrets_env();
 
     let args = Args::parse();
 
@@ -207,9 +215,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if matches!(args.transport, McpTransport::Http) && !require_auth && args.host.is_loopback() {
+    if matches!(args.transport, McpTransport::Http) && !require_auth {
         safe_stderr_log(
-            "[aicx-mcp] WARNING: loopback HTTP transport bound without auth (--no-require-auth)",
+            "[aicx-mcp] WARNING: --no-require-auth is retired in 0.17.1 and ignored; Bearer auth stays enforced",
         );
     }
     if matches!(args.transport, McpTransport::Http) && args.allow_any_host {

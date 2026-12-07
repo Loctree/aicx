@@ -2,6 +2,11 @@
 set -euo pipefail
 # Repair an existing macOS MCP LaunchAgent without resetting its bind address,
 # port, allowed-host list, logging, or other operator-owned configuration.
+# Two things are always removed: the retired --no-require-auth flag (Bearer auth
+# is always enforced) and secret-named EnvironmentVariables keys (*_API_KEY,
+# *_TOKEN, *_SECRET, *_PASSWORD). Only key NAMES are printed, never values;
+# secrets belong in <AICX_HOME>/secrets.env. PATH, RUST_LOG, AICX_HOME and any
+# other non-secret variable are preserved.
 
 LABEL="com.loctree.aicx.mcp"
 LEGACY_LABEL="io.vetcoders.aicx.mcp"
@@ -9,6 +14,33 @@ CANONICAL_PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LEGACY_PLIST="$HOME/Library/LaunchAgents/$LEGACY_LABEL.plist"
 
 note() { printf '  %s\n' "$*"; }
+
+# Drop secret-named keys from a plist's EnvironmentVariables dict. Prints one
+# "dropped" line per key NAME (never the value) unless $2 is "quiet".
+strip_secret_env() {
+  python3 -I - "$1" "${2:-report}" <<'PY'
+import plistlib
+import re
+import sys
+
+path, mode = sys.argv[1], sys.argv[2]
+secret = re.compile(r"^(?:.*_)?(?:API_KEY|TOKEN|SECRET|PASSWORD)$", re.IGNORECASE)
+with open(path, "rb") as handle:
+    data = plistlib.load(handle)
+env = data.get("EnvironmentVariables")
+if isinstance(env, dict):
+    dropped = sorted(key for key in env if secret.match(str(key)))
+    if dropped:
+        for key in dropped:
+            del env[key]
+        with open(path, "wb") as handle:
+            plistlib.dump(data, handle, fmt=plistlib.FMT_XML, sort_keys=False)
+        if mode != "quiet":
+            for key in dropped:
+                print(f"  dropped secret env key from plist: {key}")
+            print("  move such values to <AICX_HOME>/secrets.env (mode 0600); aicx loads it at startup")
+PY
+}
 gui_domain() { printf 'gui/%s' "$(id -u)"; }
 
 # launchd removes a booted-out job asynchronously; an immediate bootstrap of
@@ -141,10 +173,14 @@ fi
 mkdir -p "$HOME/Library/LaunchAgents"
 BACKUP_PLIST="$(mktemp "${TMPDIR:-/tmp}/aicx-mcp-plist.XXXXXX")"
 cp "$SOURCE_PLIST" "$BACKUP_PLIST"
+# A rollback must never put plaintext secrets back into the unit.
+strip_secret_env "$BACKUP_PLIST" quiet
 CANONICAL_EXISTED=1
 if [ "$SOURCE_PLIST" = "$LEGACY_PLIST" ]; then
   CANONICAL_EXISTED=0
   cp "$LEGACY_PLIST" "$CANONICAL_PLIST"
+  # Scrub legacy source before any rollback reload or post-repair archival.
+  strip_secret_env "$LEGACY_PLIST" quiet
 fi
 SERVICE_STOPPED=0
 LEGACY_ARCHIVE=""
@@ -201,7 +237,8 @@ rollback_on_exit() {
 trap rollback_on_exit EXIT
 
 # Preserve every operator-owned argument, while normalizing the executable,
-# native subcommand, and the one flag that keeps the long-lived server a reader.
+# native subcommand, the one flag that keeps the long-lived server a reader, and
+# dropping the retired --no-require-auth opt-out.
 /usr/libexec/PlistBuddy -c "Set :Label $LABEL" "$CANONICAL_PLIST"
 NORMALIZED_ARGS="$({
   plutil -extract ProgramArguments json -o - "$CANONICAL_PLIST"
@@ -218,11 +255,19 @@ if tail and tail[0] == "serve":
     tail = tail[1:]
 tail = [
     arg for arg in tail
-    if arg not in {"--experimental-auto-refresh", "--no-auto-refresh"}
+    if arg not in {
+        "--experimental-auto-refresh",
+        "--no-auto-refresh",
+        "--no-require-auth",
+    }
 ]
 print(json.dumps([sys.argv[1], "serve", *tail, "--no-auto-refresh"]))
 ' "$AICX_BIN")"
 plutil -replace ProgramArguments -json "$NORMALIZED_ARGS" "$CANONICAL_PLIST"
+strip_secret_env "$CANONICAL_PLIST"
+if [ "$SOURCE_PLIST" != "$LEGACY_PLIST" ] && [ -f "$LEGACY_PLIST" ]; then
+  strip_secret_env "$LEGACY_PLIST" || true
+fi
 plutil -lint "$CANONICAL_PLIST" >/dev/null
 
 HEALTH_URL="$(plutil -extract ProgramArguments json -o - "$CANONICAL_PLIST" | python3 -c '

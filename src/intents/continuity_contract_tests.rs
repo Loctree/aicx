@@ -86,7 +86,7 @@ fn continuity_contract_old_session_recent_utterance() {
         e.records
     );
     assert_eq!(e.records[0].date, "2026-10-02");
-    fs::remove_dir_all(root).unwrap();
+    let _ = fs::remove_dir_all(root);
 }
 #[test]
 fn continuity_contract_exact_utc_window_and_per_frame_time() {
@@ -136,7 +136,7 @@ fn continuity_contract_exact_utc_window_and_per_frame_time() {
         cutoff.timestamp.as_deref(),
         Some("2026-09-29T04:47:00+00:00")
     );
-    fs::remove_dir_all(root).unwrap();
+    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn continuity_contract_checklist_resolution_is_specific() {
             .iter()
             .any(|r| r.kind == IntentKind::Decision && r.summary.contains("preserve all audio"))
     );
-    fs::remove_dir_all(root).unwrap();
+    let _ = fs::remove_dir_all(root);
 }
 #[test]
 fn continuity_contract_quoted_agent_and_tool_text_is_not_human_decision() {
@@ -199,7 +199,7 @@ fn continuity_contract_quoted_agent_and_tool_text_is_not_human_decision() {
         e.records[0].provenance.as_ref().unwrap().attribution,
         "human_candidate"
     );
-    fs::remove_dir_all(root).unwrap();
+    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -241,7 +241,7 @@ fn continuity_contract_unbounded_unknown_frame_does_not_borrow_known_time() {
         .unwrap();
     assert_eq!(unknown.timestamp, None);
     assert_eq!(unknown.date, "unknown");
-    fs::remove_dir_all(root).unwrap();
+    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -256,5 +256,5 @@ fn continuity_contract_candidate_budget_counts_every_dropped_candidate() {
     assert_eq!(extraction.stats.dropped_candidates, 3);
     assert_eq!(extraction.records.len(), MAX_CANDIDATES);
     assert_eq!(extraction.stats.source_errors, 0);
-    fs::remove_dir_all(root).unwrap();
+    let _ = fs::remove_dir_all(root);
 }

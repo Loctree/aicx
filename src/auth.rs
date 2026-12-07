@@ -5,19 +5,25 @@
 //! or generated and persisted on Unix (mode 0600). Compared in constant time.
 //! Mismatch and missing produce the same 401 body to defeat oracle probing.
 //!
+//! The dashboard additionally accepts an `HttpOnly` session cookie minted from
+//! the master token (login form or one-time loopback exchange); the cookie
+//! value is derived per boot and is never the master token.
+//!
 //! Vibecrafted with AI Agents by Vetcoders (c)2026 Vetcoders
 
 use anyhow::{Context, Result, anyhow};
 use axum::{
     Json, Router,
     extract::{Request, State},
-    http::{StatusCode, header::AUTHORIZATION},
+    http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tower_governor::{GovernorLayer, errors::GovernorError, governor::GovernorConfigBuilder};
 
 const AUTH_RATE_LIMIT_BURST: u32 = 100;
@@ -34,7 +40,7 @@ pub enum AuthSource {
     File(PathBuf),
     /// Token generated on this run and written to a fresh token file.
     Generated(PathBuf),
-    /// Auth explicitly disabled by the operator (`--no-require-auth`). No token enforced.
+    /// No configured token. HTTP listeners reject this state.
     Disabled,
 }
 
@@ -50,20 +56,32 @@ impl AuthSource {
     }
 }
 
-/// Loaded auth state. `token == None` only when the operator explicitly opted out.
-#[derive(Debug, Clone)]
+/// Loaded auth state. HTTP listeners require a configured token.
+#[derive(Clone)]
 pub struct AuthConfig {
     pub token: Option<String>,
     pub source: AuthSource,
 }
 
+impl std::fmt::Debug for AuthConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AuthConfig")
+            .field("enforced", &self.is_enforced())
+            .field("source", &self.source)
+            .finish()
+    }
+}
+
 impl AuthConfig {
     /// Auth is enforced when a token is present.
     pub fn is_enforced(&self) -> bool {
-        self.token.is_some()
+        self.token
+            .as_deref()
+            .is_some_and(|token| !token.trim().is_empty())
     }
 
-    /// Disabled auth — no token. Use only when operator passes `--no-require-auth`.
+    /// An auth configuration without a token, suitable for non-HTTP transports.
     pub fn disabled() -> Self {
         Self {
             token: None,
@@ -139,10 +157,10 @@ pub fn probe_token_source() -> TokenSourceProbe {
 
 /// Load auth configuration from (in order): CLI override, env, file, or generate.
 ///
-/// `require_auth = false` skips all of the above and returns [`AuthConfig::disabled`].
+/// A retired opt-out flag warns and proceeds with Bearer authentication.
 pub fn load_auth_config(cli_token: Option<&str>, require_auth: bool) -> Result<AuthConfig> {
     if !require_auth {
-        return Ok(AuthConfig::disabled());
+        tracing::warn!("--no-require-auth is retired in 0.17.1; Bearer auth is enforced");
     }
 
     if let Some(token) = cli_token {
@@ -641,13 +659,19 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 #[derive(Serialize)]
 struct UnauthorizedBody {
     error: &'static str,
+    hint: &'static str,
 }
 
 fn unauthorized_response() -> Response {
     (
         StatusCode::UNAUTHORIZED,
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::WWW_AUTHENTICATE, "Bearer"),
+        ],
         Json(UnauthorizedBody {
             error: "unauthorized",
+            hint: "send Authorization: Bearer <token>; token file: <AICX_HOME>/auth-token",
         }),
     )
         .into_response()
@@ -673,38 +697,193 @@ fn governor_error_response(error: GovernorError) -> Response {
     response
 }
 
+/// Name of the dashboard session cookie.
+pub const SESSION_COOKIE: &str = "aicx_session";
+
+/// How long a loopback login code stays redeemable.
+const EXCHANGE_TTL: Duration = Duration::from_secs(30);
+/// Most login codes alive at once; the oldest is evicted past this.
+const EXCHANGE_CAP: usize = 32;
+
+static SESSION_BOOT_SECRET: OnceLock<[u8; 32]> = OnceLock::new();
+static EXCHANGE_STORE: OnceLock<Mutex<ExchangeStore>> = OnceLock::new();
+
+fn session_boot_secret() -> &'static [u8; 32] {
+    SESSION_BOOT_SECRET.get_or_init(|| {
+        let mut secret = [0u8; 32];
+        getrandom::fill(&mut secret).expect("OS random source for the dashboard session secret");
+        secret
+    })
+}
+
+/// The value the dashboard session cookie carries.
+///
+/// Derived from a per-boot random secret plus the master token, so it is never
+/// the master token itself, a restart invalidates every session, and a router
+/// guarding a different token rejects it.
+pub fn session_cookie_value(master_token: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"aicx-dashboard-session-v1\0");
+    hasher.update(session_boot_secret());
+    hasher.update(master_token.as_bytes());
+    hex_encode(&hasher.finalize())
+}
+
+/// `Set-Cookie` value that starts a dashboard session. `HttpOnly` keeps it away
+/// from page JavaScript; `SameSite=Strict` keeps it off cross-site requests.
+pub fn session_set_cookie(master_token: &str) -> String {
+    format!(
+        "{SESSION_COOKIE}={}; HttpOnly; SameSite=Strict; Path=/",
+        session_cookie_value(master_token)
+    )
+}
+
+/// `Set-Cookie` value that ends the dashboard session in the browser.
+pub fn session_clear_cookie() -> String {
+    format!("{SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
+}
+
+/// Whether `presented` is the configured master token (constant time).
+pub fn master_token_matches(config: &AuthConfig, presented: &str) -> bool {
+    let Some(token) = config
+        .token
+        .as_deref()
+        .filter(|token| !token.trim().is_empty())
+    else {
+        return false;
+    };
+    let expected = Sha256::digest(token.as_bytes());
+    let given = Sha256::digest(presented.as_bytes());
+    constant_time_eq(&expected, &given) && !presented.is_empty()
+}
+
+/// Single-use login codes for the loopback browser launch. The master token
+/// never goes into a URL or `argv`; the launcher passes one of these instead.
+#[derive(Default)]
+struct ExchangeStore {
+    entries: Vec<(String, Instant)>,
+}
+
+impl ExchangeStore {
+    fn purge(&mut self, now: Instant) {
+        self.entries
+            .retain(|(_, issued)| now.saturating_duration_since(*issued) < EXCHANGE_TTL);
+    }
+
+    fn issue(&mut self, code: String, now: Instant) {
+        self.purge(now);
+        if self.entries.len() >= EXCHANGE_CAP {
+            self.entries.remove(0);
+        }
+        self.entries.push((code, now));
+    }
+
+    /// Redeem a code. A hit is removed in the same step, so it works once.
+    fn consume(&mut self, code: &str, now: Instant) -> bool {
+        self.purge(now);
+        let mut hit = None;
+        for (index, (stored, _)) in self.entries.iter().enumerate() {
+            if constant_time_eq(stored.as_bytes(), code.as_bytes()) {
+                hit = Some(index);
+            }
+        }
+        match hit {
+            Some(index) => {
+                self.entries.remove(index);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+fn with_exchange_store<T>(act: impl FnOnce(&mut ExchangeStore) -> T) -> T {
+    let store = EXCHANGE_STORE.get_or_init(|| Mutex::new(ExchangeStore::default()));
+    // A poisoned lock only means another request panicked mid-update; the
+    // list of codes is still a valid list, so keep serving.
+    let mut guard = store
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    act(&mut guard)
+}
+
+/// Mint a one-time login code for a loopback browser launch. 30 s TTL, single
+/// use, at most 32 alive. `None` only when the OS random source fails.
+pub fn issue_login_nonce() -> Option<String> {
+    let mut raw = [0u8; 32];
+    getrandom::fill(&mut raw).ok()?;
+    let code = hex_encode(&raw);
+    with_exchange_store(|store| store.issue(code.clone(), Instant::now()));
+    Some(code)
+}
+
+/// Redeem a login code. True exactly once per issued code, within its TTL.
+pub fn consume_login_nonce(code: &str) -> bool {
+    !code.is_empty() && with_exchange_store(|store| store.consume(code, Instant::now()))
+}
+
+/// What the auth middleware compares against: the master token digest, and
+/// (dashboard only) the digest of the session cookie value.
+#[derive(Clone, Copy)]
+struct AuthGate {
+    master: [u8; 32],
+    session: Option<[u8; 32]>,
+}
+
+fn session_cookie_from(headers: &axum::http::HeaderMap) -> Option<&str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|cookies| cookies.split(';'))
+        .find_map(|part| {
+            part.trim()
+                .strip_prefix(SESSION_COOKIE)
+                .and_then(|rest| rest.strip_prefix('='))
+                .filter(|value| !value.is_empty())
+        })
+}
+
 async fn auth_middleware(
-    State(config): State<Arc<AuthConfig>>,
+    State(gate): State<Option<AuthGate>>,
     request: Request,
     next: Next,
 ) -> Response {
-    let Some(expected) = config.token.as_deref() else {
-        return next.run(request).await;
+    let Some(gate) = gate else {
+        return unauthorized_response();
     };
 
     let presented = request
         .headers()
-        .get(AUTHORIZATION)
+        .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
-        .and_then(|raw| raw.strip_prefix("Bearer "));
+        .and_then(|raw| raw.split_once(' '))
+        .filter(|(scheme, token)| scheme.eq_ignore_ascii_case("Bearer") && !token.is_empty())
+        .map(|(_, token)| token);
+    let presented_digest = Sha256::digest(presented.unwrap_or_default().as_bytes());
+    let bearer_ok = constant_time_eq(&presented_digest, &gate.master) && presented.is_some();
 
-    let Some(provided) = presented else {
-        return unauthorized_response();
-    };
+    // Both comparisons always run, so a bad Bearer and a bad cookie cost the
+    // same and the 401 below stays one indistinguishable answer.
+    let cookie = session_cookie_from(request.headers());
+    let cookie_digest = Sha256::digest(cookie.unwrap_or_default().as_bytes());
+    let session_ok = gate
+        .session
+        .is_some_and(|expected| constant_time_eq(&cookie_digest, &expected))
+        && cookie.is_some();
 
-    if provided.len() != expected.len() {
-        return unauthorized_response();
-    }
-
-    if constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
-        next.run(request).await
+    if bearer_ok || session_ok {
+        let mut response = next.run(request).await;
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        response
     } else {
         unauthorized_response()
     }
 }
 
-/// Wrap a router with the Bearer auth middleware. Pass-through when
-/// `config.token` is `None` (operator opted out of auth).
+/// Wrap a router with Bearer auth. A missing token configuration denies requests.
 ///
 /// **Rate-limit contract (local-first, NOT proxy-aware).** The governor
 /// uses `tower_governor`'s default key extractor, which buckets requests
@@ -724,14 +903,46 @@ pub fn require_auth_layer<S>(router: Router<S>, config: AuthConfig) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
 {
-    let auth_enforced = config.is_enforced();
-    let state = Arc::new(config);
-    let router = router.layer(middleware::from_fn_with_state(state, auth_middleware));
+    layer_auth(router, config, false)
+}
 
-    if !auth_enforced {
+/// Like [`require_auth_layer`], and additionally accepts the dashboard's
+/// `HttpOnly` session cookie minted by `/api/auth/login` or `/auth/exchange`.
+/// `Authorization: Bearer <token>` keeps working exactly as before. MCP keeps
+/// using the Bearer-only layer.
+pub fn require_session_auth_layer<S>(router: Router<S>, config: AuthConfig) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    layer_auth(router, config, true)
+}
+
+fn layer_auth<S>(router: Router<S>, config: AuthConfig, accept_session: bool) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    let token = config.token.filter(|token| !token.trim().is_empty());
+    let gate = token.as_deref().map(|token| AuthGate {
+        master: <[u8; 32]>::from(Sha256::digest(token.as_bytes())),
+        session: accept_session
+            .then(|| <[u8; 32]>::from(Sha256::digest(session_cookie_value(token).as_bytes()))),
+    });
+    let enforced = gate.is_some();
+    let router = router.layer(middleware::from_fn_with_state(gate, auth_middleware));
+
+    if !enforced {
         return router;
     }
+    rate_limited(router)
+}
 
+/// Add the peer-IP rate limit used by the auth layers. See the proxy contract
+/// on [`require_auth_layer`]. Also guards the unauthenticated login route, so
+/// the master token cannot be hammered there.
+pub fn rate_limited<S>(router: Router<S>) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
     // Peer-IP / local-first bucket. See the function doc-comment for the
     // proxy contract this intentionally does not provide.
     let governor_config = GovernorConfigBuilder::default()

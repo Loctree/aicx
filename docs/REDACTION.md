@@ -1,51 +1,18 @@
-# Redaction (Regex Engine)
+# Secret redaction
 
-`aicx` redacts secrets by default before writing anything to disk.
-The goal is pragmatic safety: avoid accidentally persisting tokens/keys in:
-- `.ai-context/` artifacts,
-- optional extracts and operator-requested reports under `~/.aicx/`,
-- derived index documents parsed from allowlisted live sources.
+AICX uses `src/redact.rs` to scrub conversation and retrieval text at output boundaries. The same redactor is available to the slim `loctree-consumer` library.
 
-Implementation lives in `src/redact.rs`.
+## Coverage
 
-## What Gets Redacted
+- Private key blocks and known service-account fields in JSON text.
+- Bearer credentials in HTTP headers and quoted authorization fields.
+- Scheme-qualified Basic Auth URLs for HTTP(S), PostgreSQL, MySQL, MariaDB, MongoDB, Redis, and AMQP. The password is replaced while the scheme, username, and host remain visible.
+- OpenAI project keys, Anthropic API keys, generic `sk-` provider keys, and `xai-` keys. The more specific provider labels take precedence.
+- Known GitHub, GitLab, Slack, AWS, Google, and Stripe credential formats, and JWTs that match the token pattern.
+- Sensitive assignment names in shell, prose, code, and quoted JSON/YAML-style text. Key spelling can include underscores, hyphens, or camel case. Quoted values can include spaces, punctuation, and escaped quotes. Ordinary identifiers such as `cache_key` and `primary_key`, and environment-variable references such as `api_key_env`, are preserved.
 
-Patterns currently handled:
-- Private key blocks: `-----BEGIN ... PRIVATE KEY----- ... -----END ... PRIVATE KEY-----`
-- `Authorization: Bearer <token>`
-- Uppercase env var assignments (best-effort heuristic)
-- Header tokens: `X-API-KEY`, `X-Auth-Token`, `Api-Key`, `Token`
-- Common API token formats: OpenAI `sk-...`, GitHub `github_pat_...` and `ghp_...`, Slack `xox[baprs]-...`, AWS access key `AKIA...`, Google API key `AIza...`
+Structured callers should use `redact_json_value` before serialization. It masks nonempty string values under sensitive keys and walks nested objects, arrays, and string leaves. Use `redact_secrets` for plain text and before truncating a display excerpt. Existing markers stay stable across repeated passes.
 
-## Env Assignment Heuristic
+The `signal-v9-secret-redaction` generation invalidates earlier source parse cache entries. Catalog and legacy chunk reads scrub text before applying the caller's character limit. Previously published or exported files may still contain historical data until they are regenerated.
 
-`src/redact.rs` matches “env-style assignments” only for uppercase keys:
-
-- optional `export `
-- key: `[A-Z][A-Z0-9_]{2,}`
-- equals sign
-- value: a non-whitespace token
-
-Then it redacts only if the key name looks sensitive (suffix/prefix checks like `*_API_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `PAT_*`, etc.).
-
-This avoids false positives like `onPatientCreated={() => ...}` in code snippets.
-
-## Known Limitations (Today)
-
-This is best-effort:
-- It may over-redact benign header lines (safe failure).
-- It can under-redact env assignments where values contain spaces or quotes.
-- Redaction is regex-based, not a full parser.
-
-## Performance Notes
-
-Redaction uses a fast negative path:
-- `RegexSet` quickly checks whether any common secret patterns match at all.
-- If nothing matches (and env assignments do not match), redaction returns without running the full pipeline.
-
-The replacement pipeline avoids repeated re-allocations by only replacing the internal `String` when a regex actually matches.
-
-If you extend the redactor, add tests for:
-- a clean string returning unchanged,
-- quoted env assignment values (if you extend env parsing),
-- ensuring sensitive headers still redact correctly.
+Redaction is best-effort. The regexes recognize credential formats and field names, so they may miss an opaque secret in unlabeled text or mask benign text that matches a credential pattern.

@@ -39,8 +39,10 @@ pub(super) async fn get_continuity(
         }
     };
     let mut response = match result {
-        Ok(payload) => Json(payload).into_response(),
-        Err((status, error)) => (status, Json(ErrorResponse { ok: false, error })).into_response(),
+        Ok(payload) => redacted_json(payload).into_response(),
+        Err((status, error)) => {
+            (status, redacted_json(ErrorResponse { ok: false, error })).into_response()
+        }
     };
     response
         .headers_mut()

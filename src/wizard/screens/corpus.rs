@@ -152,10 +152,11 @@ impl CorpusScreen {
         let Some(entry) = self.entries.get(self.selected) else {
             return "No chunk selected.".to_string();
         };
-        match operator_ask_from_path(&entry.path) {
+        let preview = match operator_ask_from_path(&entry.path) {
             Ok(ask) => ask,
             Err(error) => format!("Failed to read {}: {error}", entry.path.display()),
-        }
+        };
+        crate::redact::redact_secrets(&preview)
     }
 
     pub fn refresh_preview(&mut self) {
@@ -210,7 +211,7 @@ impl CorpusScreen {
 }
 
 fn entry_from_file(file: &CorpusItem) -> CorpusEntry {
-    let label = chunk_label(file);
+    let label = crate::redact::redact_secrets(&chunk_label(file));
     CorpusEntry {
         label: label.clone(),
         path: file.path.clone(),
@@ -230,7 +231,7 @@ fn entry_from_file(file: &CorpusItem) -> CorpusEntry {
 
 fn chunk_label(file: &CorpusItem) -> String {
     let repo = repo_name(&file.project);
-    let title = usable_title(&file.title);
+    let title = usable_title(&crate::redact::redact_secrets(&file.title));
     match (file.date.is_empty(), title.is_empty()) {
         (true, true) => repo.to_string(),
         (true, false) => format!("{repo}  {title}"),
@@ -526,6 +527,9 @@ fn operator_ask_from_path(path: &std::path::Path) -> Result<String, String> {
         else {
             break;
         };
+        if capped.exceeded {
+            continue;
+        }
         let line = capped.line.trim_end_matches(['\n', '\r']).trim();
         if line.is_empty() {
             continue;
@@ -547,7 +551,7 @@ fn operator_ask_from_path(path: &std::path::Path) -> Result<String, String> {
     if saw_json {
         return Ok("No operator ask in the first lines of this session.".to_string());
     }
-    let plain = normalize_plain(&plain);
+    let plain = normalize_plain(&crate::redact::redact_secrets_truncated(&plain));
     if plain.is_empty() {
         Ok("No operator ask in the first lines of this session.".to_string())
     } else {
@@ -556,7 +560,8 @@ fn operator_ask_from_path(path: &std::path::Path) -> Result<String, String> {
 }
 
 fn ask_from_json_line(line: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(line).ok()?;
+    let mut value: serde_json::Value = serde_json::from_str(line).ok()?;
+    crate::redact::redact_json_value(&mut value);
     let mut texts = Vec::new();
     collect_user_texts(&value, &mut texts);
     for text in texts {
@@ -968,5 +973,28 @@ mod tests {
                 .any(|entry| entry.label.contains("2026-"))
         );
         fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn operator_ask_from_path_redacts_pem_truncated_by_line_cap() {
+        let dir = unique_test_dir("truncated-pem-ask");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("session.txt");
+        let canary = "K".repeat(48);
+        let mut lines = vec![
+            "Please rotate this key:".to_string(),
+            "-----BEGIN RSA PRIVATE KEY-----".to_string(),
+            canary.clone(),
+        ];
+        for _ in 0..45 {
+            lines.push("J".repeat(48));
+        }
+        lines.push("-----END RSA PRIVATE KEY-----".to_string());
+        fs::write(&path, lines.join("\n")).unwrap();
+        let ask = super::operator_ask_from_path(&path).unwrap();
+        assert!(ask.contains("Please rotate this key:"));
+        assert!(ask.contains("[REDACTED_PRIVATE_KEY_BLOCK]"));
+        assert!(!ask.contains(&canary));
+        fs::remove_dir_all(dir).unwrap();
     }
 }

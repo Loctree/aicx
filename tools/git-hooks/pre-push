@@ -69,11 +69,10 @@ else
       continue
     fi
     if printf '%s' "$rsha" | grep -qE '^0+$'; then
-      # Same destination-remote rule as tools/githooks/pre-push. origin keeps
-      # the develop→main fallback. Any other remote uses its own HEAD, and a
-      # missing baseline fails closed into the full gate instead of inspecting
-      # only the tip or the delta from origin/main. This copy is the one
-      # core.hooksPath installs.
+      # Destination-remote rule: origin keeps the develop→main fallback. Any
+      # other remote uses its own HEAD, and a missing baseline fails closed
+      # into the full gate instead of inspecting only the tip or the delta
+      # from origin/main.
       if [ "$remote" = "origin" ]; then
         default_ref=$(git symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null || true)
         case "$default_ref" in
@@ -81,8 +80,8 @@ else
         esac
       else
         default_ref=$(git symbolic-ref --quiet "refs/remotes/${remote}/HEAD" 2>/dev/null || true)
-        # Same missing-HEAD rule as tools/githooks/pre-push: ask the remote,
-        # and fail closed instead of guessing main.
+        # Missing local HEAD symref: ask the remote, and fail closed instead
+        # of guessing main.
         if [ -z "$default_ref" ]; then
           sym=$(git ls-remote --symref "$url" HEAD 2>/dev/null | awk '/^ref:/ { print $2; exit }')
           case "$sym" in

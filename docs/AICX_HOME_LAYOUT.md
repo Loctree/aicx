@@ -33,6 +33,8 @@ $AICX_HOME/
     producer-<repo-id-hash>.lock
   state/
   locks/
+  auth-token                        # 0600 HTTP Bearer token (auto-generated on service start)
+  secrets.env                       # optional 0600 KEY=VALUE secrets loaded at startup
   config.toml
   .aicxignore                       # checkout paths excluded from the index
 ```
@@ -161,12 +163,53 @@ production path creates per-frame cards or projection stage directories.
 
 ## Configuration precedence
 
+### AICX home (`AICX_HOME`)
+
 1. non-empty `AICX_HOME`;
 2. `[storage].home` in `~/.aicx/config.toml`;
 3. `~/.aicx`.
 
 Configured homes must be absolute (or `~/...`) and cannot contain parent
 traversal or control characters.
+
+### Session source root (`AICX_SOURCE_ROOT` / `[sources].root`)
+
+Session logs are discovered independently of `AICX_HOME`, using this precedence:
+
+1. `--source-root <abs path>` (`SourceRootOrigin::Cli`);
+2. non-empty `AICX_SOURCE_ROOT` (`SourceRootOrigin::Env`);
+3. `[sources].root` in `<AICX_HOME>/config.toml` (`SourceRootOrigin::Config`);
+4. the OS user home directory (`SourceRootOrigin::OsHomeImplicit`).
+
+`SourceAllowlist::for_operator` consults `[sources].root` from `<AICX_HOME>/config.toml`
+per home when no process-wide root was configured, so subsequent `search --session`
+and `read` calls keep honoring the configured source root.
+
+### Isolation notice
+
+Setting `AICX_HOME` moves AICX's own catalog, index, and cache files, **not**
+where agent session transcripts are read from. When `AICX_HOME` is explicitly set
+and `SourceRootOrigin::OsHomeImplicit` is active, AICX emits one concise notice on
+stderr naming the real OS home directory being read and how to isolate sources via
+`AICX_SOURCE_ROOT=<abs path>` or `[sources].root` in `<AICX_HOME>/config.toml`.
+
+### `secrets.env`
+
+`<AICX_HOME>/secrets.env` is an optional `0600` file containing `KEY=VALUE` lines
+(such as `LIBRAXIS_API_KEY=...`) loaded by `aicx` and `aicx-mcp` at process startup
+before spawning worker threads. Existing process environment variables take
+precedence and are never overwritten. On Unix, files readable by group or other
+(`mode & 0o077 != 0`) are refused with a warning pointing to `chmod 600`. Background
+service definitions (launchd plists, systemd units, scheduled tasks) never embed
+plaintext secrets.
+
+### macOS TCC diagnostics
+
+If walking a provider root hits `PermissionDenied` (`EPERM`/`EACCES`), catalog
+discovery preserves `io::ErrorKind::PermissionDenied` in the error chain and
+attaches a remediation hint naming the running `aicx` binary and the macOS
+Privacy & Security grant (Full Disk Access / Removable Volumes) or moving
+`[sources].root`.
 
 ## Context corpus
 

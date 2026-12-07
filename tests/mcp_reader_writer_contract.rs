@@ -68,8 +68,8 @@ fn default_service_installers_start_reader_only() {
             "{name} installer must not enable the embedded writer"
         );
         assert!(
-            installer.contains("--no-require-auth"),
-            "{name} loopback installer must preserve the existing auth policy"
+            !installer.contains("--no-require-auth"),
+            "{name} installer must enforce mandatory Bearer auth (D2)"
         );
     }
 }
@@ -78,8 +78,9 @@ fn default_service_installers_start_reader_only() {
 fn separate_maintenance_process_boundary_remains_available() {
     let maintenance = include_str!("../tools/install-reindex-schedule.sh");
 
-    assert!(maintenance.contains("aicx catalog refresh"));
-    assert!(maintenance.contains("aicx index"));
+    assert!(maintenance.contains("<string>maintain</string>"));
+    assert!(maintenance.contains("<string>--scheduled</string>"));
+    assert!(!maintenance.contains("scheduled-refresh.py"));
     assert!(maintenance.contains("StartInterval"));
     assert!(maintenance.contains("LowPriorityBackgroundIO"));
 }

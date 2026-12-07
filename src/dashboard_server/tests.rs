@@ -101,7 +101,10 @@ fn mk_state_with_origin_escape(
             cors_policy: DashboardCorsPolicy::Local,
             host: "127.0.0.1".parse().expect("host"),
             port: 8033,
-            auth: AuthConfig::disabled(),
+            auth: AuthConfig {
+                token: Some("test-dashboard-token".to_string()),
+                source: crate::auth::AuthSource::Cli,
+            },
             allow_no_origin,
         },
         snapshot: RwLock::new(DashboardSnapshot {
@@ -145,7 +148,11 @@ fn validate_dashboard_host_policy_requires_explicit_non_local_cors_for_remote_ho
             false,
             &auth_off
         )
-        .is_ok()
+        .is_err()
+    );
+    assert!(
+        validate_dashboard_host_policy("127.0.0.1".parse().expect("ipv4"), &local, false, &auth_on)
+            .is_ok()
     );
     assert!(
         validate_dashboard_host_policy("0.0.0.0".parse().expect("any"), &local, false, &auth_on)
@@ -356,7 +363,10 @@ fn regenerate_rejects_missing_header() {
     let response = runtime.block_on(regenerate_dashboard(State(state.clone()), HeaderMap::new()));
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     let body = runtime.block_on(response_body_to_string(response));
-    assert_eq!(body, r#"{"ok":false,"error":"Forbidden"}"#);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).expect("json"),
+        serde_json::json!({"ok": false, "error": "Forbidden"})
+    );
     assert!(!state.rebuilding.load(Ordering::SeqCst));
 
     let _ = fs::remove_dir_all(root);
@@ -379,7 +389,10 @@ fn regenerate_logs_detailed_reason_without_leaking_403_body() {
     });
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     let body = runtime.block_on(response_body_to_string(response));
-    assert_eq!(body, r#"{"ok":false,"error":"Forbidden"}"#);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).expect("json"),
+        serde_json::json!({"ok": false, "error": "Forbidden"})
+    );
     assert!(logs.contains("missing_or_invalid_action_header"));
     assert!(logs.contains(REGENERATE_HEADER_NAME));
     assert!(!body.contains(REGENERATE_HEADER_NAME));
@@ -407,7 +420,10 @@ fn regenerate_rejects_missing_origin_and_referer() {
     let response = runtime.block_on(regenerate_dashboard(State(state.clone()), headers));
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     let body = runtime.block_on(response_body_to_string(response));
-    assert_eq!(body, r#"{"ok":false,"error":"Forbidden"}"#);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).expect("json"),
+        serde_json::json!({"ok": false, "error": "Forbidden"})
+    );
     assert!(!state.rebuilding.load(Ordering::SeqCst));
 
     let _ = fs::remove_dir_all(root);
@@ -457,7 +473,10 @@ fn regenerate_rejects_cross_origin_referer() {
     let response = runtime.block_on(regenerate_dashboard(State(state), headers));
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     let body = runtime.block_on(response_body_to_string(response));
-    assert_eq!(body, r#"{"ok":false,"error":"Forbidden"}"#);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).expect("json"),
+        serde_json::json!({"ok": false, "error": "Forbidden"})
+    );
 
     let _ = fs::remove_dir_all(root);
 }
@@ -688,7 +707,7 @@ async fn intents_http_envelope_reports_the_shared_preview_constant() {
         .oneshot(http_request(
             Method::GET,
             "/api/intents?project=Loctree/aicx&agent=claude&hours=48&limit=5",
-            None,
+            Some("test-dashboard-token"),
             None,
             false,
         ))

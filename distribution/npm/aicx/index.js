@@ -262,19 +262,68 @@ function childFailureExit(error) {
 }
 
 function plistHost(plist) {
-  const match = String(plist).match(/<string>--host<\/string>\s*<string>([^<]*)<\/string>/);
-  return match ? match[1] : "";
+  const text = String(plist);
+  const marker = "<string>--host</string>";
+  const pos = text.indexOf(marker);
+  if (pos === -1) return "";
+  const after = text.slice(pos + marker.length).trimStart();
+  if (!after.startsWith("<string>")) return "";
+  const end = after.indexOf("</string>");
+  if (end === -1) return "";
+  const value = after.slice("<string>".length, end);
+  return value.includes("<") ? "" : value;
 }
 
-// A migrated LaunchAgent is the loopback reader: host is loopback, auth is
-// not required, and the embedded writer is not enabled. The deprecated reader
-// flag is optional because current binaries are reader-only by default.
+// Secret-bearing environment keys never belong in a service unit; aicx loads
+// them from <AICX_HOME>/secrets.env instead. Mirrors the Rust contract check.
+const SECRET_ENV_SUFFIXES = ["API_KEY", "TOKEN", "SECRET", "PASSWORD"];
+
+function isSecretEnvKey(key) {
+  const upper = String(key).toUpperCase();
+  return SECRET_ENV_SUFFIXES.some(
+    (suffix) => upper === suffix || upper.endsWith(`_${suffix}`),
+  );
+}
+
+function plistEnvironmentKeys(plist) {
+  const text = String(plist);
+  const envKey = "<key>EnvironmentVariables</key>";
+  const keyPos = text.indexOf(envKey);
+  if (keyPos === -1) return [];
+  const afterKey = text.slice(keyPos + envKey.length).trimStart();
+  if (!afterKey.startsWith("<dict>")) return [];
+  const dictEnd = afterKey.indexOf("</dict>");
+  if (dictEnd === -1) return [];
+  const dictBody = afterKey.slice("<dict>".length, dictEnd);
+  const keys = [];
+  let cursor = 0;
+  while (cursor < dictBody.length) {
+    const start = dictBody.indexOf("<key>", cursor);
+    if (start === -1) break;
+    const valueStart = start + "<key>".length;
+    const end = dictBody.indexOf("</key>", valueStart);
+    if (end === -1) break;
+    const candidate = dictBody.slice(valueStart, end);
+    if (!candidate.includes("<")) {
+      keys.push(candidate);
+    }
+    cursor = end + "</key>".length;
+  }
+  return keys;
+}
+
+// A migrated LaunchAgent is the loopback reader: host is loopback, Bearer auth
+// is always enforced (the retired --no-require-auth flag disqualifies the unit),
+// no secret-named environment key is present, and the embedded writer is not
+// enabled. The deprecated reader flag is optional because current binaries are
+// reader-only by default.
 function plistMatchesLoopbackContract(plist) {
   const host = plistHost(plist);
   const loopback = host === "127.0.0.1" || host === "localhost" || host === "::1";
   return (
     loopback &&
-    plist.includes("--no-require-auth") &&
+    !plist.includes("--no-require-auth") &&
+    !plistEnvironmentKeys(plist).some(isSecretEnvKey) &&
     !plist.includes("--experimental-auto-refresh")
   );
 }

@@ -41,7 +41,13 @@ impl IntentsScreen {
         };
 
         match intents::extract_intents(&config) {
-            Ok(records) => {
+            Ok(mut records) => {
+                for record in &mut records {
+                    record.summary = crate::redact::redact_secrets(&record.summary);
+                    if let Some(context) = &mut record.context {
+                        *context = crate::redact::redact_secrets(context);
+                    }
+                }
                 let mut screen = Self {
                     records,
                     visible: Vec::new(),
@@ -95,16 +101,21 @@ impl IntentsScreen {
         };
         self.preview =
             match sanitize::read_to_string_validated(std::path::Path::new(&record.source_chunk)) {
-                Ok(raw) => raw.lines().take(80).collect::<Vec<_>>().join("\n"),
+                Ok(raw) => crate::redact::redact_secrets(&raw)
+                    .lines()
+                    .take(80)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
                 Err(error) => format!("Failed to open {}: {error}", record.source_chunk),
             };
     }
 
     pub fn selected_preview(&self) -> String {
         if !self.preview.is_empty() {
-            return self.preview.clone();
+            return crate::redact::redact_secrets(&self.preview);
         }
-        self.visible
+        let preview = self
+            .visible
             .get(self.selected)
             .map(|record| {
                 let voice_marker = if record.source.as_deref() == Some("voice_transcript") {
@@ -122,7 +133,8 @@ impl IntentsScreen {
                     record.source_chunk
                 )
             })
-            .unwrap_or_else(|| "No intents visible.".to_string())
+            .unwrap_or_else(|| "No intents visible.".to_string());
+        crate::redact::redact_secrets(&preview)
     }
 
     pub fn cycle_project_filter(&mut self) {

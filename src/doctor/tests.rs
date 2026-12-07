@@ -321,12 +321,37 @@ fn check_aicx_home_warns_and_advises_when_home_missing() {
 
 #[test]
 fn check_http_auth_token_is_informational_and_never_leaks_value() {
-    let result = check_http_auth_token();
+    let clean_home = unique_test_dir("auth-token-clean-home");
+    let _ = std::fs::remove_dir_all(&clean_home);
+    std::fs::create_dir_all(&clean_home).unwrap();
+
+    let result = check_http_auth_token_for_home(Some(&clean_home));
     assert_eq!(result.name, "http_auth_token");
-    // Always Green: it reports a source, it does not gate health.
     assert_eq!(result.severity, Severity::Green);
     assert!(result.detail.starts_with("HTTP auth token source:"));
-    let _ = result.recommendation;
+
+    let agents = clean_home.join("Library/LaunchAgents");
+    std::fs::create_dir_all(&agents).unwrap();
+    let secret_canary = format!("canary-{}", "X".repeat(24));
+    std::fs::write(
+        agents.join("com.loctree.aicx.mcp.plist"),
+        format!(
+            "<plist><dict><key>ProgramArguments</key><array><string>/usr/bin/python3</string><string>--no-require-auth</string></array><key>EnvironmentVariables</key><dict><key>LIBRAXIS_API_KEY</key><string>{secret_canary}</string></dict></dict></plist>"
+        ),
+    )
+    .unwrap();
+    let dirty = check_http_auth_token_for_home(Some(&clean_home));
+    assert_eq!(dirty.severity, Severity::Warning);
+    assert!(dirty.detail.contains("LIBRAXIS_API_KEY"));
+    assert!(!dirty.detail.contains(&secret_canary));
+    assert!(
+        dirty
+            .recommendation
+            .as_deref()
+            .is_some_and(|r| r.contains("--repair-runtime"))
+    );
+
+    let _ = std::fs::remove_dir_all(&clean_home);
 }
 
 #[test]

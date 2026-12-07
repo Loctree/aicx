@@ -622,7 +622,7 @@ fn session_item(session: SessionInfo, live_paths: &BTreeSet<PathBuf>) -> Session
         agent: session.agent,
         project: session.project,
         repo_path: session.repo_path,
-        title: session.title,
+        title: session.title.as_deref().map(crate::redact::redact_secrets),
         started_at: session.started_at.map(|ts| ts.to_rfc3339()),
         updated_at: session.updated_at.map(|ts| ts.to_rfc3339()),
         live,
@@ -936,7 +936,7 @@ fn extract_conversation(
         };
         return Err(refusal_surface_error(refusal));
     }
-    let projection = project_conversation(&entries, &[], &spec);
+    let mut projection = project_conversation(&entries, &[], &spec);
     if projection.messages.is_empty() {
         let refusal = RefusalReason::ProjectionFilteredAll {
             agent: agent.parser_kind(),
@@ -956,6 +956,9 @@ fn extract_conversation(
         };
         return Err(refusal_surface_error(refusal));
     }
+    for message in &mut projection.messages {
+        message.message = crate::redact::redact_secrets(&message.message);
+    }
     let markdown = render_conversation_markdown(
         &resolved.source.source_id,
         agent.as_str(),
@@ -968,7 +971,7 @@ fn extract_conversation(
         scope_status: parsed.model().scope_status(),
         context_epochs: parsed.model().context_epochs.len(),
         messages: projection.messages,
-        markdown,
+        markdown: crate::redact::redact_secrets(&markdown),
     })
 }
 

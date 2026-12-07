@@ -77,6 +77,13 @@ pub enum RetrieveError {
         manifest_hash: String,
         observed_hash: String,
     },
+
+    /// The query text yielded no searchable terms, even after falling back
+    /// from strict query syntax to literal analyzer tokens. A request
+    /// problem, never index corruption. `detail` is the parser diagnostic,
+    /// not the raw query text.
+    #[error("invalid query: {detail}")]
+    InvalidQuery { detail: String },
 }
 
 /// Manifest validation uses the same typed error family as retrieval.

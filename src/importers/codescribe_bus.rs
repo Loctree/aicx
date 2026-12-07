@@ -416,12 +416,21 @@ pub fn replay_bus_ledger(body: &str) -> BusReplay {
 pub fn replay_bus_reader(reader: impl Read) -> anyhow::Result<BusReplay> {
     let mut reader = BufReader::new(reader);
     let mut replayer = Replayer::default();
-    while let Some(capped) = sanitize::read_line_capped(&mut reader, MAX_LINE_BYTES)? {
-        if capped.exceeded {
-            replayer.replay.malformed_lines += 1;
-            continue;
+    loop {
+        match sanitize::read_line_capped(&mut reader, MAX_LINE_BYTES) {
+            Ok(None) => break,
+            Ok(Some(capped)) => {
+                if capped.exceeded {
+                    replayer.replay.malformed_lines += 1;
+                    continue;
+                }
+                replayer.replay_line(&capped.line);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
+                replayer.replay.malformed_lines += 1;
+            }
+            Err(err) => return Err(err.into()),
         }
-        replayer.replay_line(&capped.line);
     }
     Ok(replayer.finish())
 }
@@ -500,25 +509,32 @@ pub(crate) fn bus_session_recipient_tail(session_id: &str) -> Option<&str> {
         .or_else(|| session_id.strip_prefix("bus-"))
 }
 
+fn bus_ledger_prefix(ledger: &Path) -> &'static str {
+    let canonical = std::fs::canonicalize(ledger).unwrap_or_else(|_| ledger.to_path_buf());
+    if ledger_is_under_x9bus(&canonical) {
+        "bus-x9bus"
+    } else {
+        "bus"
+    }
+}
+
+fn bus_session_id_with_prefix(prefix: &str, stem: &str, recipient: &BusParty) -> Option<String> {
+    let agent = recipient.catalog_agent()?;
+    Some(format!(
+        "{prefix}-{}-{agent}-{}",
+        id_part(stem),
+        id_part(&recipient.session)
+    ))
+}
+
 /// Catalog identity of the messages one ledger delivered to one session.
 ///
 /// Separate `.x9bus` and legacy `.codescribe` ledgers with the same filename
 /// (`channel-5.jsonl`) receive distinct catalog identities while preserving
 /// existing `.codescribe` IDs and linked-path equivalence.
 pub fn bus_session_id(ledger: &Path, recipient: &BusParty) -> Option<String> {
-    let agent = recipient.catalog_agent()?;
     let stem = ledger_stem(ledger)?;
-    let canonical = std::fs::canonicalize(ledger).unwrap_or_else(|_| ledger.to_path_buf());
-    let prefix = if ledger_is_under_x9bus(&canonical) {
-        "bus-x9bus"
-    } else {
-        "bus"
-    };
-    Some(format!(
-        "{prefix}-{}-{agent}-{}",
-        id_part(stem),
-        id_part(&recipient.session)
-    ))
+    bus_session_id_with_prefix(bus_ledger_prefix(ledger), stem, recipient)
 }
 
 fn id_part(value: &str) -> String {
@@ -571,12 +587,17 @@ pub fn bus_session_seeds(user_home: &Path, modified_since_ns: Option<u128>) -> V
 }
 
 fn seeds_for_ledger(ledger: &Path, replay: &BusReplay) -> Vec<BusSessionSeed> {
+    let Some(stem) = ledger_stem(ledger) else {
+        return Vec::new();
+    };
+    let prefix = bus_ledger_prefix(ledger);
     let mut by_session: BTreeMap<String, BusSessionSeed> = BTreeMap::new();
     for message in replay.messages.iter().filter(|m| m.kind.is_human()) {
         for recipient in &message.recipients {
-            let (Some(session_id), Some(recipient_agent)) =
-                (bus_session_id(ledger, recipient), recipient.catalog_agent())
-            else {
+            let (Some(session_id), Some(recipient_agent)) = (
+                bus_session_id_with_prefix(prefix, stem, recipient),
+                recipient.catalog_agent(),
+            ) else {
                 continue;
             };
             let seed = by_session
@@ -607,11 +628,15 @@ pub fn bus_session_frames(
     session_id: &str,
     cwd: Option<&str>,
 ) -> Option<Vec<TimelineEntry>> {
+    let stem = ledger_stem(ledger)?;
+    let prefix = bus_ledger_prefix(ledger);
     let recipient = replay
         .messages
         .iter()
         .flat_map(|message| &message.recipients)
-        .find(|party| bus_session_id(ledger, party).as_deref() == Some(session_id))?
+        .find(|party| {
+            bus_session_id_with_prefix(prefix, stem, party).as_deref() == Some(session_id)
+        })?
         .clone();
     let source_path = ledger.display().to_string();
     let frames = replay
@@ -1014,5 +1039,44 @@ mod tests {
         assert_eq!(channel_of_session("agent-channel-12-x"), Some("12"));
         assert_eq!(channel_of_session("agent-channel--x"), None);
         assert_eq!(channel_of_session("dictation-1"), None);
+    }
+
+    #[test]
+    fn streaming_reader_skips_non_utf8_rows_and_incomplete_tail_without_aborting() {
+        let first = format!(
+            "{}\n",
+            json!({
+                "schema": AGENT_USER_MESSAGE_SCHEMA,
+                "source": "typed",
+                "name": "beta",
+                "provider": "codex",
+                "provider_session_id": BETA,
+                "text": "before corrupt row",
+                "emitted_at": "2026-01-02T12:00:00Z",
+            })
+        );
+        let second = format!(
+            "{}\n",
+            json!({
+                "schema": AGENT_USER_MESSAGE_SCHEMA,
+                "source": "typed",
+                "name": "beta",
+                "provider": "codex",
+                "provider_session_id": BETA,
+                "text": "after corrupt row",
+                "emitted_at": "2026-01-02T12:01:00Z",
+            })
+        );
+        let mut raw = Vec::new();
+        raw.extend_from_slice(first.as_bytes());
+        raw.extend_from_slice(b"{\"bad_utf8\": \"\xff\xfe\"}\n");
+        raw.extend_from_slice(second.as_bytes());
+        raw.extend_from_slice(b"{\"incomplete_tail\": \"\xf0\x9f");
+
+        let replay = replay_bus_reader(std::io::Cursor::new(raw)).expect("stream replay");
+        assert_eq!(replay.messages.len(), 2);
+        assert_eq!(replay.messages[0].text, "before corrupt row");
+        assert_eq!(replay.messages[1].text, "after corrupt row");
+        assert_eq!(replay.malformed_lines, 2);
     }
 }
