@@ -18,6 +18,9 @@ static RE_BLOCK_PRIVATE_KEY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----")
         .expect("regex")
 });
+static RE_UNCLOSED_PRIVATE_KEY_TAIL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?s)-----BEGIN [A-Z0-9 ]*(?:PRIVATE|SECRET) KEY[A-Z0-9 ]*-----.*$").expect("regex")
+});
 
 static RE_OPENAI_KEY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\bsk-[A-Za-z0-9_-]{20,}").expect("regex"));
@@ -142,11 +145,30 @@ static RE_HEADER_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
         .expect("regex")
 });
 
-pub fn redact_secrets(text: &str) -> String {
+pub fn redact_secrets_cow(text: &str) -> Cow<'_, str> {
     if !SECRET_LOOKUP_SET.is_match(text) {
-        return text.to_string();
+        return Cow::Borrowed(text);
     }
+    Cow::Owned(redact_secrets_matched(text))
+}
 
+pub fn redact_secrets(text: &str) -> String {
+    redact_secrets_cow(text).into_owned()
+}
+
+/// Redact secrets from a prefix-truncated text buffer where a trailing
+/// multiline private-key block may have been cut before its `-----END` footer.
+pub fn redact_secrets_truncated(text: &str) -> String {
+    let redacted = redact_secrets(text);
+    if !redacted.contains("-----BEGIN ") {
+        return redacted;
+    }
+    RE_UNCLOSED_PRIVATE_KEY_TAIL
+        .replace(&redacted, "[REDACTED_PRIVATE_KEY_BLOCK]")
+        .into_owned()
+}
+
+fn redact_secrets_matched(text: &str) -> String {
     // Apply the pipeline in-place, but only allocate when a replacement actually happens.
     // `replace_all` returns `Cow::Borrowed` when there are no matches.
     let mut out = text.to_string();
@@ -688,42 +710,64 @@ mod tests {
 
     #[test]
     fn wave_a_redacts_json_camelcase_custom_prefixes_and_basic_auth_urls() {
-        let secret = format!("canarysecret{}", chars('Z', 20));
+        let camel_canary = format!("canaryval{}", chars('Z', 20));
         let lbrx = format!("sk-lbrx-{}", chars('L', 32));
         let xai = format!("xai-{}", chars('X', 32));
-        let url_pw = format!("pw{}", chars('P', 16));
+        let userinfo_canary = format!("uval{}", chars('P', 16));
 
         let payload = format!(
-            r#"{{"apiKey":"{secret}","clientSecret":"{secret}","cloud_api_key_env":"LIBRAXIS_API_KEY","primary_key":"id_42","note":"{lbrx} {xai} https://admin:{url_pw}@db.example.com:5432/prod"}}"#
+            r#"{{"apiKey":"{camel_canary}","clientSecret":"{camel_canary}","cloud_api_key_env":"LIBRAXIS_API_KEY","primary_key":"id_42","note":"{lbrx} {xai} https://admin:{userinfo_canary}@db.example.com:5432/prod"}}"#
         );
         let redacted = redact_secrets(&payload);
-        assert!(!redacted.contains(&secret), "secret leaked: {redacted}");
-        assert!(!redacted.contains(&lbrx), "sk-lbrx leaked: {redacted}");
-        assert!(!redacted.contains(&xai), "xai leaked: {redacted}");
         assert!(
-            !redacted.contains(&url_pw),
-            "basic auth pw leaked: {redacted}"
+            !redacted.contains(&camel_canary),
+            "camelCase sensitive field must be redacted"
+        );
+        assert!(
+            !redacted.contains(&lbrx),
+            "sk-lbrx prefix token must be redacted"
+        );
+        assert!(
+            !redacted.contains(&xai),
+            "xai prefix token must be redacted"
+        );
+        assert!(
+            !redacted.contains(&userinfo_canary),
+            "basic auth userinfo must be redacted"
         );
         assert!(
             redacted.contains(r#""cloud_api_key_env":"LIBRAXIS_API_KEY""#),
-            "env var name must not be redacted: {redacted}"
+            "env var reference field must not be redacted"
         );
         assert!(
             redacted.contains(r#""primary_key":"id_42""#),
-            "bare *_key must not be redacted: {redacted}"
+            "non-credential *_key field must not be redacted"
         );
 
         let mut value: serde_json::Value = serde_json::from_str(&payload).expect("json");
         redact_json_value(&mut value);
         let once = value.to_string();
-        assert!(!once.contains(&secret));
+        assert!(!once.contains(&camel_canary));
         assert!(!once.contains(&lbrx));
         assert!(!once.contains(&xai));
-        assert!(!once.contains(&url_pw));
+        assert!(!once.contains(&userinfo_canary));
         assert!(once.contains("LIBRAXIS_API_KEY"));
         assert!(once.contains("id_42"));
         // Idempotence check
         redact_json_value(&mut value);
         assert_eq!(value.to_string(), once);
+    }
+
+    #[test]
+    fn redact_secrets_truncated_scrubs_unclosed_trailing_private_key_block() {
+        let body = chars('M', 48);
+        let input = format!(
+            "before\n-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\nkeep-me\n-----BEGIN RSA PRIVATE KEY-----\n{body}\n"
+        );
+        let r = redact_secrets_truncated(&input);
+        assert!(!r.contains(&body));
+        assert!(r.contains(
+            "before\n[REDACTED_PRIVATE_KEY_BLOCK]\nkeep-me\n[REDACTED_PRIVATE_KEY_BLOCK]"
+        ));
     }
 }

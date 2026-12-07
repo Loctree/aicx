@@ -551,7 +551,7 @@ fn operator_ask_from_path(path: &std::path::Path) -> Result<String, String> {
     if saw_json {
         return Ok("No operator ask in the first lines of this session.".to_string());
     }
-    let plain = normalize_plain(&crate::redact::redact_secrets(&plain));
+    let plain = normalize_plain(&crate::redact::redact_secrets_truncated(&plain));
     if plain.is_empty() {
         Ok("No operator ask in the first lines of this session.".to_string())
     } else {
@@ -973,5 +973,28 @@ mod tests {
                 .any(|entry| entry.label.contains("2026-"))
         );
         fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn operator_ask_from_path_redacts_pem_truncated_by_line_cap() {
+        let dir = unique_test_dir("truncated-pem-ask");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("session.txt");
+        let canary = "K".repeat(48);
+        let mut lines = vec![
+            "Please rotate this key:".to_string(),
+            "-----BEGIN RSA PRIVATE KEY-----".to_string(),
+            canary.clone(),
+        ];
+        for _ in 0..45 {
+            lines.push("J".repeat(48));
+        }
+        lines.push("-----END RSA PRIVATE KEY-----".to_string());
+        fs::write(&path, lines.join("\n")).unwrap();
+        let ask = super::operator_ask_from_path(&path).unwrap();
+        assert!(ask.contains("Please rotate this key:"));
+        assert!(ask.contains("[REDACTED_PRIVATE_KEY_BLOCK]"));
+        assert!(!ask.contains(&canary));
+        fs::remove_dir_all(dir).unwrap();
     }
 }

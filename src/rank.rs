@@ -808,8 +808,12 @@ fn fuzzy_search_store_one(
 
         // Header-agnostic: drop the card header (bracket or frontmatter)
         // structurally before line-level filtering, so frontmatter meta
-        // lines never surface as search matches.
-        let all_lines: Vec<&str> = crate::card_header::card_body(&content).lines().collect();
+        // lines never surface as search matches. Redact full body text
+        // before line splitting so multiline PEM blocks in pre-redaction
+        // store files neither match on key material nor lose delimiters.
+        let redacted_body =
+            crate::redact::redact_secrets_cow(crate::card_header::card_body(&content));
+        let all_lines: Vec<&str> = redacted_body.lines().collect();
         let without_aicx = strip_aicx_read_blocks(all_lines);
         let signal_lines: Vec<&str> = without_aicx
             .into_iter()
@@ -1969,5 +1973,39 @@ Some boilerplate text.
         let matches = payload["items"][0]["matches"].as_array().unwrap();
         assert_eq!(matches.len(), 1);
         assert!(matches[0].as_str().unwrap().starts_with("[metadata]"));
+    }
+
+    #[test]
+    fn fuzzy_search_store_redacts_multiline_pem_before_line_matching() {
+        let home = unique_rank_test_store_root("pem-redaction");
+        fs::create_dir_all(&home).expect("mkdir root");
+        let canary = "uniquepembodytoken".to_string() + &"Q".repeat(24);
+        let chunk = format!(
+            "[project: Loctree/aicx | agent: codex | date: 2026-12-07]\n\n\
+             operator rotated deployment certificate:\n\
+             -----BEGIN PRIVATE KEY-----\n\
+             rotated {canary}\n\
+             -----END PRIVATE KEY-----\n"
+        );
+        write_canonical_search_fixture(&home, "Loctree", "aicx", "sesspem", &chunk);
+
+        let (by_key_body, scanned) =
+            fuzzy_search_store_one(&home, &canary, 10, None, None).expect("search key body");
+        let (by_context, _) =
+            fuzzy_search_store_one(&home, "rotated", 10, None, None).expect("search rotated");
+        let _ = fs::remove_dir_all(&home);
+
+        assert_eq!(scanned, 1);
+        assert!(
+            by_key_body.is_empty(),
+            "multiline PEM body must be redacted before query matching"
+        );
+        assert_eq!(by_context.len(), 1);
+        assert!(
+            by_context[0]
+                .matched_lines
+                .iter()
+                .all(|line| !line.contains(&canary))
+        );
     }
 }

@@ -13,7 +13,7 @@ use super::{
     DashboardPayload, DashboardRecord, DashboardScope, DashboardStats, ScanResult,
     parse_rfc3339_timestamp, project_matches_filter, sort_ts_matches_hours_scope,
 };
-use crate::redact::{redact_json_value, redact_secrets};
+use crate::redact::{redact_json_value, redact_secrets, redact_secrets_truncated};
 
 const MAX_JSON_PARSE_BYTES: u64 = 8 * 1024 * 1024;
 const SEARCH_READ_BYTES: u64 = 256 * 1024;
@@ -915,7 +915,7 @@ fn read_text_limited(path: &Path, max_bytes: u64) -> String {
         let last_line = buf.iter().rposition(|&byte| byte == b'\n');
         buf.truncate(last_line.map_or(0, |index| index + 1));
     }
-    redact_secrets(&String::from_utf8_lossy(&buf))
+    redact_secrets_truncated(&String::from_utf8_lossy(&buf))
 }
 
 fn sanitize_detail_text(input: &str) -> String {
@@ -1001,5 +1001,30 @@ mod pollution_tests {
             strip_dashboard_pollution("Keep this. <rules>Unclosed, but keep the actual ask."),
             "Keep this. <rules>Unclosed, but keep the actual ask."
         );
+    }
+
+    #[test]
+    fn read_text_limited_redacts_truncated_private_key_block() {
+        let dir = std::env::temp_dir().join(format!(
+            "aicx-scan-truncated-pem-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("truncated-pem.md");
+        let canary = "M".repeat(64);
+        let content = format!(
+            "header line\n-----BEGIN OPENSSH PRIVATE KEY-----\n{canary}\n{}\n-----END OPENSSH PRIVATE KEY-----\n",
+            "N".repeat(256)
+        );
+        std::fs::write(&path, &content).expect("write fixture");
+        let out = super::read_text_limited(&path, 140);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(out.contains("header line"));
+        assert!(out.contains("[REDACTED_PRIVATE_KEY_BLOCK]"));
+        assert!(!out.contains(&canary));
     }
 }

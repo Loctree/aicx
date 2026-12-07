@@ -685,10 +685,9 @@ pub fn is_permission_denied_message(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     lower.contains("permission denied")
         || lower.contains("operation not permitted")
-        || lower.contains("(os error 1)")
-        || lower.contains("(os error 13)")
         || lower.contains("access is denied")
-        || lower.contains("(os error 5)")
+        || (cfg!(unix) && (lower.contains("(os error 1)") || lower.contains("(os error 13)")))
+        || (cfg!(windows) && lower.contains("(os error 5)"))
 }
 
 fn is_permission_denied_anyhow(error: &anyhow::Error) -> bool {
@@ -1965,5 +1964,25 @@ mod copilot_tests {
             &root.join(".hidden").join("events.jsonl")
         ));
         fs::remove_dir_all(root.parent().unwrap().parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn permission_denied_message_gates_numeric_os_errors_by_platform() {
+        assert!(is_permission_denied_message("Permission denied"));
+        assert!(is_permission_denied_message("Operation not permitted"));
+        assert!(is_permission_denied_message("Access is denied."));
+        if cfg!(unix) {
+            assert!(is_permission_denied_message("open failed (os error 1)"));
+            assert!(is_permission_denied_message("open failed (os error 13)"));
+            assert!(!is_permission_denied_message(
+                "Input/output error (os error 5)"
+            ));
+        }
+        if cfg!(windows) {
+            assert!(is_permission_denied_message("open failed (os error 5)"));
+            assert!(!is_permission_denied_message(
+                "Incorrect function (os error 1)"
+            ));
+        }
     }
 }
