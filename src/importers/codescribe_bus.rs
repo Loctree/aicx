@@ -451,12 +451,39 @@ pub fn read_bus_ledger(ledger: &Path) -> anyhow::Result<BusReplay> {
     Ok(replay_bus_ledger(&String::from_utf8_lossy(&bytes)))
 }
 
+fn ledger_is_under_x9bus(canonical_ledger: &Path) -> bool {
+    let components: Vec<_> = canonical_ledger
+        .components()
+        .filter_map(|component| component.as_os_str().to_str())
+        .collect();
+    components
+        .windows(3)
+        .any(|window| window == [".x9bus", "agent-bridge", "buses"])
+}
+
+/// Root-neutral `<stem>-<agent>-<session>` tail of a bus catalog `session_id`.
+pub(crate) fn bus_session_recipient_tail(session_id: &str) -> Option<&str> {
+    session_id
+        .strip_prefix("bus-x9bus-")
+        .or_else(|| session_id.strip_prefix("bus-"))
+}
+
 /// Catalog identity of the messages one ledger delivered to one session.
+///
+/// Separate `.x9bus` and legacy `.codescribe` ledgers with the same filename
+/// (`channel-5.jsonl`) receive distinct catalog identities while preserving
+/// existing `.codescribe` IDs and linked-path equivalence.
 pub fn bus_session_id(ledger: &Path, recipient: &BusParty) -> Option<String> {
     let agent = recipient.catalog_agent()?;
     let stem = ledger_stem(ledger)?;
+    let canonical = std::fs::canonicalize(ledger).unwrap_or_else(|_| ledger.to_path_buf());
+    let prefix = if ledger_is_under_x9bus(&canonical) {
+        "bus-x9bus"
+    } else {
+        "bus"
+    };
     Some(format!(
-        "bus-{}-{agent}-{}",
+        "{prefix}-{}-{agent}-{}",
         id_part(stem),
         id_part(&recipient.session)
     ))
@@ -919,6 +946,33 @@ mod tests {
 
         let ledgers = discover_bus_ledgers(&home);
         assert_eq!(ledgers, vec![current.join("channel-5.jsonl")]);
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn same_named_ledgers_across_separate_roots_receive_distinct_session_ids() {
+        let home = scratch_home("distinct-ids");
+        let current = home.join(".x9bus/agent-bridge/buses/channel-5.jsonl");
+        let legacy = home.join(".codescribe/agent-bridge/buses/channel-5.jsonl");
+        let body = broadcast_take();
+        std::fs::create_dir_all(current.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        std::fs::write(&current, &body).unwrap();
+        std::fs::write(&legacy, &body).unwrap();
+
+        let seeds = bus_session_seeds(&home, None);
+        let alpha_ids: std::collections::BTreeSet<_> = seeds
+            .iter()
+            .filter(|seed| seed.recipient.session == ALPHA)
+            .map(|seed| seed.session_id.clone())
+            .collect();
+        assert_eq!(
+            alpha_ids,
+            std::collections::BTreeSet::from([
+                format!("bus-channel-5-claude-{ALPHA}"),
+                format!("bus-x9bus-channel-5-claude-{ALPHA}"),
+            ])
+        );
         std::fs::remove_dir_all(&home).ok();
     }
 

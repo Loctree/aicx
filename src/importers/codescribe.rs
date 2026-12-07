@@ -500,12 +500,15 @@ fn parse_codescribe_transcript_with_lexicon(
 }
 
 /// Session identity of one transcript file, shared by the importer and the
-/// catalog so both name the same session.
+/// catalog so both name the same session across linked transcription roots.
 pub(crate) fn codescribe_session_id(path: &Path, date: NaiveDate) -> String {
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     format!(
         "{}-{}-codescribe-{}",
-        codescribe_path_fingerprint(path),
-        path.file_stem()
+        codescribe_path_fingerprint(&canonical),
+        canonical
+            .file_stem()
+            .or_else(|| path.file_stem())
             .map(|stem| stem.to_string_lossy())
             .unwrap_or_else(|| "unknown".into()),
         date.format("%Y-%m-%d")
@@ -523,14 +526,18 @@ pub(crate) fn codescribe_session_id(path: &Path, date: NaiveDate) -> String {
 /// so it is another export of the same take. Only a numbered file with audio
 /// of its own is a distinct recording.
 ///
-/// A take is cataloged once: its unnumbered `_raw` first, then numbered raw
-/// exports, then `_cloud`. Formatter rewrites and failed takes — numbered or
-/// not — are never cataloged; a take with only a rewrite is left out rather
-/// than attributed to the speaker verbatim. Files without a variant (chat
-/// `.md`, whisper `.json`) are their own take.
+/// A take is cataloged once per canonical day directory: its unnumbered `_raw`
+/// first, then numbered raw exports, then `_cloud`. Independent takes with
+/// matching filenames under separate transcription roots stay distinct.
+/// Formatter rewrites and failed takes — numbered or not — are never cataloged;
+/// a take with only a rewrite is left out rather than attributed to the speaker
+/// verbatim. Files without a variant (chat `.md`, whisper `.json`) are their
+/// own take.
+type CatalogTakeKey = (PathBuf, NaiveDate, String);
+type CatalogTakeChoice = ((u8, u64), CodescribeTranscript);
+
 pub fn catalog_takes(home: &Path) -> Vec<CodescribeTranscript> {
-    let mut takes: BTreeMap<(NaiveDate, String), ((u8, u64), CodescribeTranscript)> =
-        BTreeMap::new();
+    let mut takes: BTreeMap<CatalogTakeKey, CatalogTakeChoice> = BTreeMap::new();
     for transcript in discover_codescribe_transcripts(home) {
         let Some(stem) = transcript.path.file_stem().and_then(|stem| stem.to_str()) else {
             continue;
@@ -547,8 +554,13 @@ pub fn catalog_takes(home: &Path) -> Vec<CodescribeTranscript> {
         } else {
             take
         };
+        let day_dir = transcript
+            .path
+            .parent()
+            .map(|parent| fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf()))
+            .unwrap_or_default();
         let priority = (rank, collision.unwrap_or(0));
-        let key = (transcript.date, take.to_owned());
+        let key = (day_dir, transcript.date, take.to_owned());
         match takes.get(&key) {
             Some((kept, _)) if *kept <= priority => {}
             _ => {

@@ -251,3 +251,51 @@ fn the_lexicon_is_read_from_the_x9bus_home() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn same_named_takes_under_separate_roots_both_survive_catalog_selection() {
+    let root = unique_test_dir("cross-root-same-stem");
+    let home = root.join("home");
+    let legacy = home.join(".codescribe/transcriptions/2026-11-12/100000_note_raw.txt");
+    let current = home.join(".x9bus/transcriptions/2026-11-12/100000_note_raw.txt");
+    write_file(&legacy, "Decision: recorded in legacy root.");
+    write_file(&current, "Decision: recorded in x9bus root.");
+
+    let kept = aicx::importers::catalog_takes(&home);
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    assert!(kept.iter().any(|take| take.path == legacy));
+    assert!(kept.iter().any(|take| take.path == current));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_roots_produce_identical_transcript_session_ids_from_either_spelling() {
+    let root = unique_test_dir("linked-session-id");
+    let home = root.join("home");
+    let legacy_dir = home.join(".codescribe/transcriptions");
+    let legacy_file = legacy_dir.join("2026-11-12/100000_take_raw.txt");
+    write_file(&legacy_file, "Decision: canonical identity.");
+    fs::create_dir_all(home.join(".x9bus")).expect("create x9bus home");
+    std::os::unix::fs::symlink(&legacy_dir, home.join(".x9bus/transcriptions"))
+        .expect("link x9bus transcriptions to legacy");
+
+    let discovered = aicx::importers::catalog_takes(&home);
+    assert_eq!(discovered.len(), 1);
+    let date = discovered[0].date;
+    let config = ExtractionConfig {
+        project_filter: Vec::new(),
+        cutoff: Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap(),
+        include_assistant: true,
+        watermark: None,
+    };
+    let via_alias =
+        aicx::importers::parse_codescribe_transcript(&discovered[0].path, date, &config).unwrap();
+    let canonical = fs::canonicalize(&discovered[0].path).unwrap();
+    let via_canonical =
+        aicx::importers::parse_codescribe_transcript(&canonical, date, &config).unwrap();
+    assert_eq!(via_alias[0].session_id, via_canonical[0].session_id);
+
+    let _ = fs::remove_dir_all(&root);
+}
