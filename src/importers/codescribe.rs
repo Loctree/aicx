@@ -22,7 +22,27 @@ const CODESCRIBE_NO_SPEECH_MARKERS: &[&str] = &[
     "vad_no_speech_detected",
 ];
 
-/// A discovered Codescribe transcript under `$HOME/.codescribe/transcriptions`.
+/// Transcription roots under the operator home, the current product first.
+///
+/// The app has written under `~/.x9bus` since the x9bus rename (2026-11-12);
+/// `~/.codescribe` keeps the takes recorded before it. Both are read, and a
+/// file reachable under both (one root linked to the other) counts once.
+/// Each root is also an approved source root.
+pub const TRANSCRIPTIONS_ROOTS_RELATIVE: [&str; 2] =
+    [".x9bus/transcriptions", ".codescribe/transcriptions"];
+
+/// Product data roots holding `lexicon.custom.jsonl`, the current product first.
+const LEXICON_ROOTS_RELATIVE: [&str; 2] = [".x9bus", ".codescribe"];
+
+/// Every transcription root for one operator home, the current product first.
+pub fn transcriptions_roots(home: &Path) -> Vec<PathBuf> {
+    TRANSCRIPTIONS_ROOTS_RELATIVE
+        .iter()
+        .map(|relative| home.join(relative))
+        .collect()
+}
+
+/// A discovered Codescribe transcript under one of [`transcriptions_roots`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodescribeTranscript {
     pub path: PathBuf,
@@ -80,8 +100,24 @@ struct WhisperSegment {
     speaker: Option<String>,
 }
 
+/// Discover transcripts under every transcription root of `home`.
+///
+/// A file reachable under more than one root is listed once, under the first
+/// root that reaches it.
 pub fn discover_codescribe_transcripts(home: &Path) -> Vec<CodescribeTranscript> {
-    discover_codescribe_transcripts_at(&home.join(".codescribe").join("transcriptions"))
+    let mut seen = HashSet::new();
+    let mut entries = Vec::new();
+    for root in transcriptions_roots(home) {
+        for transcript in discover_codescribe_transcripts_at(&root) {
+            let identity =
+                fs::canonicalize(&transcript.path).unwrap_or_else(|_| transcript.path.clone());
+            if seen.insert(identity) {
+                entries.push(transcript);
+            }
+        }
+    }
+    entries.sort_by(|left, right| left.path.cmp(&right.path));
+    entries
 }
 
 /// Discover Codescribe transcript files under an explicit transcriptions root.
@@ -156,7 +192,13 @@ fn codescribe_timestamp(path: &Path, date: NaiveDate, start_ms: u64) -> DateTime
 }
 
 fn load_codescribe_lexicon(home: &Path) -> CodescribeLexicon {
-    let path = home.join(".codescribe").join("lexicon.custom.jsonl");
+    let Some(path) = LEXICON_ROOTS_RELATIVE
+        .iter()
+        .map(|relative| home.join(relative).join("lexicon.custom.jsonl"))
+        .find(|path| path.is_file())
+    else {
+        return CodescribeLexicon::default();
+    };
     let Ok(file) = sanitize::open_file_validated(&path) else {
         return CodescribeLexicon::default();
     };
@@ -458,12 +500,15 @@ fn parse_codescribe_transcript_with_lexicon(
 }
 
 /// Session identity of one transcript file, shared by the importer and the
-/// catalog so both name the same session.
+/// catalog so both name the same session across linked transcription roots.
 pub(crate) fn codescribe_session_id(path: &Path, date: NaiveDate) -> String {
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     format!(
         "{}-{}-codescribe-{}",
-        codescribe_path_fingerprint(path),
-        path.file_stem()
+        codescribe_path_fingerprint(&canonical),
+        canonical
+            .file_stem()
+            .or_else(|| path.file_stem())
             .map(|stem| stem.to_string_lossy())
             .unwrap_or_else(|| "unknown".into()),
         date.format("%Y-%m-%d")
@@ -481,14 +526,18 @@ pub(crate) fn codescribe_session_id(path: &Path, date: NaiveDate) -> String {
 /// so it is another export of the same take. Only a numbered file with audio
 /// of its own is a distinct recording.
 ///
-/// A take is cataloged once: its unnumbered `_raw` first, then numbered raw
-/// exports, then `_cloud`. Formatter rewrites and failed takes — numbered or
-/// not — are never cataloged; a take with only a rewrite is left out rather
-/// than attributed to the speaker verbatim. Files without a variant (chat
-/// `.md`, whisper `.json`) are their own take.
+/// A take is cataloged once per canonical day directory: its unnumbered `_raw`
+/// first, then numbered raw exports, then `_cloud`. Independent takes with
+/// matching filenames under separate transcription roots stay distinct.
+/// Formatter rewrites and failed takes — numbered or not — are never cataloged;
+/// a take with only a rewrite is left out rather than attributed to the speaker
+/// verbatim. Files without a variant (chat `.md`, whisper `.json`) are their
+/// own take.
+type CatalogTakeKey = (PathBuf, NaiveDate, String);
+type CatalogTakeChoice = ((u8, u64), CodescribeTranscript);
+
 pub fn catalog_takes(home: &Path) -> Vec<CodescribeTranscript> {
-    let mut takes: BTreeMap<(NaiveDate, String), ((u8, u64), CodescribeTranscript)> =
-        BTreeMap::new();
+    let mut takes: BTreeMap<CatalogTakeKey, CatalogTakeChoice> = BTreeMap::new();
     for transcript in discover_codescribe_transcripts(home) {
         let Some(stem) = transcript.path.file_stem().and_then(|stem| stem.to_str()) else {
             continue;
@@ -505,8 +554,13 @@ pub fn catalog_takes(home: &Path) -> Vec<CodescribeTranscript> {
         } else {
             take
         };
+        let day_dir = transcript
+            .path
+            .parent()
+            .map(|parent| fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf()))
+            .unwrap_or_default();
         let priority = (rank, collision.unwrap_or(0));
-        let key = (transcript.date, take.to_owned());
+        let key = (day_dir, transcript.date, take.to_owned());
         match takes.get(&key) {
             Some((kept, _)) if *kept <= priority => {}
             _ => {
@@ -554,7 +608,7 @@ fn codescribe_path_fingerprint(path: &Path) -> String {
     format!("{hash:016x}")
 }
 
-/// Extract Codescribe transcript entries from `$HOME/.codescribe/transcriptions`.
+/// Extract Codescribe transcript entries from every transcription root of `$HOME`.
 pub fn extract_codescribe(config: &ExtractionConfig) -> Result<Vec<TimelineEntry>> {
     let home = crate::os_user_home().context("No home dir")?;
     extract_codescribe_from_home(&home, config)
