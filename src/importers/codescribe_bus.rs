@@ -1,8 +1,10 @@
 //! Codescribe Transcript Bus as a source of operator speech.
 //!
-//! The operator talks (or types) to named agents through the Codescribe bus
-//! (`~/.codescribe/agent-bridge/buses`). An agent reads each delivery with
-//! `cs-bus --read-pending`, so inside the agent's own transcript the operator's
+//! The operator talks (or types) to named agents through the bus of the x9bus
+//! app (`~/.x9bus/agent-bridge/buses`; before the 2026-11-12 rename
+//! `~/.codescribe/agent-bridge/buses`, still read for its history). An agent
+//! reads each delivery with `x9bus --read-pending` (formerly `cs-bus`), so
+//! inside the agent's own transcript the operator's
 //! words exist only as a tool result — a lane `aicx intents` never reads, and
 //! must not, because tool output is not speech. The bus ledger is the record of
 //! what was said and to whom: this module replays it and recovers every
@@ -18,20 +20,26 @@
 //! reassembled.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::Read;
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::extraction::{TimelineEntryMeta, build_timeline_entry};
+use crate::extraction::{MAX_LINE_BYTES, TimelineEntryMeta, build_timeline_entry};
 use crate::sanitize;
 use crate::timeline::{FrameKind, TimelineEntry};
 
 use super::codescribe::CODESCRIBE_AGENT;
 
-/// Bus root under the operator home; also an approved source root.
-pub const BUS_ROOT_RELATIVE: &str = ".codescribe/agent-bridge/buses";
+/// Bus roots under the operator home, the current product first; each is also
+/// an approved source root. The app has written under `~/.x9bus` since the
+/// x9bus rename (2026-11-12); `~/.codescribe` keeps the ledgers from before it.
+pub const BUS_ROOTS_RELATIVE: [&str; 2] = [
+    ".x9bus/agent-bridge/buses",
+    ".codescribe/agent-bridge/buses",
+];
 
 const EVIDENCE_SCHEMA: &str = "codescribe.transcript-evidence.v1";
 const CHANNEL_SESSION_SCHEMA: &str = "codescribe.channel-session.v1";
@@ -43,9 +51,11 @@ const SESSION_ENDED: &str = "session_ended";
 const CHANNEL_SESSION_PREFIX: &str = "agent-channel-";
 const TIMESTAMP_SOURCE: &str = "codescribe_bus";
 
-/// Largest ledger replayed. Observed generations stay under 7 MiB; a bigger
-/// file is skipped rather than read without bound.
-const MAX_LEDGER_BYTES: u64 = 64 * 1024 * 1024;
+#[derive(Deserialize)]
+struct LedgerRowSchema {
+    #[serde(default)]
+    schema: String,
+}
 
 /// One end of a bus delivery: an agent session as the bridge names it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -323,30 +333,40 @@ impl Replayer {
         self.replay.messages.sort_by_key(|message| message.at);
         self.replay
     }
-}
 
-/// Replay one bus ledger body (a generation file or a live channel file).
-pub fn replay_bus_ledger(body: &str) -> BusReplay {
-    let mut replayer = Replayer::default();
-    for line in body.lines() {
+    fn replay_line(&mut self, line: &str) {
         let line = line.trim();
         if line.is_empty() {
-            continue;
+            return;
+        }
+        let Ok(probe) = serde_json::from_str::<LedgerRowSchema>(line) else {
+            self.replay.malformed_lines += 1;
+            return;
+        };
+        match probe.schema.as_str() {
+            BUS_CHUNK_SCHEMA => {
+                self.replay.chunk_records += 1;
+                return;
+            }
+            EVIDENCE_SCHEMA
+            | CHANNEL_SESSION_SCHEMA
+            | AGENT_USER_MESSAGE_SCHEMA
+            | AGENT_REPLY_SCHEMA => {}
+            _ => return,
         }
         let Ok(Value::Object(row)) = serde_json::from_str::<Value>(line) else {
-            replayer.replay.malformed_lines += 1;
-            continue;
+            self.replay.malformed_lines += 1;
+            return;
         };
-        match str_field(&row, "schema").unwrap_or_default() {
-            BUS_CHUNK_SCHEMA => replayer.replay.chunk_records += 1,
-            EVIDENCE_SCHEMA => replayer.evidence(&row),
-            CHANNEL_SESSION_SCHEMA => replayer.channel_session(&row),
+        match probe.schema.as_str() {
+            EVIDENCE_SCHEMA => self.evidence(&row),
+            CHANNEL_SESSION_SCHEMA => self.channel_session(&row),
             AGENT_USER_MESSAGE_SCHEMA => {
                 let mut recipients = parties(row.get("recipients"));
                 if recipients.is_empty() {
                     recipients.extend(BusParty::from_object(&row));
                 }
-                replayer.push(
+                self.push(
                     BusMessageKind::Typed,
                     timestamp_field(&row, "emitted_at"),
                     str_field(&row, "text").unwrap_or_default(),
@@ -362,7 +382,7 @@ pub fn replay_bus_ledger(body: &str) -> BusReplay {
                     .and_then(Value::as_object)
                     .and_then(BusParty::from_object)
                     .or_else(|| BusParty::from_object(&row));
-                replayer.push(
+                self.push(
                     BusMessageKind::AgentReply,
                     timestamp_field(&row, "emitted_at"),
                     str_field(&row, "text").unwrap_or_default(),
@@ -375,27 +395,66 @@ pub fn replay_bus_ledger(body: &str) -> BusReplay {
             _ => {}
         }
     }
+}
+
+/// Replay one bus ledger body (a generation file or a live channel file).
+pub fn replay_bus_ledger(body: &str) -> BusReplay {
+    let mut replayer = Replayer::default();
+    for line in body.lines() {
+        replayer.replay_line(line);
+    }
     replayer.finish()
 }
 
-/// Bus root for one operator home.
-pub fn bus_root(user_home: &Path) -> PathBuf {
-    user_home.join(BUS_ROOT_RELATIVE)
+/// Stream and replay one bus ledger reader with bounded per-line memory.
+///
+/// Archived x9bus event ledgers carrying `codescribe.bus-chunk.v1` or attachment
+/// rows can exceed 64 MiB on disk while individual JSONL records stay well
+/// within [`MAX_LINE_BYTES`]. Streaming line-by-line avoids whole-file heap
+/// allocations and never aborts `aicx continuity` or drops valid speech from
+/// large archived generations.
+pub fn replay_bus_reader(reader: impl Read) -> anyhow::Result<BusReplay> {
+    let mut reader = BufReader::new(reader);
+    let mut replayer = Replayer::default();
+    while let Some(capped) = sanitize::read_line_capped(&mut reader, MAX_LINE_BYTES)? {
+        if capped.exceeded {
+            replayer.replay.malformed_lines += 1;
+            continue;
+        }
+        replayer.replay_line(&capped.line);
+    }
+    Ok(replayer.finish())
 }
 
-/// Every bus ledger on disk: live channel files and archived generations.
+/// Every bus root for one operator home, the current product first.
+pub fn bus_roots(user_home: &Path) -> Vec<PathBuf> {
+    BUS_ROOTS_RELATIVE
+        .iter()
+        .map(|relative| user_home.join(relative))
+        .collect()
+}
+
+/// Every bus ledger on disk under every bus root: live channel files and
+/// archived generations. A ledger reachable under more than one root (one
+/// root linked to the other) is listed once, under the first root that
+/// reaches it.
 pub fn discover_bus_ledgers(user_home: &Path) -> Vec<PathBuf> {
-    let root = bus_root(user_home);
     let mut ledgers = Vec::new();
-    collect_ledgers(&root, &mut ledgers);
-    if let Ok(days) = std::fs::read_dir(root.join("events")) {
-        for day in days.flatten() {
-            let path = day.path();
-            if path.is_dir() {
-                collect_ledgers(&path, &mut ledgers);
+    for root in bus_roots(user_home) {
+        collect_ledgers(&root, &mut ledgers);
+        if let Ok(days) = std::fs::read_dir(root.join("events")) {
+            for day in days.flatten() {
+                let path = day.path();
+                if path.is_dir() {
+                    collect_ledgers(&path, &mut ledgers);
+                }
             }
         }
     }
+    let mut seen = HashSet::new();
+    ledgers.retain(|ledger| {
+        seen.insert(std::fs::canonicalize(ledger).unwrap_or_else(|_| ledger.clone()))
+    });
     ledgers.sort();
     ledgers
 }
@@ -418,27 +477,45 @@ fn ledger_stem(ledger: &Path) -> Option<&str> {
     Some(stem.strip_suffix(".compressed").unwrap_or(stem))
 }
 
-/// Read and replay one ledger under the size cap.
+/// Stream and replay one ledger on disk with bounded per-line memory.
 pub fn read_bus_ledger(ledger: &Path) -> anyhow::Result<BusReplay> {
     let file = sanitize::open_file_validated(ledger)?;
-    let mut bytes = Vec::new();
-    file.take(MAX_LEDGER_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_LEDGER_BYTES {
-        anyhow::bail!(
-            "bus ledger {} exceeds {} bytes",
-            ledger.display(),
-            MAX_LEDGER_BYTES
-        );
-    }
-    Ok(replay_bus_ledger(&String::from_utf8_lossy(&bytes)))
+    replay_bus_reader(file)
+}
+
+fn ledger_is_under_x9bus(canonical_ledger: &Path) -> bool {
+    let components: Vec<_> = canonical_ledger
+        .components()
+        .filter_map(|component| component.as_os_str().to_str())
+        .collect();
+    components
+        .windows(3)
+        .any(|window| window == [".x9bus", "agent-bridge", "buses"])
+}
+
+/// Root-neutral `<stem>-<agent>-<session>` tail of a bus catalog `session_id`.
+pub(crate) fn bus_session_recipient_tail(session_id: &str) -> Option<&str> {
+    session_id
+        .strip_prefix("bus-x9bus-")
+        .or_else(|| session_id.strip_prefix("bus-"))
 }
 
 /// Catalog identity of the messages one ledger delivered to one session.
+///
+/// Separate `.x9bus` and legacy `.codescribe` ledgers with the same filename
+/// (`channel-5.jsonl`) receive distinct catalog identities while preserving
+/// existing `.codescribe` IDs and linked-path equivalence.
 pub fn bus_session_id(ledger: &Path, recipient: &BusParty) -> Option<String> {
     let agent = recipient.catalog_agent()?;
     let stem = ledger_stem(ledger)?;
+    let canonical = std::fs::canonicalize(ledger).unwrap_or_else(|_| ledger.to_path_buf());
+    let prefix = if ledger_is_under_x9bus(&canonical) {
+        "bus-x9bus"
+    } else {
+        "bus"
+    };
     Some(format!(
-        "bus-{}-{agent}-{}",
+        "{prefix}-{}-{agent}-{}",
         id_part(stem),
         id_part(&recipient.session)
     ))
@@ -842,8 +919,93 @@ mod tests {
     }
 
     #[test]
-    fn bus_root_is_an_approved_source_root() {
-        assert!(crate::source_path::DEFAULT_SOURCE_ROOT_RELATIVE.contains(&BUS_ROOT_RELATIVE));
+    fn every_bus_and_transcription_root_is_an_approved_source_root() {
+        let transcriptions = crate::importers::codescribe::TRANSCRIPTIONS_ROOTS_RELATIVE;
+        for root in BUS_ROOTS_RELATIVE.into_iter().chain(transcriptions) {
+            assert!(
+                crate::source_path::DEFAULT_SOURCE_ROOT_RELATIVE.contains(&root),
+                "{root} must be an approved source root"
+            );
+        }
+    }
+
+    fn scratch_home(name: &str) -> PathBuf {
+        let home = std::env::temp_dir().join(format!(
+            "aicx-bus-roots-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system time before unix epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&home).expect("create scratch home");
+        home
+    }
+
+    fn touch(path: &Path) {
+        std::fs::create_dir_all(path.parent().expect("ledger has a parent")).expect("create dir");
+        std::fs::write(path, "").expect("write ledger");
+    }
+
+    #[test]
+    fn ledgers_under_the_x9bus_and_the_codescribe_root_are_both_discovered() {
+        let home = scratch_home("both");
+        let current = home.join(".x9bus/agent-bridge/buses");
+        let legacy = home.join(".codescribe/agent-bridge/buses");
+        touch(&current.join("channel-5.jsonl"));
+        touch(&current.join("events/2026_1126/channel-5.compressed.jsonl"));
+        touch(&legacy.join("channel-5.jsonl"));
+        touch(&legacy.join("events/2026_1110/channel-1.compressed.jsonl"));
+
+        let ledgers = discover_bus_ledgers(&home);
+        assert_eq!(ledgers.len(), 4, "{ledgers:?}");
+        assert!(ledgers.contains(&current.join("channel-5.jsonl")));
+        assert!(ledgers.contains(&legacy.join("channel-5.jsonl")));
+        assert!(ledgers.contains(&current.join("events/2026_1126/channel-5.compressed.jsonl")));
+        assert!(ledgers.contains(&legacy.join("events/2026_1110/channel-1.compressed.jsonl")));
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_ledger_reachable_under_both_roots_is_listed_once() {
+        let home = scratch_home("linked");
+        let current = home.join(".x9bus/agent-bridge/buses");
+        touch(&current.join("channel-5.jsonl"));
+        std::fs::create_dir_all(home.join(".codescribe/agent-bridge")).expect("create legacy dir");
+        std::os::unix::fs::symlink(&current, home.join(".codescribe/agent-bridge/buses"))
+            .expect("link legacy bus root to the current one");
+
+        let ledgers = discover_bus_ledgers(&home);
+        assert_eq!(ledgers, vec![current.join("channel-5.jsonl")]);
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn same_named_ledgers_across_separate_roots_receive_distinct_session_ids() {
+        let home = scratch_home("distinct-ids");
+        let current = home.join(".x9bus/agent-bridge/buses/channel-5.jsonl");
+        let legacy = home.join(".codescribe/agent-bridge/buses/channel-5.jsonl");
+        let body = broadcast_take();
+        std::fs::create_dir_all(current.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        std::fs::write(&current, &body).unwrap();
+        std::fs::write(&legacy, &body).unwrap();
+
+        let seeds = bus_session_seeds(&home, None);
+        let alpha_ids: std::collections::BTreeSet<_> = seeds
+            .iter()
+            .filter(|seed| seed.recipient.session == ALPHA)
+            .map(|seed| seed.session_id.clone())
+            .collect();
+        assert_eq!(
+            alpha_ids,
+            std::collections::BTreeSet::from([
+                format!("bus-channel-5-claude-{ALPHA}"),
+                format!("bus-x9bus-channel-5-claude-{ALPHA}"),
+            ])
+        );
+        std::fs::remove_dir_all(&home).ok();
     }
 
     #[test]
