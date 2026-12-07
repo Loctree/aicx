@@ -68,6 +68,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The bus and dictation importers also read the x9bus app's current locations,
+  `~/.x9bus/agent-bridge/buses` and `~/.x9bus/transcriptions`, next to the
+  pre-rename `~/.codescribe` ones, streaming large event ledgers line-by-line
+  and preserving distinct cross-root and canonical linked-root catalog
+  identities. Both locations are approved source roots; source and agent names
+  stay `codescribe`.
 - Prevent a single oversized retrieval candidate from aborting the entire
   reranker batch: skip oversized candidates individually with coverage
   accounting (`scored_count`, `skipped_oversized`, `coverage`).

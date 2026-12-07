@@ -2752,10 +2752,11 @@ fn parse_codescribe_bus_source(
     allow: &crate::source_path::SourceAllowlist,
     session_kind: Option<String>,
 ) -> Result<(ParsedCatalogSource, ConversationCoverage)> {
-    let body = allow
-        .read_to_string(path)
+    let file = allow
+        .open_file(path)
+        .with_context(|| format!("open codescribe bus ledger {}", path.display()))?;
+    let replay = crate::importers::codescribe_bus::replay_bus_reader(file)
         .with_context(|| format!("read codescribe bus ledger {}", path.display()))?;
-    let replay = crate::importers::codescribe_bus::replay_bus_ledger(&body);
     let mut frames = crate::importers::codescribe_bus::bus_session_frames(
         path,
         &replay,

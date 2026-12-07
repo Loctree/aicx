@@ -827,6 +827,7 @@ pub fn refresh_hot(
         .into_iter()
         .map(|entry| ((entry.agent.clone(), entry.session_id.clone()), entry))
         .collect();
+    evict_superseded_codescribe_aliases(&mut catalog, &delta.changed);
     for entry in delta.changed {
         catalog.insert((entry.agent.clone(), entry.session_id.clone()), entry);
     }
@@ -1601,6 +1602,63 @@ fn enrich_codescribe_bus(
     for entry in entries {
         by_id.insert((entry.agent.clone(), entry.session_id.clone()), entry);
     }
+}
+
+fn evict_superseded_codescribe_aliases(
+    catalog: &mut BTreeMap<(String, String), CatalogEntry>,
+    incoming: &[CatalogEntry],
+) -> usize {
+    use crate::importers::codescribe::CODESCRIBE_AGENT;
+    use crate::importers::codescribe_bus::bus_session_recipient_tail;
+
+    let mut take_owners: std::collections::HashMap<PathBuf, &str> =
+        std::collections::HashMap::new();
+    let mut bus_owners: std::collections::HashMap<(PathBuf, &str), &str> =
+        std::collections::HashMap::new();
+
+    for entry in incoming {
+        if entry.agent != CODESCRIBE_AGENT {
+            continue;
+        }
+        let Ok(canonical) = fs::canonicalize(&entry.source_path) else {
+            continue;
+        };
+        if let Some(tail) = bus_session_recipient_tail(&entry.session_id) {
+            bus_owners.insert((canonical, tail), entry.session_id.as_str());
+        } else {
+            take_owners.insert(canonical, entry.session_id.as_str());
+        }
+    }
+
+    if take_owners.is_empty() && bus_owners.is_empty() {
+        return 0;
+    }
+
+    let stale_keys: Vec<(String, String)> = catalog
+        .iter()
+        .filter_map(|(key, existing)| {
+            if existing.agent != CODESCRIBE_AGENT {
+                return None;
+            }
+            let canonical = fs::canonicalize(&existing.source_path).ok()?;
+            let superseded = if let Some(tail) = bus_session_recipient_tail(&existing.session_id) {
+                bus_owners
+                    .get(&(canonical, tail))
+                    .is_some_and(|new_id| *new_id != existing.session_id)
+            } else {
+                take_owners
+                    .get(&canonical)
+                    .is_some_and(|new_id| *new_id != existing.session_id)
+            };
+            superseded.then(|| key.clone())
+        })
+        .collect();
+
+    let evicted = stale_keys.len();
+    for key in stale_keys {
+        catalog.remove(&key);
+    }
+    evicted
 }
 
 /// Codescribe dictated takes: one session per take (`catalog_takes`). A take
@@ -2720,6 +2778,125 @@ mod tests {
         assert_eq!(
             delta.unadmitted[0].project.as_deref(),
             Some("vetcoders/codescribe")
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn separate_bus_roots_preserve_both_same_named_ledgers_in_catalog() {
+        let dir = test_root("dual-bus-ledgers");
+        let user = dir.join("user");
+        let home = dir.join(".aicx");
+        let session = "11111111-2222-4333-8444-555555555555";
+        let make_ledger = |text: &str, at: &str| {
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "schema": "codescribe.agent-user-message.v1",
+                    "kind": "agent_user_message",
+                    "source": "typed",
+                    "name": "alpha",
+                    "provider": "claude-code",
+                    "provider_session_id": session,
+                    "text": text,
+                    "emitted_at": at,
+                })
+            )
+        };
+        let legacy = user.join(".codescribe/agent-bridge/buses/channel-5.jsonl");
+        let current = user.join(".x9bus/agent-bridge/buses/channel-5.jsonl");
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::create_dir_all(current.parent().unwrap()).unwrap();
+        fs::write(
+            &legacy,
+            make_ledger("before rename", "2026-11-10T10:00:00Z"),
+        )
+        .unwrap();
+        fs::write(
+            &current,
+            make_ledger("after rename", "2026-11-27T10:00:00Z"),
+        )
+        .unwrap();
+
+        rebuild(&home, &user).unwrap();
+        let rows: Vec<_> = read_entries_at(&home)
+            .unwrap()
+            .into_iter()
+            .filter(|row| row.agent == "codescribe" && row.session_id.starts_with("bus-"))
+            .collect();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(
+            rows.iter()
+                .any(|row| row.source_path.contains(".codescribe"))
+        );
+        assert!(rows.iter().any(|row| row.source_path.contains(".x9bus")));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_root_upgrade_reconciles_existing_catalog_alias_without_duplicates() {
+        let dir = test_root("linked-root-upgrade");
+        let user = dir.join("user");
+        let home = dir.join(".aicx");
+        let legacy_take = user.join(".codescribe/transcriptions/2026-11-12/100000_note_raw.txt");
+        let legacy_bus = user.join(".codescribe/agent-bridge/buses/channel-5.jsonl");
+        let session = "22222222-3333-4444-8555-666666666666";
+        fs::create_dir_all(legacy_take.parent().unwrap()).unwrap();
+        fs::create_dir_all(legacy_bus.parent().unwrap()).unwrap();
+        fs::write(&legacy_take, "Decision: pre-link dictation.").unwrap();
+        fs::write(
+            &legacy_bus,
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "schema": "codescribe.agent-user-message.v1",
+                    "kind": "agent_user_message",
+                    "source": "typed",
+                    "name": "alpha",
+                    "provider": "claude-code",
+                    "provider_session_id": session,
+                    "text": "Decision: pre-link bus speech.",
+                    "emitted_at": "2026-11-12T10:00:00Z",
+                })
+            ),
+        )
+        .unwrap();
+
+        // Seed a pre-upgrade catalog whose take session_id was hashed from the
+        // non-canonical lexical `.codescribe` path before moving and symlinking
+        // `.codescribe` -> `.x9bus`.
+        rebuild(&home, &user).unwrap();
+        let mut seeded = read_entries_at(&home).unwrap();
+        assert_eq!(seeded.len(), 2);
+        for row in &mut seeded {
+            if !row.source_path.contains("agent-bridge") {
+                row.session_id = "legacy-noncanonical-take-codescribe-2026-11-12".to_string();
+            }
+        }
+        let body: String = seeded
+            .iter()
+            .map(|row| format!("{}\n", serde_json::to_string(row).unwrap()))
+            .collect();
+        fs::write(sessions_path_for(&home), body).unwrap();
+
+        let x9_transcriptions = user.join(".x9bus/transcriptions");
+        let x9_buses = user.join(".x9bus/agent-bridge/buses");
+        fs::create_dir_all(x9_buses.parent().unwrap()).unwrap();
+        fs::rename(user.join(".codescribe/transcriptions"), &x9_transcriptions).unwrap();
+        fs::rename(user.join(".codescribe/agent-bridge/buses"), &x9_buses).unwrap();
+        std::os::unix::fs::symlink(&x9_transcriptions, user.join(".codescribe/transcriptions"))
+            .unwrap();
+        std::os::unix::fs::symlink(&x9_buses, user.join(".codescribe/agent-bridge/buses")).unwrap();
+
+        refresh_hot(&home, &user, 0).unwrap();
+        let refreshed = read_entries_at(&home).unwrap();
+        assert_eq!(refreshed.len(), 2, "{refreshed:?}");
+        assert!(
+            refreshed
+                .iter()
+                .all(|row| row.source_path.contains(".x9bus")),
+            "{refreshed:?}"
         );
         fs::remove_dir_all(dir).unwrap();
     }
