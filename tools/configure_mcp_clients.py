@@ -252,6 +252,7 @@ def write_private_atomic(path: Path, text: str) -> None:
         try:
             tmp.unlink()
         except OSError:
+            # Temp cleanup failure is non-fatal; preserve and re-raise the original write error.
             pass
         raise
 
@@ -593,11 +594,95 @@ def apply_target(target: Target, spec: dict[str, Any]) -> str:
     return apply_entry(path, desired_for(kind, spec))
 
 
-def default_token_file() -> Path:
-    home = os.environ.get("AICX_HOME")
-    if home:
-        return Path(home) / "auth-token"
-    return Path.home() / ".aicx" / "auth-token"
+def _parse_storage_home_fallback(raw: str) -> str | None:
+    in_storage = False
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("[") and stripped.endswith("]") and not stripped.startswith("[["):
+            in_storage = stripped[1:-1].strip() == "storage"
+            continue
+        if in_storage and re.match(r"^home\s*=", stripped):
+            rhs = stripped.split("=", 1)[1].strip()
+            if len(rhs) >= 2 and rhs[0] == rhs[-1] == '"':
+                return str(json.loads(rhs))
+            if len(rhs) >= 2 and rhs[0] == rhs[-1] == "'":
+                return rhs[1:-1]
+    return None
+
+
+def resolve_aicx_home(
+    *,
+    home: Path | None = None,
+    env_aicx_home: str | None = None,
+    config_path: Path | None = None,
+) -> Path:
+    """Resolve AICX runtime home with the same precedence as `aicx::aicx_home::resolve`:
+    1. non-empty `$AICX_HOME`;
+    2. `[storage].home` in `$AICX_CONFIG_PATH` / `$HOME/.aicx/config.toml`;
+    3. `$HOME/.aicx`.
+    """
+    explicit = env_aicx_home if env_aicx_home is not None else os.environ.get("AICX_HOME", "")
+    if explicit:
+        return Path(explicit)
+    root = home if home is not None else Path.home()
+    default_home = root / ".aicx"
+    cfg = config_path
+    if cfg is None:
+        env_cfg = os.environ.get("AICX_CONFIG_PATH") if home is None else None
+        cfg = Path(env_cfg).expanduser() if env_cfg else (default_home / "config.toml")
+    if not cfg.is_file():
+        return default_home
+    try:
+        raw = cfg.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ValueError(f"failed to read bootstrap config {cfg}: {exc.strerror or exc}") from exc
+    configured: Any = None
+    if tomllib is not None:
+        try:
+            parsed = tomllib.loads(raw)
+        except tomllib.TOMLDecodeError as exc:
+            raise ValueError(f"failed to parse bootstrap config {cfg}: {exc}") from exc
+        storage = parsed.get("storage")
+        if isinstance(storage, dict):
+            configured = storage.get("home")
+    else:
+        configured = _parse_storage_home_fallback(raw)
+    if not isinstance(configured, str):
+        return default_home
+    trimmed = configured.strip()
+    if not trimmed:
+        return default_home
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in trimmed):
+        raise ValueError(f"invalid [storage].home in {cfg}: control characters are not allowed")
+    if trimmed == "~":
+        resolved = root
+    elif trimmed.startswith("~/"):
+        resolved = root / trimmed[2:]
+    else:
+        resolved = Path(trimmed)
+    if ".." in resolved.parts:
+        raise ValueError(
+            f"invalid [storage].home in {cfg}: parent-directory traversal (`..`) is not allowed"
+        )
+    if not resolved.is_absolute():
+        raise ValueError(
+            f"invalid [storage].home in {cfg}: expected an absolute path or ~/..."
+        )
+    return resolved
+
+
+def default_token_file(
+    *,
+    home: Path | None = None,
+    env_aicx_home: str | None = None,
+    config_path: Path | None = None,
+) -> Path:
+    return (
+        resolve_aicx_home(home=home, env_aicx_home=env_aicx_home, config_path=config_path)
+        / "auth-token"
+    )
 
 
 def default_plist() -> Path:
@@ -875,6 +960,49 @@ def self_test() -> int:
             url_from_plist(plist) == "http://100.82.232.70:8044/mcp",
         )
 
+        # --- [storage].home resolution matches aicx::aicx_home::resolve ---
+        cfg_home = root / "cfg_home"
+        (cfg_home / ".aicx").mkdir(parents=True)
+        check(
+            "default token file uses ~/.aicx without config",
+            default_token_file(home=cfg_home, env_aicx_home="")
+            == cfg_home / ".aicx" / "auth-token",
+        )
+        custom_store = root / "custom-store"
+        (cfg_home / ".aicx" / "config.toml").write_text(
+            f"[storage]\nhome = {json.dumps(str(custom_store))}\n",
+            encoding="utf-8",
+        )
+        check(
+            "default token file honors [storage].home absolute path",
+            default_token_file(home=cfg_home, env_aicx_home="")
+            == custom_store / "auth-token",
+        )
+        check(
+            "AICX_HOME overrides [storage].home",
+            default_token_file(home=cfg_home, env_aicx_home=str(root / "env-store"))
+            == root / "env-store" / "auth-token",
+        )
+        (cfg_home / ".aicx" / "config.toml").write_text(
+            '[storage]\nhome = "~/rel-store"\n',
+            encoding="utf-8",
+        )
+        check(
+            "default token file expands ~/ [storage].home",
+            default_token_file(home=cfg_home, env_aicx_home="")
+            == cfg_home / "rel-store" / "auth-token",
+        )
+        (cfg_home / ".aicx" / "config.toml").write_text(
+            '[storage]\nhome = "~/../escape"\n',
+            encoding="utf-8",
+        )
+        rejected_traversal = False
+        try:
+            default_token_file(home=cfg_home, env_aicx_home="")
+        except ValueError:
+            rejected_traversal = True
+        check("default token file rejects .. traversal in [storage].home", rejected_traversal)
+
     return failures
 
 
@@ -919,7 +1047,11 @@ def main(argv: list[str] | None = None) -> int:
 
     spec: dict[str, Any]
     if args.transport == "http":
-        token_path = Path(args.token_file) if args.token_file else default_token_file()
+        try:
+            token_path = Path(args.token_file) if args.token_file else default_token_file()
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 3
         if args.ensure_token:
             try:
                 token = ensure_token(token_path)

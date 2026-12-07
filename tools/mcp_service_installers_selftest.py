@@ -22,6 +22,10 @@ def linux_installer(root: Path) -> None:
     launcher.chmod(0o755)
     fake_bin = root / "bin"
     fake_bin.mkdir()
+    if os.uname().sysname != "Linux":
+        uname = fake_bin / "uname"
+        uname.write_text("#!/bin/sh\necho Linux\n")
+        uname.chmod(0o755)
     systemctl = fake_bin / "systemctl"
     systemctl.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$CALLS"\n')
     systemctl.chmod(0o755)
@@ -49,6 +53,34 @@ def linux_installer(root: Path) -> None:
         result = subprocess.run(["bash", str(script)], env=env | {"AICX_MCP_PORT": port}, capture_output=True)
         assert result.returncode != 0
         assert unit.read_bytes() == before
+    assert "Environment=" not in content
+
+    custom_home = root / 'home %u $LITERAL "quote" \\slash'
+    subprocess.run(
+        ["bash", str(script)],
+        env=env | {"AICX_HOME": str(custom_home)},
+        check=True,
+        capture_output=True,
+    )
+    home_content = unit.read_text()
+    escaped_home = (
+        str(custom_home)
+        .replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("%", "%%")
+    )
+    assert f'Environment="AICX_HOME={escaped_home}"' in home_content
+    if shutil.which("systemd-analyze"):
+        verified = subprocess.run(["systemd-analyze", "verify", str(unit)], capture_output=True, text=True)
+        assert verified.returncode == 0, verified.stderr
+    before_home = unit.read_bytes()
+    bad_home = subprocess.run(
+        ["bash", str(script)],
+        env=env | {"AICX_HOME": "bad\nExecStart=/bin/evil"},
+        capture_output=True,
+    )
+    assert bad_home.returncode != 0
+    assert unit.read_bytes() == before_home
 
 
 def darwin_installer(root: Path) -> None:
@@ -81,7 +113,7 @@ def darwin_installer(root: Path) -> None:
     # macOS npm wrapper unwrap contract: a `#!/usr/bin/env node` shim pointing
     # at @loctree/aicx/bin/aicx must resolve to the sibling native Mach-O binary
     # in BOTH mcp and reindex plists, while non-node stubs stay untouched.
-    arch = "darwin-arm64" if os.uname().machine == "arm64" else "darwin-x64"
+    arch = "darwin-arm64" if os.uname().machine in ("arm64", "aarch64") else "darwin-x64"
     for layout in ("nested", "hoisted"):
         npm_root = root / f"npm-{layout}"
         wrapper = npm_root / "lib/node_modules/@loctree/aicx/bin/aicx"
@@ -125,8 +157,7 @@ def main() -> None:
         return
     with tempfile.TemporaryDirectory(prefix=".aicx-service-test-", dir=ROOT) as raw:
         root = Path(raw)
-        if os.uname().sysname == "Linux":
-            linux_installer(root / "linux")
+        linux_installer(root / "linux")
         darwin_installer(root / "darwin")
         if shutil.which("pwsh"):
             subprocess.run(

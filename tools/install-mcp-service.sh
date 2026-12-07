@@ -259,8 +259,7 @@ if [ "${AICX_SKIP_MCP_CLIENTS:-0}" != "1" ]; then
       --wire-defaults \
       --transport http \
       --plist "$PLIST" \
-      --ensure-token \
-      --token-file "${AICX_HOME:-$HOME/.aicx}/auth-token" || \
+      --ensure-token || \
       note "mcp clients: HTTP wiring failed (non-fatal)"
   fi
 fi
