@@ -42,8 +42,11 @@ def fixture(tmp: Path) -> tuple[Path, Path, dict[str, str], Path, Path]:
 
     if os.uname().sysname != "Darwin":
         # Exercise the real shell control flow on Linux too; only OS APIs are mocked.
+        machine = "arm64" if os.uname().machine in ("arm64", "aarch64") else "x86_64"
         uname = fake_bin / "uname"
-        uname.write_text("#!/bin/sh\necho Darwin\n")
+        uname.write_text(
+            f'#!/bin/sh\nif [ "$1" = "-m" ]; then echo {machine}; else echo Darwin; fi\n'
+        )
         uname.chmod(0o755)
         plutil = fake_bin / "plutil"
         plutil.write_text(
@@ -420,6 +423,52 @@ def test_legacy_missing_serve_uses_native_subcommand(tmp: Path) -> None:
     assert migrated[0].read_bytes() == legacy_original
     assert f"legacy MCP plist archived: {migrated[0]}" in result.stdout
     assert not launchctl_state(env, "io.vetcoders.aicx.mcp").exists()
+
+
+def test_legacy_secret_env_is_stripped_on_rollback_and_archive(tmp: Path) -> None:
+    for mode in ("rollback", "archive"):
+        case_dir = tmp / mode
+        agents, _, env, _, _ = fixture(case_dir)
+        legacy_path = agents / "io.vetcoders.aicx.mcp.plist"
+        canonical_path = agents / "com.loctree.aicx.mcp.plist"
+        canary_val = "fixture-" + ("S" * 24)
+        legacy_path.write_bytes(
+            plistlib.dumps(
+                {
+                    "Label": "io.vetcoders.aicx.mcp",
+                    "ProgramArguments": ["/stale/aicx", "serve", "--transport", "http", "--port", "8044"],
+                    "EnvironmentVariables": {
+                        "PATH": "/fixture/bin:/usr/bin:/bin",
+                        "RUST_LOG": "mcp.audit=info",
+                        "AICX_HOME": "/fixture/aicx-home",
+                        "LIBRAXIS_API_KEY": canary_val,
+                    },
+                    "KeepAlive": True,
+                    "StandardOutPath": "/fixture/log/aicx.log",
+                    "StandardErrorPath": "/fixture/log/aicx.log",
+                },
+                sort_keys=False,
+            )
+        )
+        if mode == "rollback":
+            launchctl_state(env, "io.vetcoders.aicx.mcp").touch()
+            result = run_repair(env | {"AICX_SELFTEST_FAIL_HEALTH": "1"}, check=False)
+            assert result.returncode != 0
+            assert not canonical_path.exists()
+            restored_raw = legacy_path.read_text(encoding="utf-8")
+            assert canary_val not in restored_raw
+            restored = plistlib.loads(legacy_path.read_bytes())
+            assert "LIBRAXIS_API_KEY" not in restored["EnvironmentVariables"]
+            assert restored["EnvironmentVariables"]["AICX_HOME"] == "/fixture/aicx-home"
+        else:
+            result = run_repair(env)
+            assert "dropped secret env key from plist: LIBRAXIS_API_KEY" in result.stdout
+            assert canary_val not in result.stdout
+            assert not legacy_path.exists()
+            archives = list(agents.glob("io.vetcoders.aicx.mcp.plist.migrated.*"))
+            assert len(archives) == 1
+            assert canary_val not in archives[0].read_text(encoding="utf-8")
+            assert canary_val not in canonical_path.read_text(encoding="utf-8")
 
 
 def test_transient_bootstrap_failure_recovers(tmp: Path) -> None:
@@ -874,6 +923,7 @@ def main() -> None:
         test_clean_reader_and_scheduler(base / "clean")
         test_experimental_writer_becomes_reader(base / "writer")
         test_legacy_missing_serve_uses_native_subcommand(base / "legacy")
+        test_legacy_secret_env_is_stripped_on_rollback_and_archive(base / "legacy-secrets")
         test_existing_hybrid_launcher_is_preserved(base / "preserve-hybrid")
         test_explicit_standalone_launcher_migrates_to_hybrid(base / "standalone-to-hybrid")
         test_transient_bootstrap_failure_recovers(base / "bootstrap-transient")

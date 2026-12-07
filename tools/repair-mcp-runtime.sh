@@ -179,6 +179,8 @@ CANONICAL_EXISTED=1
 if [ "$SOURCE_PLIST" = "$LEGACY_PLIST" ]; then
   CANONICAL_EXISTED=0
   cp "$LEGACY_PLIST" "$CANONICAL_PLIST"
+  # Scrub legacy source before any rollback reload or post-repair archival.
+  strip_secret_env "$LEGACY_PLIST" quiet
 fi
 SERVICE_STOPPED=0
 LEGACY_ARCHIVE=""
@@ -263,6 +265,9 @@ print(json.dumps([sys.argv[1], "serve", *tail, "--no-auto-refresh"]))
 ' "$AICX_BIN")"
 plutil -replace ProgramArguments -json "$NORMALIZED_ARGS" "$CANONICAL_PLIST"
 strip_secret_env "$CANONICAL_PLIST"
+if [ "$SOURCE_PLIST" != "$LEGACY_PLIST" ] && [ -f "$LEGACY_PLIST" ]; then
+  strip_secret_env "$LEGACY_PLIST" || true
+fi
 plutil -lint "$CANONICAL_PLIST" >/dev/null
 
 HEALTH_URL="$(plutil -extract ProgramArguments json -o - "$CANONICAL_PLIST" | python3 -c '
