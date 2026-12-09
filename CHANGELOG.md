@@ -5,6 +5,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
+## [0.17.2] - 2026-12-09
+
+### Added
+
+- Per-provider OS-home fallback when `[sources].root` in `~/.aicx/config.toml`
+  points at a partial sync vault (such as MEGAsync), plus `[sources].isolate`
+  (default `false`) to keep strict single-root isolation available when desired.
+  `--source-root` and `AICX_SOURCE_ROOT` remain strictly isolated.
+- `RemoteMemo` checkout-directory (`git_path` parent and `cwd`) project-filter
+  aliases across CLI and MCP, current checkout `origin` matching, and `/xbus` ->
+  `vetcoders/x9bus` shorthand, while keeping already-resolved exact project
+  filters strictly isolated and failing closed on ambiguous aliases.
+
+### Fixed
+
+- Heal `.vibecrafted/worktrees/<owner>/<repo>/<YYYY_MMDD>/<task>` project slugs
+  in session discovery and catalog indexing even after worktree directories have
+  been pruned from disk.
+- Admit local OS-home stores when a configured non-isolated `[sources].root`
+  vault is newly mounted or empty, preserve `COPILOT_HOME` precedence and active
+  root matching under implicit OS-home fallback, and propagate `PermissionDenied`
+  errors during relative and Copilot source-root resolution instead of silently
+  skipping unreadable roots.
+- Harden `tools/install-mcp-service.sh` with `wait_until_unloaded` polling and
+  `launchctl bootstrap` retries after `bootout` so service reloads do not race
+  macOS `launchd` teardown.
+- Isolate `tests/help_text_completeness.rs` from inherited `FORCE_COLOR`,
+  `CLICOLOR_FORCE`, and `CLICOLOR` environment variables in PTY agent harnesses.
+
 ## [0.17.1] - 2026-12-07
 
 ### Security
