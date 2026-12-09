@@ -1879,34 +1879,32 @@ pub fn remote_aliases_for_filter_at(aicx_home: &Path, raw_filter: &str) -> Vec<S
     }
     let memo = RemoteMemo::load(aicx_home);
     for (checkout_cwd, entry) in &memo.entries {
-        if crate::sessions::worktree_owner_repo(checkout_cwd).is_some() {
+        if crate::sessions::worktree_owner_repo(checkout_cwd).is_some()
+            || crate::sessions::worktree_owner_repo(&entry.git_path).is_some()
+        {
             continue;
         }
         let Some(project) = entry.project.as_deref() else {
             continue;
         };
-        let matches_basename = checkout_cwd
+        let git_checkout_match = Path::new(&entry.git_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| *n == ".git")
+            .and_then(|_| Path::new(&entry.git_path).parent())
+            .and_then(|root| root.file_name())
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case(bare));
+        let cwd_basename_match = checkout_cwd
             .trim_end_matches(['/', '\\'])
             .rsplit(['/', '\\'])
             .next()
             .is_some_and(|name| name.eq_ignore_ascii_case(bare));
-        if matches_basename {
+        if git_checkout_match || cwd_basename_match {
             out.insert(canonicalize_project_slug(project));
         }
     }
     out.into_iter().collect()
-}
-
-/// True when the active working directory sits inside a git checkout whose
-/// repository folder name matches `raw_filter` and resolves to `slug`.
-pub fn current_checkout_matches_filter(raw_filter: &str) -> Option<String> {
-    let trimmed = raw_filter.trim();
-    let bare = trimmed.strip_prefix('/').unwrap_or(trimmed).trim();
-    if bare.is_empty() || bare.contains('/') {
-        return None;
-    }
-    let cwd = std::env::current_dir().ok()?;
-    checkout_remote_if_basename_matches(&cwd, bare).map(|slug| canonicalize_project_slug(&slug))
 }
 
 fn checkout_remote_if_basename_matches(start: &Path, bare_name: &str) -> Option<String> {
@@ -3039,7 +3037,7 @@ mod tests {
         fs::create_dir_all(catalog_dir_for(&home)).unwrap();
         let mut memo = RemoteMemo::load(&home);
         memo.entries.insert(
-            "/Users/polyversai/Libraxis/lbrx-services".to_string(),
+            "/Users/polyversai/Libraxis/lbrx-services/src".to_string(),
             RemoteMemoEntry {
                 git_path: "/Users/polyversai/Libraxis/lbrx-services/.git".to_string(),
                 git_mtime_ns: 1,
@@ -3056,8 +3054,30 @@ mod tests {
             "vetcoders/x9bus".to_string(),
         ];
 
-        // Fuzzy `--project lbrx-services` includes `libraxisai/libraxis-api` even when `hosted/lbrx-services` exists.
+        // Exact `--project lbrx-services` keeps the already-resolved `hosted/lbrx-services`
+        // bucket without silently mixing in `libraxisai/libraxis-api`.
         let filters = vec!["lbrx-services".to_string()];
+        let mut exact_lbrx = crate::legacy_archive::resolve_project_identities(
+            &filters,
+            &corpus,
+            crate::legacy_archive::ProjectMatchMode::Exact,
+        )
+        .unwrap();
+        crate::mcp_session::augment_resolution_with_checkout_aliases(
+            &filters,
+            &corpus,
+            &home,
+            crate::legacy_archive::ProjectMatchMode::Exact,
+            &mut exact_lbrx,
+        )
+        .unwrap();
+        assert_eq!(
+            exact_lbrx.selected,
+            vec!["hosted/lbrx-services".to_string()]
+        );
+
+        // Fuzzy `--project lbrx-services` includes `libraxisai/libraxis-api` even when
+        // sessions ran in a `src/` subdirectory and `hosted/lbrx-services` also exists.
         let mut fuzzy = crate::legacy_archive::resolve_project_identities(
             &filters,
             &corpus,

@@ -564,13 +564,6 @@ pub fn augment_resolution_with_checkout_aliases(
                     resolution.selected.push(hit);
                 }
             }
-        } else if let Some(checkout_slug) = crate::catalog::current_checkout_matches_filter(filter)
-        {
-            for hit in corpus_match(&checkout_slug) {
-                if !resolution.selected.contains(&hit) {
-                    resolution.selected.push(hit);
-                }
-            }
         }
     }
 

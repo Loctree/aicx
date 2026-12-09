@@ -247,5 +247,30 @@ fn config_source_root_falls_back_to_os_home_for_unmirrored_agy_and_x9bus_unless_
     let isolated_rows: serde_json::Value = serde_json::from_slice(&isolated_list.stdout).unwrap();
     assert_eq!(isolated_rows.as_array().unwrap().len(), 0);
 
+    // 5. An existing but not-yet-synced empty vault still falls back to OS home when `!isolate`.
+    let empty_vault = test.join("empty-vault");
+    fs::create_dir_all(&empty_vault).unwrap();
+    let empty_vault = empty_vault.canonicalize().unwrap();
+    fs::write(
+        runtime.join("config.toml"),
+        format!("[sources]\nroot = {}\n", json!(empty_vault)),
+    )
+    .unwrap();
+    let empty_vault_list = command(&home, &runtime)
+        .args(["sessions", "list", "--agent", "agy", "--all", "--json"])
+        .output()
+        .unwrap();
+    success(empty_vault_list.clone());
+    let empty_vault_rows: serde_json::Value =
+        serde_json::from_slice(&empty_vault_list.stdout).unwrap();
+    assert!(
+        empty_vault_rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["session_id"] == agy_id),
+        "expected empty vault to admit OS-home fallback, got {empty_vault_rows}"
+    );
+
     fs::remove_dir_all(test).unwrap();
 }
