@@ -481,11 +481,19 @@ pub fn resolve_session_project_filters(
         return Ok(Vec::new());
     }
     let corpus = identity_corpus(sessions, aicx_home);
-    let resolution = match legacy_archive::resolve_project_identities(filters, &corpus, match_mode)
-    {
-        Ok(resolution) => resolution,
-        Err(error) => return Err(project_error(error)),
-    };
+    let mut resolution =
+        match legacy_archive::resolve_project_identities(filters, &corpus, match_mode) {
+            Ok(resolution) => resolution,
+            Err(error) => return Err(project_error(error)),
+        };
+    augment_resolution_with_checkout_aliases(
+        filters,
+        &corpus,
+        aicx_home,
+        match_mode,
+        &mut resolution,
+    )
+    .map_err(project_error)?;
     if !resolution.unresolved_filters.is_empty() {
         let only_shaped = resolution
             .unresolved_filters
@@ -509,6 +517,105 @@ pub fn resolve_session_project_filters(
     })
 }
 
+/// Expand local checkout directory basenames (e.g. `lbrx-services` ->
+/// `libraxisai/libraxis-api`) and the `/xbus` -> `/x9bus` shorthand against
+/// identities already present in `corpus`.
+pub fn augment_resolution_with_checkout_aliases(
+    filters: &[String],
+    corpus: &[String],
+    aicx_home: &Path,
+    match_mode: ProjectMatchMode,
+    resolution: &mut legacy_archive::ProjectIdentityResolution,
+) -> std::result::Result<(), ProjectResolutionError> {
+    let corpus_match = |slug: &str| -> Vec<String> {
+        corpus
+            .iter()
+            .filter(|item| item.eq_ignore_ascii_case(slug))
+            .cloned()
+            .collect()
+    };
+    let shorthand_matches = |raw: &str| -> Vec<String> {
+        let trimmed = raw.trim();
+        let bare = trimmed.strip_prefix('/').unwrap_or(trimmed).trim();
+        if !bare.eq_ignore_ascii_case("xbus") {
+            return Vec::new();
+        }
+        corpus
+            .iter()
+            .filter(|identity| {
+                let (_, repo) = identity.split_once('/').unwrap_or(("", identity.as_str()));
+                repo.eq_ignore_ascii_case("x9bus")
+            })
+            .cloned()
+            .collect()
+    };
+
+    for filter in filters {
+        if match_mode == ProjectMatchMode::Fuzzy {
+            for alias in crate::catalog::remote_aliases_for_filter_at(aicx_home, filter) {
+                for hit in corpus_match(&alias) {
+                    if !resolution.selected.contains(&hit) {
+                        resolution.selected.push(hit);
+                    }
+                }
+            }
+            for hit in shorthand_matches(filter) {
+                if !resolution.selected.contains(&hit) {
+                    resolution.selected.push(hit);
+                }
+            }
+        } else if let Some(checkout_slug) = crate::catalog::current_checkout_matches_filter(filter)
+        {
+            for hit in corpus_match(&checkout_slug) {
+                if !resolution.selected.contains(&hit) {
+                    resolution.selected.push(hit);
+                }
+            }
+        }
+    }
+
+    let mut still_unresolved = Vec::new();
+    for unresolved in std::mem::take(&mut resolution.unresolved_filters) {
+        let mut alias_hits = Vec::new();
+        for alias in crate::catalog::remote_aliases_for_filter_at(aicx_home, &unresolved) {
+            for hit in corpus_match(&alias) {
+                if !alias_hits.contains(&hit) {
+                    alias_hits.push(hit);
+                }
+            }
+        }
+        if alias_hits.is_empty() {
+            for hit in shorthand_matches(&unresolved) {
+                if !alias_hits.contains(&hit) {
+                    alias_hits.push(hit);
+                }
+            }
+        }
+        if alias_hits.is_empty() {
+            still_unresolved.push(unresolved);
+            continue;
+        }
+        if match_mode == ProjectMatchMode::Exact
+            && !unresolved.trim().contains('/')
+            && alias_hits.len() > 1
+        {
+            return Err(ProjectResolutionError::Ambiguous {
+                filter: unresolved,
+                candidates: alias_hits,
+            });
+        }
+        for hit in alias_hits {
+            if !resolution.selected.contains(&hit) {
+                resolution.selected.push(hit);
+            }
+        }
+    }
+    resolution.unresolved_filters = still_unresolved;
+    resolution.selected.sort();
+    resolution.selected.dedup();
+    Ok(())
+}
+
 fn identity_corpus(sessions: &[SessionInfo], aicx_home: &Path) -> Vec<String> {
     let mut identities = BTreeSet::new();
     if let Ok(from_index) = legacy_archive::project_identities_for_search_at(aicx_home) {
@@ -530,6 +637,9 @@ fn identity_corpus(sessions: &[SessionInfo], aicx_home: &Path) -> Vec<String> {
 }
 
 fn identity_from_repo_path(path: &str) -> Option<String> {
+    if let Some((owner, repo)) = crate::sessions::worktree_owner_repo(path) {
+        return Some(format!("{owner}/{repo}"));
+    }
     let segments: Vec<&str> = path
         .split(['/', '\\'])
         .filter(|segment| !segment.is_empty())

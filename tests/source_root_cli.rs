@@ -106,3 +106,146 @@ fn index_selects_raw_vault_and_extract_uses_persistent_root() {
     );
     fs::remove_dir_all(test).unwrap();
 }
+
+#[test]
+fn config_source_root_falls_back_to_os_home_for_unmirrored_agy_and_x9bus_unless_isolated() {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let test = std::env::temp_dir().join(format!(
+        "aicx-source-root-fallback-{}-{nonce}",
+        std::process::id()
+    ));
+    let home = test.join("home");
+    let runtime = home.join(".aicx");
+    let vault = test.join("vault");
+    let archive = vault.join(".codex/archived_sessions");
+    fs::create_dir_all(&archive).unwrap();
+    fs::create_dir_all(&runtime).unwrap();
+    let home = home.canonicalize().unwrap();
+    let runtime = runtime.canonicalize().unwrap();
+    let vault = vault.canonicalize().unwrap();
+    let cwd = Path::new(env!("CARGO_MANIFEST_DIR"));
+
+    // Vault holds mirrored Codex rollouts, but NOT Antigravity SQLite or x9bus ledgers.
+    let raw = [
+        json!({"timestamp":"2026-12-01T00:00:00Z","type":"session_meta","payload":{"id":SESSION,"cwd":cwd,"timestamp":"2026-12-01T00:00:00Z"}}),
+        json!({"timestamp":"2026-12-01T00:00:01Z","type":"turn_context","payload":{"turn_id":"t1","cwd":cwd}}),
+        json!({"timestamp":"2026-12-01T00:00:02Z","type":"event_msg","payload":{"type":"user_message","message":"Vault codex session"}}),
+    ]
+    .map(|record| record.to_string())
+    .join("\n")
+        + "\n";
+    fs::write(
+        archive.join(format!("rollout-2026-12-01T00-00-00-{SESSION}.jsonl")),
+        raw,
+    )
+    .unwrap();
+
+    // OS HOME holds local Antigravity `.db` conversations and x9bus ledgers.
+    let script = cwd.join("tests/fixtures/parser_engine/agy/build_db.py");
+    assert!(
+        Command::new("python3")
+            .arg(script)
+            .arg("emit")
+            .arg("--home")
+            .arg(&home)
+            .arg("--cwd")
+            .arg(
+                aicx_parser::sanitize::strip_verbatim_prefix(cwd)
+                    .display()
+                    .to_string()
+            )
+            .status()
+            .unwrap()
+            .success()
+    );
+    let agy_id = "11111111-1111-4111-8111-111111111111";
+    let bus_ledger = home.join(".x9bus/agent-bridge/buses/channel-7.jsonl");
+    fs::create_dir_all(bus_ledger.parent().unwrap()).unwrap();
+    fs::write(
+        &bus_ledger,
+        format!(
+            "{}\n",
+            json!({
+                "schema": "codescribe.agent-user-message.v1",
+                "kind": "agent_user_message",
+                "source": "typed",
+                "name": "adrian",
+                "provider": "agy",
+                "provider_session_id": agy_id,
+                "text": "Decision: fallback bus ledger visible.",
+                "emitted_at": "2026-12-08T10:00:00Z",
+            })
+        ),
+    )
+    .unwrap();
+
+    fs::write(
+        runtime.join("config.toml"),
+        format!("[sources]\nroot = {}\n", json!(vault)),
+    )
+    .unwrap();
+
+    // 1. `aicx sessions list --agent agy --all --json` discovers the OS-home `.db`.
+    let listed = command(&home, &runtime)
+        .args(["sessions", "list", "--agent", "agy", "--all", "--json"])
+        .output()
+        .unwrap();
+    success(listed.clone());
+    let rows: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert!(
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["session_id"] == agy_id),
+        "expected OS-home agy session via fallback, got {rows}"
+    );
+
+    // 2. `aicx extract agy --session <uuid> --conversation` extracts cleanly.
+    let extracted_out = runtime.join("agy-fallback.md");
+    success(
+        command(&home, &runtime)
+            .args([
+                "extract",
+                "agy",
+                "--session",
+                agy_id,
+                "--conversation",
+                "--output",
+            ])
+            .arg(&extracted_out)
+            .output()
+            .unwrap(),
+    );
+    assert!(fs::read_to_string(&extracted_out).unwrap().len() > 20);
+
+    // 3. `aicx index` catalogs vault Codex + OS-home Agy + OS-home x9bus ledger,
+    // and a second `aicx index` stays on `refresh_hot` without failing containment.
+    success(command(&home, &runtime).arg("index").output().unwrap());
+    let catalog_lines = fs::read_to_string(runtime.join("catalog/sessions.jsonl")).unwrap();
+    assert!(catalog_lines.contains(SESSION), "{catalog_lines}");
+    assert!(catalog_lines.contains(agy_id), "{catalog_lines}");
+    assert!(
+        catalog_lines.contains("bus-x9bus-channel-7-agy"),
+        "{catalog_lines}"
+    );
+    success(command(&home, &runtime).arg("index").output().unwrap());
+
+    // 4. Explicit `[sources].isolate = true` disables OS-home fallback.
+    fs::write(
+        runtime.join("config.toml"),
+        format!("[sources]\nroot = {}\nisolate = true\n", json!(vault)),
+    )
+    .unwrap();
+    let isolated_list = command(&home, &runtime)
+        .args(["sessions", "list", "--agent", "agy", "--all", "--json"])
+        .output()
+        .unwrap();
+    success(isolated_list.clone());
+    let isolated_rows: serde_json::Value = serde_json::from_slice(&isolated_list.stdout).unwrap();
+    assert_eq!(isolated_rows.as_array().unwrap().len(), 0);
+
+    fs::remove_dir_all(test).unwrap();
+}
