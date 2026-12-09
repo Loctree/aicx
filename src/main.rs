@@ -2112,7 +2112,7 @@ fn run_session_report(
 }
 
 fn run_session_show(session_id: String, format: &str) -> Result<()> {
-    let home = aicx::os_user_home().context("No home dir")?;
+    let home = aicx::source_path::discovery_home().context("No source home")?;
     let Some(info) = sessions::find_session_by_id(&home, &session_id) else {
         anyhow::bail!("no session found matching id '{session_id}'");
     };
@@ -2432,34 +2432,34 @@ fn run_sessions_list(
     let mut discovered = Vec::new();
     if want_agent.is_none_or(|a| a == "claude") {
         discovered.extend(sessions::discover_claude_sessions(
-            &home.join(".claude").join("projects"),
+            &aicx::source_path::resolve_relative_root(&home, ".claude/projects"),
             modified_after,
             here.as_deref(),
         ));
     }
     if want_agent.is_none_or(|a| a == "codex") {
         discovered.extend(sessions::discover_codex_sessions(
-            &home.join(".codex").join("sessions"),
+            &aicx::source_path::resolve_relative_root(&home, ".codex/sessions"),
             modified_after,
         ));
     }
     if want_agent.is_none_or(|a| a == "cursor" || a == "cursor-agent") {
         discovered.extend(sessions::discover_cursor_sessions(
-            &home.join(".cursor").join("projects"),
+            &aicx::source_path::resolve_relative_root(&home, ".cursor/projects"),
             modified_after,
             here.as_deref(),
         ));
     }
     if want_agent.is_none_or(|a| a == "gemini") {
         discovered.extend(sessions::discover_gemini_sessions(
-            &home.join(".gemini").join("tmp"),
+            &aicx::source_path::resolve_relative_root(&home, ".gemini/tmp"),
             modified_after,
             here.as_deref(),
         ));
     }
     if want_agent.is_none_or(|a| a == "grok") {
         discovered.extend(sessions::discover_grok_sessions(
-            &home.join(".grok").join("sessions"),
+            &aicx::source_path::resolve_relative_root(&home, ".grok/sessions"),
             modified_after,
             here.as_deref(),
         ));
@@ -2469,7 +2469,7 @@ fn run_sessions_list(
         // there is no pre-read prune; select_sessions applies the --cwd filter
         // against the recorded CurrentDirectoryUpdatedEvent cwd afterwards.
         discovered.extend(sessions::discover_junie_sessions(
-            &home.join(".junie").join("sessions"),
+            &aicx::source_path::resolve_relative_root(&home, ".junie/sessions"),
             modified_after,
         ));
     }
@@ -2478,20 +2478,25 @@ fn run_sessions_list(
         // dir; the slug is lossy (dashes inside path components), so --cwd
         // filtering stays on the post-discovery select_sessions pass.
         discovered.extend(sessions::discover_kimi_sessions(
-            &home.join(".kimi-code").join("sessions"),
+            &aicx::source_path::resolve_relative_root(&home, ".kimi-code/sessions"),
             modified_after,
         ));
     }
 
     if want_agent.is_none_or(|a| ExtractAgent::from_str(a) == Some(ExtractAgent::Copilot)) {
-        discovered.extend(sessions::discover_copilot_sessions(
-            &aicx::session_catalog::copilot_session_root(&home),
-            modified_after,
-            here.as_deref(),
-        ));
+        for root in
+            aicx::source_path::provider_roots(aicx::session_catalog::AgentKind::Copilot, &home)
+        {
+            discovered.extend(sessions::discover_copilot_sessions(
+                &root,
+                modified_after,
+                here.as_deref(),
+            ));
+        }
     }
     if want_agent.is_none_or(|a| ExtractAgent::from_str(a) == Some(ExtractAgent::Omp)) {
-        for root in aicx::session_catalog::omp_session_roots(&home) {
+        for root in aicx::source_path::provider_roots(aicx::session_catalog::AgentKind::Omp, &home)
+        {
             discovered.extend(sessions::discover_omp_sessions(
                 &root,
                 modified_after,
@@ -2500,7 +2505,8 @@ fn run_sessions_list(
         }
     }
     if want_agent.is_none_or(|a| ExtractAgent::from_str(a) == Some(ExtractAgent::Agy)) {
-        for root in aicx::session_catalog::agy_session_roots(&home) {
+        for root in aicx::source_path::provider_roots(aicx::session_catalog::AgentKind::Agy, &home)
+        {
             discovered.extend(sessions::discover_agy_sessions(
                 &root,
                 modified_after,
@@ -2525,6 +2531,7 @@ fn run_sessions_list(
         && !filters.is_empty()
     {
         let aicx_home = aicx::aicx_home::ensure()?;
+        let project_lookup = aicx::catalog::CanonicalSessionProjectLookup::load(&aicx_home);
         let resolved = aicx::mcp_session::resolve_session_project_filters(
             filters,
             &selected,
@@ -2532,7 +2539,9 @@ fn run_sessions_list(
             *project_match,
         )
         .map_err(|error| anyhow::anyhow!("{error}"))?;
-        selected.retain(|session| aicx::mcp_session::session_matches_project(session, &resolved));
+        selected.retain(|session| {
+            aicx::mcp_session::session_matches_project_at(session, &resolved, &project_lookup)
+        });
         if limit > 0 && selected.len() > limit {
             selected.truncate(limit);
         }
@@ -2875,7 +2884,20 @@ fn resolve_intents_project_filters_at(
         });
     }
     let corpus = legacy_archive::project_identities_for_search_at(aicx_home)?;
-    let mut resolution = legacy_archive::require_project_resolution(projects, &corpus, match_mode)?;
+    let mut resolution = legacy_archive::resolve_project_identities(projects, &corpus, match_mode)?;
+    aicx::mcp_session::augment_resolution_with_checkout_aliases(
+        projects,
+        &corpus,
+        aicx_home,
+        match_mode,
+        &mut resolution,
+    )?;
+    if !projects.is_empty() && !resolution.unresolved_filters.is_empty() {
+        return Err(legacy_archive::ProjectResolutionError::NoMatch {
+            filters: resolution.unresolved_filters,
+        }
+        .into());
+    }
     let mut seen = BTreeSet::new();
     resolution
         .selected
@@ -7530,6 +7552,13 @@ fn resolve_project_filters_or_error(
     // layout is empty (operator trashed cards): project is metadata on the
     // hybrid generation, not a directory precondition.
     let mut resolution = legacy_archive::resolve_project_identities(projects, &corpus, match_mode)?;
+    aicx::mcp_session::augment_resolution_with_checkout_aliases(
+        projects,
+        &corpus,
+        &aicx_home,
+        match_mode,
+        &mut resolution,
+    )?;
     let mut still_unresolved = Vec::new();
     for filter in resolution.unresolved_filters.drain(..) {
         let trimmed = filter.trim();
@@ -8304,7 +8333,12 @@ fn run_index_census(aicx_home: &Path, reporter: Arc<dyn aicx::progress::Reporter
         && (!aicx::source_path::source_root_is_explicit()
             || aicx::catalog::read_entries_at(aicx_home)?
                 .iter()
-                .all(|entry| Path::new(&entry.source_path).starts_with(&user_home)));
+                .all(|entry| {
+                    aicx::source_path::catalog_path_matches_active_roots(
+                        Path::new(&entry.source_path),
+                        &user_home,
+                    )
+                }));
     let phase = aicx::progress::Phase::start(reporter, "census", None);
     let hb = aicx::progress::Heartbeat::spawn_with_backoff(
         phase.clone(),
@@ -9391,7 +9425,7 @@ fn run_dashboard_command(
         .map(Ok)
         .unwrap_or_else(aicx::aicx_home::ensure)?;
     if aicx::catalog::sessions_path_for(&root).is_file() {
-        let user_home = aicx::os_user_home().context("No home dir")?;
+        let user_home = aicx::source_path::discovery_home().context("No source home")?;
         let refresh_hours = args.hours.unwrap_or(168).clamp(48, 720);
         let cutoff_ns = lookback_cutoff(refresh_hours)
             .timestamp_nanos_opt()

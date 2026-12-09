@@ -81,6 +81,7 @@ impl SourceRootOrigin {
 struct ConfiguredSourceRoot {
     path: PathBuf,
     origin: SourceRootOrigin,
+    isolate: bool,
 }
 
 static SOURCE_ROOT: std::sync::OnceLock<ConfiguredSourceRoot> = std::sync::OnceLock::new();
@@ -106,17 +107,19 @@ fn emit_implicit_home_notice_once(aicx_home: &Path, os_home: Option<&Path>) {
 /// Resolve the session source layout once at CLI or server startup.
 pub fn configure_source_root(cli: Option<PathBuf>) -> Result<()> {
     let configured = if let Some(path) = cli {
-        Some((path, SourceRootOrigin::Cli))
+        Some((path, SourceRootOrigin::Cli, true))
     } else if let Some(path) = std::env::var_os("AICX_SOURCE_ROOT")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
     {
-        Some((path, SourceRootOrigin::Env))
+        Some((path, SourceRootOrigin::Env, true))
     } else {
         let aicx_home = crate::aicx_home::resolve()?;
-        configured_source_root_for(&aicx_home)?.map(|path| (path, SourceRootOrigin::Config))
+        let isolate = configured_source_isolation_for(&aicx_home)?;
+        configured_source_root_for(&aicx_home)?
+            .map(|path| (path, SourceRootOrigin::Config, isolate))
     };
-    let Some((path, origin)) = configured else {
+    let Some((path, origin, isolate)) = configured else {
         return Ok(());
     };
     reject_traversal(&path)?;
@@ -135,9 +138,11 @@ pub fn configure_source_root(cli: Option<PathBuf>) -> Result<()> {
     );
 
     let mut provider_roots = Vec::new();
+    let mut missing_relatives = Vec::new();
     for relative in DEFAULT_SOURCE_ROOT_RELATIVE {
         let candidate = root.join(relative);
         if !candidate.try_exists()? {
+            missing_relatives.push(*relative);
             continue;
         }
         let canonical = candidate.canonicalize()?;
@@ -148,6 +153,38 @@ pub fn configure_source_root(cli: Option<PathBuf>) -> Result<()> {
         );
         provider_roots.push(canonical);
     }
+    if origin == SourceRootOrigin::Config && !isolate {
+        if let Some(os_home) = crate::os_user_home()
+            && let Ok(os_root) = os_home.canonicalize()
+            && os_root != root
+        {
+            for relative in missing_relatives {
+                let fallback = os_root.join(relative);
+                if fallback.try_exists().unwrap_or(false)
+                    && let Ok(canonical) = fallback.canonicalize()
+                    && canonical.starts_with(&os_root)
+                    && canonical.is_dir()
+                    && !provider_roots.contains(&canonical)
+                {
+                    provider_roots.push(canonical);
+                }
+            }
+        }
+        let copilot_base = crate::os_user_home()
+            .and_then(|h| h.canonicalize().ok())
+            .unwrap_or_else(|| root.clone());
+        let primary_copilot_exists = root.join(".copilot/session-state").try_exists()?;
+        if copilot_base == root || !primary_copilot_exists {
+            let copilot_fb = crate::session_catalog::copilot_session_root(&copilot_base);
+            if copilot_fb.try_exists().unwrap_or(false)
+                && let Ok(canonical) = copilot_fb.canonicalize()
+                && canonical.is_dir()
+                && !provider_roots.contains(&canonical)
+            {
+                provider_roots.push(canonical);
+            }
+        }
+    }
     anyhow::ensure!(
         !provider_roots.is_empty(),
         "no recognized provider directories under source root: {}",
@@ -155,8 +192,33 @@ pub fn configure_source_root(cli: Option<PathBuf>) -> Result<()> {
     );
     aicx_parser::sanitize::register_session_read_roots(provider_roots)?;
     SOURCE_ROOT
-        .set(ConfiguredSourceRoot { path: root, origin })
+        .set(ConfiguredSourceRoot {
+            path: root,
+            origin,
+            isolate,
+        })
         .map_err(|_| anyhow!("source root has already been configured"))
+}
+
+/// Non-mutating lookup of `[sources].isolate` in `<aicx_home>/config.toml`.
+/// Defaults to `false` so `[sources].root` falls back per missing provider
+/// store to the OS home unless strict isolation is requested.
+pub fn configured_source_isolation_for(aicx_home: &Path) -> Result<bool> {
+    let config = aicx_home.join("config.toml");
+    if !config.try_exists()? {
+        return Ok(false);
+    }
+    let body = read_under_aicx_home(aicx_home, &config)?;
+    let value: toml::Value = toml::from_str(&body).context("parse AICX source configuration")?;
+    let Some(isolate) = value
+        .get("sources")
+        .and_then(|sources| sources.get("isolate"))
+    else {
+        return Ok(false);
+    };
+    isolate
+        .as_bool()
+        .context("[sources].isolate must be a boolean")
 }
 
 /// Non-mutating lookup of `[sources].root` in `<aicx_home>/config.toml`.
@@ -232,11 +294,168 @@ pub fn source_root_is_explicit() -> bool {
     SOURCE_ROOT.get().is_some()
 }
 
+/// True when the active source root forbids falling back to OS home for
+/// unmirrored provider stores (`--source-root`, `AICX_SOURCE_ROOT`, or
+/// `[sources].isolate = true`).
+pub fn source_root_is_strict_isolation() -> bool {
+    SOURCE_ROOT.get().is_some_and(|configured| {
+        matches!(
+            configured.origin,
+            SourceRootOrigin::Cli | SourceRootOrigin::Env
+        ) || configured.isolate
+    })
+}
+
+fn paths_equal(left: &Path, right: &Path) -> bool {
+    if left == right {
+        return true;
+    }
+    match (left.canonicalize(), right.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn os_home_fallback_for(home: &Path) -> Option<PathBuf> {
+    let os_home = crate::os_user_home()?;
+    if paths_equal(home, &os_home) {
+        return None;
+    }
+    if let Some(configured) = SOURCE_ROOT.get() {
+        return (configured.origin == SourceRootOrigin::Config
+            && !configured.isolate
+            && paths_equal(home, &configured.path))
+        .then_some(os_home);
+    }
+    let aicx_home = crate::aicx_home::resolve().ok()?;
+    let cfg_root = configured_source_root_for(&aicx_home).ok().flatten()?;
+    let isolate = configured_source_isolation_for(&aicx_home).unwrap_or(false);
+    (!isolate && paths_equal(home, &cfg_root)).then_some(os_home)
+}
+
+/// Resolve one relative provider store against `home`, falling back to OS home
+/// only when `home` is a non-isolated `[sources].root` (`SourceRootOrigin::Config`)
+/// that lacks `relative`.
+pub fn resolve_relative_root(home: &Path, relative: &str) -> PathBuf {
+    let primary = home.join(relative);
+    match primary.try_exists() {
+        Ok(true) | Err(_) => return primary,
+        Ok(false) => {}
+    }
+    if let Some(os_home) = os_home_fallback_for(home) {
+        let fallback = os_home.join(relative);
+        match fallback.try_exists() {
+            Ok(true) | Err(_) => return fallback,
+            Ok(false) => {}
+        }
+    }
+    primary
+}
+
+/// Resolve a list of relative provider stores against `home` with per-store
+/// OS-home fallback when `home` is a non-isolated `[sources].root`.
+pub fn resolve_relative_roots(home: &Path, relatives: &[&str]) -> Vec<PathBuf> {
+    let mut out = Vec::with_capacity(relatives.len());
+    for relative in relatives {
+        let candidate = resolve_relative_root(home, relative);
+        if !out.contains(&candidate) {
+            out.push(candidate);
+        }
+    }
+    out
+}
+
+/// True when an existing catalog `source_path` belongs to `primary_home` or an
+/// active OS-home fallback store under `[sources].root`.
+pub fn catalog_path_matches_active_roots(path: &Path, primary_home: &Path) -> bool {
+    if path.starts_with(primary_home) {
+        return true;
+    }
+    if let Ok(canonical_home) = primary_home.canonicalize()
+        && path.starts_with(&canonical_home)
+    {
+        return true;
+    }
+    if let Some(os_home) = os_home_fallback_for(primary_home) {
+        let os_canonical = os_home.canonicalize().unwrap_or_else(|_| os_home.clone());
+        for rel in DEFAULT_SOURCE_ROOT_RELATIVE {
+            if !primary_home.join(rel).try_exists().unwrap_or(false)
+                && (path.starts_with(os_home.join(rel)) || path.starts_with(os_canonical.join(rel)))
+            {
+                return true;
+            }
+        }
+        if !primary_home
+            .join(".copilot/session-state")
+            .try_exists()
+            .unwrap_or(false)
+        {
+            let copilot_fb = crate::session_catalog::copilot_session_root(&os_home);
+            if path.starts_with(&copilot_fb) {
+                return true;
+            }
+            if let Ok(copilot_canonical) = copilot_fb.canonicalize()
+                && path.starts_with(&copilot_canonical)
+            {
+                return true;
+            }
+        }
+    } else if !source_root_is_strict_isolation() {
+        let copilot_fb = crate::session_catalog::copilot_session_root(primary_home);
+        if path.starts_with(&copilot_fb) {
+            return true;
+        }
+        if let Ok(copilot_canonical) = copilot_fb.canonicalize()
+            && path.starts_with(&copilot_canonical)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn provider_roots(agent: crate::session_catalog::AgentKind, home: &Path) -> Vec<PathBuf> {
-    if agent == crate::session_catalog::AgentKind::Copilot && source_root_is_explicit() {
-        vec![home.join(".copilot/session-state")]
-    } else {
-        agent.session_roots(home)
+    use crate::session_catalog::AgentKind;
+    match agent {
+        AgentKind::Claude => vec![resolve_relative_root(home, ".claude/projects")],
+        AgentKind::Codex => {
+            resolve_relative_roots(home, &[".codex/sessions", ".codex/archived_sessions"])
+        }
+        AgentKind::Gemini => vec![resolve_relative_root(home, ".gemini/tmp")],
+        AgentKind::Grok => vec![resolve_relative_root(home, ".grok/sessions")],
+        AgentKind::Junie => vec![resolve_relative_root(home, ".junie/sessions")],
+        AgentKind::Kimi => vec![resolve_relative_root(home, ".kimi-code/sessions")],
+        AgentKind::Cursor => vec![resolve_relative_root(home, ".cursor/projects")],
+        AgentKind::Copilot => {
+            if source_root_is_strict_isolation() {
+                return vec![home.join(".copilot/session-state")];
+            }
+            if let Some(os_home) = os_home_fallback_for(home) {
+                let primary = home.join(".copilot/session-state");
+                match primary.try_exists() {
+                    Ok(true) | Err(_) => vec![primary],
+                    Ok(false) => {
+                        let fallback = crate::session_catalog::copilot_session_root(&os_home);
+                        match fallback.try_exists() {
+                            Ok(true) | Err(_) => vec![fallback],
+                            Ok(false) => vec![primary],
+                        }
+                    }
+                }
+            } else {
+                vec![crate::session_catalog::copilot_session_root(home)]
+            }
+        }
+        AgentKind::Omp => {
+            resolve_relative_roots(home, &[".omp/agent/sessions", ".pi/agent/sessions"])
+        }
+        AgentKind::Agy => resolve_relative_roots(
+            home,
+            &[
+                ".gemini/antigravity-cli/conversations",
+                ".gemini/antigravity/conversations",
+            ],
+        ),
     }
 }
 
@@ -253,22 +472,54 @@ pub struct SourceAllowlist {
 impl SourceAllowlist {
     /// Build the production allowlist for one operator user + one AICX home.
     pub fn for_operator(user_home: &Path, aicx_home: &Path) -> Self {
-        let (effective_root, origin) = if let Some(configured) = explicit_source_root() {
-            (configured.path.clone(), configured.origin)
+        let (effective_root, origin, isolate) = if let Some(configured) = explicit_source_root() {
+            (
+                configured.path.clone(),
+                configured.origin,
+                configured.isolate,
+            )
         } else if let Ok(Some(configured_root)) = configured_source_root_for(aicx_home) {
             let canonical = configured_root.canonicalize().unwrap_or(configured_root);
-            (canonical, SourceRootOrigin::Config)
+            let isolate = configured_source_isolation_for(aicx_home).unwrap_or(false);
+            (canonical, SourceRootOrigin::Config, isolate)
         } else {
-            (user_home.to_path_buf(), SourceRootOrigin::OsHomeImplicit)
+            (
+                user_home.to_path_buf(),
+                SourceRootOrigin::OsHomeImplicit,
+                false,
+            )
         };
-        let mut roots = Vec::with_capacity(DEFAULT_SOURCE_ROOT_RELATIVE.len() + 2);
+        let fallback_home = if origin == SourceRootOrigin::Config && !isolate {
+            if !paths_equal(user_home, &effective_root) {
+                Some(user_home.to_path_buf())
+            } else {
+                crate::os_user_home().filter(|os| !paths_equal(os, &effective_root))
+            }
+        } else {
+            None
+        };
+        let mut roots = Vec::with_capacity(DEFAULT_SOURCE_ROOT_RELATIVE.len() * 2 + 3);
         for rel in DEFAULT_SOURCE_ROOT_RELATIVE {
-            roots.push(effective_root.join(rel));
+            let primary = effective_root.join(rel);
+            let primary_present = primary.try_exists().unwrap_or(false);
+            roots.push(primary);
+            if !primary_present && let Some(ref fb) = fallback_home {
+                roots.push(fb.join(rel));
+            }
         }
-        if origin == SourceRootOrigin::OsHomeImplicit {
+        if origin == SourceRootOrigin::OsHomeImplicit
+            || (origin == SourceRootOrigin::Config && !isolate && fallback_home.is_none())
+        {
             roots.push(crate::session_catalog::copilot_session_root(
                 &effective_root,
             ));
+        } else if let Some(ref fb) = fallback_home
+            && !effective_root
+                .join(".copilot/session-state")
+                .try_exists()
+                .unwrap_or(false)
+        {
+            roots.push(crate::session_catalog::copilot_session_root(fb));
         }
         roots.push(aicx_home.to_path_buf());
         let mut allow = Self::from_roots(roots);

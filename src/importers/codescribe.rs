@@ -36,10 +36,7 @@ const LEXICON_ROOTS_RELATIVE: [&str; 2] = [".x9bus", ".codescribe"];
 
 /// Every transcription root for one operator home, the current product first.
 pub fn transcriptions_roots(home: &Path) -> Vec<PathBuf> {
-    TRANSCRIPTIONS_ROOTS_RELATIVE
-        .iter()
-        .map(|relative| home.join(relative))
-        .collect()
+    crate::source_path::resolve_relative_roots(home, &TRANSCRIPTIONS_ROOTS_RELATIVE)
 }
 
 /// A discovered Codescribe transcript under one of [`transcriptions_roots`].
@@ -192,9 +189,9 @@ fn codescribe_timestamp(path: &Path, date: NaiveDate, start_ms: u64) -> DateTime
 }
 
 fn load_codescribe_lexicon(home: &Path) -> CodescribeLexicon {
-    let Some(path) = LEXICON_ROOTS_RELATIVE
-        .iter()
-        .map(|relative| home.join(relative).join("lexicon.custom.jsonl"))
+    let Some(path) = crate::source_path::resolve_relative_roots(home, &LEXICON_ROOTS_RELATIVE)
+        .into_iter()
+        .map(|root| root.join("lexicon.custom.jsonl"))
         .find(|path| path.is_file())
     else {
         return CodescribeLexicon::default();

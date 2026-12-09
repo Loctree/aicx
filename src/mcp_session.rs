@@ -216,6 +216,7 @@ pub fn list_sessions(
         agent.map(AgentKind::as_str),
     );
     let scanned = discovered.len();
+    let project_lookup = crate::catalog::CanonicalSessionProjectLookup::load(req.aicx_home);
     let filters_to_apply =
         resolve_session_project_filters(&filters, &discovered, req.aicx_home, req.project_match)?;
     let live_paths = live_source_paths(req.aicx_home, req.user_home, since_dt);
@@ -224,7 +225,9 @@ pub fn list_sessions(
     } else {
         discovered
             .into_iter()
-            .filter(|session| session_matches_project(session, &filters_to_apply))
+            .filter(|session| {
+                session_matches_project_at(session, &filters_to_apply, &project_lookup)
+            })
             .collect()
     };
     selected = sessions::select_sessions(
@@ -481,11 +484,19 @@ pub fn resolve_session_project_filters(
         return Ok(Vec::new());
     }
     let corpus = identity_corpus(sessions, aicx_home);
-    let resolution = match legacy_archive::resolve_project_identities(filters, &corpus, match_mode)
-    {
-        Ok(resolution) => resolution,
-        Err(error) => return Err(project_error(error)),
-    };
+    let mut resolution =
+        match legacy_archive::resolve_project_identities(filters, &corpus, match_mode) {
+            Ok(resolution) => resolution,
+            Err(error) => return Err(project_error(error)),
+        };
+    augment_resolution_with_checkout_aliases(
+        filters,
+        &corpus,
+        aicx_home,
+        match_mode,
+        &mut resolution,
+    )
+    .map_err(project_error)?;
     if !resolution.unresolved_filters.is_empty() {
         let only_shaped = resolution
             .unresolved_filters
@@ -509,27 +520,138 @@ pub fn resolve_session_project_filters(
     })
 }
 
+/// Expand local checkout directory basenames (e.g. `lbrx-services` ->
+/// `libraxisai/libraxis-api`) and the `/xbus` -> `/x9bus` shorthand against
+/// identities already present in `corpus`.
+pub fn augment_resolution_with_checkout_aliases(
+    filters: &[String],
+    corpus: &[String],
+    aicx_home: &Path,
+    match_mode: ProjectMatchMode,
+    resolution: &mut legacy_archive::ProjectIdentityResolution,
+) -> std::result::Result<(), ProjectResolutionError> {
+    let corpus_match = |slug: &str| -> Vec<String> {
+        corpus
+            .iter()
+            .filter(|item| item.eq_ignore_ascii_case(slug))
+            .cloned()
+            .collect()
+    };
+    let shorthand_matches = |raw: &str| -> Vec<String> {
+        let trimmed = raw.trim();
+        let bare = trimmed.strip_prefix('/').unwrap_or(trimmed).trim();
+        if !bare.eq_ignore_ascii_case("xbus") {
+            return Vec::new();
+        }
+        corpus
+            .iter()
+            .filter(|identity| {
+                let (_, repo) = identity.split_once('/').unwrap_or(("", identity.as_str()));
+                repo.eq_ignore_ascii_case("x9bus")
+            })
+            .cloned()
+            .collect()
+    };
+
+    for filter in filters {
+        if match_mode == ProjectMatchMode::Fuzzy {
+            for alias in crate::catalog::remote_aliases_for_filter_at(aicx_home, filter) {
+                for hit in corpus_match(&alias) {
+                    if !resolution.selected.contains(&hit) {
+                        resolution.selected.push(hit);
+                    }
+                }
+            }
+            for hit in shorthand_matches(filter) {
+                if !resolution.selected.contains(&hit) {
+                    resolution.selected.push(hit);
+                }
+            }
+        }
+    }
+
+    let mut still_unresolved = Vec::new();
+    for unresolved in std::mem::take(&mut resolution.unresolved_filters) {
+        let mut alias_hits = Vec::new();
+        for alias in crate::catalog::remote_aliases_for_filter_at(aicx_home, &unresolved) {
+            for hit in corpus_match(&alias) {
+                if !alias_hits.contains(&hit) {
+                    alias_hits.push(hit);
+                }
+            }
+        }
+        if alias_hits.is_empty() {
+            for hit in shorthand_matches(&unresolved) {
+                if !alias_hits.contains(&hit) {
+                    alias_hits.push(hit);
+                }
+            }
+        }
+        if alias_hits.is_empty() {
+            still_unresolved.push(unresolved);
+            continue;
+        }
+        if match_mode == ProjectMatchMode::Exact
+            && !unresolved.trim().contains('/')
+            && alias_hits.len() > 1
+        {
+            return Err(ProjectResolutionError::Ambiguous {
+                filter: unresolved,
+                candidates: alias_hits,
+            });
+        }
+        for hit in alias_hits {
+            if !resolution.selected.contains(&hit) {
+                resolution.selected.push(hit);
+            }
+        }
+    }
+    resolution.unresolved_filters = still_unresolved;
+    resolution.selected.sort();
+    resolution.selected.dedup();
+    Ok(())
+}
+
 fn identity_corpus(sessions: &[SessionInfo], aicx_home: &Path) -> Vec<String> {
     let mut identities = BTreeSet::new();
+    let mut seen_lower = BTreeSet::new();
+    let mut push_dedup = |candidate: String| {
+        if seen_lower.insert(candidate.to_ascii_lowercase()) {
+            identities.insert(candidate);
+        }
+    };
     if let Ok(from_index) = legacy_archive::project_identities_for_search_at(aicx_home) {
-        identities.extend(from_index);
+        for item in from_index {
+            push_dedup(item);
+        }
     }
+    let project_lookup = crate::catalog::CanonicalSessionProjectLookup::load(aicx_home);
     for session in sessions {
+        if let Some(canonical) =
+            project_lookup.resolve_for_session(&session.source_path, session.repo_path.as_deref())
+        {
+            push_dedup(crate::catalog::canonicalize_project_slug(canonical));
+        }
         if let Some(path) = session.repo_path.as_deref()
             && let Some(identity) = identity_from_repo_path(path)
         {
-            identities.insert(identity);
+            push_dedup(identity);
         }
         if let Some(project) = session.project.as_deref()
             && project.contains('/')
         {
-            identities.insert(project.to_string());
+            push_dedup(crate::catalog::canonicalize_project_slug(project));
         }
     }
     identities.into_iter().collect()
 }
 
 fn identity_from_repo_path(path: &str) -> Option<String> {
+    if let Some((owner, repo)) = crate::sessions::worktree_owner_repo(path) {
+        return Some(crate::catalog::canonicalize_project_slug(&format!(
+            "{owner}/{repo}"
+        )));
+    }
     let segments: Vec<&str> = path
         .split(['/', '\\'])
         .filter(|segment| !segment.is_empty())
@@ -543,7 +665,26 @@ fn identity_from_repo_path(path: &str) -> Option<String> {
     {
         return None;
     }
-    Some(format!("{owner}/{repo}"))
+    Some(crate::catalog::canonicalize_project_slug(&format!(
+        "{owner}/{repo}"
+    )))
+}
+
+pub fn session_matches_project_at(
+    session: &SessionInfo,
+    filters: &[String],
+    lookup: &crate::catalog::CanonicalSessionProjectLookup,
+) -> bool {
+    if session_matches_project(session, filters) {
+        return true;
+    }
+    if let Some(canonical) =
+        lookup.resolve_for_session(&session.source_path, session.repo_path.as_deref())
+        && extraction::project_filter_matches_path(canonical, filters)
+    {
+        return true;
+    }
+    false
 }
 
 pub fn session_matches_project(session: &SessionInfo, filters: &[String]) -> bool {
@@ -693,7 +834,7 @@ fn resolve_session_across_agents(
     let mut last_missing: Option<(AgentKind, CatalogError)> = None;
     for agent in agents {
         let mut agent_hit = None;
-        for root in agent.session_roots(user_home) {
+        for root in crate::source_path::provider_roots(agent, user_home) {
             if matches!(agent, AgentKind::Copilot | AgentKind::Omp | AgentKind::Agy) {
                 match root.try_exists() {
                     Ok(false) => continue,
@@ -1492,5 +1633,99 @@ mod tests {
             pack.warnings
         );
         let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn list_sessions_matches_nested_checkout_alias_and_case_folds_worktree_identities() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "aicx-mcp-nested-alias-{}-{nonce}",
+            std::process::id()
+        ));
+        let home = root.join("home");
+        let aicx_home = home.join(".aicx");
+        let codex_dir = home.join(".codex/sessions/2026/12/09");
+        fs::create_dir_all(&codex_dir).unwrap();
+        fs::create_dir_all(aicx_home.join("catalog")).unwrap();
+
+        let nested_cwd = root.join("hosted/lbrx-services/src/api");
+        let mixed_wt = root.join(".vibecrafted/worktrees/LibraxisAI/libraxis-api/2026_1209/task-1");
+        let id_nested = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let id_wt = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+
+        for (id, cwd_path) in [(id_nested, &nested_cwd), (id_wt, &mixed_wt)] {
+            let body = [
+                json!({"timestamp":"2026-12-09T09:00:00Z","type":"session_meta","payload":{"id":id,"cwd":cwd_path,"timestamp":"2026-12-09T09:00:00Z"}}),
+                json!({"timestamp":"2026-12-09T09:00:01Z","type":"event_msg","payload":{"type":"user_message","message":"nested checkout test"}}),
+            ]
+            .map(|r| r.to_string())
+            .join("\n")
+                + "\n";
+            fs::write(
+                codex_dir.join(format!("rollout-2026-12-09T09-00-00-{id}.jsonl")),
+                body,
+            )
+            .unwrap();
+        }
+
+        let git_path = root.join("hosted/lbrx-services/.git");
+        fs::write(
+            aicx_home.join("catalog/remotes.json"),
+            serde_json::to_string(&json!({
+                "schema": "aicx.catalog.remotes.v1",
+                "entries": {
+                    nested_cwd.to_string_lossy().to_string(): {
+                        "git_path": git_path.to_string_lossy().to_string(),
+                        "git_mtime_ns": 1,
+                        "project": "libraxisai/libraxis-api"
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // 1. Exact filter `lbrx-services` resolves via RemoteMemo checkout root to
+        // `libraxisai/libraxis-api` AND matches the session recorded in `.../lbrx-services/src/api`.
+        let by_alias = list_sessions(ListSessionsRequest {
+            user_home: &home,
+            aicx_home: &aicx_home,
+            project: Some("lbrx-services"),
+            projects: &[],
+            project_match: ProjectMatchMode::Exact,
+            agent: Some("codex"),
+            hours: 0,
+            since: None,
+            limit: 20,
+        })
+        .expect("nested checkout alias should resolve cleanly");
+        let ids: Vec<&str> = by_alias
+            .sessions
+            .iter()
+            .map(|s| s.session_id.as_str())
+            .collect();
+        assert!(ids.contains(&id_nested), "missing nested session: {ids:?}");
+        assert!(ids.contains(&id_wt), "missing worktree session: {ids:?}");
+
+        // 2. Mixed-case `LibraxisAI/libraxis-api` worktree + lowercase `libraxisai/libraxis-api`
+        // memo must case-fold into a single identity without triggering ambiguity on `libraxis-api`.
+        let by_repo = list_sessions(ListSessionsRequest {
+            user_home: &home,
+            aicx_home: &aicx_home,
+            project: Some("libraxis-api"),
+            projects: &[],
+            project_match: ProjectMatchMode::Exact,
+            agent: Some("codex"),
+            hours: 0,
+            since: None,
+            limit: 20,
+        })
+        .expect("case-folded identities must not report ambiguity");
+        assert_eq!(by_repo.matched, 2);
+
+        let _ = fs::remove_dir_all(root);
     }
 }

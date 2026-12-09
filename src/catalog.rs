@@ -1276,6 +1276,7 @@ fn entry_from_source(agent: AgentKind, source: &CatalogSource) -> CatalogEntry {
     let project = copilot
         .as_ref()
         .and_then(|metadata| metadata.project.clone())
+        .filter(|slug| slug.contains('/'))
         .or_else(|| {
             cwd.as_deref().and_then(|cwd| {
                 if agent == AgentKind::Codex {
@@ -1284,6 +1285,11 @@ fn entry_from_source(agent: AgentKind, source: &CatalogSource) -> CatalogEntry {
                     project_from_cwd(cwd)
                 }
             })
+        })
+        .or_else(|| {
+            copilot
+                .as_ref()
+                .and_then(|metadata| metadata.project.clone())
         })
         .or_else(|| infer_project_from_path(agent, &source.path))
         .map(|slug| canonicalize_project_slug(&slug));
@@ -1488,10 +1494,10 @@ fn merge_session_info(
 }
 
 fn enrich_runtime_runs(by_id: &mut BTreeMap<(String, String), CatalogEntry>, user_home: &Path) {
-    let runs = user_home
-        .join(".vibecrafted")
-        .join("control_plane")
-        .join("runtime_runs");
+    let runs = crate::source_path::resolve_relative_root(
+        user_home,
+        ".vibecrafted/control_plane/runtime_runs",
+    );
     if !runs.is_dir() {
         return;
     }
@@ -1800,6 +1806,9 @@ fn infer_project_from_path(agent: AgentKind, path: &Path) -> Option<String> {
 }
 
 fn project_from_cwd(cwd: &str) -> Option<String> {
+    if let Some((owner, repo)) = crate::sessions::worktree_owner_repo(cwd) {
+        return Some(canonicalize_project_slug(&format!("{owner}/{repo}")));
+    }
     let seg = cwd
         .trim_end_matches(['/', '\\'])
         .rsplit(['/', '\\'])
@@ -1838,7 +1847,10 @@ fn reattribute_catalog_entries(
         let Some(cwd) = entry.cwd.as_deref().filter(|cwd| !cwd.is_empty()) else {
             continue;
         };
-        if let Some(project) = memo.project_for(cwd) {
+        let resolved = memo.project_for(cwd).or_else(|| {
+            crate::sessions::worktree_owner_repo(cwd).map(|(owner, repo)| format!("{owner}/{repo}"))
+        });
+        if let Some(project) = resolved {
             let project = canonicalize_project_slug(&project);
             if entry.project.as_deref() != Some(project.as_str()) {
                 entry.project = Some(project);
@@ -1847,6 +1859,141 @@ fn reattribute_catalog_entries(
         }
     }
     changed
+}
+
+/// Resolve canonical `owner/repo` slugs associated with a local checkout
+/// directory basename (`lbrx-services` -> `libraxisai/libraxis-api`) using the
+/// persisted remote memo and, when running inside a matching checkout, its
+/// `origin` remote.
+pub fn remote_aliases_for_filter_at(aicx_home: &Path, raw_filter: &str) -> Vec<String> {
+    let trimmed = raw_filter.trim();
+    let bare = trimmed.strip_prefix('/').unwrap_or(trimmed).trim();
+    if bare.is_empty() || bare.contains('/') {
+        return Vec::new();
+    }
+    let mut out = BTreeSet::new();
+    if let Ok(cwd) = std::env::current_dir()
+        && let Some(slug) = checkout_remote_if_basename_matches(&cwd, bare)
+    {
+        out.insert(canonicalize_project_slug(&slug));
+    }
+    let memo = RemoteMemo::load(aicx_home);
+    for (checkout_cwd, entry) in &memo.entries {
+        if crate::sessions::worktree_owner_repo(checkout_cwd).is_some()
+            || crate::sessions::worktree_owner_repo(&entry.git_path).is_some()
+        {
+            continue;
+        }
+        let Some(project) = entry.project.as_deref() else {
+            continue;
+        };
+        let git_checkout_root = Path::new(&entry.git_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| *n == ".git")
+            .and_then(|_| Path::new(&entry.git_path).parent());
+        let checkout_match = if let Some(root) = git_checkout_root {
+            root.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case(bare))
+        } else {
+            checkout_cwd
+                .trim_end_matches(['/', '\\'])
+                .rsplit(['/', '\\'])
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case(bare))
+        };
+        if checkout_match {
+            out.insert(canonicalize_project_slug(project));
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// Fast in-memory lookup mapping a session's `source_path` or nested checkout
+/// `cwd` to its canonical `owner/repo` project identity from the durable
+/// catalog and `RemoteMemo`.
+#[derive(Debug, Default)]
+pub struct CanonicalSessionProjectLookup {
+    by_source_path: BTreeMap<PathBuf, String>,
+    by_checkout_root: BTreeMap<PathBuf, String>,
+}
+
+impl CanonicalSessionProjectLookup {
+    pub fn load(aicx_home: &Path) -> Self {
+        let mut by_source_path = BTreeMap::new();
+        if let Ok(entries) = read_entries_at(aicx_home) {
+            for entry in entries {
+                if let Some(project) = entry.project.as_deref()
+                    && project.contains('/')
+                {
+                    by_source_path.insert(
+                        PathBuf::from(entry.source_path),
+                        canonicalize_project_slug(project),
+                    );
+                }
+            }
+        }
+
+        let mut by_checkout_root = BTreeMap::new();
+        let memo = RemoteMemo::load(aicx_home);
+        for (checkout_cwd, entry) in &memo.entries {
+            if crate::sessions::worktree_owner_repo(checkout_cwd).is_some()
+                || crate::sessions::worktree_owner_repo(&entry.git_path).is_some()
+            {
+                continue;
+            }
+            let Some(project) = entry.project.as_deref() else {
+                continue;
+            };
+            let canonical = canonicalize_project_slug(project);
+            let root = Path::new(&entry.git_path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|n| *n == ".git")
+                .and_then(|_| Path::new(&entry.git_path).parent())
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from(checkout_cwd));
+            by_checkout_root.insert(root, canonical);
+        }
+
+        Self {
+            by_source_path,
+            by_checkout_root,
+        }
+    }
+
+    pub fn resolve_for_session(&self, source_path: &Path, repo_path: Option<&str>) -> Option<&str> {
+        if let Some(project) = self.by_source_path.get(source_path) {
+            return Some(project.as_str());
+        }
+        if let Some(repo_path) = repo_path {
+            for ancestor in Path::new(repo_path).ancestors() {
+                if let Some(project) = self.by_checkout_root.get(ancestor) {
+                    return Some(project.as_str());
+                }
+            }
+        }
+        None
+    }
+}
+
+fn checkout_remote_if_basename_matches(start: &Path, bare_name: &str) -> Option<String> {
+    let mut current = Some(start);
+    while let Some(dir) = current {
+        if dir.join(".git").exists() {
+            let matches = dir
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case(bare_name));
+            if matches {
+                return project_from_git_remote(&dir.to_string_lossy());
+            }
+            return None;
+        }
+        current = dir.parent();
+    }
+    None
 }
 
 /// Memoized `origin` resolution, keyed by checkout path.
@@ -2898,6 +3045,154 @@ mod tests {
                 .all(|row| row.source_path.contains(".x9bus")),
             "{refreshed:?}"
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn vibecrafted_worktree_paths_resolve_and_heal_to_owner_repo() {
+        assert_eq!(
+            project_from_cwd(
+                "/Users/polyversai/.vibecrafted/worktrees/vetcoders/vista-next/2026_1128/claude-work-261128-184613-06357"
+            ),
+            Some("vetcoders/vista-next".to_string())
+        );
+        assert_eq!(
+            project_from_cwd(
+                "/Users/polyversai/.vibecrafted/worktrees/LibraxisAI/libraxis-api/2026_1119/grok-work-261119-200408-33502/api-router"
+            ),
+            Some("libraxisai/libraxis-api".to_string())
+        );
+
+        let dir = test_root("worktree-heal");
+        let home = dir.join(".aicx");
+        fs::create_dir_all(catalog_dir_for(&home)).unwrap();
+        let mut entries = BTreeMap::new();
+        entries.insert(
+            ("claude".to_string(), "s1".to_string()),
+            CatalogEntry {
+                schema: CATALOG_SCHEMA.to_string(),
+                session_id: "s1".to_string(),
+                agent: "claude".to_string(),
+                project: Some("2026_1128/claude-work-261128-184613-06357".to_string()),
+                date: Some("2026-11-28".to_string()),
+                cwd: Some(
+                    "/Users/polyversai/.vibecrafted/worktrees/vetcoders/vista-next/2026_1128/claude-work-261128-184613-06357"
+                        .to_string(),
+                ),
+                source_path: "/nonexistent/s1.jsonl".to_string(),
+                source_len: Some(10),
+                source_mtime_ns: Some(1),
+                source_bundle_fingerprint: None,
+                title: None,
+                machine: None,
+                logical_session_id: None,
+                session_kind: None,
+            },
+        );
+        let mut memo = RemoteMemo::load(&home);
+        let changed = reattribute_catalog_entries(&mut entries, &mut memo);
+        assert_eq!(changed, 1);
+        assert_eq!(
+            entries[&("claude".to_string(), "s1".to_string())]
+                .project
+                .as_deref(),
+            Some("vetcoders/vista-next")
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn remote_memo_checkout_basename_and_xbus_shorthand_augment_project_resolution() {
+        let dir = test_root("checkout-alias");
+        let home = dir.join(".aicx");
+        fs::create_dir_all(catalog_dir_for(&home)).unwrap();
+        let mut memo = RemoteMemo::load(&home);
+        memo.entries.insert(
+            "/Users/polyversai/Libraxis/lbrx-services/src".to_string(),
+            RemoteMemoEntry {
+                git_path: "/Users/polyversai/Libraxis/lbrx-services/.git".to_string(),
+                git_mtime_ns: 1,
+                config_mtime_ns: Some(1),
+                project: Some("libraxisai/libraxis-api".to_string()),
+            },
+        );
+        memo.dirty = true;
+        memo.persist();
+
+        let corpus = vec![
+            "hosted/lbrx-services".to_string(),
+            "libraxisai/libraxis-api".to_string(),
+            "vetcoders/x9bus".to_string(),
+        ];
+
+        // Exact `--project lbrx-services` keeps the already-resolved `hosted/lbrx-services`
+        // bucket without silently mixing in `libraxisai/libraxis-api`.
+        let filters = vec!["lbrx-services".to_string()];
+        let mut exact_lbrx = crate::legacy_archive::resolve_project_identities(
+            &filters,
+            &corpus,
+            crate::legacy_archive::ProjectMatchMode::Exact,
+        )
+        .unwrap();
+        crate::mcp_session::augment_resolution_with_checkout_aliases(
+            &filters,
+            &corpus,
+            &home,
+            crate::legacy_archive::ProjectMatchMode::Exact,
+            &mut exact_lbrx,
+        )
+        .unwrap();
+        assert_eq!(
+            exact_lbrx.selected,
+            vec!["hosted/lbrx-services".to_string()]
+        );
+
+        // Fuzzy `--project lbrx-services` includes `libraxisai/libraxis-api` even when
+        // sessions ran in a `src/` subdirectory and `hosted/lbrx-services` also exists.
+        let mut fuzzy = crate::legacy_archive::resolve_project_identities(
+            &filters,
+            &corpus,
+            crate::legacy_archive::ProjectMatchMode::Fuzzy,
+        )
+        .unwrap();
+        crate::mcp_session::augment_resolution_with_checkout_aliases(
+            &filters,
+            &corpus,
+            &home,
+            crate::legacy_archive::ProjectMatchMode::Fuzzy,
+            &mut fuzzy,
+        )
+        .unwrap();
+        assert!(
+            fuzzy
+                .selected
+                .contains(&"libraxisai/libraxis-api".to_string())
+        );
+        assert!(fuzzy.selected.contains(&"hosted/lbrx-services".to_string()));
+
+        assert!(
+            remote_aliases_for_filter_at(&home, "src").is_empty(),
+            "nested subdirectory cwd must not turn `src` into a checkout alias"
+        );
+
+        // Exact `--project /xbus` resolves to `vetcoders/x9bus` when no literal `xbus` exists.
+        let xbus_filters = vec!["/xbus".to_string()];
+        let mut exact_xbus = crate::legacy_archive::resolve_project_identities(
+            &xbus_filters,
+            &corpus,
+            crate::legacy_archive::ProjectMatchMode::Exact,
+        )
+        .unwrap();
+        crate::mcp_session::augment_resolution_with_checkout_aliases(
+            &xbus_filters,
+            &corpus,
+            &home,
+            crate::legacy_archive::ProjectMatchMode::Exact,
+            &mut exact_xbus,
+        )
+        .unwrap();
+        assert!(exact_xbus.unresolved_filters.is_empty());
+        assert_eq!(exact_xbus.selected, vec!["vetcoders/x9bus".to_string()]);
         fs::remove_dir_all(dir).unwrap();
     }
 }
