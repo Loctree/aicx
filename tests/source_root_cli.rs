@@ -272,5 +272,81 @@ fn config_source_root_falls_back_to_os_home_for_unmirrored_agy_and_x9bus_unless_
         "expected empty vault to admit OS-home fallback, got {empty_vault_rows}"
     );
 
+    // 6. Empty config vault + sessions only under external `COPILOT_HOME` starts,
+    // lists, and indexes cleanly; same-home `[sources].root` + external `COPILOT_HOME`
+    // is admitted by `SourceAllowlist` as well.
+    let copilot_only_test = test.join("copilot-only");
+    let copilot_os_home = copilot_only_test.join("os-home");
+    let copilot_runtime = copilot_os_home.join(".aicx");
+    let copilot_empty_vault = copilot_only_test.join("vault");
+    let custom_copilot_home = copilot_only_test.join("custom-copilot-home");
+    let copilot_sid = "22222222-2222-4222-8222-222222222222";
+    let copilot_session_dir = custom_copilot_home.join("session-state").join(copilot_sid);
+    fs::create_dir_all(&copilot_os_home).unwrap();
+    fs::create_dir_all(&copilot_runtime).unwrap();
+    fs::create_dir_all(&copilot_empty_vault).unwrap();
+    fs::create_dir_all(&copilot_session_dir).unwrap();
+    let copilot_os_home = copilot_os_home.canonicalize().unwrap();
+    let copilot_runtime = copilot_runtime.canonicalize().unwrap();
+    let copilot_empty_vault = copilot_empty_vault.canonicalize().unwrap();
+    let custom_copilot_home = custom_copilot_home.canonicalize().unwrap();
+    fs::write(
+        copilot_session_dir.join("events.jsonl"),
+        format!(
+            "{}\n{}\n",
+            json!({
+                "type": "session.start",
+                "timestamp": "2026-12-08T10:00:00Z",
+                "data": { "sessionId": copilot_sid, "context": { "cwd": cwd } }
+            }),
+            json!({
+                "type": "user.message",
+                "timestamp": "2026-12-08T10:00:05Z",
+                "data": { "content": "Custom COPILOT_HOME fallback session" }
+            })
+        ),
+    )
+    .unwrap();
+    fs::write(
+        copilot_runtime.join("config.toml"),
+        format!("[sources]\nroot = {}\n", json!(copilot_empty_vault)),
+    )
+    .unwrap();
+    let copilot_listed = command(&copilot_os_home, &copilot_runtime)
+        .env("COPILOT_HOME", &custom_copilot_home)
+        .args(["sessions", "list", "--agent", "copilot", "--all", "--json"])
+        .output()
+        .unwrap();
+    success(copilot_listed.clone());
+    let copilot_rows: serde_json::Value = serde_json::from_slice(&copilot_listed.stdout).unwrap();
+    assert!(
+        copilot_rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["session_id"] == copilot_sid),
+        "expected empty vault + COPILOT_HOME fallback, got {copilot_rows}"
+    );
+
+    // Same-home `[sources].root` + external `COPILOT_HOME` indexes without allowlist rejection.
+    fs::write(
+        copilot_runtime.join("config.toml"),
+        format!("[sources]\nroot = {}\n", json!(copilot_os_home)),
+    )
+    .unwrap();
+    success(
+        command(&copilot_os_home, &copilot_runtime)
+            .env("COPILOT_HOME", &custom_copilot_home)
+            .arg("index")
+            .output()
+            .unwrap(),
+    );
+    let same_home_catalog =
+        fs::read_to_string(copilot_runtime.join("catalog/sessions.jsonl")).unwrap();
+    assert!(
+        same_home_catalog.contains(copilot_sid),
+        "expected same-home config + COPILOT_HOME session in catalog: {same_home_catalog}"
+    );
+
     fs::remove_dir_all(test).unwrap();
 }

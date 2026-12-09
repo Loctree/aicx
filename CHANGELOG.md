@@ -24,10 +24,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   in session discovery and catalog indexing even after worktree directories have
   been pruned from disk.
 - Admit local OS-home stores when a configured non-isolated `[sources].root`
-  vault is newly mounted or empty, preserve `COPILOT_HOME` precedence and active
-  root matching under implicit OS-home fallback, and propagate `PermissionDenied`
-  errors during relative and Copilot source-root resolution instead of silently
-  skipping unreadable roots.
+  vault is newly mounted or empty, apply OS-home fallback consistently in
+  `aicx_session` lookup and `COPILOT_HOME` startup/allowlist admission, preserve
+  `COPILOT_HOME` precedence and active root matching under implicit OS-home
+  fallback, and propagate `PermissionDenied` errors during relative and Copilot
+  source-root resolution instead of silently skipping unreadable roots.
 - Harden `tools/install-mcp-service.sh` with `wait_until_unloaded` polling and
   `launchctl bootstrap` retries after `bootout` so service reloads do not race
   macOS `launchd` teardown.

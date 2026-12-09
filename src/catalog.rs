@@ -1887,24 +1887,95 @@ pub fn remote_aliases_for_filter_at(aicx_home: &Path, raw_filter: &str) -> Vec<S
         let Some(project) = entry.project.as_deref() else {
             continue;
         };
-        let git_checkout_match = Path::new(&entry.git_path)
+        let git_checkout_root = Path::new(&entry.git_path)
             .file_name()
             .and_then(|n| n.to_str())
             .filter(|n| *n == ".git")
-            .and_then(|_| Path::new(&entry.git_path).parent())
-            .and_then(|root| root.file_name())
-            .and_then(|n| n.to_str())
-            .is_some_and(|name| name.eq_ignore_ascii_case(bare));
-        let cwd_basename_match = checkout_cwd
-            .trim_end_matches(['/', '\\'])
-            .rsplit(['/', '\\'])
-            .next()
-            .is_some_and(|name| name.eq_ignore_ascii_case(bare));
-        if git_checkout_match || cwd_basename_match {
+            .and_then(|_| Path::new(&entry.git_path).parent());
+        let checkout_match = if let Some(root) = git_checkout_root {
+            root.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case(bare))
+        } else {
+            checkout_cwd
+                .trim_end_matches(['/', '\\'])
+                .rsplit(['/', '\\'])
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case(bare))
+        };
+        if checkout_match {
             out.insert(canonicalize_project_slug(project));
         }
     }
     out.into_iter().collect()
+}
+
+/// Fast in-memory lookup mapping a session's `source_path` or nested checkout
+/// `cwd` to its canonical `owner/repo` project identity from the durable
+/// catalog and `RemoteMemo`.
+#[derive(Debug, Default)]
+pub struct CanonicalSessionProjectLookup {
+    by_source_path: BTreeMap<PathBuf, String>,
+    by_checkout_root: BTreeMap<PathBuf, String>,
+}
+
+impl CanonicalSessionProjectLookup {
+    pub fn load(aicx_home: &Path) -> Self {
+        let mut by_source_path = BTreeMap::new();
+        if let Ok(entries) = read_entries_at(aicx_home) {
+            for entry in entries {
+                if let Some(project) = entry.project.as_deref()
+                    && project.contains('/')
+                {
+                    by_source_path.insert(
+                        PathBuf::from(entry.source_path),
+                        canonicalize_project_slug(project),
+                    );
+                }
+            }
+        }
+
+        let mut by_checkout_root = BTreeMap::new();
+        let memo = RemoteMemo::load(aicx_home);
+        for (checkout_cwd, entry) in &memo.entries {
+            if crate::sessions::worktree_owner_repo(checkout_cwd).is_some()
+                || crate::sessions::worktree_owner_repo(&entry.git_path).is_some()
+            {
+                continue;
+            }
+            let Some(project) = entry.project.as_deref() else {
+                continue;
+            };
+            let canonical = canonicalize_project_slug(project);
+            let root = Path::new(&entry.git_path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|n| *n == ".git")
+                .and_then(|_| Path::new(&entry.git_path).parent())
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from(checkout_cwd));
+            by_checkout_root.insert(root, canonical);
+        }
+
+        Self {
+            by_source_path,
+            by_checkout_root,
+        }
+    }
+
+    pub fn resolve_for_session(&self, source_path: &Path, repo_path: Option<&str>) -> Option<&str> {
+        if let Some(project) = self.by_source_path.get(source_path) {
+            return Some(project.as_str());
+        }
+        if let Some(repo_path) = repo_path {
+            for ancestor in Path::new(repo_path).ancestors() {
+                if let Some(project) = self.by_checkout_root.get(ancestor) {
+                    return Some(project.as_str());
+                }
+            }
+        }
+        None
+    }
 }
 
 fn checkout_remote_if_basename_matches(start: &Path, bare_name: &str) -> Option<String> {
@@ -3098,6 +3169,11 @@ mod tests {
                 .contains(&"libraxisai/libraxis-api".to_string())
         );
         assert!(fuzzy.selected.contains(&"hosted/lbrx-services".to_string()));
+
+        assert!(
+            remote_aliases_for_filter_at(&home, "src").is_empty(),
+            "nested subdirectory cwd must not turn `src` into a checkout alias"
+        );
 
         // Exact `--project /xbus` resolves to `vetcoders/x9bus` when no literal `xbus` exists.
         let xbus_filters = vec!["/xbus".to_string()];

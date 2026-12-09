@@ -153,17 +153,31 @@ pub fn configure_source_root(cli: Option<PathBuf>) -> Result<()> {
         );
         provider_roots.push(canonical);
     }
-    if origin == SourceRootOrigin::Config
-        && !isolate
-        && let Some(os_home) = crate::os_user_home()
-        && let Ok(os_root) = os_home.canonicalize()
-        && os_root != root
-    {
-        for relative in missing_relatives {
-            let fallback = os_root.join(relative);
-            if fallback.try_exists().unwrap_or(false)
-                && let Ok(canonical) = fallback.canonicalize()
-                && canonical.starts_with(&os_root)
+    if origin == SourceRootOrigin::Config && !isolate {
+        if let Some(os_home) = crate::os_user_home()
+            && let Ok(os_root) = os_home.canonicalize()
+            && os_root != root
+        {
+            for relative in missing_relatives {
+                let fallback = os_root.join(relative);
+                if fallback.try_exists().unwrap_or(false)
+                    && let Ok(canonical) = fallback.canonicalize()
+                    && canonical.starts_with(&os_root)
+                    && canonical.is_dir()
+                    && !provider_roots.contains(&canonical)
+                {
+                    provider_roots.push(canonical);
+                }
+            }
+        }
+        let copilot_base = crate::os_user_home()
+            .and_then(|h| h.canonicalize().ok())
+            .unwrap_or_else(|| root.clone());
+        let primary_copilot_exists = root.join(".copilot/session-state").try_exists()?;
+        if copilot_base == root || !primary_copilot_exists {
+            let copilot_fb = crate::session_catalog::copilot_session_root(&copilot_base);
+            if copilot_fb.try_exists().unwrap_or(false)
+                && let Ok(canonical) = copilot_fb.canonicalize()
                 && canonical.is_dir()
                 && !provider_roots.contains(&canonical)
             {
@@ -386,6 +400,16 @@ pub fn catalog_path_matches_active_roots(path: &Path, primary_home: &Path) -> bo
                 return true;
             }
         }
+    } else if !source_root_is_strict_isolation() {
+        let copilot_fb = crate::session_catalog::copilot_session_root(primary_home);
+        if path.starts_with(&copilot_fb) {
+            return true;
+        }
+        if let Ok(copilot_canonical) = copilot_fb.canonicalize()
+            && path.starts_with(&copilot_canonical)
+        {
+            return true;
+        }
     }
     false
 }
@@ -483,7 +507,9 @@ impl SourceAllowlist {
                 roots.push(fb.join(rel));
             }
         }
-        if origin == SourceRootOrigin::OsHomeImplicit {
+        if origin == SourceRootOrigin::OsHomeImplicit
+            || (origin == SourceRootOrigin::Config && !isolate && fallback_home.is_none())
+        {
             roots.push(crate::session_catalog::copilot_session_root(
                 &effective_root,
             ));

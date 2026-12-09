@@ -2531,6 +2531,7 @@ fn run_sessions_list(
         && !filters.is_empty()
     {
         let aicx_home = aicx::aicx_home::ensure()?;
+        let project_lookup = aicx::catalog::CanonicalSessionProjectLookup::load(&aicx_home);
         let resolved = aicx::mcp_session::resolve_session_project_filters(
             filters,
             &selected,
@@ -2538,7 +2539,9 @@ fn run_sessions_list(
             *project_match,
         )
         .map_err(|error| anyhow::anyhow!("{error}"))?;
-        selected.retain(|session| aicx::mcp_session::session_matches_project(session, &resolved));
+        selected.retain(|session| {
+            aicx::mcp_session::session_matches_project_at(session, &resolved, &project_lookup)
+        });
         if limit > 0 && selected.len() > limit {
             selected.truncate(limit);
         }
