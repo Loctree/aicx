@@ -437,10 +437,7 @@ pub fn replay_bus_reader(reader: impl Read) -> anyhow::Result<BusReplay> {
 
 /// Every bus root for one operator home, the current product first.
 pub fn bus_roots(user_home: &Path) -> Vec<PathBuf> {
-    BUS_ROOTS_RELATIVE
-        .iter()
-        .map(|relative| user_home.join(relative))
-        .collect()
+    crate::source_path::resolve_relative_roots(user_home, &BUS_ROOTS_RELATIVE)
 }
 
 /// Every bus ledger on disk under every bus root: live channel files and

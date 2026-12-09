@@ -114,6 +114,10 @@ fn help_for(cmd: &str) -> String {
     let bin = ensure_aicx_binary_exists();
     let output = Command::new(&bin)
         .args([cmd, "--help"])
+        .env("NO_COLOR", "1")
+        .env_remove("FORCE_COLOR")
+        .env_remove("CLICOLOR_FORCE")
+        .env_remove("CLICOLOR")
         .output()
         .unwrap_or_else(|e| panic!("run aicx {cmd} --help: {e}"));
     assert!(

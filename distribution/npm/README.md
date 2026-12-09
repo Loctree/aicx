@@ -87,9 +87,9 @@ distribution/npm/
 ## Repo maintenance workflow
 
 ```bash
-node distribution/npm/sync-version.mjs 0.17.1
-node distribution/npm/sync-version.mjs --check 0.17.1
-node distribution/npm/verify-metadata.mjs 0.17.1 --platform=<native-platform>
+node distribution/npm/sync-version.mjs 0.17.2
+node distribution/npm/sync-version.mjs --check 0.17.2
+node distribution/npm/verify-metadata.mjs 0.17.2 --platform=<native-platform>
 ```
 
 See [PUBLISHING.md](./PUBLISHING.md) for the publish flow.

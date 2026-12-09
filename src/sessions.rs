@@ -251,12 +251,53 @@ fn project_label_from_cwd(cwd: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+fn looks_like_worktree_stamp(segment: &str) -> bool {
+    segment.len() >= 4
+        && segment
+            .as_bytes()
+            .get(..4)
+            .is_some_and(|prefix| prefix.iter().all(u8::is_ascii_digit))
+}
+
+fn valid_worktree_slug_segment(segment: &str) -> bool {
+    segment.len() >= 2
+        && !looks_like_worktree_stamp(segment)
+        && segment
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+}
+
+/// Extract `(owner, repo)` from Vibecrafted worktree paths shaped
+/// `…/.vibecrafted/worktrees/<owner>/<repo>/<YYYY_MMDD>/<task-dir>[/…]` or
+/// `…/worktrees/<owner>/<repo>/<YYYY_MMDD>/<task-dir>[/…]`.
+pub(crate) fn worktree_owner_repo(cwd: &str) -> Option<(String, String)> {
+    let segments: Vec<&str> = cwd.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+    let wt = segments
+        .iter()
+        .rposition(|s| s.eq_ignore_ascii_case("worktrees"))?;
+    if wt + 3 < segments.len() {
+        let owner = segments[wt + 1];
+        let repo = segments[wt + 2];
+        let stamp = segments[wt + 3];
+        let under_vibecrafted = wt > 0 && segments[wt - 1].eq_ignore_ascii_case(".vibecrafted");
+        if (looks_like_worktree_stamp(stamp) || under_vibecrafted)
+            && valid_worktree_slug_segment(owner)
+            && valid_worktree_slug_segment(repo)
+        {
+            return Some((owner.to_string(), repo.to_string()));
+        }
+    }
+    None
+}
+
 /// Path-shape fallback for cwds that do not exist on this host (sessions
-/// synced from another machine): the fleet worktree layout is
-/// `…/<repo>/<stamp>/worktrees/<task-dir>`, so a `worktrees` segment means
-/// the task dir is NOT the project. Label with the nearest preceding segment
-/// that does not look like a date stamp (leading digit).
+/// synced from another machine or pruned worktrees): recognizes both
+/// `…/.vibecrafted/worktrees/<owner>/<repo>/<stamp>/<task-dir>` and the older
+/// `…/<repo>/<stamp>/worktrees/<task-dir>` layout.
 fn worktree_layout_label(cwd: &str) -> Option<String> {
+    if let Some((_, repo)) = worktree_owner_repo(cwd) {
+        return Some(repo);
+    }
     let segments: Vec<&str> = cwd.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
     let worktrees_at = segments.iter().rposition(|s| *s == "worktrees")?;
     segments[..worktrees_at]
@@ -2698,62 +2739,63 @@ pub fn discover_sessions_at(
     });
     if agent.is_none_or(|a| a == "claude") {
         discovered.extend(discover_claude_sessions(
-            &home.join(".claude").join("projects"),
+            &crate::source_path::resolve_relative_root(home, ".claude/projects"),
             modified_after,
             cwd_filter,
         ));
     }
     if agent.is_none_or(|a| a == "codex") {
         discovered.extend(discover_codex_sessions(
-            &home.join(".codex").join("sessions"),
+            &crate::source_path::resolve_relative_root(home, ".codex/sessions"),
             modified_after,
         ));
     }
     if agent.is_none_or(|a| a == "grok") {
         discovered.extend(discover_grok_sessions(
-            &home.join(".grok").join("sessions"),
+            &crate::source_path::resolve_relative_root(home, ".grok/sessions"),
             modified_after,
             cwd_filter,
         ));
     }
     if agent.is_none_or(|a| a == "gemini") {
         discovered.extend(discover_gemini_sessions(
-            &home.join(".gemini").join("tmp"),
+            &crate::source_path::resolve_relative_root(home, ".gemini/tmp"),
             modified_after,
             cwd_filter,
         ));
     }
     if agent.is_none_or(|a| a == "junie") {
         discovered.extend(discover_junie_sessions(
-            &home.join(".junie").join("sessions"),
+            &crate::source_path::resolve_relative_root(home, ".junie/sessions"),
             modified_after,
         ));
     }
     if agent.is_none_or(|a| a == "kimi") {
         discovered.extend(discover_kimi_sessions(
-            &home.join(".kimi-code").join("sessions"),
+            &crate::source_path::resolve_relative_root(home, ".kimi-code/sessions"),
             modified_after,
         ));
     }
     if agent.is_none_or(|a| a == "cursor") {
         discovered.extend(discover_cursor_sessions(
-            &home.join(".cursor").join("projects"),
+            &crate::source_path::resolve_relative_root(home, ".cursor/projects"),
             modified_after,
             cwd_filter,
         ));
     }
     if agent.is_none_or(|a| a == "copilot") {
-        discovered.extend(discover_copilot_sessions(
-            &crate::session_catalog::copilot_session_root(home),
-            modified_after,
-            cwd_filter,
-        ));
+        for root in
+            crate::source_path::provider_roots(crate::session_catalog::AgentKind::Copilot, home)
+        {
+            discovered.extend(discover_copilot_sessions(&root, modified_after, cwd_filter));
+        }
     }
     if agent.is_none_or(|raw| {
         crate::session_catalog::AgentKind::parse(raw)
             == Some(crate::session_catalog::AgentKind::Omp)
     }) {
-        for root in crate::session_catalog::omp_session_roots(home) {
+        for root in crate::source_path::provider_roots(crate::session_catalog::AgentKind::Omp, home)
+        {
             discovered.extend(discover_omp_sessions(&root, modified_after, cwd_filter));
         }
     }
@@ -2761,7 +2803,8 @@ pub fn discover_sessions_at(
         crate::session_catalog::AgentKind::parse(raw)
             == Some(crate::session_catalog::AgentKind::Agy)
     }) {
-        for root in crate::session_catalog::agy_session_roots(home) {
+        for root in crate::source_path::provider_roots(crate::session_catalog::AgentKind::Agy, home)
+        {
             discovered.extend(discover_agy_sessions(&root, modified_after, cwd_filter));
         }
     }
@@ -2797,7 +2840,7 @@ pub fn find_session_by_id(home: &Path, id: &str) -> Option<SessionInfo> {
     // sorted so an ambiguous prefix resolves deterministically (warn + first
     // by path) instead of in fs::read_dir order — mirrors the codex/junie
     // branches.
-    let claude_root = home.join(".claude").join("projects");
+    let claude_root = crate::source_path::resolve_relative_root(home, ".claude/projects");
     if let Ok(dirs) = fs::read_dir(&claude_root) {
         let mut candidates: Vec<(PathBuf, Option<String>)> = Vec::new();
         for d in dirs.flatten() {
@@ -2842,7 +2885,10 @@ pub fn find_session_by_id(home: &Path, id: &str) -> Option<SessionInfo> {
     // whole-stem prefix match for non-rollout-shaped names. Walk without
     // following symlinks and with the same depth cap as discovery.
     let mut candidates: Vec<PathBuf> = Vec::new();
-    let mut stack = vec![(home.join(".codex").join("sessions"), 0usize)];
+    let mut stack = vec![(
+        crate::source_path::resolve_relative_root(home, ".codex/sessions"),
+        0usize,
+    )];
     while let Some((dir, depth)) = stack.pop() {
         let Ok(read) = fs::read_dir(&dir) else {
             continue;
@@ -2886,7 +2932,7 @@ pub fn find_session_by_id(home: &Path, id: &str) -> Option<SessionInfo> {
     // Gemini: id lives in the header; scan (few files). Matches are collected
     // and sorted (session id, then path) so an ambiguous prefix resolves
     // deterministically with a warning — mirrors the codex/junie branches.
-    let gemini_root = home.join(".gemini").join("tmp");
+    let gemini_root = crate::source_path::resolve_relative_root(home, ".gemini/tmp");
     if let Ok(dirs) = fs::read_dir(&gemini_root) {
         let mut candidates: Vec<SessionInfo> = Vec::new();
         for d in dirs.flatten() {
@@ -2931,7 +2977,7 @@ pub fn find_session_by_id(home: &Path, id: &str) -> Option<SessionInfo> {
     // Junie: the session id is the dir name minus the `session-` prefix; match
     // a prefix of that segment, no file read until a name matches. Sorted for
     // a deterministic pick on ambiguous prefixes (mirrors the codex branch).
-    let junie_root = home.join(".junie").join("sessions");
+    let junie_root = crate::source_path::resolve_relative_root(home, ".junie/sessions");
     if let Ok(dirs) = fs::read_dir(&junie_root) {
         let mut candidates: Vec<(String, PathBuf)> = Vec::new();
         for d in dirs.flatten() {
@@ -2971,7 +3017,7 @@ pub fn find_session_by_id(home: &Path, id: &str) -> Option<SessionInfo> {
 
     // Grok: parent-dir UUID of chat_history.jsonl, or a rollout-shaped stem.
     // Discovery remaps the stem `chat_history` to that UUID.
-    let grok_root = home.join(".grok").join("sessions");
+    let grok_root = crate::source_path::resolve_relative_root(home, ".grok/sessions");
     if grok_root.is_dir() {
         let mut candidates: Vec<SessionInfo> = discover_grok_sessions(&grok_root, None, None)
             .into_iter()
@@ -2997,7 +3043,7 @@ pub fn find_session_by_id(home: &Path, id: &str) -> Option<SessionInfo> {
     // above `wire.jsonl` (`wire.jsonl` → `<agentId>` → `agents` →
     // `session_<uuid>`); discovery maps each lane to its catalog identity
     // (bare uuid for `main`, `<uuid>:<agentId>` for subagents).
-    let kimi_root = home.join(".kimi-code").join("sessions");
+    let kimi_root = crate::source_path::resolve_relative_root(home, ".kimi-code/sessions");
     if kimi_root.is_dir() {
         let mut candidates: Vec<SessionInfo> = discover_kimi_sessions(&kimi_root, None)
             .into_iter()
@@ -3019,26 +3065,30 @@ pub fn find_session_by_id(home: &Path, id: &str) -> Option<SessionInfo> {
         }
     }
 
-    let copilot_root = crate::session_catalog::copilot_session_root(home);
-    if copilot_root.exists() {
-        match crate::session_catalog::SessionCatalog::new(
-            crate::session_catalog::AgentKind::Copilot,
-            &copilot_root,
-        )
-        .and_then(|catalog| catalog.resolve(id))
-        {
-            Ok(resolved) => {
-                return scan_copilot_session_file(
-                    &resolved.source.path,
-                    &resolved.source.source_id,
-                );
+    for copilot_root in
+        crate::source_path::provider_roots(crate::session_catalog::AgentKind::Copilot, home)
+    {
+        if copilot_root.exists() {
+            match crate::session_catalog::SessionCatalog::new(
+                crate::session_catalog::AgentKind::Copilot,
+                &copilot_root,
+            )
+            .and_then(|catalog| catalog.resolve(id))
+            {
+                Ok(resolved) => {
+                    return scan_copilot_session_file(
+                        &resolved.source.path,
+                        &resolved.source.source_id,
+                    );
+                }
+                Err(crate::session_catalog::CatalogError::Missing { .. }) => {}
+                Err(error) => eprintln!("aicx: session: copilot lookup failed: {error}"),
             }
-            Err(crate::session_catalog::CatalogError::Missing { .. }) => {}
-            Err(error) => eprintln!("aicx: session: copilot lookup failed: {error}"),
         }
     }
 
-    for omp_root in crate::session_catalog::omp_session_roots(home) {
+    for omp_root in crate::source_path::provider_roots(crate::session_catalog::AgentKind::Omp, home)
+    {
         match omp_root.try_exists() {
             Ok(true) => {}
             Ok(false) => continue,
@@ -3064,7 +3114,8 @@ pub fn find_session_by_id(home: &Path, id: &str) -> Option<SessionInfo> {
         }
     }
 
-    for agy_root in crate::session_catalog::agy_session_roots(home) {
+    for agy_root in crate::source_path::provider_roots(crate::session_catalog::AgentKind::Agy, home)
+    {
         match agy_root.try_exists() {
             Ok(true) => {}
             Ok(false) => continue,

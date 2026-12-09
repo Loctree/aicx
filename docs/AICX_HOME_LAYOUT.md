@@ -185,6 +185,12 @@ Session logs are discovered independently of `AICX_HOME`, using this precedence:
 per home when no process-wide root was configured, so subsequent `search --session`
 and `read` calls keep honoring the configured source root.
 
+When `[sources].root` (`SourceRootOrigin::Config`) points at a shared/synced vault that
+omits local-only provider directories (such as `~/.gemini/antigravity-cli/conversations`,
+`~/.x9bus`, or `~/.omp`), AICX falls back per missing provider directory to the OS user
+home unless `[sources].isolate = true` is set. Explicit `--source-root` and
+`AICX_SOURCE_ROOT` overrides remain strictly isolated with no OS-home fallback.
+
 ### Isolation notice
 
 Setting `AICX_HOME` moves AICX's own catalog, index, and cache files, **not**

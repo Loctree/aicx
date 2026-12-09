@@ -268,6 +268,17 @@ service_loaded() {
   launchctl print "$(gui_domain)/$LABEL" >/dev/null 2>&1
 }
 
+wait_until_unloaded() {
+  local target="$1" ticks=0
+  while launchctl print "$target" >/dev/null 2>&1; do
+    ticks=$((ticks + 1))
+    if [ "$ticks" -ge 25 ]; then
+      break
+    fi
+    sleep 0.2
+  done
+}
+
 # Capture bootstrap stderr so Apple's "retry as root" hint never reaches the
 # operator as the last word. A failed bootstrap must not abort the installer
 # (`set -e`): the plist is already written and will load at the next Aqua login.
@@ -296,11 +307,15 @@ fi
 # install never leaves two HTTP MCP readers. Then idempotent refresh of the
 # canonical label without deleting the plist we just wrote.
 retire_launchd_label "$LEGACY_LABEL"
+wait_until_unloaded "$(gui_domain)/$LEGACY_LABEL"
 launchctl bootout "$(gui_domain)/$LABEL" 2>/dev/null || true
-if ! try_bootstrap; then
+wait_until_unloaded "$(gui_domain)/$LABEL"
+for _attempt in 1 2 3; do
+  if try_bootstrap; then
+    break
+  fi
   sleep 1
-  try_bootstrap || true
-fi
+done
 
 if service_loaded; then
   note "mcp service: dashboard http://$HOST:$PORT/ and MCP http://$HOST:$PORT/mcp via $LABEL"
