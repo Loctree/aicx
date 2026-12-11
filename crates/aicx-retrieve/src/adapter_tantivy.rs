@@ -315,6 +315,31 @@ impl TantivyAdapter {
         Ok(ids)
     }
 
+    /// Stored metadata for specific chunk ids. Each hit still decompresses
+    /// that document's store block, so callers must pass a small set (index
+    /// rows missing from the catalog), never the whole term dictionary.
+    pub fn metadata_for_chunk_ids(&self, ids: &[String]) -> Result<Vec<serde_json::Value>> {
+        if ids.is_empty() || self.doc_count == 0 {
+            return Ok(Vec::new());
+        }
+        let reader = self.index.reader().context("open tantivy reader")?;
+        let searcher = reader.searcher();
+        let mut metadata = Vec::with_capacity(ids.len());
+        for (rank, id) in ids.iter().enumerate() {
+            let term = Term::from_field_text(self.fields.id, id);
+            let query = TermQuery::new(term, IndexRecordOption::Basic);
+            let collector = TopDocs::with_limit(1).order_by_score();
+            let docs = searcher
+                .search(&query, &collector)
+                .with_context(|| format!("lookup chunk id rank={rank}"))?;
+            for (score, address) in docs {
+                let hit = self.hit_from_doc(&searcher, score, rank, address)?;
+                metadata.push(hit.metadata);
+            }
+        }
+        Ok(metadata)
+    }
+
     fn refresh_stats(&mut self) -> Result<LexicalCommitId> {
         self.commit_id = read_commit_id(&self.index)?;
         self.doc_count = read_doc_count(&self.index)?;

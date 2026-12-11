@@ -1108,6 +1108,10 @@ fn source_agent_matches(agent: &str, filter: &IntentSourceFilter) -> bool {
     agent == want
 }
 
+/// Scope-hole classifier for stored chunk metadata.
+///
+/// Inject does not scan every stored block. It calls this only for chunk ids
+/// that have no catalog row, which is the hole the full census used to count.
 #[cfg(feature = "app")]
 #[derive(Debug, PartialEq, Eq)]
 struct CurrentMetadataFact {
@@ -1223,48 +1227,61 @@ fn collect_intent_files_from_index(
         live,
     };
     let adapter = crate::steer_index::open_current_adapter_at(aicx_home).ok()?;
-    let current_metadata = adapter
-        .scan_metadata(adapter.doc_count, |metadata| {
-            current_metadata_fact(metadata, project, source_filter).is_some()
-        })
-        .ok()?;
+    // Chunk ids are `{agent}:{session_id}` STRING terms. The term dictionary
+    // is the membership census. `scan_metadata` would decompress every stored
+    // body (metadata_json shares that block) and blows the 15s inject budget.
+    // Scope flags still live in that JSON. Read them only for chunk ids that
+    // have no catalog row: those are the holes a full census used to count,
+    // and a missing row cannot be re-sourced from the catalog.
+    let chunk_ids = adapter.scan_chunk_ids().ok()?;
     let mut current_ids = BTreeSet::new();
-    let mut current_flagged_for_project = BTreeSet::new();
-    let mut unidentified_flagged = 0usize;
-    for metadata in current_metadata {
-        let fact = current_metadata_fact(&metadata, project, source_filter)
-            .expect("scan predicate admitted this metadata");
-        if let Some(key) = fact.key {
-            current_ids.insert(key.clone());
-            if fact.flagged_for_project {
-                current_flagged_for_project.insert(key);
-            }
-        } else if fact.flagged_for_project {
-            unidentified_flagged += 1;
-            crate::diagnostics::log_describe(
-                "intents_index_metadata_unidentified scope_flagged=true",
-            );
-        }
-    }
-
+    let mut unmatched_chunk_ids = Vec::new();
     let entries = crate::catalog::read_entries_at(aicx_home).ok()?;
     if entries.is_empty() {
         return None;
     }
     let catalog_ids = entries
         .iter()
-        .map(|entry| (entry.agent.clone(), entry.session_id.clone()))
+        .map(|entry| (entry.agent.as_str(), entry.session_id.as_str()))
         .collect::<BTreeSet<_>>();
-    let unmatched_flagged = current_flagged_for_project
-        .difference(&catalog_ids)
-        .cloned()
-        .collect::<Vec<_>>();
-    for (agent, session_id) in &unmatched_flagged {
-        crate::diagnostics::log_describe(&format!(
-            "intents_index_resource_unmatched agent={agent} session_id={session_id}"
-        ));
+    for id in chunk_ids {
+        let Some((agent, session_id)) = id.split_once(':') else {
+            unmatched_chunk_ids.push(id);
+            continue;
+        };
+        if agent.is_empty() || session_id.is_empty() {
+            unmatched_chunk_ids.push(id);
+            continue;
+        }
+        if source_filter.agent.is_some() && !source_agent_matches(agent, source_filter) {
+            continue;
+        }
+        if !catalog_ids.contains(&(agent, session_id)) {
+            unmatched_chunk_ids.push(id);
+            continue;
+        }
+        current_ids.insert((agent.to_string(), session_id.to_string()));
     }
-    let mut source_errors = unmatched_flagged.len() + unidentified_flagged;
+    let unmatched_metadata = adapter.metadata_for_chunk_ids(&unmatched_chunk_ids).ok()?;
+    let mut source_errors = 0usize;
+    for metadata in unmatched_metadata {
+        let Some(fact) = current_metadata_fact(&metadata, project, source_filter) else {
+            continue;
+        };
+        if !fact.flagged_for_project {
+            continue;
+        }
+        source_errors += 1;
+        match fact.key {
+            Some((agent, session_id)) => crate::diagnostics::log_describe(&format!(
+                "intents_index_resource_unmatched agent={agent} session_id={session_id}"
+            )),
+            None => crate::diagnostics::log_describe(
+                "intents_index_metadata_unidentified scope_flagged=true",
+            ),
+        }
+    }
+    drop(catalog_ids);
     let mut selected = Vec::new();
     for original_entry in entries {
         if !source_agent_matches(&original_entry.agent, source_filter) {

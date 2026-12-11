@@ -548,9 +548,17 @@ pub struct HotRefreshReport {
 /// 30 s stays comfortably inside the ≤60 s live-window freshness SLA.
 const LIVE_DELTA_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Extraction lanes compute their cutoff from independent `Utc::now()` calls;
-/// treat cutoffs within a minute as the same window for cache purposes.
+/// Clock skew between `Utc::now()` and a handoff `--until` stamped a moment
+/// earlier. A cached scan may also start earlier than the request: continuity
+/// refreshes at least 48h from now, while the pack window can be a shorter
+/// lookback from `--until`. That earlier scan already saw every source the
+/// narrower window can admit. A later (narrower) cached cutoff is not a
+/// superset and is not reused.
 const LIVE_DELTA_CUTOFF_TOLERANCE_NS: u128 = 60 * 1_000_000_000;
+
+fn live_delta_cutoff_covers(cached_cutoff: u128, requested_cutoff: u128) -> bool {
+    cached_cutoff <= requested_cutoff.saturating_add(LIVE_DELTA_CUTOFF_TOLERANCE_NS)
+}
 
 #[allow(clippy::type_complexity)]
 static LIVE_DELTA_CACHE: std::sync::Mutex<Option<(Instant, PathBuf, PathBuf, u128, LiveDelta)>> =
@@ -585,7 +593,7 @@ pub fn live_delta(home: &Path, user_home: &Path, cutoff_unix_ns: u128) -> Result
         && stamp.elapsed() < LIVE_DELTA_CACHE_TTL
         && cached_home == home
         && cached_user_home == user_home
-        && cached_cutoff.abs_diff(cutoff_unix_ns) <= LIVE_DELTA_CUTOFF_TOLERANCE_NS
+        && live_delta_cutoff_covers(*cached_cutoff, cutoff_unix_ns)
     {
         return Ok(delta.clone());
     }
@@ -795,7 +803,12 @@ pub fn refresh_hot(
         });
     }
 
-    let delta = live_delta_uncached(home, user_home, cutoff_unix_ns)?;
+    // Fill the process cache so the extract that follows this refresh does not
+    // walk the same roots again. This is the existing `LIVE_DELTA_CACHE`, not
+    // a second memo. After a durable write the cached delta must not still
+    // advertise those rows as unadmitted — the catalog now holds them — but
+    // the scan itself stays valid for the rest of the TTL.
+    let delta = live_delta(home, user_home, cutoff_unix_ns)?;
     let scanned_live_sessions = delta.live_sessions;
     let changed_sessions = delta.changed.len();
     let admitted_sessions = delta.unadmitted.len();
@@ -840,8 +853,14 @@ pub fn refresh_hot(
     }
     legacy_archive::atomic_write::atomic_write(&catalog_path, body.as_bytes())
         .with_context(|| format!("write hot-refreshed catalog {}", catalog_path.display()))?;
-    if let Ok(mut cache) = LIVE_DELTA_CACHE.lock() {
-        *cache = None;
+    if let Ok(mut cache) = LIVE_DELTA_CACHE.lock()
+        && let Some((_, cached_home, cached_user_home, cached_cutoff, cached)) = cache.as_mut()
+        && cached_home == home
+        && cached_user_home == user_home
+        && *cached_cutoff == cutoff_unix_ns
+    {
+        cached.unadmitted.clear();
+        cached.changed.clear();
     }
 
     Ok(HotRefreshReport {
@@ -1504,6 +1523,7 @@ fn enrich_runtime_runs(by_id: &mut BTreeMap<(String, String), CatalogEntry>, use
     let Ok(entries) = fs::read_dir(&runs) else {
         return;
     };
+    let machine = hostname();
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_dir() {
@@ -1541,7 +1561,7 @@ fn enrich_runtime_runs(by_id: &mut BTreeMap<(String, String), CatalogEntry>, use
             source_mtime_ns,
             source_bundle_fingerprint: None,
             title: Some("runtime_run transcript".to_string()),
-            machine: hostname(),
+            machine: machine.clone(),
             logical_session_id: None,
             session_kind: None,
         });
@@ -2190,19 +2210,42 @@ pub(crate) fn canonicalize_project_slug(raw: &str) -> String {
         .join("/")
 }
 
+#[cfg(test)]
+static HOSTNAME_LIBC_RESOLVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `HOSTNAME` / `HOST` stay live on every call. Only the libc fallback is
+/// cached: a hot refresh used to spawn `/bin/hostname` once per runtime-run
+/// row (thousands of processes, most of the 15s launcher budget).
 fn hostname() -> Option<String> {
     std::env::var("HOSTNAME")
-        .or_else(|_| std::env::var("HOST"))
         .ok()
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            let output = std::process::Command::new("hostname").output().ok()?;
-            if !output.status.success() {
-                return None;
-            }
-            let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if name.is_empty() { None } else { Some(name) }
+        .filter(|name| !name.is_empty())
+        .or_else(|| std::env::var("HOST").ok().filter(|name| !name.is_empty()))
+        .or_else(libc_hostname_cached)
+}
+
+fn libc_hostname_cached() -> Option<String> {
+    static CACHED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            #[cfg(test)]
+            HOSTNAME_LIBC_RESOLVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            libc_hostname()
         })
+        .clone()
+}
+
+fn libc_hostname() -> Option<String> {
+    let mut buf = [0u8; 256];
+    // SAFETY: `buf` is a writable 256-byte buffer. `gethostname` writes a
+    // NUL-terminated name into it and does not retain the pointer.
+    let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast::<libc::c_char>(), buf.len()) };
+    if rc != 0 {
+        return None;
+    }
+    let end = buf.iter().position(|byte| *byte == 0).unwrap_or(buf.len());
+    let name = String::from_utf8_lossy(&buf[..end]).trim().to_string();
+    if name.is_empty() { None } else { Some(name) }
 }
 
 #[cfg(test)]
@@ -3194,5 +3237,19 @@ mod tests {
         assert!(exact_xbus.unresolved_filters.is_empty());
         assert_eq!(exact_xbus.selected, vec!["vetcoders/x9bus".to_string()]);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn libc_hostname_fallback_resolves_once() {
+        let _ = libc_hostname_cached();
+        let before = HOSTNAME_LIBC_RESOLVES.load(Ordering::Relaxed);
+        let first = libc_hostname_cached();
+        let second = libc_hostname_cached();
+        let after = HOSTNAME_LIBC_RESOLVES.load(Ordering::Relaxed);
+        assert_eq!(
+            before, after,
+            "a second libc hostname lookup must not resolve again"
+        );
+        assert_eq!(first, second);
     }
 }
