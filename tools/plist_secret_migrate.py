@@ -82,13 +82,13 @@ def migrate(path: Path, mode: str) -> int:
     env = data.get("EnvironmentVariables")
     if not isinstance(env, dict):
         return 0
-    secret_keys = sorted(str(key) for key in env if SECRET_NAME.match(str(key)))
-    if not secret_keys:
+    migratable_names = sorted(str(name) for name in env if SECRET_NAME.match(str(name)))
+    if not migratable_names:
         return 0
 
     refused: dict[str, str] = {}
     quoted_secrets: dict[str, str] = {}
-    for key in secret_keys:
+    for key in migratable_names:
         code = refusal_code(key, env.get(key))
         if code is not None:
             refused[key] = code
@@ -100,14 +100,14 @@ def migrate(path: Path, mode: str) -> int:
         quoted_secrets[key] = quote_accepted_secret(value)
 
     if not quoted_secrets:
-        report(secret_keys, set(), set(), refused, mode)
+        report(migratable_names, set(), set(), refused, mode)
         return 3
 
     home = resolve_aicx_home(env)
     if isinstance(home, str):
         for key in quoted_secrets:
             refused[key] = home
-        report(secret_keys, set(), set(), refused, mode)
+        report(migratable_names, set(), set(), refused, mode)
         return 3
 
     secrets_path = home / "secrets.env"
@@ -115,7 +115,7 @@ def migrate(path: Path, mode: str) -> int:
     if isinstance(existing, str):
         for key in quoted_secrets:
             refused[key] = existing
-        report(secret_keys, set(), set(), refused, mode)
+        report(migratable_names, set(), set(), refused, mode)
         return 3
 
     text, file_mode, _absent = existing
@@ -154,13 +154,13 @@ def migrate(path: Path, mode: str) -> int:
             if reason is not None:
                 for key in list(appended) + list(already):
                     refused[key] = reason
-                report(secret_keys, set(), set(), refused, mode)
+                report(migratable_names, set(), set(), refused, mode)
                 return 3
             reason = atomic_write(secrets_path, payload.encode("utf-8"))
             if reason is not None:
                 for key in list(appended) + list(already):
                     refused[key] = reason
-                report(secret_keys, set(), set(), refused, mode)
+                report(migratable_names, set(), set(), refused, mode)
                 return 3
             removed = list(already) + list(appended)
         else:
@@ -168,14 +168,14 @@ def migrate(path: Path, mode: str) -> int:
             if reason is not None:
                 for key in already:
                     refused[key] = reason
-                report(secret_keys, set(), set(), refused, mode)
+                report(migratable_names, set(), set(), refused, mode)
                 return 3
             removed = list(already)
     elif already:
         removed = list(already)
 
     if not removed:
-        report(secret_keys, set(), set(), refused, mode)
+        report(migratable_names, set(), set(), refused, mode)
         return 3
 
     for key in removed:
@@ -183,7 +183,7 @@ def migrate(path: Path, mode: str) -> int:
     if not replace_plist(path, data):
         print("  kept secret env keys in plist: cannot write plist", flush=True)
         return 1
-    report(secret_keys, set(appended), set(already), refused, mode, secrets_path)
+    report(migratable_names, set(appended), set(already), refused, mode, secrets_path)
     return 3 if refused else 0
 
 
