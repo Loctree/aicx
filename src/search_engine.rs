@@ -204,6 +204,11 @@ const BACKEND_SEMANTIC_DENSE_ONLY: &str = "semantic_dense_only";
 const BACKEND_SEMANTIC_DENSE_ONLY_GLOBAL_SCOPED: &str = "semantic_dense_only_global_scoped";
 const BACKEND_SEMANTIC_LEGACY_DENSE: &str = "semantic_legacy_dense";
 const BACKEND_SEMANTIC_LEGACY_DENSE_GLOBAL_SCOPED: &str = "semantic_legacy_dense_global_scoped";
+/// First token is the greppable oracle label `fallback=semantic_not_built`.
+const SEMANTIC_NOT_BUILT_REASON: &str =
+    "semantic_not_built: configured embedder has no dense data in CURRENT";
+/// One sentence, once per search, when semantic search was configured but never built.
+pub const SEMANTIC_INDEX_HINT: &str = "semantic index not built: run 'aicx index --semantic' once; scheduled maintain keeps it current afterwards";
 /// Retired multi-shard fan-out budget (kept for regression tests only).
 #[cfg(all(test, any(feature = "native-embedder", feature = "cloud-embedder")))]
 const GLOBAL_SHARD_BUDGET: usize = 16;
@@ -2338,16 +2343,84 @@ impl From<&aicx_retrieve::Manifest> for HybridRetrievalStatus {
     }
 }
 
+/// How the caller asked for this search, separate from the backend that ran.
+///
+/// The unflagged [`semantic_retrieval_outcome`] wrapper passes both flags
+/// false so existing evidence-mapping tests keep their labels. CLI and MCP
+/// pass the real request.
+#[derive(Debug, Clone, Copy)]
+pub struct SemanticRetrievalRequest {
+    /// `--no-semantic`, or MCP `deep=false`. A default search that stayed
+    /// lexical because CURRENT has no vectors is not an explicit request.
+    pub explicit_lexical: bool,
+    /// Configured embedder is cloud, native GGUF, or auto.
+    pub embedder_wants_semantic: bool,
+}
+
+/// True when the configured embedder is one that can build a dense index.
+///
+/// Candle is unsupported and does not count. With no embedder features the
+/// answer is false.
+pub fn configured_embedder_wants_semantic() -> bool {
+    #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
+    {
+        matches!(
+            crate::embedder::EmbeddingConfig::from_env().backend,
+            crate::embedder::BackendPreference::Cloud
+                | crate::embedder::BackendPreference::Gguf
+                | crate::embedder::BackendPreference::Auto
+        )
+    }
+    #[cfg(not(any(feature = "native-embedder", feature = "cloud-embedder")))]
+    {
+        false
+    }
+}
+
+fn hybrid_status_has_dense(status: &HybridRetrievalStatus) -> bool {
+    status.dense_count > 0 && status.dense_kind != "optional_not_built"
+}
+
 /// Map an executed semantic outcome onto the typed [`RetrievalOutcome`].
-/// Evidence-only mapping: a dense-only backend label maps to the dense leg,
-/// a hybrid manifest maps to fused execution, and a semantic success with
-/// neither (legacy vector scan) maps to explicit unknown — never healthy.
+///
+/// Same as [`semantic_retrieval_outcome_for`] with both request flags false.
+/// That preserves callers which only describe what executed.
 pub fn semantic_retrieval_outcome(
     backend_label: &str,
     retrieval_status: Option<&HybridRetrievalStatus>,
     examined_count: usize,
     matched_count: usize,
     stale_evidence: bool,
+) -> RetrievalOutcome {
+    semantic_retrieval_outcome_for(
+        backend_label,
+        retrieval_status,
+        examined_count,
+        matched_count,
+        stale_evidence,
+        SemanticRetrievalRequest {
+            explicit_lexical: false,
+            embedder_wants_semantic: false,
+        },
+    )
+}
+
+/// Map an executed semantic outcome onto the typed [`RetrievalOutcome`].
+///
+/// Evidence-only mapping: a dense-only backend label maps to the dense leg,
+/// a hybrid manifest maps to fused execution, and a semantic success with
+/// neither (legacy vector scan) maps to explicit unknown — never healthy.
+///
+/// A published lexical result is `operator_requested` only when the caller
+/// asked for lexical search. Cloud or native search with no dense data in
+/// CURRENT is `semantic_not_built` and stays `executed_path=lexical_only`.
+pub fn semantic_retrieval_outcome_for(
+    backend_label: &str,
+    retrieval_status: Option<&HybridRetrievalStatus>,
+    examined_count: usize,
+    matched_count: usize,
+    stale_evidence: bool,
+    request: SemanticRetrievalRequest,
 ) -> RetrievalOutcome {
     let legacy_dense = backend_label.starts_with(BACKEND_SEMANTIC_LEGACY_DENSE);
     let dense_only = backend_label.starts_with(BACKEND_SEMANTIC_DENSE_ONLY);
@@ -2372,11 +2445,20 @@ pub fn semantic_retrieval_outcome(
             RequestedMode::Hybrid,
         )
     } else if lexical {
-        (
-            Some(ExecutedPath::LexicalOnly),
-            None,
-            RequestedMode::Lexical,
-        )
+        let dense_built = retrieval_status.is_some_and(hybrid_status_has_dense);
+        if !request.explicit_lexical && request.embedder_wants_semantic && !dense_built {
+            (
+                Some(ExecutedPath::LexicalOnly),
+                Some(SEMANTIC_NOT_BUILT_REASON.to_string()),
+                RequestedMode::Hybrid,
+            )
+        } else {
+            (
+                Some(ExecutedPath::LexicalOnly),
+                None,
+                RequestedMode::Lexical,
+            )
+        }
     } else if retrieval_status.is_some() {
         (
             Some(ExecutedPath::HybridFusion),
@@ -3564,6 +3646,47 @@ pub fn render_semantic_status_line(
     )
 }
 
+/// The one bootstrap sentence when this outcome is lexical because semantic
+/// search was configured and CURRENT has no dense data. `None` for every
+/// other fallback, including an explicit lexical request.
+pub fn semantic_index_hint(retrieval: &RetrievalOutcome) -> Option<&'static str> {
+    let token = retrieval
+        .fallback_reason
+        .as_deref()?
+        .split(':')
+        .next()?
+        .trim();
+    if token == "semantic_not_built" {
+        Some(SEMANTIC_INDEX_HINT)
+    } else {
+        None
+    }
+}
+
+/// Insert [`SEMANTIC_INDEX_HINT`] once. Payloads that already carry the field,
+/// and outcomes that are not `semantic_not_built`, are unchanged.
+pub fn attach_semantic_index_hint(
+    payload: String,
+    retrieval: &RetrievalOutcome,
+) -> anyhow::Result<String> {
+    let Some(hint) = semantic_index_hint(retrieval) else {
+        return Ok(payload);
+    };
+    let mut value: serde_json::Value = serde_json::from_str(&payload).map_err(|e| {
+        anyhow::anyhow!("parse rendered search payload for semantic_index_hint: {e}")
+    })?;
+    if let Some(obj) = value.as_object_mut()
+        && !obj.contains_key("semantic_index_hint")
+    {
+        obj.insert(
+            "semantic_index_hint".to_string(),
+            serde_json::Value::String(hint.to_string()),
+        );
+    }
+    serde_json::to_string(&value)
+        .map_err(|e| anyhow::anyhow!("serialize search payload with semantic_index_hint: {e}"))
+}
+
 /// Bounded fetch limit for fuzzy retrieval. When post-filters are active we
 /// over-fetch up to `FILTER_EXAMINED_CAP_RATIO`× the requested limit (floored
 /// at `FILTER_EXAMINED_CAP_MIN`) so inside-window matches that sit below the
@@ -4552,6 +4675,83 @@ mod tests {
         assert_eq!(hybrid.completeness, RetrievalCompleteness::Complete);
         assert_eq!(hybrid.executed_path, ExecutedPath::HybridFusion);
         assert_eq!(hybrid.fallback_reason, None);
+    }
+
+    fn lexical_without_dense() -> HybridRetrievalStatus {
+        HybridRetrievalStatus {
+            corpus_freshness: "current".into(),
+            freshness_reason: "source_fingerprint_matches",
+            generation_id: "g-lexical".to_string(),
+            source_chunk_count: 10,
+            dense_count: 0,
+            lexical_doc_count: 10,
+            fusion_algorithm: "rrf".to_string(),
+            dense_kind: "optional_not_built".to_string(),
+        }
+    }
+
+    /// Configured cloud/native search with no dense data must not claim the
+    /// operator asked for lexical-only. An explicit lexical request still does.
+    #[test]
+    fn configured_semantic_without_dense_is_not_operator_requested() {
+        let status = lexical_without_dense();
+        let wants = SemanticRetrievalRequest {
+            explicit_lexical: false,
+            embedder_wants_semantic: true,
+        };
+        let retrieval =
+            semantic_retrieval_outcome_for(BACKEND_LEXICAL, Some(&status), 10, 1, false, wants);
+        let line = render_semantic_status_line(BACKEND_LEXICAL, None, &retrieval, Some(&status));
+        assert!(
+            line.contains("fallback=semantic_not_built"),
+            "configured semantic with no dense must say so: {line}"
+        );
+        assert!(line.contains("index=none"), "line was: {line}");
+        assert!(
+            !line.contains("fallback=operator_requested"),
+            "line was: {line}"
+        );
+        assert_eq!(retrieval.executed_path, ExecutedPath::LexicalOnly);
+        assert_eq!(retrieval.requested_mode, RequestedMode::Hybrid);
+        assert_eq!(retrieval.completeness, RetrievalCompleteness::Degraded);
+        assert_eq!(semantic_index_hint(&retrieval), Some(SEMANTIC_INDEX_HINT));
+
+        let once = attach_semantic_index_hint(r#"{"ok":true}"#.to_string(), &retrieval).unwrap();
+        let twice = attach_semantic_index_hint(once.clone(), &retrieval).unwrap();
+        assert_eq!(once, twice, "the hint is attached once");
+        assert_eq!(once.matches("semantic_index_hint").count(), 1);
+        assert!(once.contains(SEMANTIC_INDEX_HINT));
+
+        let explicit = semantic_retrieval_outcome_for(
+            BACKEND_LEXICAL,
+            Some(&status),
+            10,
+            1,
+            false,
+            SemanticRetrievalRequest {
+                explicit_lexical: true,
+                embedder_wants_semantic: true,
+            },
+        );
+        let explicit_line =
+            render_semantic_status_line(BACKEND_LEXICAL, None, &explicit, Some(&status));
+        assert!(
+            explicit_line.contains("fallback=operator_requested"),
+            "explicit lexical request keeps operator_requested: {explicit_line}"
+        );
+        assert_eq!(explicit.executed_path, ExecutedPath::LexicalOnly);
+        assert_eq!(explicit.requested_mode, RequestedMode::Lexical);
+        assert_eq!(semantic_index_hint(&explicit), None);
+        let plain = attach_semantic_index_hint(r#"{"ok":true}"#.to_string(), &explicit).unwrap();
+        assert!(!plain.contains("semantic_index_hint"));
+
+        let unflagged = semantic_retrieval_outcome(BACKEND_LEXICAL, Some(&status), 10, 1, false);
+        let unflagged_line =
+            render_semantic_status_line(BACKEND_LEXICAL, None, &unflagged, Some(&status));
+        assert!(
+            unflagged_line.contains("fallback=operator_requested"),
+            "callers that do not pass a semantic request keep the old label: {unflagged_line}"
+        );
     }
 
     /// Project-filter queries use the global `_all` generation with metadata

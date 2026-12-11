@@ -109,6 +109,10 @@ pub mod retrieval_quality;
 pub mod search_engine;
 #[cfg(feature = "app")]
 pub mod search_eval;
+/// `secrets.env` acceptance rules shared by the binary loader and doctor.
+/// Doctor sees names and presence only; values stay inside the loader callback.
+#[cfg(feature = "app")]
+pub mod secrets_file;
 /// Deterministic locate-before-parse session catalog (C1L line). Registered
 /// here for the CLI extraction dispatch; final shared runtime wiring stays
 /// with the C5X cut.
