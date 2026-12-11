@@ -415,6 +415,23 @@ impl TantivyAdapter {
         let folded_terms = self.field_terms(self.fields.search_folded, &folded)?;
         let has_folded_terms = !folded_terms.is_empty();
         if has_folded_terms {
+            // Any-term recall for the folded form, like the body coverage lane.
+            // Without it every folded lane is an intersection, so a hit spelled
+            // only without diacritics (BERNARDYNSKA for "bernardyńska") needed
+            // every query word and an extra word dropped it. Kept below body
+            // coverage so original spelling still outranks folded spelling.
+            lanes.push(Box::new(BooleanQuery::union(
+                folded_terms
+                    .iter()
+                    .cloned()
+                    .map(|term| {
+                        Box::new(ConstScoreQuery::new(
+                            Box::new(TermQuery::new(term, IndexRecordOption::Basic)),
+                            1.0,
+                        )) as Box<dyn Query>
+                    })
+                    .collect(),
+            )));
             lanes.push(required_terms_query(folded_terms.clone(), 5_000.0));
             if folded_terms.len() >= 2 {
                 lanes.push(Box::new(ConstScoreQuery::new(
@@ -1903,6 +1920,52 @@ mod swap_tests {
                 .iter()
                 .any(|line| line.contains("zółte AI")),
             "snippet must come from original stored body: {snippets:?}"
+        );
+    }
+
+    #[test]
+    fn extra_query_word_never_drops_a_folded_only_match() {
+        // Live case: "bernardyńska" alone found the sessions that only name the
+        // BERNARDYNSKA folder, while "bernardyńska porozumienie" lost them. Every
+        // folded lane was an intersection of all terms, so a hit that matched
+        // only in folded form needed every word of the query.
+        let tmp = TempDir::new().unwrap();
+        let mut adapter = TantivyAdapter::new(tmp.path().to_path_buf()).unwrap();
+        adapter
+            .build(&[
+                ChunkRef {
+                    id: "folder-only".to_string(),
+                    source_path: "/sessions/folder.md".to_string(),
+                    text: "Pisma leżą w katalogu BERNARDYNSKA na iCloud.".to_string(),
+                    metadata: serde_json::json!({}),
+                },
+                ChunkRef {
+                    id: "both-words".to_string(),
+                    source_path: "/sessions/both.md".to_string(),
+                    text: "Bernardyńska: porozumienie ze wspólnotą podpisane.".to_string(),
+                    metadata: serde_json::json!({}),
+                },
+            ])
+            .unwrap();
+
+        let ids = |text: &str| {
+            adapter
+                .query(&LexicalQuery {
+                    text: text.to_string(),
+                    limit: 10,
+                    filters: FilterSet::default(),
+                })
+                .unwrap()
+                .into_iter()
+                .map(|hit| hit.chunk_id)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(ids("bernardyńska"), vec!["both-words", "folder-only"]);
+        assert_eq!(
+            ids("bernardyńska porozumienie"),
+            vec!["both-words", "folder-only"],
+            "a second word may reorder results but must not remove a match"
         );
     }
 
