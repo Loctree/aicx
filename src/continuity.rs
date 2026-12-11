@@ -180,12 +180,12 @@ pub fn build_with_scope_at(
     refuse_unread_only_window(&records, extraction.stats.source_errors)?;
     let mut index_health =
         collect_index_health(aicx_home, projects, extraction.stats.live_sessions);
-    // The index lane reads chunk-id terms, not the stored metadata block.
-    // Scope flags live only in that block, so a pack built from the index
-    // must say the census was skipped. The catalog-parse fallback does not.
+    // The index lane reads chunk-id terms. Stored scope flags are loaded
+    // only for chunk ids missing from the catalog. The catalog-parse
+    // fallback does not take this path.
     if extraction.stats.identity_source == intents::INDEX_IDENTITY_SOURCE {
         index_health.note = Some(
-            "docstore scope census skipped; session membership from chunk-id terms. Scope-flagged chunks are not listed.".to_string(),
+            "docstore scope census skipped; session membership from chunk-id terms. Stored scope flags are read only for chunk ids with no catalog row.".to_string(),
         );
     }
     for record in &mut records {
@@ -2918,7 +2918,7 @@ mod tests {
                 readiness: "ready".into(),
                 mode: "live",
                 note: Some(
-                    "docstore scope census skipped; session membership from chunk-id terms. Scope-flagged chunks are not listed.".into(),
+                    "docstore scope census skipped; session membership from chunk-id terms. Stored scope flags are read only for chunk ids with no catalog row.".into(),
                 ),
             },
             mixed_scope: Vec::new(),
@@ -2930,7 +2930,7 @@ mod tests {
         };
         let rendered = render(&pack, false);
         assert!(rendered.contains(
-            "- docstore scope census skipped; session membership from chunk-id terms. Scope-flagged chunks are not listed."
+            "- docstore scope census skipped; session membership from chunk-id terms. Stored scope flags are read only for chunk ids with no catalog row."
         ));
         pack.index_health.note = None;
         let silent = render(&pack, false);
