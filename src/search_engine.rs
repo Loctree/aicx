@@ -21,7 +21,10 @@ std::thread_local! {
 }
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -242,21 +245,52 @@ fn privacy_policy_recommendation(manifest: &aicx_retrieve::Manifest) -> String {
 const FRESHNESS_PROBE_TIMEOUT_MS_DEFAULT: u64 = 1500;
 /// Hard ceiling for `AICX_FRESHNESS_PROBE_TIMEOUT_MS` so a typo cannot stall search.
 const FRESHNESS_PROBE_TIMEOUT_MS_MAX: u64 = 30_000;
+/// How long a finished observation is reused. `AICX_FRESHNESS_CACHE_TTL_MS`
+/// overrides this. `0` disables reuse.
+const FRESHNESS_CACHE_TTL_MS_DEFAULT: u64 = 60_000;
 /// Probe threads allowed to be stuck at once. A source root on a volume the
 /// process cannot open can block a thread inside the kernel with no way to
-/// cancel it; past this many, new probes report a timeout without spawning.
+/// cancel it; past this many, a *new* key reports a timeout without spawning.
+/// Callers that share a key wait on the single probe already running.
 const FRESHNESS_PROBES_MAX_IN_FLIGHT: usize = 4;
 
-static FRESHNESS_PROBES_IN_FLIGHT: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+type FreshnessObservation = (&'static str, &'static str);
 
-fn freshness_probe_timeout() -> std::time::Duration {
+const FRESHNESS_OBSERVATION_TIMED_OUT: FreshnessObservation = ("unknown", "source_probe_timed_out");
+const FRESHNESS_OBSERVATION_UNAVAILABLE: FreshnessObservation =
+    ("unknown", "source_observation_unavailable");
+
+static FRESHNESS_PROBES_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+
+fn freshness_probe_timeout() -> Duration {
+    #[cfg(test)]
+    if let Some(timeout) = freshness_timeout_override() {
+        return timeout;
+    }
     let millis = std::env::var("AICX_FRESHNESS_PROBE_TIMEOUT_MS")
         .ok()
         .and_then(|raw| raw.trim().parse::<u64>().ok())
         .unwrap_or(FRESHNESS_PROBE_TIMEOUT_MS_DEFAULT)
         .min(FRESHNESS_PROBE_TIMEOUT_MS_MAX);
-    std::time::Duration::from_millis(millis)
+    Duration::from_millis(millis)
+}
+
+fn freshness_cache_ttl_from(raw: Option<&str>) -> Duration {
+    let millis = raw
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(FRESHNESS_CACHE_TTL_MS_DEFAULT);
+    Duration::from_millis(millis)
+}
+
+fn freshness_cache_ttl() -> Duration {
+    #[cfg(test)]
+    if let Some(ttl) = freshness_ttl_override() {
+        return ttl;
+    }
+    let raw = std::env::var("AICX_FRESHNESS_CACHE_TTL_MS").ok();
+    freshness_cache_ttl_from(raw.as_deref())
 }
 
 /// Releases a probe slot even if the probe panics.
@@ -264,53 +298,511 @@ struct FreshnessProbeSlot;
 
 impl Drop for FreshnessProbeSlot {
     fn drop(&mut self) {
-        FRESHNESS_PROBES_IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        FRESHNESS_PROBES_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
-/// Source freshness of a published generation, without ever stalling a search.
-///
-/// The check stats every source file against `[sources].root`. Under launchd
-/// without TCC access to a `/Volumes/*` root that walk can sit in the kernel's
-/// `open` indefinitely. The walk runs on a worker thread; if it has not answered
-/// within `AICX_FRESHNESS_PROBE_TIMEOUT_MS` (default 1500 ms) the search goes on
-/// with the already-published results and reports `freshness_verified: false`
-/// with reason `source_probe_timed_out`.
-fn bounded_generation_freshness(
-    manifest: &aicx_retrieve::Manifest,
-) -> (&'static str, &'static str) {
-    use std::sync::atomic::Ordering;
+fn reserve_probe_slot() -> bool {
+    let previous = FRESHNESS_PROBES_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+    if previous >= FRESHNESS_PROBES_MAX_IN_FLIGHT {
+        FRESHNESS_PROBES_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+        false
+    } else {
+        true
+    }
+}
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct FreshnessProbeKey {
+    home: PathBuf,
+    generation_id: String,
+    policy_fingerprint: String,
+}
+
+struct CachedFreshness {
+    observation: FreshnessObservation,
+    stored_at: Instant,
+}
+
+#[derive(Clone, Copy)]
+enum FlightState {
+    Running,
+    Ready(FreshnessObservation),
+    Abandoned,
+}
+
+struct FreshnessFlight {
+    state: Mutex<FlightState>,
+    cv: Condvar,
+}
+
+impl FreshnessFlight {
+    fn running() -> Self {
+        Self {
+            state: Mutex::new(FlightState::Running),
+            cv: Condvar::new(),
+        }
+    }
+}
+
+struct FreshnessRegistry {
+    cache: HashMap<FreshnessProbeKey, CachedFreshness>,
+    inflight: HashMap<FreshnessProbeKey, Arc<FreshnessFlight>>,
+}
+
+impl FreshnessRegistry {
+    fn sweep_expired(&mut self, ttl: Duration) {
+        self.cache
+            .retain(|_, entry| entry.stored_at.elapsed() < ttl);
+    }
+
+    fn cached(&mut self, key: &FreshnessProbeKey, ttl: Duration) -> Option<FreshnessObservation> {
+        self.sweep_expired(ttl);
+        self.cache.get(key).map(|entry| entry.observation)
+    }
+}
+
+static FRESHNESS_REGISTRY: LazyLock<Mutex<FreshnessRegistry>> = LazyLock::new(|| {
+    Mutex::new(FreshnessRegistry {
+        cache: HashMap::new(),
+        inflight: HashMap::new(),
+    })
+});
+
+fn lock_freshness_registry() -> MutexGuard<'static, FreshnessRegistry> {
+    FRESHNESS_REGISTRY
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn lock_flight(flight: &FreshnessFlight) -> MutexGuard<'_, FlightState> {
+    flight
+        .state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn freshness_probe_home() -> PathBuf {
+    #[cfg(test)]
+    if let Some(home) = FRESHNESS_HOME_OVERRIDE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+    {
+        return home;
+    }
+    crate::aicx_home::resolve().unwrap_or_default()
+}
+
+fn freshness_probe_key(manifest: &aicx_retrieve::Manifest) -> FreshnessProbeKey {
+    FreshnessProbeKey {
+        home: freshness_probe_home(),
+        generation_id: manifest.generation_id.clone(),
+        policy_fingerprint: manifest
+            .source_policy_fingerprint
+            .clone()
+            .unwrap_or_default(),
+    }
+}
+
+/// Removes the in-flight marker on every exit, including panic.
+struct InFlightGuard {
+    key: FreshnessProbeKey,
+    flight: Arc<FreshnessFlight>,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        {
+            let mut registry = lock_freshness_registry();
+            if registry
+                .inflight
+                .get(&self.key)
+                .is_some_and(|existing| Arc::ptr_eq(existing, &self.flight))
+            {
+                registry.inflight.remove(&self.key);
+            }
+        }
+        let mut state = lock_flight(&self.flight);
+        if matches!(*state, FlightState::Running) {
+            *state = FlightState::Abandoned;
+            self.flight.cv.notify_all();
+        }
+    }
+}
+
+fn publish_cached_observation(
+    key: &FreshnessProbeKey,
+    flight: &FreshnessFlight,
+    observation: FreshnessObservation,
+) {
+    {
+        let mut registry = lock_freshness_registry();
+        let ttl = freshness_cache_ttl();
+        registry.sweep_expired(ttl);
+        if !ttl.is_zero() {
+            registry.cache.insert(
+                key.clone(),
+                CachedFreshness {
+                    observation,
+                    stored_at: Instant::now(),
+                },
+            );
+        }
+    }
+    let mut state = lock_flight(flight);
+    *state = FlightState::Ready(observation);
+    flight.cv.notify_all();
+}
+
+fn wait_for_freshness(flight: &FreshnessFlight, timeout: Duration) -> FreshnessObservation {
+    let mut state = lock_flight(flight);
+    let deadline = Instant::now() + timeout;
+    loop {
+        match *state {
+            FlightState::Ready(observation) => return observation,
+            FlightState::Abandoned => return FRESHNESS_OBSERVATION_UNAVAILABLE,
+            FlightState::Running => {
+                let now = Instant::now();
+                if now >= deadline {
+                    return FRESHNESS_OBSERVATION_TIMED_OUT;
+                }
+                let (guard, _) = flight
+                    .cv
+                    .wait_timeout(state, deadline - now)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                state = guard;
+            }
+        }
+    }
+}
+
+fn run_freshness_observation(manifest: &aicx_retrieve::Manifest) -> FreshnessObservation {
+    #[cfg(test)]
+    if let Some(hook) = installed_freshness_hook() {
+        return hook.invoke();
+    }
+    crate::source_index::generation_freshness_observation(manifest)
+}
+
+enum FreshnessAdmission {
+    Done(FreshnessObservation),
+    Join(Arc<FreshnessFlight>),
+    Start(Arc<FreshnessFlight>, FreshnessProbeSlot),
+}
+
+/// Source freshness of a published generation, without stalling search on a
+/// duplicate walk.
+///
+/// One probe runs at a time for a given `(AICX_HOME, generation_id,
+/// source_policy_fingerprint)`. Later searches wait up to
+/// `AICX_FRESHNESS_PROBE_TIMEOUT_MS` (default 1500 ms, ceiling 30 s) for that
+/// probe. A finished observation is reused for `AICX_FRESHNESS_CACHE_TTL_MS`
+/// (default 60 s), including when an earlier waiter already moved on with
+/// `source_probe_timed_out`. The timeout itself is not cached.
+///
+/// The walk still stats every admitted source. A stuck volume can block the
+/// worker in the kernel, so distinct keys share a cap of
+/// [`FRESHNESS_PROBES_MAX_IN_FLIGHT`]. A panic releases that slot and the
+/// in-flight marker.
+fn bounded_generation_freshness(manifest: &aicx_retrieve::Manifest) -> FreshnessObservation {
     if manifest.source_policy_fingerprint.is_none() {
         return ("unknown", "missing_policy_fingerprint");
     }
-    const TIMED_OUT: (&str, &str) = ("unknown", "source_probe_timed_out");
-    if FRESHNESS_PROBES_IN_FLIGHT.fetch_add(1, Ordering::SeqCst) >= FRESHNESS_PROBES_MAX_IN_FLIGHT {
-        FRESHNESS_PROBES_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
-        return TIMED_OUT;
-    }
-    let slot = FreshnessProbeSlot;
-    let owned = manifest.clone();
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let spawned = std::thread::Builder::new()
-        .name("aicx-freshness-probe".to_string())
-        .spawn(move || {
-            let _slot = slot;
-            // The receiver is gone after a timeout; nobody is waiting for this.
-            let _ = sender.send(crate::source_index::generation_freshness_observation(
-                &owned,
-            ));
-        });
-    if spawned.is_err() {
-        // The unspawned closure was dropped with its slot, so the count is released.
-        return ("unknown", "source_observation_unavailable");
-    }
-    match receiver.recv_timeout(freshness_probe_timeout()) {
-        Ok(observation) => observation,
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => TIMED_OUT,
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-            ("unknown", "source_observation_unavailable")
+    let key = freshness_probe_key(manifest);
+    let timeout = freshness_probe_timeout();
+    let ttl = freshness_cache_ttl();
+    let admission = {
+        let mut registry = lock_freshness_registry();
+        if let Some(observation) = registry.cached(&key, ttl) {
+            FreshnessAdmission::Done(observation)
+        } else if let Some(flight) = registry.inflight.get(&key).cloned() {
+            FreshnessAdmission::Join(flight)
+        } else if !reserve_probe_slot() {
+            FreshnessAdmission::Done(FRESHNESS_OBSERVATION_TIMED_OUT)
+        } else {
+            let flight = Arc::new(FreshnessFlight::running());
+            registry.inflight.insert(key.clone(), Arc::clone(&flight));
+            FreshnessAdmission::Start(flight, FreshnessProbeSlot)
         }
+    };
+
+    match admission {
+        FreshnessAdmission::Done(observation) => observation,
+        FreshnessAdmission::Join(flight) => wait_for_freshness(&flight, timeout),
+        FreshnessAdmission::Start(flight, slot) => {
+            let wait_on = Arc::clone(&flight);
+            let owned = manifest.clone();
+            let guard = InFlightGuard { key, flight };
+            let spawned = std::thread::Builder::new()
+                .name("aicx-freshness-probe".to_string())
+                .spawn(move || {
+                    let slot = slot;
+                    let guard = guard;
+                    #[cfg(test)]
+                    let hooked = installed_freshness_hook();
+                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        run_freshness_observation(&owned)
+                    }));
+                    if let Ok(observation) = outcome {
+                        publish_cached_observation(&guard.key, &guard.flight, observation);
+                    }
+                    drop(slot);
+                    drop(guard);
+                    #[cfg(test)]
+                    if let Some(hook) = hooked {
+                        hook.mark_finished();
+                    }
+                });
+            let Ok(_join) = spawned else {
+                // The unspawned closure dropped its slot and in-flight guard.
+                return FRESHNESS_OBSERVATION_UNAVAILABLE;
+            };
+            let observation = wait_for_freshness(&wait_on, timeout);
+            drop(_join);
+            observation
+        }
+    }
+}
+
+#[cfg(test)]
+static FRESHNESS_TIMEOUT_OVERRIDE: Mutex<Option<Duration>> = Mutex::new(None);
+#[cfg(test)]
+static FRESHNESS_TTL_OVERRIDE: Mutex<Option<Duration>> = Mutex::new(None);
+#[cfg(test)]
+static FRESHNESS_HOME_OVERRIDE: Mutex<Option<PathBuf>> = Mutex::new(None);
+#[cfg(test)]
+static FRESHNESS_PROBE_HOOK: Mutex<Option<Arc<FreshnessProbeHook>>> = Mutex::new(None);
+#[cfg(test)]
+static FRESHNESS_TEST_GATE: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+fn freshness_timeout_override() -> Option<Duration> {
+    *FRESHNESS_TIMEOUT_OVERRIDE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(test)]
+fn freshness_ttl_override() -> Option<Duration> {
+    *FRESHNESS_TTL_OVERRIDE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(test)]
+struct FreshnessProbeHook {
+    starts: AtomicUsize,
+    finished: AtomicUsize,
+    entered: Mutex<usize>,
+    entered_cv: Condvar,
+    release: Mutex<bool>,
+    release_cv: Condvar,
+    block: std::sync::atomic::AtomicBool,
+    panic_on_run: std::sync::atomic::AtomicBool,
+    result: Mutex<FreshnessObservation>,
+}
+
+#[cfg(test)]
+impl FreshnessProbeHook {
+    fn new(block: bool, result: FreshnessObservation) -> Self {
+        Self {
+            starts: AtomicUsize::new(0),
+            finished: AtomicUsize::new(0),
+            entered: Mutex::new(0),
+            entered_cv: Condvar::new(),
+            release: Mutex::new(false),
+            release_cv: Condvar::new(),
+            block: std::sync::atomic::AtomicBool::new(block),
+            panic_on_run: std::sync::atomic::AtomicBool::new(false),
+            result: Mutex::new(result),
+        }
+    }
+
+    fn invoke(&self) -> FreshnessObservation {
+        self.starts.fetch_add(1, Ordering::SeqCst);
+        {
+            let mut entered = self
+                .entered
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *entered += 1;
+            self.entered_cv.notify_all();
+        }
+        if self.block.load(Ordering::SeqCst) {
+            let mut released = self
+                .release
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            while !*released {
+                released = self
+                    .release_cv
+                    .wait(released)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+        }
+        if self.panic_on_run.swap(false, Ordering::SeqCst) {
+            panic!("freshness probe hook panic");
+        }
+        *self
+            .result
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn entered_count(&self) -> usize {
+        *self
+            .entered
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn release_probe(&self) {
+        let mut released = self
+            .release
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *released = true;
+        self.release_cv.notify_all();
+    }
+
+    fn mark_finished(&self) {
+        self.finished.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+fn installed_freshness_hook() -> Option<Arc<FreshnessProbeHook>> {
+    FRESHNESS_PROBE_HOOK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+#[cfg(test)]
+fn clear_freshness_coordination_for_test() {
+    let mut registry = lock_freshness_registry();
+    registry.cache.clear();
+    registry.inflight.clear();
+}
+
+#[cfg(test)]
+fn freshness_cache_len_for_test() -> usize {
+    lock_freshness_registry().cache.len()
+}
+
+#[cfg(test)]
+struct FreshnessProbeTest {
+    hook: Arc<FreshnessProbeHook>,
+    _gate: MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl FreshnessProbeTest {
+    fn install(block: bool, result: FreshnessObservation) -> Self {
+        let gate = FRESHNESS_TEST_GATE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert_eq!(
+            FRESHNESS_PROBES_IN_FLIGHT.load(Ordering::SeqCst),
+            0,
+            "a freshness probe slot leaked into this test"
+        );
+        clear_freshness_coordination_for_test();
+        *FRESHNESS_TIMEOUT_OVERRIDE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Duration::from_secs(2));
+        *FRESHNESS_TTL_OVERRIDE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Duration::from_secs(60));
+        *FRESHNESS_HOME_OVERRIDE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        let hook = Arc::new(FreshnessProbeHook::new(block, result));
+        *FRESHNESS_PROBE_HOOK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&hook));
+        Self { hook, _gate: gate }
+    }
+
+    fn starts(&self) -> usize {
+        self.hook.starts.load(Ordering::SeqCst)
+    }
+
+    fn entered(&self) -> usize {
+        self.hook.entered_count()
+    }
+
+    fn release(&self) {
+        self.hook.release_probe();
+    }
+
+    fn set_timeout(&self, timeout: Duration) {
+        *FRESHNESS_TIMEOUT_OVERRIDE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(timeout);
+    }
+
+    fn set_home(&self, home: PathBuf) {
+        *FRESHNESS_HOME_OVERRIDE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(home);
+    }
+
+    fn set_panic(&self) {
+        self.hook.panic_on_run.store(true, Ordering::SeqCst);
+    }
+
+    fn wait_entered(&self, count: usize) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.hook.entered_count() < count {
+            assert!(Instant::now() < deadline, "freshness probe did not start");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn wait_idle(&self) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let started = self.hook.starts.load(Ordering::SeqCst);
+            let finished = self.hook.finished.load(Ordering::SeqCst);
+            let slots = FRESHNESS_PROBES_IN_FLIGHT.load(Ordering::SeqCst);
+            if started > 0 && finished >= started && slots == 0 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("freshness probe did not finish");
+    }
+}
+
+#[cfg(test)]
+impl Drop for FreshnessProbeTest {
+    fn drop(&mut self) {
+        self.hook.release_probe();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let started = self.hook.starts.load(Ordering::SeqCst);
+            let finished = self.hook.finished.load(Ordering::SeqCst);
+            let slots = FRESHNESS_PROBES_IN_FLIGHT.load(Ordering::SeqCst);
+            if finished >= started && slots == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        *FRESHNESS_PROBE_HOOK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        *FRESHNESS_TIMEOUT_OVERRIDE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        *FRESHNESS_TTL_OVERRIDE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        *FRESHNESS_HOME_OVERRIDE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        clear_freshness_coordination_for_test();
     }
 }
 
@@ -3720,6 +4212,9 @@ fn inject_index_snapshot_observation(
 mod tests {
     use super::*;
     use std::ffi::OsString;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
 
     fn fuzzy(score: u8, kind: &str, date: &str, ts: Option<&str>) -> crate::rank::FuzzyResult {
         crate::rank::FuzzyResult {
@@ -5763,5 +6258,167 @@ mod tests {
         assert!(warning.contains("timed out"));
         assert_eq!(status.corpus_freshness, "unknown");
         assert_eq!(status.freshness_reason, "source_probe_timed_out");
+    }
+
+    fn policy_manifest(generation_id: &str) -> aicx_retrieve::Manifest {
+        let mut manifest = stub_manifest(generation_id, 0);
+        manifest.source_policy_fingerprint = Some("policy-a".to_string());
+        manifest
+    }
+
+    #[test]
+    fn freshness_cache_ttl_parses_override_and_keeps_default() {
+        assert_eq!(
+            freshness_cache_ttl_from(None),
+            Duration::from_millis(60_000)
+        );
+        assert_eq!(
+            freshness_cache_ttl_from(Some("1500")),
+            Duration::from_millis(1500)
+        );
+        assert_eq!(
+            freshness_cache_ttl_from(Some("  0 ")),
+            Duration::from_millis(0)
+        );
+        assert_eq!(
+            freshness_cache_ttl_from(Some("nope")),
+            Duration::from_millis(60_000)
+        );
+    }
+
+    #[test]
+    fn concurrent_freshness_callers_share_one_probe() {
+        let expected = ("current", "source_fingerprint_matches");
+        let harness = FreshnessProbeTest::install(true, expected);
+        let manifest = policy_manifest("gen-shared");
+        let arrived = Arc::new(AtomicUsize::new(0));
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for _ in 0..8 {
+                let arrived = Arc::clone(&arrived);
+                let manifest = manifest.clone();
+                handles.push(scope.spawn(move || {
+                    arrived.fetch_add(1, Ordering::SeqCst);
+                    bounded_generation_freshness(&manifest)
+                }));
+            }
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while arrived.load(Ordering::SeqCst) < 8 || harness.entered() < 1 {
+                assert!(
+                    Instant::now() < deadline,
+                    "callers did not reach the shared freshness probe"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            std::thread::sleep(Duration::from_millis(30));
+            assert_eq!(
+                harness.starts(),
+                1,
+                "concurrent callers on one generation started more than one probe"
+            );
+            harness.release();
+            for handle in handles {
+                assert_eq!(handle.join().expect("freshness caller"), expected);
+            }
+        });
+        assert_eq!(harness.starts(), 1);
+    }
+
+    #[test]
+    fn freshness_cache_serves_second_call_within_ttl() {
+        let expected = ("current", "source_fingerprint_matches");
+        let harness = FreshnessProbeTest::install(false, expected);
+        let manifest = policy_manifest("gen-ttl");
+        assert_eq!(bounded_generation_freshness(&manifest), expected);
+        assert_eq!(bounded_generation_freshness(&manifest), expected);
+        assert_eq!(
+            harness.starts(),
+            1,
+            "a second call inside the TTL started a probe"
+        );
+    }
+
+    #[test]
+    fn late_freshness_result_fills_cache_after_timeout() {
+        let expected = ("stale", "source_fingerprint_changed");
+        let harness = FreshnessProbeTest::install(true, expected);
+        harness.set_timeout(Duration::from_millis(40));
+        let manifest = policy_manifest("gen-late");
+        assert_eq!(
+            bounded_generation_freshness(&manifest),
+            ("unknown", "source_probe_timed_out")
+        );
+        harness.wait_entered(1);
+        assert_eq!(harness.starts(), 1);
+        harness.release();
+        harness.wait_idle();
+        assert_eq!(freshness_cache_len_for_test(), 1);
+        harness.set_timeout(Duration::from_secs(2));
+        assert_eq!(bounded_generation_freshness(&manifest), expected);
+        assert_eq!(
+            harness.starts(),
+            1,
+            "the late observation must satisfy the next search from cache"
+        );
+    }
+
+    #[test]
+    fn different_generation_starts_its_own_freshness_probe() {
+        let expected = ("current", "source_fingerprint_matches");
+        let harness = FreshnessProbeTest::install(false, expected);
+        let first = policy_manifest("gen-a");
+        let mut second = policy_manifest("gen-b");
+        assert_eq!(bounded_generation_freshness(&first), expected);
+        assert_eq!(harness.starts(), 1);
+        assert_eq!(bounded_generation_freshness(&second), expected);
+        assert_eq!(
+            harness.starts(),
+            2,
+            "a different generation_id must start its own probe"
+        );
+        assert_eq!(bounded_generation_freshness(&first), expected);
+        assert_eq!(harness.starts(), 2, "the first generation must stay cached");
+
+        second.generation_id = first.generation_id.clone();
+        second.source_policy_fingerprint = Some("policy-b".to_string());
+        assert_eq!(bounded_generation_freshness(&second), expected);
+        assert_eq!(
+            harness.starts(),
+            3,
+            "a different source_policy_fingerprint must start its own probe"
+        );
+
+        harness.set_home(PathBuf::from("/tmp/aicx-freshness-home-b"));
+        assert_eq!(bounded_generation_freshness(&first), expected);
+        assert_eq!(
+            harness.starts(),
+            4,
+            "a different AICX_HOME must start its own probe"
+        );
+    }
+
+    #[test]
+    fn freshness_probe_panic_releases_inflight_marker() {
+        let expected = ("current", "source_fingerprint_matches");
+        let harness = FreshnessProbeTest::install(false, expected);
+        harness.set_panic();
+        let manifest = policy_manifest("gen-panic");
+        assert_eq!(
+            bounded_generation_freshness(&manifest),
+            ("unknown", "source_observation_unavailable")
+        );
+        harness.wait_idle();
+        assert_eq!(harness.starts(), 1);
+        assert_eq!(
+            freshness_cache_len_for_test(),
+            0,
+            "a panicked probe must not fill the cache"
+        );
+        assert_eq!(bounded_generation_freshness(&manifest), expected);
+        assert_eq!(
+            harness.starts(),
+            2,
+            "the in-flight marker must be clear so the next search can probe again"
+        );
     }
 }
