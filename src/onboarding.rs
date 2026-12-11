@@ -34,6 +34,39 @@ const EMBEDDED_WINDOWS_SERVICE_INSTALLER: &str = include_str!("../tools/install-
 /// on its own for a binary installed without the `tools/` tree.
 const EMBEDDED_REINDEX_SCHEDULE_INSTALLER: &str =
     include_str!("../tools/install-reindex-schedule.sh");
+/// `bash -s` has no sibling `tools/` directory. The schedule installer finds
+/// this helper through `AICX_PLIST_SECRET_HELPER`.
+const EMBEDDED_PLIST_SECRET_HELPER: &str = include_str!("../tools/plist_secret_migrate.py");
+
+struct ReindexSecretHelper(PathBuf);
+
+impl Drop for ReindexSecretHelper {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn materialize_reindex_secret_helper() -> std::io::Result<ReindexSecretHelper> {
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_err(std::io::Error::other)?
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "aicx-plist-secret-migrate-{}-{nanos}.py",
+        std::process::id()
+    ));
+    std::fs::write(&path, EMBEDDED_PLIST_SECRET_HELPER)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(error) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+        {
+            let _ = std::fs::remove_file(&path);
+            return Err(error);
+        }
+    }
+    Ok(ReindexSecretHelper(path))
+}
 const CHANGELOG: &str = include_str!("../CHANGELOG.md");
 
 pub const DASHBOARD_URL: &str = "http://127.0.0.1:8044/";
@@ -897,6 +930,18 @@ fn spawn_installer(
     options: &InstallOptions,
     stdin_body: Option<&str>,
 ) -> ServiceInstall {
+    let secret_helper = if stdin_body == Some(EMBEDDED_REINDEX_SCHEDULE_INSTALLER) {
+        match materialize_reindex_secret_helper() {
+            Ok(helper) => Some(helper),
+            Err(err) => {
+                return ServiceInstall::Failed {
+                    reason: format!("could not prepare secret migration: {err}"),
+                };
+            }
+        }
+    } else {
+        None
+    };
     let mut command = Command::new(program);
     command
         .args(args)
@@ -906,6 +951,9 @@ fn spawn_installer(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(helper) = secret_helper.as_ref() {
+        command.env("AICX_PLIST_SECRET_HELPER", &helper.0);
+    }
     if let Some(bin) = options.bin.as_ref() {
         command.env("AICX_BIN", bin);
     }

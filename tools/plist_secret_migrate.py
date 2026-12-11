@@ -1,0 +1,646 @@
+#!/usr/bin/env python3
+"""Move secret-named LaunchAgent environment values into <AICX_HOME>/secrets.env.
+
+The loader contract is src/secrets_env.rs. This helper prints key names, constant
+refusal reasons, and the destination path only. It never prints a secret value.
+
+A key already present in secrets.env is removed from the plist only when the
+unquoted file value equals the plist value. A different value stays in the plist.
+
+Exit 0 when the plist no longer contains a secret-named key.
+Exit 3 when one or more secret-named keys were kept.
+Exit 1 when the plist cannot be read or its update failed.
+"""
+
+from __future__ import annotations
+
+import os
+import plistlib
+import re
+import stat
+import sys
+import tempfile
+import unicodedata
+from pathlib import Path
+
+MAX_SECRETS_ENV_BYTES = 128 * 1024
+HEADER = "# aicx manages this file. It must never be committed.\n"
+SECRET_NAME = re.compile(r"^(?:.*_)?(?:API_KEY|TOKEN|SECRET|PASSWORD)$", re.IGNORECASE)
+ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_TABLE_HEADER = re.compile(r"^\[\s*([A-Za-z0-9_.-]+)\s*\]$")
+_ASSIGNMENT = re.compile(r"^([A-Za-z0-9_-]+)\s*=\s*(.*)$")
+_NUMBER = re.compile(r"[+-]?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$")
+
+# Refusal reasons are codes here and become sentences only inside reason_text().
+# quote_accepted_secret() is the only function that returns a secret-derived
+# string, and that string is written to secrets.env, never printed.
+REASON_INVALID_NAME = "invalid_name"
+REASON_NOT_TEXT = "not_text"
+REASON_ONE_LINE = "one_line"
+REASON_DIFFERENT = "different"
+REASON_NO_HOME = "no_home"
+REASON_CONFIG = "config"
+REASON_CONFIG_SYMLINK = "config_symlink"
+REASON_CONFIG_HOME = "config_home"
+REASON_UNREADABLE = "unreadable"
+REASON_SYMLINK = "symlink"
+REASON_NOT_REGULAR = "not_regular"
+REASON_TOO_BIG = "too_big"
+REASON_UTF8 = "utf8"
+REASON_WOULD_EXCEED = "would_exceed"
+REASON_HOME = "home"
+REASON_WRITE = "write"
+
+
+def main(argv: list[str]) -> int:
+    try:
+        if len(argv) < 3 or argv[1] != "migrate":
+            print(
+                "  kept secret env keys in plist: migration helper was invoked incorrectly",
+                flush=True,
+            )
+            return 1
+        mode = argv[3] if len(argv) > 3 else "report"
+        if mode not in {"report", "quiet"}:
+            mode = "report"
+        return migrate(Path(argv[2]), mode)
+    except Exception:
+        print("  kept secret env keys in plist: migration failed", flush=True)
+        return 1
+
+
+def migrate(path: Path, mode: str) -> int:
+    try:
+        data = plistlib.loads(path.read_bytes())
+    except Exception:
+        print("  kept secret env keys in plist: cannot read plist", flush=True)
+        return 1
+    if not isinstance(data, dict):
+        print("  kept secret env keys in plist: cannot read plist", flush=True)
+        return 1
+
+    env = data.get("EnvironmentVariables")
+    if not isinstance(env, dict):
+        return 0
+    migratable_names = sorted(str(name) for name in env if SECRET_NAME.match(str(name)))
+    if not migratable_names:
+        return 0
+
+    refused: dict[str, str] = {}
+    quoted_secrets: dict[str, str] = {}
+    for key in migratable_names:
+        code = refusal_code(key, env.get(key))
+        if code is not None:
+            refused[key] = code
+            continue
+        value = env.get(key)
+        if not isinstance(value, str):
+            refused[key] = REASON_NOT_TEXT
+            continue
+        quoted_secrets[key] = quote_accepted_secret(value)
+
+    if not quoted_secrets:
+        report(migratable_names, set(), set(), refused, mode)
+        return 3
+
+    home = resolve_aicx_home(env)
+    if isinstance(home, str):
+        for key in quoted_secrets:
+            refused[key] = home
+        report(migratable_names, set(), set(), refused, mode)
+        return 3
+
+    secrets_path = home / "secrets.env"
+    existing = read_secrets_file(secrets_path)
+    if isinstance(existing, str):
+        for key in quoted_secrets:
+            refused[key] = existing
+        report(migratable_names, set(), set(), refused, mode)
+        return 3
+
+    text, file_mode, _absent = existing
+    present = parse_present_values(text) if text is not None else {}
+    appended: list[str] = []
+    already: list[str] = []
+    payload = text or ""
+    if text is None:
+        payload = HEADER
+    elif payload and not payload.endswith("\n"):
+        payload += "\n"
+
+    for key in sorted(quoted_secrets):
+        plist_value = env.get(key)
+        if not isinstance(plist_value, str):
+            refused[key] = REASON_NOT_TEXT
+            continue
+        if key in present:
+            if present[key] == plist_value:
+                already.append(key)
+            else:
+                refused[key] = REASON_DIFFERENT
+            continue
+        line = key + "=" + quoted_secrets[key] + "\n"
+        candidate = payload + line
+        if len(candidate.encode("utf-8")) > MAX_SECRETS_ENV_BYTES:
+            refused[key] = REASON_WOULD_EXCEED
+            continue
+        payload += line
+        appended.append(key)
+
+    removed = list(already)
+    if appended or (already and file_mode is not None and file_mode & 0o077):
+        if appended or text is None:
+            reason = ensure_home(home)
+            if reason is not None:
+                for key in list(appended) + list(already):
+                    refused[key] = reason
+                report(migratable_names, set(), set(), refused, mode)
+                return 3
+            reason = atomic_write(secrets_path, payload.encode("utf-8"))
+            if reason is not None:
+                for key in list(appended) + list(already):
+                    refused[key] = reason
+                report(migratable_names, set(), set(), refused, mode)
+                return 3
+            removed = list(already) + list(appended)
+        else:
+            reason = tighten_mode(secrets_path)
+            if reason is not None:
+                for key in already:
+                    refused[key] = reason
+                report(migratable_names, set(), set(), refused, mode)
+                return 3
+            removed = list(already)
+    elif already:
+        removed = list(already)
+
+    if not removed:
+        report(migratable_names, set(), set(), refused, mode)
+        return 3
+
+    for key in removed:
+        env.pop(key, None)
+    if not replace_plist(path, data):
+        print("  kept secret env keys in plist: cannot write plist", flush=True)
+        return 1
+    report(migratable_names, set(appended), set(already), refused, mode, secrets_path)
+    return 3 if refused else 0
+
+
+def refusal_code(key: str, value: object) -> str | None:
+    if not ENV_NAME.match(key):
+        return REASON_INVALID_NAME
+    if not isinstance(value, str):
+        return REASON_NOT_TEXT
+    if "\n" in value or "\r" in value or "\0" in value or ('"' in value and "'" in value):
+        return REASON_ONE_LINE
+    return None
+
+
+def quote_accepted_secret(value: str) -> str:
+    if '"' not in value:
+        return '"' + value + '"'
+    return "'" + value + "'"
+
+
+def resolve_aicx_home(env: dict) -> Path | str:
+    plist_home = env.get("AICX_HOME")
+    if isinstance(plist_home, str) and plist_home.strip():
+        return Path(plist_home.strip())
+    from_env = os.environ.get("AICX_HOME", "")
+    if from_env.strip():
+        return Path(from_env.strip())
+    user_home = os_user_home()
+    if user_home is None:
+        return REASON_NO_HOME
+    default_home = user_home / ".aicx"
+    configured = configured_home(user_home, default_home)
+    if isinstance(configured, str):
+        return configured
+    return configured or default_home
+
+
+def os_user_home() -> Path | None:
+    for key in ("HOME", "USERPROFILE"):
+        value = os.environ.get(key, "")
+        if value.strip():
+            return Path(value)
+    return None
+
+
+def configured_home(user_home: Path, default_home: Path) -> Path | str | None:
+    config = default_home / "config.toml"
+    try:
+        info = config.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return REASON_CONFIG
+    if stat.S_ISLNK(info.st_mode):
+        return REASON_CONFIG_SYMLINK
+    if not stat.S_ISREG(info.st_mode):
+        return REASON_CONFIG
+    try:
+        text = read_nofollow(config, 1024 * 1024)
+    except OSError:
+        return REASON_CONFIG
+    if isinstance(text, str):
+        return REASON_CONFIG
+    if not isinstance(text, bytes):
+        return REASON_CONFIG
+    try:
+        decoded = text.decode("utf-8")
+    except UnicodeDecodeError:
+        return REASON_CONFIG
+    status, value = load_storage_home(decoded)
+    if status == "error":
+        return REASON_CONFIG
+    if status == "invalid":
+        return REASON_CONFIG_HOME
+    if status != "value" or not isinstance(value, str):
+        return None
+    trimmed = value.strip()
+    if not trimmed:
+        return None
+    if any(unicodedata.category(char) == "Cc" for char in trimmed):
+        return REASON_CONFIG_HOME
+    if trimmed == "~":
+        path = user_home
+    elif trimmed.startswith("~/"):
+        path = user_home / trimmed[2:]
+    else:
+        path = Path(trimmed)
+    if any(part == ".." for part in path.parts):
+        return REASON_CONFIG_HOME
+    if not path.is_absolute():
+        return REASON_CONFIG_HOME
+    return path
+
+
+def load_storage_home(text: str) -> tuple[str, str | None]:
+    try:
+        import tomllib
+    except ImportError:
+        return load_storage_home_py39(text)
+    try:
+        parsed = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return ("error", None)
+    if not isinstance(parsed, dict):
+        return ("absent", None)
+    storage = parsed.get("storage")
+    if not isinstance(storage, dict) or "home" not in storage:
+        return ("absent", None)
+    value = storage.get("home")
+    if not isinstance(value, str):
+        return ("invalid", None)
+    return ("value", value)
+
+
+def load_storage_home_py39(text: str) -> tuple[str, str | None]:
+    """Read only [storage].home without tomllib. Anything else fails closed."""
+    if '"""' in text or "'''" in text:
+        return ("error", None)
+    section = ""
+    found = False
+    home: str | None = None
+    invalid = False
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        header = _TABLE_HEADER.fullmatch(stripped)
+        if header is not None:
+            section = header.group(1)
+            continue
+        if stripped.startswith("["):
+            return ("error", None)
+        assignment = _ASSIGNMENT.fullmatch(stripped)
+        if assignment is None:
+            return ("error", None)
+        key = assignment.group(1)
+        value_src = assignment.group(2).strip()
+        parsed = _simple_toml_value(value_src)
+        if parsed is None:
+            return ("error", None)
+        kind, value = parsed
+        if section == "storage" and key == "home":
+            found = True
+            if kind == "string" and isinstance(value, str):
+                home = value
+                invalid = False
+            else:
+                home = None
+                invalid = True
+    if invalid:
+        return ("invalid", None)
+    if not found or home is None:
+        return ("absent", None)
+    return ("value", home)
+
+
+def _simple_toml_value(value_src: str) -> tuple[str, str] | None:
+    if value_src[:1] in {'"', "'"}:
+        parsed = _parse_quoted(value_src, 0)
+        if parsed is None:
+            return None
+        value, end = parsed
+        tail = value_src[end:].strip()
+        if tail and not tail.startswith("#"):
+            return None
+        return ("string", value)
+    token = value_src.split("#", 1)[0].strip()
+    if token in {"true", "false"} or _NUMBER.fullmatch(token):
+        return ("other", token)
+    return None
+
+
+def _parse_quoted(token: str, index: int) -> tuple[str, int] | None:
+    quote = token[index]
+    if quote not in {'"', "'"}:
+        return None
+    chars: list[str] = []
+    i = index + 1
+    while i < len(token):
+        char = token[i]
+        if char == quote:
+            return ("".join(chars), i + 1)
+        if quote == '"' and char == "\\":
+            if i + 1 >= len(token):
+                return None
+            escaped = token[i + 1]
+            mapped = {
+                "n": "\n",
+                "t": "\t",
+                "r": "\r",
+                "\\": "\\",
+                '"': '"',
+                "b": "\b",
+                "f": "\f",
+            }.get(escaped)
+            if mapped is None:
+                return None
+            chars.append(mapped)
+            i += 2
+            continue
+        chars.append(char)
+        i += 1
+    return None
+
+
+def read_secrets_file(path: Path) -> tuple[str | None, int | None, bool] | str:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return (None, None, True)
+    except OSError:
+        return REASON_UNREADABLE
+    if stat.S_ISLNK(info.st_mode):
+        return REASON_SYMLINK
+    if not stat.S_ISREG(info.st_mode):
+        return REASON_NOT_REGULAR
+    if info.st_size > MAX_SECRETS_ENV_BYTES:
+        return REASON_TOO_BIG
+    try:
+        raw = read_nofollow(path, MAX_SECRETS_ENV_BYTES + 1)
+    except OSError:
+        return REASON_UNREADABLE
+    if isinstance(raw, str):
+        if raw == "code:symlink":
+            return REASON_SYMLINK
+        if raw == "code:not_file":
+            return REASON_NOT_REGULAR
+        return REASON_UNREADABLE
+    if len(raw) > MAX_SECRETS_ENV_BYTES:
+        return REASON_TOO_BIG
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return REASON_UTF8
+    return (text, stat.S_IMODE(info.st_mode), False)
+
+
+def read_nofollow(path: Path, limit: int) -> bytes | str:
+    flags = os.O_RDONLY | os.O_NOFOLLOW
+    if hasattr(os, "O_NONBLOCK"):
+        flags |= os.O_NONBLOCK
+    fd = os.open(path, flags)
+    try:
+        info = os.fstat(fd)
+        if stat.S_ISLNK(info.st_mode):
+            return "code:symlink"
+        if not stat.S_ISREG(info.st_mode):
+            return "code:not_file"
+        chunks: list[bytes] = []
+        remaining = limit
+        while remaining > 0:
+            chunk = os.read(fd, min(65536, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def parse_present_values(raw: str) -> dict[str, str]:
+    found: dict[str, str] = {}
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("export "):
+            stripped = stripped[len("export ") :].lstrip()
+        key, separator, value = stripped.partition("=")
+        if not separator:
+            continue
+        key = key.strip()
+        if not ENV_NAME.match(key):
+            continue
+        value = unquote(value.strip())
+        if "\0" in value:
+            continue
+        found[key] = value
+    return found
+
+
+def unquote(value: str) -> str:
+    for quote in ('"', "'"):
+        if len(value) >= 2 and value.startswith(quote) and value.endswith(quote):
+            return value[1:-1]
+    return value
+
+
+def ensure_home(home: Path) -> str | None:
+    try:
+        info = home.lstat()
+    except FileNotFoundError:
+        info = None
+    except OSError:
+        return REASON_HOME
+    if info is not None:
+        if stat.S_ISLNK(info.st_mode):
+            if not home.is_dir():
+                return REASON_HOME
+            return None
+        if not stat.S_ISDIR(info.st_mode):
+            return REASON_HOME
+        return None
+    try:
+        previous = os.umask(0o077)
+        try:
+            home.mkdir(parents=True, mode=0o700)
+        finally:
+            os.umask(previous)
+        home.chmod(0o700)
+    except OSError:
+        return REASON_HOME
+    return None
+
+
+def atomic_write(path: Path, payload: bytes) -> str | None:
+    directory = path.parent
+    try:
+        fd, tmp_name = tempfile.mkstemp(prefix=".secrets.env.", dir=directory)
+    except OSError:
+        return REASON_WRITE
+    tmp = Path(tmp_name)
+    try:
+        os.fchmod(fd, 0o600)
+        os.write(fd, payload)
+        os.fsync(fd)
+    except OSError:
+        os.close(fd)
+        tmp.unlink(missing_ok=True)
+        return REASON_WRITE
+    os.close(fd)
+    try:
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            info = None
+        if info is not None and stat.S_ISLNK(info.st_mode):
+            tmp.unlink(missing_ok=True)
+            return REASON_SYMLINK
+        if info is not None and not stat.S_ISREG(info.st_mode):
+            tmp.unlink(missing_ok=True)
+            return REASON_NOT_REGULAR
+        os.replace(tmp, path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        return REASON_WRITE
+    return None
+
+
+def tighten_mode(path: Path) -> str | None:
+    try:
+        flags = os.O_RDONLY | os.O_NOFOLLOW
+        fd = os.open(path, flags)
+    except OSError:
+        return REASON_WRITE
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return REASON_NOT_REGULAR
+        os.fchmod(fd, 0o600)
+    except OSError:
+        return REASON_WRITE
+    finally:
+        os.close(fd)
+    return None
+
+
+def replace_plist(path: Path, data: dict) -> bool:
+    directory = str(path.parent) if str(path.parent) not in {"", "."} else "."
+    try:
+        fd, tmp_name = tempfile.mkstemp(prefix=".aicx-plist.", dir=directory)
+    except OSError:
+        return False
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            plistlib.dump(data, handle, fmt=plistlib.FMT_XML, sort_keys=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+        return True
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        return False
+
+
+def reason_text(code: str) -> str:
+    if code == REASON_INVALID_NAME:
+        return "key is not a valid environment name"
+    if code == REASON_NOT_TEXT:
+        return "value is not text"
+    if code == REASON_ONE_LINE:
+        return "value cannot be stored on one secrets.env line"
+    if code == REASON_DIFFERENT:
+        return "secrets.env holds a different value"
+    if code == REASON_NO_HOME:
+        return "cannot resolve AICX_HOME"
+    if code == REASON_CONFIG:
+        return "cannot parse AICX bootstrap config"
+    if code == REASON_CONFIG_SYMLINK:
+        return "AICX bootstrap config is a symlink"
+    if code == REASON_CONFIG_HOME:
+        return "invalid [storage].home"
+    if code == REASON_UNREADABLE:
+        return "secrets.env is not readable"
+    if code == REASON_SYMLINK:
+        return "secrets.env is a symlink"
+    if code == REASON_NOT_REGULAR:
+        return "secrets.env is not a regular file"
+    if code == REASON_TOO_BIG:
+        return "secrets.env exceeds " + str(MAX_SECRETS_ENV_BYTES) + " bytes"
+    if code == REASON_UTF8:
+        return "secrets.env is not valid UTF-8"
+    if code == REASON_WOULD_EXCEED:
+        return "secrets.env would exceed " + str(MAX_SECRETS_ENV_BYTES) + " bytes"
+    if code == REASON_HOME:
+        return "cannot create AICX_HOME"
+    if code == REASON_WRITE:
+        return "cannot write secrets.env"
+    return "migration refused"
+
+
+def report(
+    env_names: list[str],
+    appended: set[str],
+    already: set[str],
+    refused: dict[str, str],
+    mode: str,
+    secrets_path: Path | None = None,
+) -> None:
+    for env_name in env_names:
+        if not ENV_NAME.match(env_name):
+            print(
+                "  kept secret env key in plist: key is not a valid environment name",
+                flush=True,
+            )
+            continue
+        if env_name in refused:
+            print("  kept " + env_name + " in plist: " + reason_text(refused[env_name]), flush=True)
+            continue
+        if mode == "quiet" or secrets_path is None:
+            continue
+        if env_name in appended:
+            print(
+                "  moved secret env key " + env_name + " from plist to " + str(secrets_path),
+                flush=True,
+            )
+        elif env_name in already:
+            print(
+                "  kept existing "
+                + env_name
+                + " in "
+                + str(secrets_path)
+                + "; removed it from plist",
+                flush=True,
+            )
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
