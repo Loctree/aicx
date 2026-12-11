@@ -1108,14 +1108,20 @@ fn source_agent_matches(agent: &str, filter: &IntentSourceFilter) -> bool {
     agent == want
 }
 
-#[cfg(feature = "app")]
+/// Scope-hole classifier for stored chunk metadata.
+///
+/// Inject membership no longer scans that JSON: the docstore block is the
+/// 15s budget. The classifier stays under `cfg(test)` so the project and
+/// agent boundaries it defined cannot silently change if a census reads
+/// metadata again.
+#[cfg(all(test, feature = "app"))]
 #[derive(Debug, PartialEq, Eq)]
 struct CurrentMetadataFact {
     key: Option<(String, String)>,
     flagged_for_project: bool,
 }
 
-#[cfg(feature = "app")]
+#[cfg(all(test, feature = "app"))]
 fn current_metadata_fact(
     metadata: &serde_json::Value,
     project: &str,
@@ -1223,48 +1229,31 @@ fn collect_intent_files_from_index(
         live,
     };
     let adapter = crate::steer_index::open_current_adapter_at(aicx_home).ok()?;
-    let current_metadata = adapter
-        .scan_metadata(adapter.doc_count, |metadata| {
-            current_metadata_fact(metadata, project, source_filter).is_some()
-        })
-        .ok()?;
+    // Chunk ids are `{agent}:{session_id}` STRING terms. The term dictionary
+    // is the membership census. `scan_metadata` would decompress every stored
+    // body (metadata_json shares that block) and blows the 15s inject budget.
+    // Scope flags live only in that stored JSON, so this path does not see
+    // them; INDEX HEALTH says so when the pack is rendered.
+    let chunk_ids = adapter.scan_chunk_ids().ok()?;
     let mut current_ids = BTreeSet::new();
-    let mut current_flagged_for_project = BTreeSet::new();
-    let mut unidentified_flagged = 0usize;
-    for metadata in current_metadata {
-        let fact = current_metadata_fact(&metadata, project, source_filter)
-            .expect("scan predicate admitted this metadata");
-        if let Some(key) = fact.key {
-            current_ids.insert(key.clone());
-            if fact.flagged_for_project {
-                current_flagged_for_project.insert(key);
-            }
-        } else if fact.flagged_for_project {
-            unidentified_flagged += 1;
-            crate::diagnostics::log_describe(
-                "intents_index_metadata_unidentified scope_flagged=true",
-            );
+    for id in chunk_ids {
+        let Some((agent, session_id)) = id.split_once(':') else {
+            continue;
+        };
+        if agent.is_empty() || session_id.is_empty() {
+            continue;
         }
+        if source_filter.agent.is_some() && !source_agent_matches(agent, source_filter) {
+            continue;
+        }
+        current_ids.insert((agent.to_string(), session_id.to_string()));
     }
 
     let entries = crate::catalog::read_entries_at(aicx_home).ok()?;
     if entries.is_empty() {
         return None;
     }
-    let catalog_ids = entries
-        .iter()
-        .map(|entry| (entry.agent.clone(), entry.session_id.clone()))
-        .collect::<BTreeSet<_>>();
-    let unmatched_flagged = current_flagged_for_project
-        .difference(&catalog_ids)
-        .cloned()
-        .collect::<Vec<_>>();
-    for (agent, session_id) in &unmatched_flagged {
-        crate::diagnostics::log_describe(&format!(
-            "intents_index_resource_unmatched agent={agent} session_id={session_id}"
-        ));
-    }
-    let mut source_errors = unmatched_flagged.len() + unidentified_flagged;
+    let mut source_errors = 0usize;
     let mut selected = Vec::new();
     for original_entry in entries {
         if !source_agent_matches(&original_entry.agent, source_filter) {

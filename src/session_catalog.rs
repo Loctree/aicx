@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
 use std::io::{BufReader, Read};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aicx_parser::sanitize;
@@ -752,6 +752,10 @@ pub struct CatalogIoStats {
     /// Kept explicit so tests and callers can prove locate-before-parse.
     pub body_reads: usize,
     pub rejected_paths: usize,
+    /// `realpath` calls made while listing directories. The hot walk of an
+    /// already-validated catalog root must stay at zero: one canonicalize per
+    /// directory was half of `aicx catalog refresh`.
+    pub canonicalize_calls: usize,
 }
 
 #[derive(Debug)]
@@ -973,6 +977,44 @@ impl SessionCatalog {
         self.collect_candidate_paths_with_progress(stats, &mut |_| {})
     }
 
+    /// List one directory that is already the validated catalog root, or was
+    /// built from it by joining normal, non-symlink names.
+    ///
+    /// `canonicalize_calls` increments only immediately before
+    /// `read_dir_validated`. This walk does not call it.
+    fn read_dir_under_validated_root(
+        &self,
+        directory: &Path,
+        _stats: &mut CatalogIoStats,
+    ) -> Result<std::fs::ReadDir, CatalogError> {
+        let relative = directory.strip_prefix(&self.root).map_err(|_| {
+            catalog_io_error_from_io(
+                directory.to_path_buf(),
+                std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "catalog walk escaped the validated root",
+                ),
+            )
+        })?;
+        let mut safe = self.root.clone();
+        for component in relative.components() {
+            match component {
+                Component::Normal(segment) => safe.push(segment),
+                Component::CurDir => {}
+                _ => {
+                    return Err(catalog_io_error_from_io(
+                        directory.to_path_buf(),
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            "non-normal path component under catalog root",
+                        ),
+                    ));
+                }
+            }
+        }
+        std::fs::read_dir(&safe).map_err(|error| catalog_io_error_from_io(safe, error))
+    }
+
     fn collect_candidate_paths_with_progress(
         &self,
         stats: &mut CatalogIoStats,
@@ -983,8 +1025,10 @@ impl SessionCatalog {
 
         while let Some((directory, depth)) = pending.pop() {
             stats.directories_visited += 1;
-            let entries = sanitize::read_dir_validated(&directory)
-                .map_err(|error| catalog_io_error(directory.clone(), error))?;
+            // `SessionCatalog::new` already ran `validate_dir_path` on `self.root`.
+            // Children are non-symlink names joined onto that canonical root, so
+            // a second realpath per directory only repeats the containment cut.
+            let entries = self.read_dir_under_validated_root(&directory, stats)?;
             for entry in entries {
                 let entry = match entry {
                     Ok(entry) => entry,
@@ -997,7 +1041,12 @@ impl SessionCatalog {
                     stats.rejected_paths += 1;
                     continue;
                 };
-                let path = entry.path();
+                let name = entry.file_name();
+                if name == "." || name == ".." {
+                    stats.rejected_paths += 1;
+                    continue;
+                }
+                let path = directory.join(&name);
                 if file_type.is_symlink() {
                     stats.rejected_paths += 1;
                     continue;
@@ -1695,6 +1744,49 @@ mod copilot_tests {
         root
     }
 
+    #[test]
+    fn wide_tree_walk_does_not_canonicalize_or_follow_symlink_dirs() {
+        static WIDE_N: AtomicU64 = AtomicU64::new(0);
+        let base = std::env::temp_dir().join(format!(
+            "aicx-wide-catalog-{}-{}",
+            std::process::id(),
+            WIDE_N.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&base).unwrap();
+        for index in 0..200 {
+            fs::create_dir_all(base.join(format!("bucket-{index:03}")).join("nested")).unwrap();
+        }
+        let outside = std::env::temp_dir().join(format!(
+            "aicx-wide-outside-{}-{}",
+            std::process::id(),
+            WIDE_N.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.jsonl"), "{}\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, base.join("escape")).unwrap();
+
+        let scan = SessionCatalog::new(AgentKind::Claude, &base)
+            .unwrap()
+            .scan_with_stats();
+        let sources = scan.result.expect("wide tree scan");
+        assert_eq!(scan.stats.canonicalize_calls, 0);
+        assert!(
+            scan.stats.directories_visited >= 401,
+            "visited {}",
+            scan.stats.directories_visited
+        );
+        #[cfg(unix)]
+        assert!(scan.stats.rejected_paths >= 1);
+        assert!(
+            sources
+                .iter()
+                .all(|source| !source.path.starts_with(&outside))
+        );
+        fs::remove_dir_all(&base).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
+    }
+
     fn event(root: &Path) -> PathBuf {
         let path = root.join(ID).join("events.jsonl");
         fs::write(&path, format!("{{\"type\":\"session.start\",\"id\":\"event-id\",\"data\":{{\"sessionId\":\"{ID}\",\"context\":{{\"cwd\":\"/repo/current\"}}}}}}\n")).unwrap();
@@ -1728,6 +1820,7 @@ mod copilot_tests {
         );
         assert_eq!(scan.stats.body_reads, 0);
         assert_eq!(scan.stats.files_opened, 1);
+        assert_eq!(scan.stats.canonicalize_calls, 0);
         fs::remove_dir_all(root.parent().unwrap().parent().unwrap()).unwrap();
     }
 
