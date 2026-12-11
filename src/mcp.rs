@@ -1323,6 +1323,10 @@ impl AicxMcpServer {
         }
 
         let score = validate_score_filter(params.score)?;
+        let semantic_request = crate::search_engine::SemanticRetrievalRequest {
+            explicit_lexical: params.deep == Some(false),
+            embedder_wants_semantic: crate::search_engine::configured_embedder_wants_semantic(),
+        };
         let filter_build = build_mcp_semantic_filters(&params, score, chrono::Utc::now());
         let frame_kind = params.frame_kind;
         let kind_filter = match params.kind.as_deref() {
@@ -1439,12 +1443,13 @@ impl AicxMcpServer {
             // Typed retrieval outcome (W1-01): oracle_status derives from
             // execution evidence, never from manifest presence alone.
             let retrieval = {
-                let base = crate::search_engine::semantic_retrieval_outcome(
+                let base = crate::search_engine::semantic_retrieval_outcome_for(
                     backend_label,
                     retrieval_status.as_ref(),
                     scanned,
                     report.results,
                     !source_paths_verified,
+                    semantic_request,
                 );
                 let base = telemetry.retrieval(base);
                 if pushdown_diagnostic.is_some() {
@@ -1472,6 +1477,10 @@ impl AicxMcpServer {
                     .map_err(|e| {
                         McpError::internal_error(format!("Attach index snapshot: {e}"), None)
                     })?;
+            let payload = crate::search_engine::attach_semantic_index_hint(payload, &retrieval)
+                .map_err(|e| {
+                    McpError::internal_error(format!("Attach semantic index hint: {e}"), None)
+                })?;
             return Ok(CallToolResult::success(vec![ContentBlock::text(attach(
                 &telemetry, payload,
             )?)]));
@@ -1491,12 +1500,13 @@ impl AicxMcpServer {
         // Typed retrieval outcome (W1-01): oracle_status derives from
         // execution evidence, never from manifest presence alone.
         let retrieval = {
-            let base = crate::search_engine::semantic_retrieval_outcome(
+            let base = crate::search_engine::semantic_retrieval_outcome_for(
                 backend_label,
                 retrieval_status.as_ref(),
                 scanned,
                 results.len(),
                 !source_paths_verified,
+                semantic_request,
             );
             let base = telemetry.retrieval(base);
             if pushdown_diagnostic.is_some() {
@@ -1523,6 +1533,10 @@ impl AicxMcpServer {
                 .map_err(|e| {
                     McpError::internal_error(format!("Attach index snapshot: {e}"), None)
                 })?;
+        let payload = crate::search_engine::attach_semantic_index_hint(payload, &retrieval)
+            .map_err(|e| {
+                McpError::internal_error(format!("Attach semantic index hint: {e}"), None)
+            })?;
 
         Ok(CallToolResult::success(vec![ContentBlock::text(attach(
             &telemetry, payload,
