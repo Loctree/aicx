@@ -6,6 +6,7 @@
 //! directly. It never reads or writes per-frame store cards or embedding
 //! NDJSON intermediates.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::BufReader;
@@ -46,6 +47,27 @@ impl std::fmt::Display for AdmissionSourceDrift {
     }
 }
 impl std::error::Error for AdmissionSourceDrift {}
+
+type AfterSourceReadHook = Arc<dyn Fn(&Path) + Send + Sync>;
+
+thread_local! {
+    static AFTER_SOURCE_READ: RefCell<Option<AfterSourceReadHook>> = const { RefCell::new(None) };
+}
+
+/// Install a hook that runs after a catalog source is parsed and before the
+/// live-byte stability check. Production leaves it unset. Tests use it to
+/// change a source during that read so the session is deferred.
+#[doc(hidden)]
+pub fn set_after_source_read_hook(hook: Option<AfterSourceReadHook>) {
+    AFTER_SOURCE_READ.with(|slot| *slot.borrow_mut() = hook);
+}
+
+fn notify_after_source_read(path: &Path) {
+    let hook = AFTER_SOURCE_READ.with(|slot| slot.borrow().clone());
+    if let Some(hook) = hook {
+        hook(path);
+    }
+}
 
 const MAX_MESSAGE_CHARS: usize = 256 * 1024;
 const MAX_EXTRACT_CHARS: usize = 4 * 1024 * 1024;
@@ -122,8 +144,14 @@ pub struct SourceIndexReport {
     /// Sessions whose extract was reused without re-parsing the live source.
     pub sources_reused: usize,
     pub sources_skipped: usize,
-    /// Sources changed during this build and were excluded from publication.
+    /// Sources whose bytes changed during this build.
     pub sources_deferred: usize,
+    /// Deferred sources published from the previous complete extract.
+    ///
+    /// Their ledger row keeps that extract's source fingerprint, so the next
+    /// run's live-fingerprint gate fails and the source is read again.
+    /// Chunk metadata carries `"carried_forward": true`.
+    pub sources_carried_forward: usize,
     pub raw_frames: usize,
     pub signal_frames: usize,
     pub filtered_frames: usize,
@@ -724,6 +752,7 @@ pub fn build_with_mode(
             sources_reused: 0,
             sources_skipped: 0,
             sources_deferred: 0,
+            sources_carried_forward: 0,
             raw_frames: 0,
             signal_frames: 0,
             filtered_frames: 0,
@@ -764,7 +793,12 @@ pub fn build_with_mode(
         anyhow::bail!("refreshing the published semantic index requires an embedder-enabled build");
     }
 
+    // Disk ledger, independent of `full_rescan`. That flag empties `prior_state`
+    // so this run re-reads sources, but a session that moves during the run
+    // still has a previous extract on disk to publish.
+    let carry_ledger = load_parse_state(aicx_home, &repo_path_ignore_fingerprint);
     let mut deferred = BTreeSet::new();
+    let mut carried: BTreeSet<String> = BTreeSet::new();
     let mut chunks = Vec::with_capacity(selected.len());
     let mut sources_parsed = 0usize;
     let mut sources_reused = 0usize;
@@ -912,6 +946,7 @@ pub fn build_with_mode(
                         continue;
                     }
                 };
+            notify_after_source_read(&source_path);
             if source_observation(entry, &source_allow) != *observed {
                 deferred.insert(session_key);
                 continue;
@@ -936,10 +971,26 @@ pub fn build_with_mode(
                 next_state.sessions.insert(session_key, record);
             }
         }
+        // Parse-time defers are not in `chunks` yet. Put a reusable prior
+        // extract back before embedding so a semantic run can keep its vectors.
+        restore_deferred_priors(
+            aicx_home,
+            &selected,
+            &deferred,
+            &mut carried,
+            &carry_ledger,
+            &repo_path_ignore_fingerprint,
+            &mut layout,
+            &mut chunks,
+            &mut next_state,
+            true,
+        )
+        .account(&mut raw_frames, &mut signal_frames, &mut filtered_frames);
         parse_hb.stop();
         parse_phase.finish_ok(format!(
-            "parsed={sources_parsed} reused={sources_reused} skipped={sources_skipped} deferred={}",
-            deferred.len()
+            "parsed={sources_parsed} reused={sources_reused} skipped={sources_skipped} deferred={} carried_forward={}",
+            deferred.len(),
+            carried.len()
         ));
     }
 
@@ -1004,10 +1055,24 @@ pub fn build_with_mode(
                     deferred.insert(session_state_key(&entry.agent, &entry.session_id));
                 }
             }
-            // Drop both retrieval lanes and the ledger receipt for every source
-            // whose identity or bytes may have moved. A later run retries it.
-            chunks.retain(|chunk| !deferred.contains(&chunk.id));
-            next_state.sessions.retain(|key, _| !deferred.contains(key));
+            // A deferred session with a reusable prior extract stays in this
+            // generation. Its ledger row keeps that extract's source fingerprint,
+            // so the next run's live-fingerprint gate fails and the source is
+            // read again. A deferred session with no prior extract is omitted.
+            // After embedding, only an already-embedded text can be swapped in.
+            restore_deferred_priors(
+                aicx_home,
+                &selected,
+                &deferred,
+                &mut carried,
+                &carry_ledger,
+                &repo_path_ignore_fingerprint,
+                &mut layout,
+                &mut chunks,
+                &mut next_state,
+                semantic_payload.is_none(),
+            )
+            .account(&mut raw_frames, &mut signal_frames, &mut filtered_frames);
             anyhow::ensure!(
                 !chunks.is_empty(),
                 "all signal sources changed during indexing; CURRENT retained; retry index"
@@ -1032,8 +1097,19 @@ pub fn build_with_mode(
         // change while it is being built, discard that candidate and retry
         // with their sessions removed; never repeat parsing or embedding.
         for attempt in 0..3 {
-            chunks.retain(|chunk| !deferred.contains(&chunk.id));
-            next_state.sessions.retain(|key, _| !deferred.contains(key));
+            restore_deferred_priors(
+                aicx_home,
+                &selected,
+                &deferred,
+                &mut carried,
+                &carry_ledger,
+                &repo_path_ignore_fingerprint,
+                &mut layout,
+                &mut chunks,
+                &mut next_state,
+                semantic_payload.is_none(),
+            )
+            .account(&mut raw_frames, &mut signal_frames, &mut filtered_frames);
             anyhow::ensure!(
                 !chunks.is_empty(),
                 "all signal sources changed during indexing; CURRENT retained; retry index"
@@ -1167,9 +1243,10 @@ pub fn build_with_mode(
         }
     };
     publish_phase.finish_ok(format!(
-        "lexical_docs={} dense_docs={dense_docs} deferred={}{}",
+        "lexical_docs={} dense_docs={dense_docs} deferred={} carried_forward={}{}",
         chunks.len(),
         deferred.len(),
+        carried.len(),
         if dry_run { " (dry run)" } else { "" }
     ));
 
@@ -1180,6 +1257,7 @@ pub fn build_with_mode(
         sources_reused,
         sources_skipped,
         sources_deferred: deferred.len(),
+        sources_carried_forward: carried.len(),
         raw_frames,
         signal_frames,
         filtered_frames,
@@ -3101,6 +3179,26 @@ fn reusable_record<'a>(
     repo_path_ignore_fingerprint: &str,
     layout: &mut ScopeLayoutProbe,
 ) -> Option<&'a SessionParseRecord> {
+    let record = durable_record(
+        entry,
+        prior,
+        session_key,
+        repo_path_ignore_fingerprint,
+        layout,
+    )?;
+    live_source_matches_record(entry, record, source_allow).then_some(record)
+}
+
+/// A prior ledger row whose policy, catalog identity, and scope layout still
+/// hold. The live source fingerprint is intentionally not required: a session
+/// that moved during this run can still publish this row.
+fn durable_record<'a>(
+    entry: &CatalogEntry,
+    prior: &'a SourceParseState,
+    session_key: &str,
+    repo_path_ignore_fingerprint: &str,
+    layout: &mut ScopeLayoutProbe,
+) -> Option<&'a SessionParseRecord> {
     if prior.signal_filter_version != SIGNAL_FILTER_VERSION
         || prior.repo_path_ignore_fingerprint != repo_path_ignore_fingerprint
     {
@@ -3143,29 +3241,32 @@ fn reusable_record<'a>(
     if !record_dates_its_chunk(record) {
         return None;
     }
-    // LIVE source fingerprint is the reuse gate. Catalog-embedded size/mtime
-    // lag until rebuild; requiring them to match the ledger forced full
-    // reparse after a source-change index that already stamped live stats.
+    Some(record)
+}
+
+/// LIVE source fingerprint is the reuse gate. Catalog-embedded size/mtime
+/// lag until rebuild; requiring them to match the ledger forced full
+/// reparse after a source-change index that already stamped live stats.
+fn live_source_matches_record(
+    entry: &CatalogEntry,
+    record: &SessionParseRecord,
+    source_allow: &crate::source_path::SourceAllowlist,
+) -> bool {
     if let Ok(live_path) = source_allow.resolve_file(entry.source_path.as_str()) {
-        let live = crate::catalog::live_source_bundle_fingerprint(&live_path)?;
-        if live.len != record.source_len
-            || live.modified_unix_nanos as u64 != record.source_mtime_ns
-            || (!record.source_physical_identity.is_empty()
-                && live.physical_identity != record.source_physical_identity)
-            || live.bundle_fingerprint != record.source_bundle_fingerprint
-        {
-            return None;
-        }
+        let Some(live) = crate::catalog::live_source_bundle_fingerprint(&live_path) else {
+            return false;
+        };
+        live.len == record.source_len
+            && live.modified_unix_nanos as u64 == record.source_mtime_ns
+            && (record.source_physical_identity.is_empty()
+                || live.physical_identity == record.source_physical_identity)
+            && live.bundle_fingerprint == record.source_bundle_fingerprint
     } else {
         // Unreadable path: fall back to catalog-admitted fields only.
-        if entry.source_len != Some(record.source_len)
-            || entry.source_mtime_ns != Some(record.source_mtime_ns)
-            || entry.source_bundle_fingerprint != record.source_bundle_fingerprint
-        {
-            return None;
-        }
+        entry.source_len == Some(record.source_len)
+            && entry.source_mtime_ns == Some(record.source_mtime_ns)
+            && entry.source_bundle_fingerprint == record.source_bundle_fingerprint
     }
-    Some(record)
 }
 
 /// Can this ledger row date its chunk as a fresh parse would ([`chunk_date`])?
@@ -3232,6 +3333,131 @@ fn cached_chunk(
         text: body,
         metadata,
     })
+}
+
+struct CarriedFrames {
+    raw: usize,
+    signal: usize,
+    filtered: usize,
+}
+
+impl CarriedFrames {
+    fn account(self, raw: &mut usize, signal: &mut usize, filtered: &mut usize) {
+        *raw += self.raw;
+        *signal += self.signal;
+        *filtered += self.filtered;
+    }
+}
+
+fn mark_carried_forward(chunk: &mut aicx_retrieve::ChunkRef) {
+    if let Some(metadata) = chunk.metadata.as_object_mut() {
+        metadata.insert("carried_forward".to_string(), serde_json::Value::Bool(true));
+    }
+}
+
+fn carry_forward_prior(
+    aicx_home: &Path,
+    entry: &CatalogEntry,
+    ledger: &SourceParseState,
+    session_key: &str,
+    repo_path_ignore_fingerprint: &str,
+    layout: &mut ScopeLayoutProbe,
+) -> Option<(SessionParseRecord, aicx_retrieve::ChunkRef)> {
+    let record = durable_record(
+        entry,
+        ledger,
+        session_key,
+        repo_path_ignore_fingerprint,
+        layout,
+    )?;
+    if record.withheld {
+        return None;
+    }
+    let mut chunk = cached_chunk(aicx_home, entry, record)?;
+    mark_carried_forward(&mut chunk);
+    Some((record.clone(), chunk))
+}
+
+/// Publish the previous extract for sessions whose live bytes moved during
+/// this run. Keys already carried are left alone, so a later admission retry
+/// does not insert them twice. `allow_insert_missing` is false once semantic
+/// vectors have been built: a chunk that was never embedded, or whose text
+/// no longer matches the embedded text, stays omitted.
+#[allow(clippy::too_many_arguments)]
+fn restore_deferred_priors(
+    aicx_home: &Path,
+    selected: &[CatalogEntry],
+    deferred: &BTreeSet<String>,
+    carried: &mut BTreeSet<String>,
+    ledger: &SourceParseState,
+    repo_path_ignore_fingerprint: &str,
+    layout: &mut ScopeLayoutProbe,
+    chunks: &mut Vec<aicx_retrieve::ChunkRef>,
+    next_state: &mut SourceParseState,
+    allow_insert_missing: bool,
+) -> CarriedFrames {
+    let mut frames = CarriedFrames {
+        raw: 0,
+        signal: 0,
+        filtered: 0,
+    };
+    let keys: Vec<String> = deferred.iter().cloned().collect();
+    for key in keys {
+        if carried.contains(&key) {
+            continue;
+        }
+        let Some(entry) = selected
+            .iter()
+            .find(|entry| session_state_key(&entry.agent, &entry.session_id) == key)
+        else {
+            drop_deferred_key(chunks, next_state, &key);
+            continue;
+        };
+        let Some((record, chunk)) = carry_forward_prior(
+            aicx_home,
+            entry,
+            ledger,
+            &key,
+            repo_path_ignore_fingerprint,
+            layout,
+        ) else {
+            drop_deferred_key(chunks, next_state, &key);
+            continue;
+        };
+        if let Some(idx) = chunks.iter().position(|existing| existing.id == key) {
+            if !allow_insert_missing && chunks[idx].text != chunk.text {
+                chunks.remove(idx);
+                next_state.sessions.remove(&key);
+            } else {
+                chunks[idx] = chunk;
+                next_state.sessions.insert(key.clone(), record);
+                carried.insert(key);
+            }
+        } else if allow_insert_missing {
+            frames.raw += record.raw_frames;
+            frames.signal += record.signal_frames;
+            frames.filtered += record.filtered_frames;
+            next_state.sessions.insert(key.clone(), record);
+            chunks.push(chunk);
+            carried.insert(key);
+        } else {
+            next_state.sessions.remove(&key);
+        }
+    }
+    chunks.retain(|chunk| !deferred.contains(&chunk.id) || carried.contains(&chunk.id));
+    next_state
+        .sessions
+        .retain(|key, _| !deferred.contains(key) || carried.contains(key));
+    frames
+}
+
+fn drop_deferred_key(
+    chunks: &mut Vec<aicx_retrieve::ChunkRef>,
+    next_state: &mut SourceParseState,
+    key: &str,
+) {
+    chunks.retain(|chunk| chunk.id != key);
+    next_state.sessions.remove(key);
 }
 
 fn source_fingerprint(
