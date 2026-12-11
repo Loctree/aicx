@@ -4,9 +4,9 @@ set -euo pipefail
 # port, allowed-host list, logging, or other operator-owned configuration.
 # Two things are always removed: the retired --no-require-auth flag (Bearer auth
 # is always enforced) and secret-named EnvironmentVariables keys (*_API_KEY,
-# *_TOKEN, *_SECRET, *_PASSWORD). Only key NAMES are printed, never values;
-# secrets belong in <AICX_HOME>/secrets.env. PATH, RUST_LOG, AICX_HOME and any
-# other non-secret variable are preserved.
+# *_TOKEN, *_SECRET, *_PASSWORD). Values are written to <AICX_HOME>/secrets.env
+# before those keys are deleted. Only key NAMES are printed, never values.
+# PATH, RUST_LOG, AICX_HOME and any other non-secret variable are preserved.
 
 LABEL="com.loctree.aicx.mcp"
 LEGACY_LABEL="io.vetcoders.aicx.mcp"
@@ -15,31 +15,72 @@ LEGACY_PLIST="$HOME/Library/LaunchAgents/$LEGACY_LABEL.plist"
 
 note() { printf '  %s\n' "$*"; }
 
-# Drop secret-named keys from a plist's EnvironmentVariables dict. Prints one
-# "dropped" line per key NAME (never the value) unless $2 is "quiet".
-strip_secret_env() {
-  python3 -I - "$1" "${2:-report}" <<'PY'
-import plistlib
-import re
-import sys
+# Secret-named keys are migrated by tools/plist_secret_migrate.py before removal.
+# AICX_PLIST_SECRET_HELPER is the embedded path used by `bash -s` (no $0 sibling).
+plist_secret_keys() {
+  grep -Eio '<key>[^<]*(API_KEY|TOKEN|SECRET|PASSWORD)</key>' "$1" 2>/dev/null \
+    | sed -e 's/<key>//' -e 's/<\/key>//' || true
+}
 
-path, mode = sys.argv[1], sys.argv[2]
-secret = re.compile(r"^(?:.*_)?(?:API_KEY|TOKEN|SECRET|PASSWORD)$", re.IGNORECASE)
-with open(path, "rb") as handle:
-    data = plistlib.load(handle)
-env = data.get("EnvironmentVariables")
-if isinstance(env, dict):
-    dropped = sorted(key for key in env if secret.match(str(key)))
-    if dropped:
-        for key in dropped:
-            del env[key]
-        with open(path, "wb") as handle:
-            plistlib.dump(data, handle, fmt=plistlib.FMT_XML, sort_keys=False)
-        if mode != "quiet":
-            for key in dropped:
-                print(f"  dropped secret env key from plist: {key}")
-            print("  move such values to <AICX_HOME>/secrets.env (mode 0600); aicx loads it at startup")
-PY
+plist_secret_helper() {
+  if [ -n "${AICX_PLIST_SECRET_HELPER:-}" ] && [ -f "$AICX_PLIST_SECRET_HELPER" ]; then
+    printf '%s\n' "$AICX_PLIST_SECRET_HELPER"
+    return 0
+  fi
+  local source_path="${BASH_SOURCE[0]:-}"
+  if [ -n "$source_path" ] && [ -f "$source_path" ]; then
+    local beside
+    beside="$(cd "$(dirname "$source_path")" && pwd)/plist_secret_migrate.py"
+    if [ -f "$beside" ]; then
+      printf '%s\n' "$beside"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+plist_needs_secret_migration() {
+  local file="$1"
+  local magic
+  if [ ! -f "$file" ]; then
+    return 1
+  fi
+  magic="$(head -c 6 "$file" 2>/dev/null || true)"
+  if [ "$magic" = "bplist" ]; then
+    return 0
+  fi
+  if [ -n "$(plist_secret_keys "$file")" ]; then
+    return 0
+  fi
+  return 1
+}
+
+migrate_plist_secrets() {
+  local plist="$1"
+  local mode="${2:-report}"
+  local helper
+  if [ ! -f "$plist" ]; then
+    return 0
+  fi
+  if ! plist_needs_secret_migration "$plist"; then
+    return 0
+  fi
+  if ! helper="$(plist_secret_helper)"; then
+    printf '  kept secret env keys in plist: migration helper is missing\n'
+    return 3
+  fi
+  python3 -I "$helper" migrate "$plist" "$mode"
+}
+
+# Move secret values into secrets.env, then drop those keys. Exit 3 (a key kept
+# on purpose) does not abort repair: the key is still in the plist.
+strip_secret_env() {
+  local status=0
+  migrate_plist_secrets "$@" || status=$?
+  if [ "$status" -eq 3 ]; then
+    return 0
+  fi
+  return "$status"
 }
 gui_domain() { printf 'gui/%s' "$(id -u)"; }
 
@@ -171,16 +212,20 @@ if service_loaded "$LEGACY_LABEL"; then
 fi
 
 mkdir -p "$HOME/Library/LaunchAgents"
+# Persist secret values before the rollback snapshot. Rollback copies that
+# snapshot, so it must not still hold the plaintext.
+if ! strip_secret_env "$SOURCE_PLIST"; then
+  exit 1
+fi
+if [ "$SOURCE_PLIST" != "$LEGACY_PLIST" ] && [ -f "$LEGACY_PLIST" ]; then
+  strip_secret_env "$LEGACY_PLIST" || true
+fi
 BACKUP_PLIST="$(mktemp "${TMPDIR:-/tmp}/aicx-mcp-plist.XXXXXX")"
 cp "$SOURCE_PLIST" "$BACKUP_PLIST"
-# A rollback must never put plaintext secrets back into the unit.
-strip_secret_env "$BACKUP_PLIST" quiet
 CANONICAL_EXISTED=1
 if [ "$SOURCE_PLIST" = "$LEGACY_PLIST" ]; then
   CANONICAL_EXISTED=0
   cp "$LEGACY_PLIST" "$CANONICAL_PLIST"
-  # Scrub legacy source before any rollback reload or post-repair archival.
-  strip_secret_env "$LEGACY_PLIST" quiet
 fi
 SERVICE_STOPPED=0
 LEGACY_ARCHIVE=""
