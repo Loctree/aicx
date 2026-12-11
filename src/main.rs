@@ -8430,12 +8430,13 @@ fn run_index(
             }
         );
         eprintln!(
-            "  sources: total={} parsed={} reused={} skipped={} deferred={}",
+            "  sources: total={} parsed={} reused={} skipped={} deferred={} carried_forward={}",
             report.sources_total,
             report.sources_parsed,
             report.sources_reused,
             report.sources_skipped,
-            report.sources_deferred
+            report.sources_deferred,
+            report.sources_carried_forward
         );
         eprintln!(
             "  frames: raw={} signal={} filtered={}",
