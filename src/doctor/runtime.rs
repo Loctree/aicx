@@ -3,13 +3,48 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
 const REPAIR_MCP_SCRIPT: &str = include_str!("../../tools/repair-mcp-runtime.sh");
 const INSTALL_REINDEX_SCRIPT: &str = include_str!("../../tools/install-reindex-schedule.sh");
+const PLIST_SECRET_HELPER: &str = include_str!("../../tools/plist_secret_migrate.py");
 const REINDEX_INTERVAL_SECONDS: &str = "8640";
+
+/// Deletes the materialized helper when the embedded `bash -s` child has exited.
+struct PlistSecretHelper(PathBuf);
+
+impl Drop for PlistSecretHelper {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn materialize_plist_secret_helper() -> Result<PlistSecretHelper> {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .context("system clock must follow the Unix epoch")?
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "aicx-plist-secret-migrate-{}-{nanos}.py",
+        std::process::id()
+    ));
+    std::fs::write(&path, PLIST_SECRET_HELPER)
+        .with_context(|| format!("write secret migration helper {}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(error) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+        {
+            let _ = std::fs::remove_file(&path);
+            return Err(error)
+                .with_context(|| format!("restrict secret migration helper {}", path.display()));
+        }
+    }
+    Ok(PlistSecretHelper(path))
+}
 
 #[derive(Debug, Serialize)]
 pub struct RuntimeRepairReport {
@@ -34,10 +69,15 @@ fn public_launcher() -> Result<PathBuf> {
 }
 
 fn run_script(script: &str, launcher: &Path, extra_env: Option<(&str, &str)>) -> Result<String> {
+    // `bash -s` has no sibling directory, so the secret helper has to travel
+    // beside the embedded script or a plist key would be deleted with nowhere
+    // to go.
+    let helper = materialize_plist_secret_helper()?;
     let mut command = Command::new("/bin/bash");
     command
         .arg("-s")
         .env("AICX_BIN", launcher)
+        .env("AICX_PLIST_SECRET_HELPER", &helper.0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -54,9 +94,16 @@ fn run_script(script: &str, launcher: &Path, extra_env: Option<(&str, &str)>) ->
     let output = child
         .wait_with_output()
         .context("wait for embedded runtime repair")?;
+    drop(helper);
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        bail!("runtime repair failed: {stderr}");
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let detail = match (stdout.is_empty(), stderr.is_empty()) {
+            (false, false) => format!("{stdout}\n{stderr}"),
+            (false, true) => stdout,
+            _ => stderr,
+        };
+        bail!("runtime repair failed: {detail}");
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
@@ -135,5 +182,8 @@ mod tests {
         assert!(INSTALL_REINDEX_SCRIPT.contains("<string>maintain</string>"));
         assert!(INSTALL_REINDEX_SCRIPT.contains("<string>--scheduled</string>"));
         assert!(!INSTALL_REINDEX_SCRIPT.contains("scheduled-refresh.py"));
+        assert!(REPAIR_MCP_SCRIPT.contains("AICX_PLIST_SECRET_HELPER"));
+        assert!(INSTALL_REINDEX_SCRIPT.contains("AICX_PLIST_SECRET_HELPER"));
+        assert!(PLIST_SECRET_HELPER.contains("MAX_SECRETS_ENV_BYTES"));
     }
 }

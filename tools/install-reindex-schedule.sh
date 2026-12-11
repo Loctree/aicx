@@ -95,22 +95,72 @@ resolve_native_aicx_bin() {
   printf '%s' "$bin"
 }
 
-# A previous plist is only worth restoring on rollback when it is clean: no
-# secret-named EnvironmentVariables key and no interpreter/script loop. Key
-# NAMES are reported, never values.
+# A previous plist is only worth restoring on rollback when it is not an
+# interpreter/script loop. Secret-named keys are migrated before that check.
+# Key NAMES are reported, never values.
 plist_secret_keys() {
   grep -Eio '<key>[^<]*(API_KEY|TOKEN|SECRET|PASSWORD)</key>' "$1" 2>/dev/null \
     | sed -e 's/<key>//' -e 's/<\/key>//' || true
 }
 plist_is_restorable() {
   local file="$1"
-  if [ -n "$(plist_secret_keys "$file")" ]; then
-    return 1
-  fi
   if grep -Eiq 'python|\.py</string>' "$file" 2>/dev/null; then
     return 1
   fi
   return 0
+}
+
+# AICX_PLIST_SECRET_HELPER is the embedded path used by `bash -s` (no $0 sibling).
+plist_secret_helper() {
+  if [ -n "${AICX_PLIST_SECRET_HELPER:-}" ] && [ -f "$AICX_PLIST_SECRET_HELPER" ]; then
+    printf '%s\n' "$AICX_PLIST_SECRET_HELPER"
+    return 0
+  fi
+  local source_path="${BASH_SOURCE[0]:-}"
+  if [ -n "$source_path" ] && [ -f "$source_path" ]; then
+    local beside
+    beside="$(cd "$(dirname "$source_path")" && pwd)/plist_secret_migrate.py"
+    if [ -f "$beside" ]; then
+      printf '%s\n' "$beside"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+plist_needs_secret_migration() {
+  local file="$1"
+  local magic
+  if [ ! -f "$file" ]; then
+    return 1
+  fi
+  magic="$(head -c 6 "$file" 2>/dev/null || true)"
+  if [ "$magic" = "bplist" ]; then
+    return 0
+  fi
+  if [ -n "$(plist_secret_keys "$file")" ]; then
+    return 0
+  fi
+  return 1
+}
+
+# Exit 3 means at least one secret key was kept. Callers must not overwrite
+# the plist after that, or the kept value would be deleted anyway.
+migrate_plist_secrets() {
+  local plist="$1"
+  local mode="${2:-report}"
+  local helper
+  if [ ! -f "$plist" ]; then
+    return 0
+  fi
+  if ! plist_needs_secret_migration "$plist"; then
+    return 0
+  fi
+  if ! helper="$(plist_secret_helper)"; then
+    printf '  kept secret env keys in plist: migration helper is missing\n'
+    return 3
+  fi
+  python3 -I "$helper" migrate "$plist" "$mode"
 }
 
 if [ "$(uname -s)" != "Darwin" ]; then
@@ -207,21 +257,29 @@ LEGACY_BACKUP="$(mktemp "${TMPDIR:-/tmp}/aicx-reindex-legacy.XXXXXX")"
 CANONICAL_EXISTED=0
 LEGACY_EXISTED=0
 if [ -f "$PLIST" ]; then
+  if ! migrate_plist_secrets "$PLIST"; then
+    echo "Error: reindex schedule kept secret env keys in $PLIST; the plist was not replaced" >&2
+    rm -f "$CANONICAL_BACKUP" "$LEGACY_BACKUP"
+    exit 1
+  fi
   if plist_is_restorable "$PLIST"; then
     CANONICAL_EXISTED=1
     cp "$PLIST" "$CANONICAL_BACKUP"
   else
-    note "reindex schedule: existing $LABEL plist is secret-bearing or an interpreter loop; rollback will not restore it"
-    plist_secret_keys "$PLIST" | sed 's/^/  dropped secret env key: /'
+    note "reindex schedule: existing $LABEL plist is an interpreter loop; rollback will not restore it"
   fi
 fi
 if [ -f "$LEGACY_PLIST" ]; then
+  if ! migrate_plist_secrets "$LEGACY_PLIST"; then
+    echo "Error: reindex schedule kept secret env keys in $LEGACY_PLIST; the plist was not replaced" >&2
+    rm -f "$CANONICAL_BACKUP" "$LEGACY_BACKUP"
+    exit 1
+  fi
   if plist_is_restorable "$LEGACY_PLIST"; then
     LEGACY_EXISTED=1
     cp "$LEGACY_PLIST" "$LEGACY_BACKUP"
   else
-    note "reindex schedule: existing $LEGACY_LABEL plist is secret-bearing or an interpreter loop; rollback will not restore it"
-    plist_secret_keys "$LEGACY_PLIST" | sed 's/^/  dropped secret env key: /'
+    note "reindex schedule: existing $LEGACY_LABEL plist is an interpreter loop; rollback will not restore it"
   fi
 fi
 CANONICAL_WAS_LOADED=0
