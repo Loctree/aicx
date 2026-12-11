@@ -103,6 +103,7 @@ pub struct SourceLine {
     pub human_messages: usize,
 }
 
+#[derive(Clone)]
 pub struct IndexHealthLine {
     pub newest_session_updated_at: Option<String>,
     pub committed_at: Option<String>,
@@ -110,6 +111,9 @@ pub struct IndexHealthLine {
     pub sessions_newer_than_chunks: usize,
     pub readiness: String,
     pub mode: &'static str,
+    /// Set when inject membership came from chunk-id terms and the stored
+    /// scope census was not read. `None` on the catalog-parse fallback.
+    pub note: Option<String>,
 }
 
 /// Collect the continuity pack for one window. Source order is the doctrine:
@@ -174,7 +178,16 @@ pub fn build_with_scope_at(
     }
     refuse_unplaced_only_window(&records, &unplaced_scope)?;
     refuse_unread_only_window(&records, extraction.stats.source_errors)?;
-    let index_health = collect_index_health(aicx_home, projects, extraction.stats.live_sessions);
+    let mut index_health =
+        collect_index_health(aicx_home, projects, extraction.stats.live_sessions);
+    // The index lane reads chunk-id terms, not the stored metadata block.
+    // Scope flags live only in that block, so a pack built from the index
+    // must say the census was skipped. The catalog-parse fallback does not.
+    if extraction.stats.identity_source == intents::INDEX_IDENTITY_SOURCE {
+        index_health.note = Some(
+            "docstore scope census skipped; session membership from chunk-id terms. Scope-flagged chunks are not listed.".to_string(),
+        );
+    }
     for record in &mut records {
         if let Some(timestamp) = record_time(record) {
             record.timestamp = Some(timestamp.to_rfc3339());
@@ -438,6 +451,7 @@ fn collect_index_health(
             sessions_newer_than_chunks: status.sessions_newer_than_chunks,
             readiness: format!("{:?}", status.readiness).to_lowercase(),
             mode: if live_sessions > 0 { "live" } else { "census" },
+            note: None,
         },
         None => IndexHealthLine {
             newest_session_updated_at: None,
@@ -446,6 +460,7 @@ fn collect_index_health(
             sessions_newer_than_chunks: 0,
             readiness: "unknown".to_string(),
             mode: if live_sessions > 0 { "live" } else { "census" },
+            note: None,
         },
     }
 }
@@ -940,9 +955,48 @@ enum AddressedTakeKey {
     },
 }
 
+/// A ledger last written before `cutoff` cannot hold a message inside the
+/// window: an append updates the file mtime. Metadata failure fails open
+/// and the ledger is read. Equality stays on the read side.
+fn ledger_last_write_before(ledger: &Path, cutoff: DateTime<Utc>) -> bool {
+    let Ok(modified) = std::fs::metadata(ledger).and_then(|meta| meta.modified()) else {
+        return false;
+    };
+    let Ok(modified) = modified.duration_since(std::time::UNIX_EPOCH) else {
+        return false;
+    };
+    DateTime::<Utc>::from_timestamp(modified.as_secs() as i64, modified.subsec_nanos())
+        .is_some_and(|modified| modified < cutoff)
+}
+
+/// `cold_ledgers == 0` keeps the historical "all ledgers" sentence so an
+/// in-window fixture does not change. A positive cold count must not keep
+/// that sentence: those ledgers were not read.
+fn bus_coverage_line(skipped: usize, open: usize, cold_ledgers: usize) -> Option<String> {
+    if skipped == 0 && open == 0 && cold_ledgers == 0 {
+        return None;
+    }
+    if cold_ledgers == 0 {
+        return Some(format!(
+            "- bus coverage: {skipped} skipped records; {open} open takes withheld (all ledgers, not window-scoped)\n"
+        ));
+    }
+    let ledgers = if cold_ledgers == 1 {
+        "ledger"
+    } else {
+        "ledgers"
+    };
+    let verb = if cold_ledgers == 1 { "was" } else { "were" };
+    Some(format!(
+        "- bus coverage: {skipped} skipped records; {open} open takes withheld in ledgers touched inside the window; {cold_ledgers} {ledgers} last written before the window {verb} not read\n"
+    ))
+}
+
 /// Render optional addressed speech without changing the project-scoped pack.
 /// The bus is read live, including projects outside the narrative's filter.
-/// Unreadable ledgers fail the request; replay omissions remain explicit.
+/// Ledgers last written before the window are not read; the coverage line
+/// counts them. Unreadable ledgers touched inside the window fail the
+/// request; replay omissions remain explicit.
 pub fn render_as(
     pack: &ContinuityPack,
     for_inject: bool,
@@ -968,8 +1022,13 @@ pub fn render_as(
     > = BTreeMap::new();
     let mut skipped = 0;
     let mut open = 0;
+    let mut cold_ledgers = 0usize;
     let ledgers = crate::importers::codescribe_bus::discover_bus_ledgers(&user_home);
     for ledger in &ledgers {
+        if ledger_last_write_before(ledger, cutoff) {
+            cold_ledgers += 1;
+            continue;
+        }
         let replay = crate::importers::codescribe_bus::read_bus_ledger(ledger)?;
         skipped += replay.skipped_records();
         open += replay.open_takes;
@@ -1033,10 +1092,8 @@ pub fn render_as(
         name.to_uppercase().replace(['\r', '\n'], " ")
     );
     section.push_str("- cross-project bus speech; structured recipients/audience only; dictation has no addressee and is excluded\n");
-    if skipped > 0 || open > 0 {
-        section.push_str(&format!(
-            "- bus coverage: {skipped} skipped records; {open} open takes withheld (all ledgers, not window-scoped)\n"
-        ));
+    if let Some(line) = bus_coverage_line(skipped, open, cold_ledgers) {
+        section.push_str(&line);
     }
     if messages.is_empty() {
         section.push_str("- no addressed bus messages inside the window; absence is not proof of no assignment\n");
@@ -1364,6 +1421,9 @@ fn render_with_addressed(pack: &ContinuityPack, for_inject: bool, addressed: &st
     if health.pending > 0 || health.sessions_newer_than_chunks > 0 {
         out.push_str(&format!("- warning: chunk lag (pending={}, sessions_newer_than_chunks={}); run `aicx catalog rebuild --with-chunks` or `aicx index` — empty NOW/PEERS is not proof of a quiet window\n", health.pending, health.sessions_newer_than_chunks));
     }
+    if let Some(note) = health.note.as_deref() {
+        out.push_str(&format!("- {note}\n"));
+    }
     let out = crate::redact::redact_secrets(&out);
     if for_inject { bounded_inject(out) } else { out }
 }
@@ -1518,8 +1578,13 @@ fn render_addressed_section_for_targets(
     > = BTreeMap::new();
     let mut skipped = 0;
     let mut open = 0;
+    let mut cold_ledgers = 0usize;
     let ledgers = crate::importers::codescribe_bus::discover_bus_ledgers(&user_home);
     for ledger in &ledgers {
+        if ledger_last_write_before(ledger, cutoff) {
+            cold_ledgers += 1;
+            continue;
+        }
         let replay = crate::importers::codescribe_bus::read_bus_ledger(ledger)?;
         skipped += replay.skipped_records();
         open += replay.open_takes;
@@ -1593,10 +1658,8 @@ fn render_addressed_section_for_targets(
         .join(", ");
     let mut section = format!("## ADDRESSED TO {heading_label}\n\n");
     section.push_str("- cross-project bus speech; structured recipients/audience/session targets; dictation has no addressee and is excluded\n");
-    if skipped > 0 || open > 0 {
-        section.push_str(&format!(
-            "- bus coverage: {skipped} skipped records; {open} open takes withheld (all ledgers, not window-scoped)\n"
-        ));
+    if let Some(line) = bus_coverage_line(skipped, open, cold_ledgers) {
+        section.push_str(&line);
     }
     if deduped_bus > 0 {
         section.push_str(&format!(
@@ -1708,6 +1771,7 @@ fn prioritize_pack_for_targets(pack: &ContinuityPack, targets: &[String]) -> Con
             sessions_newer_than_chunks: pack.index_health.sessions_newer_than_chunks,
             readiness: pack.index_health.readiness.clone(),
             mode: pack.index_health.mode,
+            note: pack.index_health.note.clone(),
         },
         mixed_scope: pack.mixed_scope.clone(),
         distilled_mixed: pack.distilled_mixed,
@@ -2150,6 +2214,7 @@ pub fn write_continuity_file(
             sessions_newer_than_chunks: pack.index_health.sessions_newer_than_chunks,
             readiness: pack.index_health.readiness.clone(),
             mode: pack.index_health.mode,
+            note: pack.index_health.note.clone(),
         },
         mixed_scope: pack.mixed_scope.clone(),
         distilled_mixed: pack.distilled_mixed,
@@ -2478,6 +2543,8 @@ mod tests {
                 sessions_newer_than_chunks: 0,
                 readiness: "unknown".into(),
                 mode: "census",
+
+                note: None,
             },
             mixed_scope: Vec::new(),
             distilled_mixed: false,
@@ -2618,6 +2685,8 @@ mod tests {
                 sessions_newer_than_chunks: 0,
                 readiness: "ready".into(),
                 mode: "live",
+
+                note: None,
             },
             mixed_scope: Vec::new(),
             distilled_mixed: false,
@@ -2705,6 +2774,8 @@ mod tests {
                 sessions_newer_than_chunks: 0,
                 readiness: "ready".into(),
                 mode: "live",
+
+                note: None,
             },
             mixed_scope: Vec::new(),
             distilled_mixed: false,
@@ -2771,6 +2842,8 @@ mod tests {
                 sessions_newer_than_chunks: 12,
                 readiness: "stale_chunks".into(),
                 mode: "live",
+
+                note: None,
             },
             mixed_scope: Vec::new(),
             distilled_mixed: false,
@@ -2806,6 +2879,8 @@ mod tests {
                 sessions_newer_than_chunks: 0,
                 readiness: "ready".into(),
                 mode: "live",
+
+                note: None,
             },
             mixed_scope: Vec::new(),
             distilled_mixed: false,
@@ -2820,6 +2895,96 @@ mod tests {
         ));
         assert!(rendered.contains("newest_source_file_mtime"));
         assert!(rendered.contains("file touch, not conversation time"));
+        assert!(!rendered.contains("docstore scope census skipped"));
+    }
+
+    #[test]
+    fn continuity_index_health_prints_skipped_scope_census() {
+        let mut pack = ContinuityPack {
+            selection: Vec::new(),
+            source_errors: 0,
+            dropped_task_events: 0,
+            window_end: String::new(),
+            project_label: "vetcoders/vibecrafted".into(),
+            hours: 24,
+            live_sessions: 1,
+            records: Vec::new(),
+            sources: Vec::new(),
+            index_health: IndexHealthLine {
+                newest_session_updated_at: None,
+                committed_at: None,
+                pending: 0,
+                sessions_newer_than_chunks: 0,
+                readiness: "ready".into(),
+                mode: "live",
+                note: Some(
+                    "docstore scope census skipped; session membership from chunk-id terms. Scope-flagged chunks are not listed.".into(),
+                ),
+            },
+            mixed_scope: Vec::new(),
+            distilled_mixed: false,
+            candidate_cap: 5_000,
+            dropped_candidates: 0,
+            unplaced_scope: Vec::new(),
+            open_work: None,
+        };
+        let rendered = render(&pack, false);
+        assert!(rendered.contains(
+            "- docstore scope census skipped; session membership from chunk-id terms. Scope-flagged chunks are not listed."
+        ));
+        pack.index_health.note = None;
+        let silent = render(&pack, false);
+        assert!(!silent.contains("docstore scope census skipped"));
+    }
+
+    /// File mtime is the safe skip for an append-only ledger. A missing file
+    /// fails open. The coverage sentence may claim "all ledgers" only when
+    /// nothing was left unread.
+    #[test]
+    fn continuity_cold_ledger_mtime_is_skipped_and_named() {
+        let root = std::env::temp_dir().join(format!(
+            "aicx-cold-ledger-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        fs::create_dir_all(&root).expect("temp dir");
+        let cold = root.join("cold.jsonl");
+        fs::write(&cold, b"unread").expect("cold ledger");
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        fs::File::options()
+            .write(true)
+            .open(&cold)
+            .expect("open cold")
+            .set_modified(old)
+            .expect("set mtime");
+        let cutoff = DateTime::from_timestamp(2_000_000, 0).expect("cutoff");
+        assert!(ledger_last_write_before(&cold, cutoff));
+        // The boundary itself is read. A later write is inside the window.
+        assert!(!ledger_last_write_before(
+            &cold,
+            DateTime::from_timestamp(1_000_000, 0).expect("equal")
+        ));
+        let hot = root.join("hot.jsonl");
+        fs::write(&hot, b"read").expect("hot ledger");
+        assert!(!ledger_last_write_before(
+            &hot,
+            DateTime::from_timestamp(1, 0).expect("past")
+        ));
+        assert!(!ledger_last_write_before(
+            &root.join("missing.jsonl"),
+            cutoff
+        ));
+
+        assert!(bus_coverage_line(0, 0, 0).is_none());
+        let full = bus_coverage_line(3, 1, 0).expect("in-window census");
+        assert!(full.contains("all ledgers, not window-scoped"));
+        assert!(!full.contains("were not read"));
+        let partial = bus_coverage_line(4, 0, 2).expect("cold census");
+        assert!(partial.contains("2 ledgers last written before the window were not read"));
+        assert!(!partial.contains("all ledgers, not window-scoped"));
+        let one = bus_coverage_line(0, 0, 1).expect("one cold ledger is still named");
+        assert!(one.contains("1 ledger last written before the window was not read"));
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// Distilling on request admits a mixed session; it cannot restore records
@@ -2858,6 +3023,8 @@ mod tests {
                 sessions_newer_than_chunks: 0,
                 readiness: "ready".into(),
                 mode: "live",
+
+                note: None,
             },
             mixed_scope: vec![mixed("mixed-a"), mixed("mixed-b")],
             distilled_mixed: true,
@@ -2899,6 +3066,8 @@ mod tests {
                 sessions_newer_than_chunks: 0,
                 readiness: "ready".into(),
                 mode: "live",
+
+                note: None,
             },
             mixed_scope: Vec::new(),
             distilled_mixed: false,
@@ -3097,6 +3266,8 @@ mod tests {
                 sessions_newer_than_chunks: 0,
                 readiness: "ready".into(),
                 mode: "live",
+
+                note: None,
             },
             mixed_scope: mixed,
             distilled_mixed: false,
@@ -3203,6 +3374,8 @@ mod tests {
                 sessions_newer_than_chunks: 0,
                 readiness: format!("inject-health-kept{}", "h".repeat(3_000)),
                 mode: "live",
+
+                note: None,
             },
             mixed_scope: Vec::new(),
             distilled_mixed: false,
@@ -3396,6 +3569,8 @@ mod tests {
                 sessions_newer_than_chunks: 0,
                 readiness: "ready".to_string(),
                 mode: "live",
+
+                note: None,
             },
             mixed_scope: Vec::new(),
             distilled_mixed: false,
