@@ -1240,6 +1240,58 @@ fn lexical_score_pct(score: f32) -> u8 {
 
 const LEXICAL_SNIPPET_RERANK_LIMIT: usize = 24;
 
+fn lexical_query_terms(query: &str) -> Vec<String> {
+    normalize_query(query)
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .filter(|word| word.len() >= 3)
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+fn lexical_body_mentions_query(query: &str, lines: &[String]) -> bool {
+    let terms = lexical_query_terms(query);
+    if terms.is_empty() {
+        return false;
+    }
+    lines.iter().any(|line| {
+        let trimmed = line.trim();
+        if trimmed.starts_with("project match:") {
+            return false;
+        }
+        let folded = normalize_query(trimmed);
+        terms.iter().any(|term| folded.contains(term))
+    })
+}
+
+/// 2 = project identity and a real body line, 1 = identity only, 0 = text.
+/// A self-echo stays at 0 so a matching project cannot rescue a benchmark quote.
+fn project_rank_tier(query: &str, result: &FuzzyResult) -> u8 {
+    if result.density.is_sign_negative() {
+        return 0;
+    }
+    if !aicx_retrieve::project_identity_matches(&result.project, result.cwd.as_deref(), query) {
+        return 0;
+    }
+    if lexical_body_mentions_query(query, &result.matched_lines) {
+        2
+    } else {
+        1
+    }
+}
+
+fn apply_project_match_snippet(query: &str, result: &mut FuzzyResult) {
+    if result.density.is_sign_negative()
+        || lexical_body_mentions_query(query, &result.matched_lines)
+    {
+        return;
+    }
+    if let Some(label) =
+        aicx_retrieve::project_match_label(&result.project, result.cwd.as_deref(), query)
+    {
+        result.matched_lines = vec![label];
+    }
+}
+
 fn rank_lexical_candidates(query: &str, results: &mut [FuzzyResult]) {
     for result in results.iter_mut() {
         // Rebuild from the raw Tantivy score on every pass. The first pass
@@ -1259,10 +1311,17 @@ fn rank_lexical_candidates(query: &str, results: &mut [FuzzyResult]) {
             result.density = -result.density.abs();
         }
     }
+    for result in results.iter_mut() {
+        apply_project_match_snippet(query, result);
+    }
     apply_lexical_quality_prior(query, results);
     results.sort_by(|a, b| {
-        lexical_result_evidence_class(query, b)
-            .cmp(&lexical_result_evidence_class(query, a))
+        project_rank_tier(query, b)
+            .cmp(&project_rank_tier(query, a))
+            .then_with(|| {
+                lexical_result_evidence_class(query, b)
+                    .cmp(&lexical_result_evidence_class(query, a))
+            })
             .then_with(|| b.score.cmp(&a.score))
             .then_with(|| b.density.total_cmp(&a.density))
             .then_with(|| b.date.cmp(&a.date))
@@ -4005,6 +4064,85 @@ mod tests {
             "raw BM25 order collapsed: {higher} <= {lower}"
         );
         assert!(higher < 100, "display score must retain headroom: {higher}");
+    }
+
+    #[test]
+    fn lexical_rank_puts_matching_project_above_a_single_mention() {
+        let mut both = fuzzy(40, "conversations", "2026-07-01", None);
+        both.label = "both".to_string();
+        both.project = "bernardynska".to_string();
+        both.cwd = Some("/Users/example/CloudDocs/BERNARDYNSKA".to_string());
+        both.density = 8.0;
+        both.matched_lines = vec!["We opened BERNARDYNSKA and checked the plaster.".to_string()];
+
+        let mut project_only = fuzzy(9, "conversations", "2026-08-01", None);
+        project_only.label = "project-only".to_string();
+        project_only.project = "bernardynska".to_string();
+        project_only.cwd = Some("/Users/example/CloudDocs/BERNARDYNSKA".to_string());
+        project_only.density = 1.3;
+
+        let mut mention = fuzzy(40, "conversations", "2026-08-02", None);
+        mention.label = "mention".to_string();
+        mention.project = "other-notes".to_string();
+        mention.density = 9.0;
+        mention.matched_lines = vec!["BERNARDYNSKA: 2569 entries".to_string()];
+
+        let mut results = vec![mention, project_only, both];
+        rank_lexical_candidates("bernardyńska", &mut results);
+
+        assert_eq!(
+            results
+                .iter()
+                .map(|result| result.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["both", "project-only", "mention"],
+            "{results:?}"
+        );
+        assert_eq!(
+            results[1].matched_lines,
+            vec!["project match: bernardynska".to_string()]
+        );
+        assert_eq!(
+            results[2].matched_lines,
+            vec!["BERNARDYNSKA: 2569 entries".to_string()]
+        );
+    }
+
+    #[test]
+    fn lexical_rank_explains_cwd_tail_and_does_not_rescue_a_self_echo() {
+        let mut cwd_only = fuzzy(9, "conversations", "2026-08-01", None);
+        cwd_only.label = "cwd-only".to_string();
+        cwd_only.project = "clinic-notes".to_string();
+        cwd_only.cwd = Some("/Users/example/CloudDocs/BERNARDYNSKA".to_string());
+        cwd_only.density = 1.2;
+        cwd_only.matched_lines = vec!["The transcript never names the folder.".to_string()];
+
+        let mut echo = fuzzy(90, "conversations", "2026-08-03", None);
+        echo.label = "echo".to_string();
+        echo.project = "bernardynska".to_string();
+        echo.density = -4.0;
+        echo.matched_lines = vec!["The operator quoted the folder while grading.".to_string()];
+
+        let mut mention = fuzzy(40, "conversations", "2026-08-02", None);
+        mention.label = "mention".to_string();
+        mention.project = "other-notes".to_string();
+        mention.density = 9.0;
+        mention.matched_lines = vec!["BERNARDYNSKA: 2569 entries".to_string()];
+
+        let mut results = vec![echo, mention, cwd_only];
+        rank_lexical_candidates("bernardyńska", &mut results);
+
+        assert_eq!(results[0].label, "cwd-only", "{results:?}");
+        assert_eq!(
+            results[0].matched_lines,
+            vec!["project match: bernardynska".to_string()]
+        );
+        assert_eq!(results[1].label, "mention");
+        assert_eq!(results[2].label, "echo");
+        assert_eq!(
+            results[2].matched_lines,
+            vec!["The operator quoted the folder while grading.".to_string()]
+        );
     }
 
     #[test]
