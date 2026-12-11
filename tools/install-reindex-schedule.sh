@@ -160,7 +160,15 @@ migrate_plist_secrets() {
     printf '  kept secret env keys in plist: migration helper is missing\n'
     return 3
   fi
-  python3 -I "$helper" migrate "$plist" "$mode"
+  # Status 3 keeps a key on purpose. Any other failure is a helper crash.
+  # Return 3 so the caller does not replace the plist and drop the key.
+  local status=0
+  python3 -I "$helper" migrate "$plist" "$mode" || status=$?
+  if [ "$status" -eq 0 ] || [ "$status" -eq 3 ]; then
+    return "$status"
+  fi
+  printf '  kept secret env keys in plist: migration helper failed\n'
+  return 3
 }
 
 if [ "$(uname -s)" != "Darwin" ]; then

@@ -69,7 +69,15 @@ migrate_plist_secrets() {
     printf '  kept secret env keys in plist: migration helper is missing\n'
     return 3
   fi
-  python3 -I "$helper" migrate "$plist" "$mode"
+  # Status 3 keeps a key on purpose. Any other failure is a helper crash:
+  # leave the keys in the plist and let repair continue.
+  local status=0
+  python3 -I "$helper" migrate "$plist" "$mode" || status=$?
+  if [ "$status" -eq 0 ] || [ "$status" -eq 3 ]; then
+    return "$status"
+  fi
+  printf '  kept secret env keys in plist: migration helper failed\n'
+  return 3
 }
 
 # Move secret values into secrets.env, then drop those keys. Exit 3 (a key kept

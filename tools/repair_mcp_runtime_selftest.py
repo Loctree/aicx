@@ -520,7 +520,12 @@ def test_existing_secrets_env_is_preserved_and_not_overwritten(tmp: Path) -> Non
     plist_home = tmp / "plist-home"
     plist_home.mkdir()
     secrets = plist_home / "secrets.env"
-    original = "# keep me\nOTHER_TOKEN=already-there\nLIBRAXIS_API_KEY=already-present\n"
+    original = (
+        "# keep me\n"
+        "OTHER_TOKEN=already-there\n"
+        "LIBRAXIS_API_KEY=already-present\n"
+        'EQUAL_TOKEN="same-value"\n'
+    )
     secrets.write_text(original, encoding="utf-8")
     secrets.chmod(0o644)
     write_secret_plist(
@@ -532,6 +537,7 @@ def test_existing_secrets_env_is_preserved_and_not_overwritten(tmp: Path) -> Non
             "AICX_HOME": str(plist_home),
             "LIBRAXIS_API_KEY": canary_val,
             "FRESH_API_KEY": fresh,
+            "EQUAL_TOKEN": "same-value",
         },
     )
 
@@ -540,15 +546,21 @@ def test_existing_secrets_env_is_preserved_and_not_overwritten(tmp: Path) -> Non
     assert text.startswith(original)
     assert text.count("LIBRAXIS_API_KEY=") == 1
     assert "LIBRAXIS_API_KEY=already-present" in text
+    assert text.count('EQUAL_TOKEN="same-value"') == 1
     assert canary_val not in text
     assert 'FRESH_API_KEY="fresh-token-value"' in text
     assert stat.S_IMODE(secrets.stat().st_mode) == 0o600
     repaired = plistlib.loads(plist_path.read_bytes())
-    assert "LIBRAXIS_API_KEY" not in repaired["EnvironmentVariables"]
+    assert repaired["EnvironmentVariables"]["LIBRAXIS_API_KEY"] == canary_val
     assert "FRESH_API_KEY" not in repaired["EnvironmentVariables"]
-    assert f"kept existing LIBRAXIS_API_KEY in {secrets}; removed it from plist" in result.stdout
+    assert "EQUAL_TOKEN" not in repaired["EnvironmentVariables"]
+    assert (
+        "kept LIBRAXIS_API_KEY in plist: secrets.env holds a different value"
+        in result.stdout
+    )
+    assert f"kept existing EQUAL_TOKEN in {secrets}; removed it from plist" in result.stdout
     assert f"moved secret env key FRESH_API_KEY from plist to {secrets}" in result.stdout
-    assert_secret_unprinted(result, canary_val, fresh)
+    assert_secret_unprinted(result, canary_val, fresh, "already-present", "same-value")
 
 
 def test_symlinked_secrets_env_keeps_the_plist_key(tmp: Path) -> None:
@@ -710,6 +722,116 @@ def test_unquotable_and_oversized_secrets_stay_in_the_plist(tmp: Path) -> None:
     assert "config-canary" not in result.stdout
     assert "config-canary" not in result.stderr
     assert not (configured / ".aicx" / "secrets.env").exists()
+
+    landed = tmp / "landed-home"
+    user_home = tmp / "bootstrap-user"
+    (user_home / ".aicx").mkdir(parents=True)
+    (user_home / ".aicx" / "config.toml").write_text(
+        "[other]\nhome = "
+        + '"'
+        + str(tmp / "wrong-home")
+        + '"\n\n[storage]\nhome = "'
+        + str(landed)
+        + '"\n',
+        encoding="utf-8",
+    )
+    configured_plist = tmp / "configured-home.plist"
+    configured_canary = "configured-home-canary"
+    write_secret_plist(
+        configured_plist,
+        "com.loctree.aicx.mcp",
+        ["/bin/aicx"],
+        {"API_KEY": configured_canary},
+    )
+    result = run_migrate_helper(configured_plist, env | {"HOME": str(user_home)})
+    assert result.returncode == 0
+    assert_secrets_file(landed / "secrets.env", f'API_KEY="{configured_canary}"')
+    assert "API_KEY" not in plistlib.loads(configured_plist.read_bytes())["EnvironmentVariables"]
+    assert not (tmp / "wrong-home" / "secrets.env").exists()
+    assert not (user_home / ".aicx" / "secrets.env").exists()
+    assert_secret_unprinted(result, configured_canary)
+
+
+def test_different_quoted_value_stays_in_the_plist(tmp: Path) -> None:
+    home = tmp / "aicx-home"
+    home.mkdir(parents=True)
+    env = os.environ.copy()
+    env["HOME"] = str(tmp / "user-home")
+    env.pop("AICX_HOME", None)
+    secrets = home / "secrets.env"
+    original = 'LIBRAXIS_API_KEY="old"\n'
+    secrets.write_text(original, encoding="utf-8")
+    secrets.chmod(0o600)
+    plist = tmp / "rotated.plist"
+    write_secret_plist(
+        plist,
+        "com.loctree.aicx.mcp",
+        ["/bin/aicx"],
+        {"AICX_HOME": str(home), "LIBRAXIS_API_KEY": "new"},
+    )
+    before_mode = stat.S_IMODE(secrets.stat().st_mode)
+    result = run_migrate_helper(plist, env)
+    assert result.returncode == 3
+    assert secrets.read_text(encoding="utf-8") == original
+    assert stat.S_IMODE(secrets.stat().st_mode) == before_mode
+    kept = plistlib.loads(plist.read_bytes())["EnvironmentVariables"]["LIBRAXIS_API_KEY"]
+    assert kept == "new"
+    assert "kept LIBRAXIS_API_KEY in plist: secrets.env holds a different value" in result.stdout
+    # "holds" contains the letters of the file value; compare the values themselves.
+    visible = (result.stdout + "\n" + result.stderr).replace("holds", "")
+    assert '"old"' not in visible
+    assert "=old" not in visible
+    assert "new" not in visible
+
+
+def test_helper_crash_keeps_the_key_and_repair_completes(tmp: Path) -> None:
+    agents, launcher, env, _, _ = fixture(tmp)
+    plist_path = agents / "com.loctree.aicx.mcp.plist"
+    canary_val = secret_canary()
+    write_secret_plist(
+        plist_path,
+        "com.loctree.aicx.mcp",
+        ["/stale/aicx", "serve", "--transport", "http", "--port", "8044"],
+        {
+            "PATH": "/fixture/bin:/usr/bin:/bin",
+            "LIBRAXIS_API_KEY": canary_val,
+        },
+    )
+    helper = tmp / "crash_helper.py"
+    helper.write_text("import sys\nraise SystemExit(2)\n", encoding="utf-8")
+    result = run_repair(env | {"AICX_PLIST_SECRET_HELPER": str(helper)})
+    repaired = plistlib.loads(plist_path.read_bytes())
+    assert repaired["EnvironmentVariables"]["LIBRAXIS_API_KEY"] == canary_val
+    assert repaired["ProgramArguments"][0] == str(launcher)
+    assert "kept secret env keys in plist: migration helper failed" in result.stdout
+    assert "is ready at http://127.0.0.1:8044/health" in result.stdout
+    assert not (Path(env["HOME"]) / ".aicx" / "secrets.env").exists()
+    assert_secret_unprinted(result, canary_val)
+
+
+def test_scheduler_helper_crash_does_not_replace_the_plist(tmp: Path) -> None:
+    agents, _, env, _, _ = fixture(tmp)
+    plist = agents / "com.loctree.aicx.reindex.plist"
+    canary_val = secret_canary()
+    write_secret_plist(
+        plist,
+        "com.loctree.aicx.reindex",
+        ["/old/aicx", "index"],
+        {"LIBRAXIS_API_KEY": canary_val},
+    )
+    original = plist.read_bytes()
+    helper = tmp / "crash_helper.py"
+    helper.write_text("import sys\nraise SystemExit(2)\n", encoding="utf-8")
+    result = run_scheduler(
+        env | {"AICX_PLIST_SECRET_HELPER": str(helper)},
+        check=False,
+    )
+    assert result.returncode != 0
+    assert plist.read_bytes() == original
+    assert "kept secret env keys in plist: migration helper failed" in result.stdout
+    assert "was not replaced" in result.stderr
+    assert not (Path(env["HOME"]) / ".aicx" / "secrets.env").exists()
+    assert_secret_unprinted(result, canary_val)
 
 
 def run_scheduler(
@@ -1325,6 +1447,9 @@ def main() -> None:
         test_symlinked_secrets_env_keeps_the_plist_key(base / "symlink-secrets")
         test_secret_migration_uses_env_then_default_home(base / "home-resolution")
         test_unquotable_and_oversized_secrets_stay_in_the_plist(base / "unquotable")
+        test_different_quoted_value_stays_in_the_plist(base / "different-value")
+        test_helper_crash_keeps_the_key_and_repair_completes(base / "helper-crash")
+        test_scheduler_helper_crash_does_not_replace_the_plist(base / "scheduler-crash")
         test_scheduler_migrates_secrets_before_replace(base / "scheduler-migrate")
         test_scheduler_rollback_does_not_restore_plaintext_secrets(
             base / "scheduler-secret-rollback"
