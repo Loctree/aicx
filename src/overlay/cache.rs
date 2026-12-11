@@ -408,55 +408,103 @@ pub(super) fn load_catalog_feed(
             let read = crate::source_index::read_catalog_conversation_checked_with_scope_receipt_at(
                 home, &row.entry,
             );
+            #[cfg(test)]
+            tests::after_source_read(&row.entry);
             // Even a parser failure must not hide a source changing underneath
             // us. Re-stat after the read before using or persisting its frames.
             let allow = source_allowlist(home);
             if source_state(&allow, &row.entry.source_path) != row.state {
-                bail!(
-                    "overlay source changed during read: {}; retry after the writer settles",
-                    row.entry.source_path
-                );
-            }
-            match read {
-                Ok((read_path, frames, scope, coverage, scope_receipt)) => {
-                    if read_path != *path {
-                        bail!("overlay source changed resolved path during read");
-                    }
-                    if !crate::source_index::conversation_scope_receipt_is_current(
-                        &row.entry,
-                        &scope_receipt,
-                    ) {
-                        bail!("overlay repository layout changed during its source read");
-                    }
-                    // Scope is the session's checkout report. Coverage is the
-                    // parser's, and a partial or time-inferred read must not
-                    // become a trusted warm slot.
-                    if coverage.cacheable() {
-                        atomic_write_json(
-                            &source_cache,
-                            &ConversationCache {
-                                schema: CACHE_SCHEMA.to_owned(),
-                                key,
-                                checksum: digest(&(&frames, &scope, &coverage, &scope_receipt))?,
-                                frames: frames.clone(),
-                                scope: scope.clone(),
-                                coverage: coverage.clone(),
-                                scope_receipt: scope_receipt.clone(),
-                            },
-                        )?;
+                // A live writer (Antigravity keeps its conversation database
+                // open for the whole session) must not fail every other
+                // session's claims. Serve this source's last complete read when
+                // one exists — conversation logs only grow, so it is an honest
+                // prefix — and keep the feed out of the cache so the next run
+                // reads the source fresh. Without one, skip the source: its
+                // claims were never in the feed, so nothing is hidden.
+                cacheable = false;
+                let fallback = if rebuild {
+                    None
+                } else {
+                    read_json::<ConversationCache>(root, &source_cache)?.filter(|saved| {
+                        saved.schema == CACHE_SCHEMA
+                            && saved.coverage.cacheable()
+                            && digest(&(
+                                &saved.frames,
+                                &saved.scope,
+                                &saved.coverage,
+                                &saved.scope_receipt,
+                            ))
+                            .is_ok_and(|checksum| checksum == saved.checksum)
+                            && source_scope_validator.is_current(&row.entry, &saved.scope_receipt)
+                    })
+                };
+                let note = format!(
+                    "busy_source source_ref={} writer still active; {}; feed not cached",
+                    diagnostic_source_ref(&row.entry),
+                    if fallback.is_some() {
+                        "served its last complete read"
                     } else {
-                        cacheable = false;
-                        report_skip(
-                            &row.entry,
-                            "partial parser coverage; current claims are not cached",
-                        );
+                        "no complete read yet, skipped"
                     }
-                    (frames, scope, coverage, scope_receipt)
-                }
-                Err(error) => {
-                    cacheable = false;
-                    report_skip(&row.entry, &format!("{error:#}"));
+                );
+                eprintln!("overlay: {note}");
+                coverage_notes.push(note);
+                let Some(saved) = fallback else {
                     continue;
+                };
+                (
+                    saved.frames,
+                    saved.scope,
+                    saved.coverage,
+                    saved.scope_receipt,
+                )
+            } else {
+                match read {
+                    Ok((read_path, frames, scope, coverage, scope_receipt)) => {
+                        if read_path != *path {
+                            bail!("overlay source changed resolved path during read");
+                        }
+                        if !crate::source_index::conversation_scope_receipt_is_current(
+                            &row.entry,
+                            &scope_receipt,
+                        ) {
+                            bail!("overlay repository layout changed during its source read");
+                        }
+                        // Scope is the session's checkout report. Coverage is the
+                        // parser's, and a partial or time-inferred read must not
+                        // become a trusted warm slot.
+                        if coverage.cacheable() {
+                            atomic_write_json(
+                                &source_cache,
+                                &ConversationCache {
+                                    schema: CACHE_SCHEMA.to_owned(),
+                                    key,
+                                    checksum: digest(&(
+                                        &frames,
+                                        &scope,
+                                        &coverage,
+                                        &scope_receipt,
+                                    ))?,
+                                    frames: frames.clone(),
+                                    scope: scope.clone(),
+                                    coverage: coverage.clone(),
+                                    scope_receipt: scope_receipt.clone(),
+                                },
+                            )?;
+                        } else {
+                            cacheable = false;
+                            report_skip(
+                                &row.entry,
+                                "partial parser coverage; current claims are not cached",
+                            );
+                        }
+                        (frames, scope, coverage, scope_receipt)
+                    }
+                    Err(error) => {
+                        cacheable = false;
+                        report_skip(&row.entry, &format!("{error:#}"));
+                        continue;
+                    }
                 }
             }
         };
@@ -474,7 +522,7 @@ pub(super) fn load_catalog_feed(
     let records =
         crate::intents::extract_overlay_intents_from_conversations(repo_id, &conversations)?;
     let items = deduplicated_catalog_feed(records, repo_id);
-    ensure_unchanged(&before, &snapshot(home, repo_id)?)?;
+    ensure_catalog_unchanged(&before, &snapshot(home, repo_id)?)?;
     let mut final_scope_validator = crate::source_index::ConversationScopeValidator::default();
     if conversations
         .iter()
@@ -721,6 +769,30 @@ fn ensure_unchanged(before: &Snapshot, after: &Snapshot) -> Result<()> {
         bail!(
             "overlay catalog, source, or policy changed during build; retry after the writer settles"
         );
+    }
+    Ok(())
+}
+
+/// The closing check of a feed build. Every source read was already re-stated
+/// against its opening fingerprint (or served from its last complete read and
+/// kept out of the cache), so the frames are consistent with `before.key` even
+/// when a live writer appends after its read: the next build sees a new key and
+/// re-reads it. What no per-source check covers is the selection itself, so the
+/// policy and the catalog rows must still be identical.
+///
+/// Comparing source states here as well made a build over many live sessions
+/// fail without end: a full-history build takes minutes, and some active
+/// conversation always grows in that window.
+fn ensure_catalog_unchanged(before: &Snapshot, after: &Snapshot) -> Result<()> {
+    let consistent = before.policy == after.policy
+        && before.rows.len() == after.rows.len()
+        && before
+            .rows
+            .iter()
+            .zip(&after.rows)
+            .all(|(was, now)| was.entry == now.entry);
+    if !consistent {
+        bail!("overlay catalog or policy changed during build; retry after the catalog settles");
     }
     Ok(())
 }
@@ -986,6 +1058,139 @@ mod tests {
     use crate::intents::{IntentsConfig, extract_intents_from_root_at_with_stats};
     use crate::timeline::FrameKind;
 
+    type SourceReadHook = Box<dyn FnMut(&CatalogEntry)>;
+
+    thread_local! {
+        /// Runs between a source read and its re-stat, so a test can play a
+        /// writer that appends while overlay is reading.
+        static AFTER_SOURCE_READ: std::cell::RefCell<Option<SourceReadHook>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn after_source_read(entry: &CatalogEntry) {
+        AFTER_SOURCE_READ.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().as_mut() {
+                hook(entry);
+            }
+        });
+    }
+
+    fn while_reading(hook: impl FnMut(&CatalogEntry) + 'static) {
+        AFTER_SOURCE_READ.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    fn writer_settles() {
+        AFTER_SOURCE_READ.with(|slot| *slot.borrow_mut() = None);
+    }
+
+    fn append_line(path: &str) {
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+        writeln!(file, "DECISION: a live writer appended while overlay read").unwrap();
+    }
+
+    fn append_while_reading(session: &'static str) {
+        while_reading(move |entry| {
+            if entry.session_id == session {
+                append_line(&entry.source_path);
+            }
+        });
+    }
+
+    fn write_catalog_rows(home: &Path, rows: &[CatalogEntry]) {
+        let path = crate::catalog::sessions_path_for(home);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let text = rows
+            .iter()
+            .map(|entry| serde_json::to_string(entry).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn busy_writer_serves_last_complete_read_and_keeps_the_feed_uncached() {
+        let fixture = Fixture::new();
+        let (warm, _) = fixture.load(false);
+        assert!(warm.iter().any(|item| item.session_id == "session-0"));
+        // The writer appended since the warm build, so session-0 is re-read,
+        // and it keeps appending while that read is in flight.
+        append_line(&fixture.rows[0].source_path);
+        append_while_reading("session-0");
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let (busy, stats) = result.expect("one live writer must not fail the overlay");
+        assert!(!stats.feed_cache_hit);
+        assert!(
+            busy.iter().any(|item| item.session_id == "session-0"),
+            "the last complete read keeps session-0 claims visible"
+        );
+        assert!(busy.iter().any(|item| item.session_id == "session-1"));
+        // Nothing from the busy build was cached: the next quiet build reads
+        // session-0 fresh, and only the build after that hits the feed cache.
+        let (_, quiet) = fixture.load(false);
+        assert!(!quiet.feed_cache_hit);
+        assert_eq!(quiet.source_sessions_parsed, 1);
+        assert!(fixture.load(false).1.feed_cache_hit);
+    }
+
+    #[test]
+    fn busy_writer_without_a_complete_read_is_skipped_not_fatal() {
+        let fixture = Fixture::new();
+        claim_cache_owner(&fixture.root, &fixture.home, "Loctree/aicx").unwrap();
+        append_while_reading("session-0");
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let (items, stats) = result.expect("one live writer must not fail the overlay");
+        assert!(!stats.feed_cache_hit);
+        assert!(items.iter().all(|item| item.session_id != "session-0"));
+        assert!(items.iter().any(|item| item.session_id == "session-1"));
+        assert!(!fixture.root.join("catalog-feed-v1.json").exists());
+    }
+
+    #[test]
+    fn writer_appending_after_a_clean_read_does_not_fail_the_build() {
+        let fixture = Fixture::new();
+        claim_cache_owner(&fixture.root, &fixture.home, "Loctree/aicx").unwrap();
+        // session-0 is read cleanly first; its writer appends while session-1
+        // is being read, i.e. after session-0's read was verified.
+        let session_0 = fixture.rows[0].source_path.clone();
+        while_reading(move |entry| {
+            if entry.session_id == "session-1" {
+                append_line(&session_0);
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let (items, _) = result.expect("a later append must not fail a consistent build");
+        assert!(items.iter().any(|item| item.session_id == "session-0"));
+        assert!(items.iter().any(|item| item.session_id == "session-1"));
+        // The appended source no longer matches the cached key: the next build
+        // re-reads only session-0.
+        let (_, next) = fixture.load(false);
+        assert!(!next.feed_cache_hit);
+        assert_eq!(next.source_sessions_parsed, 1);
+        assert_eq!(next.source_sessions_reused, 1);
+    }
+
+    #[test]
+    fn busy_writer_does_not_excuse_other_changes_during_the_build() {
+        let fixture = Fixture::new();
+        claim_cache_owner(&fixture.root, &fixture.home, "Loctree/aicx").unwrap();
+        let home = fixture.home.clone();
+        let mut renamed = fixture.rows.clone();
+        renamed[1].title = Some("renamed while overlay was building".to_owned());
+        while_reading(move |entry| {
+            if entry.session_id == "session-0" {
+                append_line(&entry.source_path);
+                write_catalog_rows(&home, &renamed);
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        assert!(result.is_err(), "a catalog change is not a busy writer");
+    }
+
     struct Fixture {
         temp_root: PathBuf,
         home: PathBuf,
@@ -1041,15 +1246,7 @@ mod tests {
         }
 
         fn write_catalog(&self) {
-            let path = crate::catalog::sessions_path_for(&self.home);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            let text = self
-                .rows
-                .iter()
-                .map(|entry| serde_json::to_string(entry).unwrap())
-                .collect::<Vec<_>>()
-                .join("\n");
-            fs::write(path, text).unwrap();
+            write_catalog_rows(&self.home, &self.rows);
         }
 
         fn load(&self, rebuild: bool) -> (Vec<OverlayFeedItem>, OverlayBuildStats) {
