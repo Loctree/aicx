@@ -607,34 +607,34 @@ def reason_text(code: str) -> str:
 
 
 def report(
-    keys: list[str],
+    env_names: list[str],
     appended: set[str],
     already: set[str],
     refused: dict[str, str],
     mode: str,
     secrets_path: Path | None = None,
 ) -> None:
-    for key in keys:
-        if not ENV_NAME.match(key):
+    for env_name in env_names:
+        if not ENV_NAME.match(env_name):
             print(
                 "  kept secret env key in plist: key is not a valid environment name",
                 flush=True,
             )
             continue
-        if key in refused:
-            print("  kept " + key + " in plist: " + reason_text(refused[key]), flush=True)
+        if env_name in refused:
+            print("  kept " + env_name + " in plist: " + reason_text(refused[env_name]), flush=True)
             continue
         if mode == "quiet" or secrets_path is None:
             continue
-        if key in appended:
+        if env_name in appended:
             print(
-                "  moved secret env key " + key + " from plist to " + str(secrets_path),
+                "  moved secret env key " + env_name + " from plist to " + str(secrets_path),
                 flush=True,
             )
-        elif key in already:
+        elif env_name in already:
             print(
                 "  kept existing "
-                + key
+                + env_name
                 + " in "
                 + str(secrets_path)
                 + "; removed it from plist",
