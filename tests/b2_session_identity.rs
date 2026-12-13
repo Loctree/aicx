@@ -1,3 +1,5 @@
+#![cfg(feature = "app")]
+
 //! Band 2 identity contract for `aicx_session` (`mcp_session::show_session`):
 //! physical identity resolves at O(1) header opens, metadata comes from the
 //! exact resolved file, and duplicates across roots are ambiguity — never

@@ -772,7 +772,7 @@ pub struct CatalogLookup {
 pub enum PhysicalLookup {
     /// Exactly one source owns the query physically (or as an exact filename
     /// alias of a physically identified source).
-    Resolved(ResolvedSource),
+    Resolved(Box<ResolvedSource>),
     /// More than one physical source answers the query; never auto-picked.
     Ambiguous(Vec<CatalogCandidateSummary>),
     /// Source coordinates do not decide the query; only the full bounded
@@ -891,7 +891,7 @@ impl SessionCatalog {
             .ok_or_else(|| CatalogError::InvalidQuery(query.to_string()))?;
         let mut candidates = self.collect_candidate_paths_deferred(stats)?;
         match self.physical_lookup(query.clone(), &candidates, stats)? {
-            PhysicalLookup::Resolved(resolved) => Ok(resolved),
+            PhysicalLookup::Resolved(resolved) => Ok(*resolved),
             PhysicalLookup::Ambiguous(candidates) => {
                 Err(CatalogError::Ambiguous { query, candidates })
             }
@@ -943,7 +943,7 @@ impl SessionCatalog {
                 let refs = completed.iter().collect::<Vec<_>>();
                 return self
                     .resolve_cursor_same_id_project_copies(query, &refs, candidates.len(), stats)
-                    .map(PhysicalLookup::Resolved);
+                    .map(|resolved| PhysicalLookup::Resolved(Box::new(resolved)));
             }
             let mut summaries = physical_matches
                 .into_iter()
@@ -966,12 +966,12 @@ impl SessionCatalog {
                         agent: self.agent,
                         candidates_scanned: candidates.len(),
                     })?;
-            return Ok(PhysicalLookup::Resolved(ResolvedSource {
+            return Ok(PhysicalLookup::Resolved(Box::new(ResolvedSource {
                 query,
                 matched_by: MatchKind::ExactSourceId,
                 source,
                 substitution_notice: None,
-            }));
+            })));
         }
 
         let has_alias = |candidate: &&CandidatePath| {
@@ -1004,7 +1004,7 @@ impl SessionCatalog {
         // whose coordinates matched: a header logical id equal to the query
         // still reports ExactLogicalId rather than ExactFilenameAlias.
         match resolve_from_sources(self.agent, query, sources) {
-            Ok(resolved) => Ok(PhysicalLookup::Resolved(resolved)),
+            Ok(resolved) => Ok(PhysicalLookup::Resolved(Box::new(resolved))),
             Err(CatalogError::Ambiguous { candidates, .. }) => {
                 Ok(PhysicalLookup::Ambiguous(candidates))
             }

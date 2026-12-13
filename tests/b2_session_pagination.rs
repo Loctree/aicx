@@ -1,3 +1,5 @@
+#![cfg(feature = "app")]
+
 //! Band 2 pagination contract for `aicx_session` (`mcp_session::show_session`):
 //! lossless char-window paging over one canonical markdown, a body-less
 //! `message_map`, `prefix_digest` continuity, and fail-closed parameters.
@@ -71,7 +73,7 @@ impl Drop for TempHome {
 
 fn turn_line(index: usize, text: &str) -> serde_json::Value {
     let timestamp = format!("2026-12-13T10:{:02}:{:02}.000Z", index / 60, index % 60);
-    if index % 2 == 0 {
+    if index.is_multiple_of(2) {
         serde_json::json!({
             "type": "user",
             "cwd": "/Volumes/work/repo",
@@ -275,7 +277,7 @@ fn single_message_longer_than_max_chars_still_advances() {
         &home,
         Page {
             offset: 0,
-            max_chars: Some(100),
+            max_chars: Some(500),
             full: false,
             prefix_digest: None,
         },
@@ -283,8 +285,12 @@ fn single_message_longer_than_max_chars_still_advances() {
     .expect("first page")
     .conversation
     .expect("conversation");
-    assert_eq!(first.returned_chars, 100);
+    assert_eq!(first.returned_chars, 500);
     assert!(first.has_more);
+    assert!(
+        first.markdown.ends_with("ąąą"),
+        "500-char opening page should enter the oversized Turn 1 body"
+    );
     let second = show(
         &home,
         Page {

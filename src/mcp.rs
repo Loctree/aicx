@@ -2429,6 +2429,25 @@ fn markdown_correlation_appends_a_separate_block_without_changing_content() {
     assert_eq!(result.meta.unwrap().0[CORRELATION_KEY], id.as_str());
 }
 
+#[test]
+fn incomplete_reasons_detect_nested_conversation_pagination_and_prefix_change() {
+    let payload = serde_json::json!({
+        "session": { "id": "demo" },
+        "conversation": {
+            "has_more": true,
+            "next_offset": 20_000,
+            "truncated": true,
+            "prefix_changed": true,
+            "restart_required": true
+        }
+    });
+    let mut reasons = Vec::new();
+    collect_incomplete_reasons(payload.as_object().unwrap(), &mut reasons);
+    assert!(reasons.contains(&IncompleteReason::Page));
+    assert!(reasons.contains(&IncompleteReason::Truncated));
+    assert!(reasons.contains(&IncompleteReason::PrefixChanged));
+}
+
 fn collect_incomplete_reasons(
     payload: &serde_json::Map<String, serde_json::Value>,
     reasons: &mut Vec<IncompleteReason>,
@@ -2451,6 +2470,7 @@ fn collect_incomplete_reasons(
     let nested = [
         "page",
         "pagination",
+        "conversation",
         "coverage",
         "completeness",
         "oracle_status",

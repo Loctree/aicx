@@ -755,7 +755,7 @@ fn intents_cli_and_mcp_resolution_path_share_selected_session_set() {
     let mcp_source = read_source("src/mcp.rs");
     assert!(mcp_source.contains("resolve_mcp_projects"));
     assert!(mcp_source.contains("project_resolution_mcp_error"));
-    assert!(mcp_source.contains("extract_intents_with_stats_for_projects"));
+    assert!(mcp_source.contains("extract_intents_from_root_at_for_projects_with_stats_filtered"));
     assert!(mcp_source.contains("format_intents_oracle_json"));
     let cli_source = read_source("src/main.rs");
     assert!(cli_source.contains("extract_intents_with_stats_for_projects"));

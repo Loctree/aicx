@@ -835,11 +835,13 @@ fn try_semantic_search_with_boundary(
                 store_root,
                 query,
                 per_scope_limit,
-                scope,
-                frame_kind_filter,
-                kind_filter,
-                candidate_filters,
-                privacy,
+                LexicalSearchFilters {
+                    project: scope,
+                    frame_kind: frame_kind_filter,
+                    kind: kind_filter,
+                    candidate_filters,
+                    privacy,
+                },
             )?
         };
         boundary.examined = boundary.examined.saturating_add(scope_boundary.examined);
@@ -1065,6 +1067,14 @@ fn open_published_lexical(
     Ok(lexical)
 }
 
+struct LexicalSearchFilters<'a> {
+    project: Option<&'a str>,
+    frame_kind: Option<FrameKind>,
+    kind: Option<&'a str>,
+    candidate_filters: Option<&'a SemanticSearchFilters>,
+    privacy: Option<&'a IndexPrivacy>,
+}
+
 /// Lexical-first retrieval against the published `_all` hybrid CURRENT
 /// generation (Tantivy only). No embedder bootstrap, no dense mmap, no
 /// primary-NDJSON rehash. Project/kind/frame/agent filters are metadata
@@ -1073,12 +1083,15 @@ fn try_lexical_search_native(
     store_root: &Path,
     query: &str,
     limit: usize,
-    project_filter: Option<&str>,
-    frame_kind_filter: Option<FrameKind>,
-    kind_filter: Option<&str>,
-    candidate_filters: Option<&SemanticSearchFilters>,
-    privacy: Option<&IndexPrivacy>,
+    filters: LexicalSearchFilters<'_>,
 ) -> std::result::Result<(SemanticOutcome, CandidateBoundary), SemanticError> {
+    let LexicalSearchFilters {
+        project: project_filter,
+        frame_kind: frame_kind_filter,
+        kind: kind_filter,
+        candidate_filters,
+        privacy,
+    } = filters;
     if query.trim().is_empty() {
         return Err(SemanticError::NoResults {
             path: std::path::PathBuf::new(),

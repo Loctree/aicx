@@ -56,7 +56,7 @@ pub mod evidence;
 #[cfg(feature = "app")]
 pub mod extraction;
 #[cfg(not(feature = "app"))]
-#[allow(dead_code, unused_imports)]
+#[allow(dead_code)]
 mod extraction;
 pub mod git_env;
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]

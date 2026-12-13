@@ -385,7 +385,7 @@ fn resolve_session_across_agents(
         add_stats(&mut stats, &lookup.stats);
         match lookup.result {
             Ok(PhysicalLookup::Resolved(resolved)) => {
-                admit_hit(&mut outcome, *agent, resolved, gate);
+                admit_hit(&mut outcome, *agent, *resolved, gate);
             }
             Ok(PhysicalLookup::Ambiguous(candidates)) => {
                 admit_candidates(&mut outcome, *agent, candidates, gate);
