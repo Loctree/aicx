@@ -480,6 +480,41 @@ fn omp_public_pipeline_discovers_both_roots_and_ignores_tool_logs() {
             json!({"agent": "omp", "session": OMP_ID, "conversation": true}),
         );
         assert!(shown.to_string().contains(FIRST_TOKEN), "{shown}");
+        // Band 2 wire shape: one paged canonical markdown plus a body-less
+        // message_map; the duplicated `messages` body array is gone.
+        let conversation = &shown["conversation"];
+        assert!(conversation.get("messages").is_none(), "{shown}");
+        assert_eq!(conversation["offset"], 0, "{shown}");
+        assert_eq!(conversation["has_more"], false, "{shown}");
+        assert_eq!(conversation["truncated"], false, "{shown}");
+        assert_eq!(
+            conversation["returned_chars"], conversation["total_chars"],
+            "{shown}"
+        );
+        assert_eq!(
+            conversation["prefix_digest"].as_str().map(str::len),
+            Some(32),
+            "{shown}"
+        );
+        assert_eq!(conversation["redaction_enabled"], true, "{shown}");
+        assert!(
+            conversation["message_map"].as_array().is_some_and(
+                |map| !map.is_empty() && map.iter().all(|entry| entry.get("message").is_none())
+            ),
+            "{shown}"
+        );
+        let tools = mcp.request("tools/list", json!({}));
+        let session_tool = tools["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .find(|tool| tool["name"] == "aicx_session")
+            .expect("aicx_session listed");
+        assert_eq!(session_tool["annotations"]["title"], "AICX: open session");
+        assert_eq!(session_tool["annotations"]["readOnlyHint"], true);
+        assert_eq!(session_tool["annotations"]["destructiveHint"], false);
+        assert_eq!(session_tool["annotations"]["idempotentHint"], true);
+        assert_eq!(session_tool["annotations"]["openWorldHint"], false);
         let searched = mcp.tool(
             "aicx_search",
             json!({"query": FIRST_TOKEN, "agent": "oh-my-pi", "hours": 0, "slim": false}),
