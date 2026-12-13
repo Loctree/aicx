@@ -27,6 +27,10 @@ use crate::api;
 use crate::auth::{self, AuthConfig};
 use crate::intents::{self, IntentKind, IntentsConfig};
 use crate::legacy_archive;
+use crate::mcp_call_log::{
+    AuditError, AuditRecord, AuditTool, AuditTransport, CORRELATION_HEADER, CORRELATION_KEY,
+    IncompleteReason, McpAuditLog, McpCorrelationId,
+};
 use crate::mcp_session;
 use crate::oracle::OracleStatus;
 use crate::rank;
@@ -1277,6 +1281,7 @@ pub struct AicxMcpServer {
     tool_router: ToolRouter<Self>,
     embedder_unavailable_until: Arc<Mutex<Option<Instant>>>,
     idle_memory: Arc<McpIdleMemoryManager>,
+    audit_log: Option<Arc<McpAuditLog>>,
 }
 
 impl Default for AicxMcpServer {
@@ -1298,6 +1303,10 @@ impl AicxMcpServer {
             tool_router: Self::tool_router() + Self::session_tool_router(),
             embedder_unavailable_until: Arc::new(Mutex::new(None)),
             idle_memory,
+            audit_log: crate::aicx_home::resolve()
+                .ok()
+                .and_then(|home| McpAuditLog::from_home(&home))
+                .map(Arc::new),
         }
     }
 
@@ -1349,12 +1358,7 @@ impl AicxMcpServer {
         &self,
         Parameters(params): Parameters<SearchParams>,
     ) -> Result<CallToolResult, McpError> {
-        // F-P3-18: audit log records tool-name entry only. NEVER include
-        // arguments (query/project/agent/...) — they may carry PII or
-        // operator secrets and the audit log is intended to be safe to
-        // archive long-term.
         let _request_activity = self.idle_memory.begin_request();
-        tracing::info!(target: "mcp.audit", tool_name = "aicx_search", "mcp tool invoked");
 
         validate_string_len(Some(params.query.as_str()), 4096, "query")?;
         validate_string_len(params.project.as_deref(), 4096, "project")?;
@@ -1637,7 +1641,6 @@ impl AicxMcpServer {
         Parameters(params): Parameters<ReadParams>,
     ) -> Result<CallToolResult, McpError> {
         let _request_activity = self.idle_memory.begin_request();
-        tracing::info!(target: "mcp.audit", tool_name = "aicx_read", "mcp tool invoked");
         let chunk = legacy_archive::read_context_chunk(&params.reference, params.max_chars)
             .map_err(|e| McpError::internal_error(format!("Read chunk: {e}"), None))?;
         let json = serde_json::to_string(&chunk)
@@ -1662,7 +1665,6 @@ impl AicxMcpServer {
         Parameters(params): Parameters<RankParams>,
     ) -> Result<CallToolResult, McpError> {
         let _request_activity = self.idle_memory.begin_request();
-        tracing::info!(target: "mcp.audit", tool_name = "aicx_rank", "mcp tool invoked");
         validate_string_len(Some(params.project.as_str()), 4096, "project")?;
         validate_string_len(params.agent.as_deref(), 4096, "agent")?;
         validate_string_len(params.since.as_deref(), 4096, "since")?;
@@ -1826,7 +1828,6 @@ impl AicxMcpServer {
         Parameters(params): Parameters<SteerParams>,
     ) -> Result<CallToolResult, McpError> {
         let _request_activity = self.idle_memory.begin_request();
-        tracing::info!(target: "mcp.audit", tool_name = "aicx_steer", "mcp tool invoked");
         validate_string_len(params.run_id.as_deref(), 4096, "run_id")?;
         validate_string_len(params.prompt_id.as_deref(), 4096, "prompt_id")?;
         validate_string_len(params.agent.as_deref(), 4096, "agent")?;
@@ -1977,7 +1978,6 @@ impl AicxMcpServer {
         Parameters(params): Parameters<IntentsParams>,
     ) -> Result<CallToolResult, McpError> {
         let _request_activity = self.idle_memory.begin_request();
-        tracing::info!(target: "mcp.audit", tool_name = "aicx_intents", "mcp tool invoked");
         validate_string_len(params.project.as_deref(), 4096, "project")?;
         validate_string_len(params.project_match.as_deref(), 32, "project_match")?;
         if let Some(projects) = &params.projects {
@@ -2159,7 +2159,6 @@ impl AicxMcpServer {
         Parameters(params): Parameters<IndexStatusParams>,
     ) -> Result<CallToolResult, McpError> {
         let _request_activity = self.idle_memory.begin_request();
-        tracing::info!(target: "mcp.audit", tool_name = "aicx_index_status", "mcp tool invoked");
         let aicx_home = crate::aicx_home::resolve()
             .map_err(|e| McpError::internal_error(format!("AICX home error: {e}"), None))?;
         let status = api::visible_index_status_at(&aicx_home, params.project.as_deref())
@@ -2186,7 +2185,6 @@ impl AicxMcpServer {
         Parameters(params): Parameters<SessionsParams>,
     ) -> Result<CallToolResult, McpError> {
         let _request_activity = self.idle_memory.begin_request();
-        tracing::info!(target: "mcp.audit", tool_name = "aicx_sessions", "mcp tool invoked");
         validate_string_len(params.project.as_deref(), 4096, "project")?;
         validate_string_len(params.agent.as_deref(), 64, "agent")?;
         validate_string_len(params.since.as_deref(), 32, "since")?;
@@ -2235,7 +2233,6 @@ impl AicxMcpServer {
         Parameters(params): Parameters<ContinuityParams>,
     ) -> Result<CallToolResult, McpError> {
         let _request_activity = self.idle_memory.begin_request();
-        tracing::info!(target: "mcp.audit", tool_name = "aicx_continuity", "mcp tool invoked");
         validate_string_len(params.project.as_deref(), 4096, "project")?;
         validate_string_len(params.project_match.as_deref(), 32, "project_match")?;
         validate_string_len(params.addressee.as_deref(), 256, "as")?;
@@ -2300,23 +2297,224 @@ impl rmcp::handler::server::ServerHandler for AicxMcpServer {
         request: CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        let http_parts = context.extensions.get::<axum::http::request::Parts>();
+        let transport = if http_parts.is_some() {
+            AuditTransport::Http
+        } else {
+            AuditTransport::Stdio
+        };
+        let correlation_id = match http_parts
+            .and_then(|parts| parts.extensions.get::<McpCorrelationId>())
+        {
+            Some(id) => id.clone(),
+            None => McpCorrelationId::mint()
+                .map_err(|_| McpError::internal_error("unable to mint MCP correlation ID", None))?,
+        };
+        let tool = AuditTool::from_route(
+            self.tool_router
+                .get(request.name.as_ref())
+                .map(|tool| tool.name.as_ref()),
+        );
         let context = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-        match self.tool_router.call(context).await {
-            Ok(mut response) => {
-                if let CallToolResponse::Complete(result) = &mut response {
-                    redact_tool_result(result);
-                }
-                Ok(response)
+        let start = Instant::now();
+        let mut response = self.tool_router.call(context).await;
+        let duration = start.elapsed();
+        let (error_code, response_bytes, incomplete_reasons) = match &mut response {
+            Ok(CallToolResponse::Complete(result)) => {
+                redact_tool_result(result);
+                let reasons = correlate_tool_result(result, &correlation_id);
+                (
+                    (result.is_error == Some(true)).then_some(AuditError::ToolError),
+                    json_bytes(result),
+                    reasons,
+                )
             }
-            Err(mut error) => {
+            Ok(_) => (None, 0, vec![IncompleteReason::Coverage]),
+            Err(error) => {
                 error.message = crate::redact::redact_secrets(&error.message).into();
-                if let Some(data) = &mut error.data {
-                    crate::redact::redact_json_value(data);
-                }
-                Err(error)
+                let mut data = error
+                    .data
+                    .take()
+                    .map_or_else(serde_json::Map::new, |mut data| {
+                        crate::redact::redact_json_value(&mut data);
+                        match data {
+                            serde_json::Value::Object(object) => object,
+                            detail => serde_json::Map::from_iter([("detail".to_owned(), detail)]),
+                        }
+                    });
+                let mut reasons = Vec::new();
+                collect_incomplete_reasons(&data, &mut reasons);
+                data.insert(CORRELATION_KEY.into(), correlation_value(&correlation_id));
+                error.data = Some(serde_json::Value::Object(data));
+                (Some(error.code.into()), json_bytes(error), reasons)
             }
+        };
+        if let Some(log) = self.audit_log.clone() {
+            let record = AuditRecord::new(
+                correlation_id,
+                transport,
+                tool,
+                duration,
+                error_code,
+                response_bytes,
+                incomplete_reasons,
+            );
+            let _ = tokio::task::spawn_blocking(move || log.write(&record)).await;
+        }
+        response
+    }
+}
+
+fn correlation_value(id: &McpCorrelationId) -> serde_json::Value {
+    serde_json::Value::String(id.as_str().to_owned())
+}
+
+fn correlate_tool_result(
+    result: &mut CallToolResult,
+    id: &McpCorrelationId,
+) -> Vec<IncompleteReason> {
+    let mut reasons = Vec::new();
+    result
+        .meta
+        .get_or_insert_with(MetaObject::new)
+        .0
+        .insert(CORRELATION_KEY.into(), correlation_value(id));
+
+    if let Some(serde_json::Value::Object(object)) = result.structured_content.as_mut() {
+        collect_incomplete_reasons(object, &mut reasons);
+        object.insert(CORRELATION_KEY.into(), correlation_value(id));
+    }
+    let mut append_correlation = result.content.is_empty();
+    for block in &mut result.content {
+        let ContentBlock::Text(text) = block else {
+            continue;
+        };
+        if let Ok(serde_json::Value::Object(mut object)) = serde_json::from_str(&text.text) {
+            collect_incomplete_reasons(&object, &mut reasons);
+            object.insert(CORRELATION_KEY.into(), correlation_value(id));
+            text.text = if text.text.contains('\n') {
+                format!("{:#}", serde_json::Value::Object(object))
+            } else {
+                serde_json::Value::Object(object).to_string()
+            };
+        } else {
+            append_correlation = true;
         }
     }
+    if append_correlation {
+        let mut object = serde_json::Map::new();
+        object.insert(CORRELATION_KEY.into(), correlation_value(id));
+        result.content.push(ContentBlock::text(
+            serde_json::Value::Object(object).to_string(),
+        ));
+    }
+    reasons
+}
+
+#[cfg(test)]
+#[test]
+fn markdown_correlation_appends_a_separate_block_without_changing_content() {
+    let source = "# Synthetic intent\n\n- Keep formatting exactly as rendered.\n";
+    let id = McpCorrelationId::mint().unwrap();
+    let mut result = CallToolResult::success(vec![ContentBlock::text(source)]);
+    assert!(correlate_tool_result(&mut result, &id).is_empty());
+    assert_eq!(result.content.len(), 2);
+    let [ContentBlock::Text(markdown), ContentBlock::Text(receipt)] = result.content.as_slice()
+    else {
+        panic!("expected markdown followed by a text receipt");
+    };
+    assert_eq!(markdown.text, source);
+    let receipt: serde_json::Value = serde_json::from_str(&receipt.text).unwrap();
+    assert_eq!(receipt[CORRELATION_KEY], id.as_str());
+    assert_eq!(result.meta.unwrap().0[CORRELATION_KEY], id.as_str());
+}
+
+fn collect_incomplete_reasons(
+    payload: &serde_json::Map<String, serde_json::Value>,
+    reasons: &mut Vec<IncompleteReason>,
+) {
+    use serde_json::Value;
+    let active = |value: &Value| match value {
+        Value::Bool(value) => *value,
+        Value::Number(value) => value.as_u64().is_some_and(|count| count > 0),
+        Value::String(value) => !value.is_empty(),
+        Value::Array(values) => !values.is_empty(),
+        Value::Object(object) => !object.is_empty(),
+        Value::Null => false,
+    };
+    let flag = |object: &serde_json::Map<String, Value>, key| object.get(key).is_some_and(active);
+    let mut record = |reason, present| {
+        if present && !reasons.contains(&reason) {
+            reasons.push(reason);
+        }
+    };
+    let nested = [
+        "page",
+        "pagination",
+        "coverage",
+        "completeness",
+        "oracle_status",
+        "retrieval",
+    ]
+    .into_iter()
+    .filter_map(|field| payload.get(field).and_then(Value::as_object));
+    for object in std::iter::once(payload).chain(nested) {
+        record(
+            IncompleteReason::Page,
+            object.get("next_offset").is_some_and(Value::is_number)
+                || flag(object, "next_cursor")
+                || flag(object, "has_more"),
+        );
+        record(IncompleteReason::Truncated, flag(object, "truncated"));
+        record(
+            IncompleteReason::SemanticFallback,
+            flag(object, "semantic_fallback"),
+        );
+        record(
+            IncompleteReason::FilterPartial,
+            flag(object, "filter_pushdown"),
+        );
+        record(
+            IncompleteReason::SourceErrors,
+            flag(object, "source_errors"),
+        );
+        record(IncompleteReason::Warnings, flag(object, "warnings"));
+        record(
+            IncompleteReason::PrefixChanged,
+            flag(object, "prefix_changed")
+                || object.get("error").and_then(Value::as_str) == Some("prefix_changed"),
+        );
+        record(
+            IncompleteReason::PrivacyPolicyNewerThanIndex,
+            flag(object, crate::search_engine::LIVE_PRIVACY_REASON),
+        );
+        record(
+            IncompleteReason::Coverage,
+            flag(object, "incomplete")
+                || flag(object, "partial")
+                || object.get("complete").and_then(Value::as_bool) == Some(false)
+                || object
+                    .get("completeness")
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| matches!(value, "partial" | "incomplete")),
+        );
+    }
+}
+
+fn json_bytes(value: &impl Serialize) -> usize {
+    struct ByteCounter(usize);
+    impl std::io::Write for ByteCounter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(bytes.len());
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = ByteCounter(0);
+    serde_json::to_writer(&mut counter, value).map_or(0, |()| counter.0)
 }
 
 fn redact_tool_result(result: &mut CallToolResult) {
@@ -2412,6 +2610,7 @@ fn configured_mcp_server(
     let disabled = disabled_tools_at(home, &lifecycle.disabled_tools)?;
     let idle_memory = Arc::new(McpIdleMemoryManager::new(lifecycle.idle_memory_drop_after));
     let mut server = AicxMcpServer::with_idle_memory(idle_memory.clone());
+    server.audit_log = McpAuditLog::from_home(home).map(Arc::new);
     for name in disabled {
         anyhow::ensure!(
             server.tool_router.disable_route(name),
@@ -2422,6 +2621,49 @@ fn configured_mcp_server(
     Ok(server)
 }
 
+fn init_mcp_tracing() {
+    let filter = if std::env::var_os("RUST_LOG").is_none() {
+        tracing_subscriber::EnvFilter::new("error,mcp.audit=info")
+    } else {
+        tracing_subscriber::EnvFilter::from_default_env()
+    };
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .try_init();
+}
+
+fn log_mcp_startup_surface(active_tools: &[std::borrow::Cow<'static, str>]) {
+    // The parent CLI may already own the global subscriber. Preserve the
+    // startup surface receipt with the default filter in that case too.
+    if std::env::var_os("RUST_LOG").is_none()
+        && !tracing::enabled!(target: "mcp.audit", tracing::Level::INFO)
+    {
+        use std::io::Write as _;
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "INFO mcp.audit: active MCP tools {active_tools:?}"
+        );
+    }
+}
+
+async fn correlate_mcp_http(
+    mut request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse as _;
+    let Ok(id) = McpCorrelationId::mint() else {
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    request.headers_mut().remove(CORRELATION_HEADER);
+    let header = axum::http::HeaderValue::from_str(id.as_str())
+        .expect("server-generated hex is a valid HTTP header value");
+    request.extensions_mut().insert(id);
+    let mut response = next.run(request).await;
+    response.headers_mut().insert(CORRELATION_HEADER, header);
+    response
+}
+
 /// Run MCP server over stdio transport.
 pub async fn run_stdio() -> anyhow::Result<()> {
     run_stdio_with_lifecycle(McpLifecycleConfig::default()).await
@@ -2429,11 +2671,7 @@ pub async fn run_stdio() -> anyhow::Result<()> {
 
 /// Run MCP server over stdio with explicit lifecycle configuration.
 pub async fn run_stdio_with_lifecycle(lifecycle: McpLifecycleConfig) -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .with_writer(std::io::stderr)
-        .try_init()
-        .ok();
+    init_mcp_tracing();
 
     let home = crate::aicx_home::resolve()?;
     let server = configured_mcp_server(&lifecycle, &home)?;
@@ -2443,6 +2681,7 @@ pub async fn run_stdio_with_lifecycle(lifecycle: McpLifecycleConfig) -> anyhow::
         .into_iter()
         .map(|tool| tool.name)
         .collect();
+    log_mcp_startup_surface(&active_tools);
 
     // F-P3-18: stdio bypasses HTTP auth (no network surface) — log it so
     // the audit trail captures the security posture explicitly.
@@ -2499,11 +2738,7 @@ pub async fn run_http_config_with_lifecycle(
     auth_config: AuthConfig,
     lifecycle: McpLifecycleConfig,
 ) -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .with_writer(std::io::stderr)
-        .try_init()
-        .ok();
+    init_mcp_tracing();
 
     let addr = SocketAddr::new(http_config.host, http_config.port);
     let allowed_hosts = http_config.allowed_hosts_for_rmcp();
@@ -2519,6 +2754,7 @@ pub async fn run_http_config_with_lifecycle(
         .into_iter()
         .map(|tool| tool.name)
         .collect();
+    log_mcp_startup_surface(&active_tools);
     crate::aicx_home::ensure()?;
 
     // F-P3-18: emit the truthful auth posture + tool surface as a single
@@ -2550,8 +2786,8 @@ pub async fn run_http_config_with_lifecycle(
     }
     let service = rmcp::transport::streamable_http_server::StreamableHttpService::new(
         move || {
-            let mut session_server = AicxMcpServer::with_idle_memory(server.idle_memory.clone());
-            session_server.tool_router = server.tool_router.clone();
+            let mut session_server = server.clone();
+            session_server.embedder_unavailable_until = Arc::new(Mutex::new(None));
             Ok(session_server)
         },
         session_manager,
@@ -2570,7 +2806,10 @@ pub async fn run_http_config_with_lifecycle(
     let app = hybrid_http_app(
         http_config.clone(),
         auth_config.clone(),
-        health_router.merge(auth::require_auth_layer(mcp_router, auth_config)),
+        health_router.merge(
+            auth::require_auth_layer(mcp_router, auth_config)
+                .layer(axum::middleware::from_fn(correlate_mcp_http)),
+        ),
         aicx_home,
     )
     .await?;
