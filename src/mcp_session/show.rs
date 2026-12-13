@@ -13,8 +13,8 @@ use aicx_parser::engine::{
 use serde::Serialize;
 use serde_json::json;
 
-use crate::extraction::ConversationMessage;
 use crate::extraction::conversation::{apply_projection, project_conversation, spec_for_user_only};
+use crate::extraction::{CollapseStubKind, ConversationMessage, MessageKind};
 use crate::privacy_gate::PrivacyGate;
 use crate::session_catalog::{
     self, AgentKind, CatalogCandidateSummary, CatalogError, CatalogIoStats, MatchKind,
@@ -24,10 +24,52 @@ use crate::sessions::{self, SessionInfo};
 
 use super::{SessionListItem, SessionSurfaceError, parse_optional_agent, session_item};
 
+/// Default page size of the conversation markdown, in Unicode scalar values.
+///
+/// A conservative **starting design target**, not a published ChatGPT or
+/// Voice limit: 20,000 chars is roughly 5k–10k tokens of mixed prose/code,
+/// small enough for one text or Voice turn to read comfortably. It must be
+/// verified empirically against ChatGPT Voice before it is treated as tuned.
+pub const DEFAULT_SESSION_PAGE_CHARS: usize = 20_000;
+
+/// Hard per-response cap of the conversation markdown, in Unicode scalar
+/// values.
+///
+/// Derived from the OpenAI Secure MCP Tunnel's documented 10 MiB
+/// (10,485,760 bytes) serialized-envelope limit: 1,000,000 chars is at most
+/// 4,000,000 UTF-8 bytes, and even worst-case JSON escaping of control
+/// characters (`\u00XX`, 6 bytes per char) stays at 6,000,000 bytes, leaving
+/// headroom for framing, `message_map` and metadata. A larger request is
+/// served up to this cap with `has_more`, `next_offset` and
+/// `page_limit_reason: "envelope_cap"` — never silently truncated.
+pub const MAX_SESSION_PAGE_CHARS: usize = 1_000_000;
+
+/// Hex length of `prefix_digest` (128-bit truncated BLAKE3).
+pub const PREFIX_DIGEST_HEX_LEN: usize = 32;
+
+/// Body-less provenance of one conversation message whose rendered block
+/// intersects the returned window. `char_start`/`char_len` address the block
+/// (heading + body) in the full canonical markdown, in Unicode scalar values.
+#[derive(Debug, Clone, Serialize)]
+pub struct MessageMapEntry {
+    pub index: usize,
+    pub timestamp: chrono::DateTime<chrono::Utc>,
+    pub role: String,
+    pub char_start: usize,
+    pub char_len: usize,
+    pub repo_project: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub message_kind: MessageKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collapse_stub_kind: Option<CollapseStubKind>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ConversationPayload {
     pub message_count: usize,
-    pub harness_noise_dropped: usize,
     /// Provider-tagged identity of the conversation (W2-R1): Claude
     /// `session_id`, Codex tree `session_id` / `thread_id` /
     /// `forked_from_id` / `parent_thread_id`. The store id is a handle.
@@ -40,7 +82,43 @@ pub struct ConversationPayload {
     pub scope_status: aicx_parser::engine::ScopeStatus,
     /// Compaction boundaries inside the session (epochs, never sources).
     pub context_epochs: usize,
-    pub messages: Vec<ConversationMessage>,
+    /// Window start in chars of the canonical markdown.
+    pub offset: usize,
+    pub returned_chars: usize,
+    pub total_chars: usize,
+    pub has_more: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<usize>,
+    /// `has_more || offset > 0`: this response is not the whole conversation.
+    pub truncated: bool,
+    /// Why the window ended before `total_chars`: `"max_chars"` (requested or
+    /// default page size) or `"envelope_cap"` ([`MAX_SESSION_PAGE_CHARS`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_limit_reason: Option<&'static str>,
+    /// BLAKE3 (32 hex) of session identity + `user_only` + markdown chars
+    /// `[0, offset + returned_chars)`. Pass it back with the next page.
+    pub prefix_digest: String,
+    /// The caller's `prefix_digest` no longer matches chars `[0, offset)`:
+    /// earlier content changed (rewrite, compaction, dedupe or redaction
+    /// shift), so pages cannot be stitched.
+    pub prefix_changed: bool,
+    /// Pages fetched so far cannot be combined with this one; restart from
+    /// offset 0. Set together with `prefix_changed`.
+    pub restart_required: bool,
+    pub message_map: Vec<MessageMapEntry>,
+    /// Timeline entries visible after the privacy filter, before projection.
+    pub timeline_entries: usize,
+    /// Timeline entries removed by the projection spec (`user_only` axis).
+    pub projection_excluded: usize,
+    /// Class-proven tool actions kept out of the speech view.
+    pub shell_actions_dropped: usize,
+    pub harness_noise_dropped: usize,
+    pub exact_short_duplicates_dropped: usize,
+    /// Distinct hidden checkouts whose frames were withheld (count only).
+    pub privacy_hidden_scopes: usize,
+    /// Secrets are redacted before offsets, spans and digests are computed.
+    pub redaction_enabled: bool,
+    /// The returned window of the canonical conversation markdown.
     pub markdown: String,
 }
 
@@ -66,6 +144,102 @@ pub struct ShowSessionRequest<'a> {
     pub agent: Option<&'a str>,
     pub conversation: bool,
     pub user_only: bool,
+    /// Window start in chars (Unicode scalar values) of the canonical markdown.
+    pub offset: usize,
+    /// Page size in chars; `None` means [`DEFAULT_SESSION_PAGE_CHARS`].
+    /// `Some(0)` is rejected; values above [`MAX_SESSION_PAGE_CHARS`] are capped.
+    pub max_chars: Option<usize>,
+    /// Conscious full fetch, capped at [`MAX_SESSION_PAGE_CHARS`].
+    pub full: bool,
+    /// Required when `offset > 0`: the previous page's `prefix_digest`.
+    pub prefix_digest: Option<&'a str>,
+}
+
+/// Validated paging intent.
+#[derive(Debug, Clone, Copy)]
+struct PageRequest<'a> {
+    offset: usize,
+    limit: usize,
+    /// True when `limit` is [`MAX_SESSION_PAGE_CHARS`] because of the cap
+    /// (full fetch or an over-cap `max_chars`).
+    limit_is_envelope_cap: bool,
+    prefix_digest: Option<&'a str>,
+}
+
+fn page_request<'a>(req: &ShowSessionRequest<'a>) -> Result<PageRequest<'a>, SessionSurfaceError> {
+    let invalid = |kind: &str, message: &str| {
+        SessionSurfaceError::invalid(
+            kind,
+            message,
+            json!({
+                "session": req.session,
+                "offset": req.offset,
+                "max_chars": req.max_chars,
+                "full": req.full,
+                "prefix_digest": req.prefix_digest,
+                "conversation": req.conversation,
+            }),
+        )
+    };
+    if !req.conversation
+        && (req.offset > 0 || req.max_chars.is_some() || req.full || req.prefix_digest.is_some())
+    {
+        return Err(invalid(
+            "conflicting_page_params",
+            "offset, max_chars, full and prefix_digest page the conversation; they require conversation=true",
+        ));
+    }
+    if req.full && (req.offset > 0 || req.max_chars.is_some() || req.prefix_digest.is_some()) {
+        return Err(invalid(
+            "conflicting_page_params",
+            "full=true is a whole-conversation fetch; it cannot be combined with offset, max_chars or prefix_digest",
+        ));
+    }
+    if req.max_chars == Some(0) {
+        return Err(invalid(
+            "invalid_max_chars",
+            "max_chars must be at least 1; use full=true for a full fetch",
+        ));
+    }
+    if let Some(digest) = req.prefix_digest
+        && (digest.len() != PREFIX_DIGEST_HEX_LEN
+            || !digest
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
+    {
+        return Err(invalid(
+            "invalid_prefix_digest",
+            "prefix_digest must be the 32 lowercase hex chars returned with the previous page",
+        ));
+    }
+    if req.offset == 0 && req.prefix_digest.is_some() {
+        return Err(invalid(
+            "conflicting_page_params",
+            "prefix_digest verifies chars before offset; it requires offset > 0",
+        ));
+    }
+    if req.offset > 0 && req.prefix_digest.is_none() {
+        return Err(invalid(
+            "prefix_digest_required",
+            "offset > 0 requires the prefix_digest returned with the previous page, so an earlier-content change cannot go unnoticed",
+        ));
+    }
+    let (limit, limit_is_envelope_cap) = if req.full {
+        (MAX_SESSION_PAGE_CHARS, true)
+    } else {
+        let requested = req.max_chars.unwrap_or(DEFAULT_SESSION_PAGE_CHARS);
+        if requested > MAX_SESSION_PAGE_CHARS {
+            (MAX_SESSION_PAGE_CHARS, true)
+        } else {
+            (requested, false)
+        }
+    };
+    Ok(PageRequest {
+        offset: req.offset,
+        limit,
+        limit_is_envelope_cap,
+        prefix_digest: req.prefix_digest,
+    })
 }
 
 pub fn show_session(
@@ -78,6 +252,7 @@ pub fn show_session(
             json!({ "session": req.session }),
         ));
     }
+    let page = page_request(&req)?;
     let gate = PrivacyGate::load(req.aicx_home, req.user_home).map_err(|error| {
         SessionSurfaceError::Internal {
             message: format!("privacy policy: {error}"),
@@ -95,13 +270,17 @@ pub fn show_session(
     warnings.extend(metadata_warning);
     let conversation = if req.conversation {
         Some(extract_conversation(
-            &resolved,
-            agent,
-            req.user_only,
-            &gate,
-            req.session,
-            req.agent,
-            stats.metadata_candidates,
+            ExtractRequest {
+                resolved: &resolved,
+                agent,
+                user_only: req.user_only,
+                gate: &gate,
+                query: req.session,
+                requested_agent: req.agent,
+                scanned: stats.metadata_candidates,
+                page,
+            },
+            &mut warnings,
         )?)
     } else {
         None
@@ -495,15 +674,31 @@ fn catalog_error(agent: AgentKind, error: CatalogError, scanned: usize) -> Sessi
     }
 }
 
-fn extract_conversation(
-    resolved: &ResolvedSource,
+struct ExtractRequest<'a> {
+    resolved: &'a ResolvedSource,
     agent: AgentKind,
     user_only: bool,
-    gate: &PrivacyGate,
-    query: &str,
-    requested_agent: Option<&str>,
+    gate: &'a PrivacyGate,
+    query: &'a str,
+    requested_agent: Option<&'a str>,
     scanned: usize,
+    page: PageRequest<'a>,
+}
+
+fn extract_conversation(
+    req: ExtractRequest<'_>,
+    warnings: &mut Vec<String>,
 ) -> Result<ConversationPayload, SessionSurfaceError> {
+    let ExtractRequest {
+        resolved,
+        agent,
+        user_only,
+        gate,
+        query,
+        requested_agent,
+        scanned,
+        page,
+    } = req;
     let parsed = crate::parser_dispatch::parse_file(
         agent.parser_kind(),
         &resolved.source.source_id,
@@ -512,9 +707,12 @@ fn extract_conversation(
     )
     .map_err(|error| parser_surface_error(&resolved.source.path, &error))?;
     let mut entries = crate::output::timeline_entries_from_model(parsed.model());
-    let privacy = gate.retain_visible_entries(&mut entries);
-    let _ = privacy.hidden_scopes;
-    if privacy.entries_before > 0 && privacy.entries_after == 0 {
+    // Frame-level privacy filter: after the timeline is built, before any
+    // projection. Everything below — spans, offsets, digests — is computed
+    // on the visible frames only.
+    let privacy_receipt = gate.retain_visible_entries(&mut entries);
+    if privacy_receipt.entries_before > 0 && privacy_receipt.entries_after == 0 {
+        // Fully hidden is indistinguishable from missing.
         return Err(session_not_found(query, requested_agent, scanned));
     }
     let turns_before_filter = entries.len() as u64;
@@ -522,6 +720,7 @@ fn extract_conversation(
     // same `ProjectionSpec` the CLI builds; no string-role reducer here.
     let spec = spec_for_user_only(user_only);
     apply_projection(&mut entries, &spec);
+    let projection_excluded = (turns_before_filter as usize).saturating_sub(entries.len());
     if entries.is_empty() {
         let evidence = RefusalEvidence::from_coverage(
             &parsed.model().coverage,
@@ -575,19 +774,102 @@ fn extract_conversation(
     for message in &mut projection.messages {
         message.message = crate::redact::redact_secrets(&message.message);
     }
-    let markdown = render_conversation_markdown(
+    // Redaction happens per rendered block BEFORE any offset, span or digest
+    // is computed, so every char position below addresses redacted text.
+    let canonical = render_conversation_markdown(
         &resolved.source.source_id,
         agent.as_str(),
         &projection.messages,
     );
+    let total_chars = canonical.total_chars;
+    if page.offset > total_chars {
+        return Err(SessionSurfaceError::invalid(
+            "offset_out_of_range",
+            format!(
+                "offset {} is beyond the conversation end ({total_chars} chars)",
+                page.offset
+            ),
+            json!({
+                "session": query,
+                "offset": page.offset,
+                "total_chars": total_chars,
+            }),
+        ));
+    }
+    let identity = PageIdentity {
+        agent: agent.as_str(),
+        source_id: &resolved.source.source_id,
+        user_only,
+    };
+    let markdown = canonical.markdown.as_str();
+    let start_byte = byte_index_at_char(markdown, page.offset);
+    let end_char = page.offset.saturating_add(page.limit).min(total_chars);
+    let end_byte = byte_index_at_char(markdown, end_char);
+    let returned_chars = end_char - page.offset;
+    let has_more = end_char < total_chars;
+
+    let prefix_changed = page
+        .prefix_digest
+        .is_some_and(|expected| prefix_digest(&identity, &markdown[..start_byte]) != expected);
+    if prefix_changed {
+        warnings.push(format!(
+            "prefix_changed: the conversation before offset {} no longer matches the prefix_digest you passed (earlier content was rewritten, compacted, deduplicated or re-redacted). Pages already fetched cannot be stitched to this one; restart from offset 0.",
+            page.offset
+        ));
+    }
+
+    let message_map = canonical
+        .spans
+        .iter()
+        .zip(&projection.messages)
+        .enumerate()
+        .filter(|(_, (span, _))| {
+            returned_chars > 0
+                && span.char_start < end_char
+                && span.char_start + span.char_len > page.offset
+        })
+        .map(|(index, (span, message))| MessageMapEntry {
+            index,
+            timestamp: message.timestamp,
+            role: message.role.clone(),
+            char_start: span.char_start,
+            char_len: span.char_len,
+            repo_project: message.repo_project.clone(),
+            source_path: message.source_path.clone(),
+            branch: message.branch.clone(),
+            message_kind: message.message_kind,
+            collapse_stub_kind: message.collapse_stub_kind,
+        })
+        .collect();
+
     Ok(ConversationPayload {
         message_count: projection.messages.len(),
-        harness_noise_dropped: projection.harness_noise_dropped,
         conversation: parsed.model().conversation.clone(),
         scope_status: parsed.model().scope_status(),
         context_epochs: parsed.model().context_epochs.len(),
-        messages: projection.messages,
-        markdown: crate::redact::redact_secrets(&markdown),
+        offset: page.offset,
+        returned_chars,
+        total_chars,
+        has_more,
+        next_offset: has_more.then_some(end_char),
+        truncated: has_more || page.offset > 0,
+        page_limit_reason: has_more.then_some(if page.limit_is_envelope_cap {
+            "envelope_cap"
+        } else {
+            "max_chars"
+        }),
+        prefix_digest: prefix_digest(&identity, &markdown[..end_byte]),
+        prefix_changed,
+        restart_required: prefix_changed,
+        message_map,
+        timeline_entries: turns_before_filter as usize,
+        projection_excluded,
+        shell_actions_dropped: projection.shell_actions_dropped,
+        harness_noise_dropped: projection.harness_noise_dropped,
+        exact_short_duplicates_dropped: projection.exact_short_duplicates_dropped,
+        privacy_hidden_scopes: privacy_receipt.hidden_scopes,
+        redaction_enabled: true,
+        markdown: markdown[start_byte..end_byte].to_string(),
     })
 }
 
@@ -620,25 +902,87 @@ fn refusal_surface_error(refusal: RefusalReason) -> SessionSurfaceError {
     )
 }
 
+/// Identity mixed into every `prefix_digest`, so a digest from another
+/// session or from the other `user_only` view can never validate a page.
+struct PageIdentity<'a> {
+    agent: &'a str,
+    source_id: &'a str,
+    user_only: bool,
+}
+
+/// 32 lowercase hex chars of BLAKE3 over a domain tag, the page identity and
+/// the markdown prefix. Length-prefixed fields keep the encoding injective.
+fn prefix_digest(identity: &PageIdentity<'_>, prefix: &str) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"aicx.session.prefix_digest.v1\0");
+    for field in [identity.agent, identity.source_id] {
+        hasher.update(&(field.len() as u64).to_le_bytes());
+        hasher.update(field.as_bytes());
+    }
+    hasher.update(&[u8::from(identity.user_only)]);
+    hasher.update(&(prefix.len() as u64).to_le_bytes());
+    hasher.update(prefix.as_bytes());
+    hasher.finalize().to_hex()[..PREFIX_DIGEST_HEX_LEN].to_string()
+}
+
+/// Byte index of the `char_index`-th Unicode scalar value, or `text.len()`
+/// at/after the end. Never splits a UTF-8 sequence.
+fn byte_index_at_char(text: &str, char_index: usize) -> usize {
+    text.char_indices()
+        .nth(char_index)
+        .map_or(text.len(), |(byte, _)| byte)
+}
+
+/// Char span of one message block inside the canonical markdown.
+struct MessageSpan {
+    char_start: usize,
+    char_len: usize,
+}
+
+struct CanonicalMarkdown {
+    markdown: String,
+    total_chars: usize,
+    /// One span per message, in message order.
+    spans: Vec<MessageSpan>,
+}
+
+/// Render the canonical, append-friendly conversation markdown.
+///
+/// The header carries only stable identity (no message count), so appending a
+/// turn appends a block and never rewrites earlier chars. Each piece is
+/// secret-redacted on its own before it is measured, so spans and digests
+/// address exactly the text that is served.
 fn render_conversation_markdown(
     session_id: &str,
     agent: &str,
     messages: &[ConversationMessage],
-) -> String {
-    let mut out = String::new();
-    out.push_str("# Session extract\n\n");
-    out.push_str(&format!("- agent: {agent}\n"));
-    out.push_str(&format!("- session: {session_id}\n"));
-    out.push_str(&format!("- messages: {}\n\n", messages.len()));
+) -> CanonicalMarkdown {
+    let header = crate::redact::redact_secrets(&format!(
+        "# Session extract\n\n- agent: {agent}\n- session: {session_id}\n\n"
+    ));
+    let mut total_chars = header.chars().count();
+    let mut markdown = header;
+    let mut spans = Vec::with_capacity(messages.len());
     for message in messages {
-        out.push_str(&format!(
+        let block = crate::redact::redact_secrets(&format!(
             "**[{}] {}:**\n\n{}\n\n",
             message.timestamp.format("%Y-%m-%dT%H:%M:%SZ"),
             message.role,
             message.message
         ));
+        let char_len = block.chars().count();
+        spans.push(MessageSpan {
+            char_start: total_chars,
+            char_len,
+        });
+        total_chars += char_len;
+        markdown.push_str(&block);
     }
-    out
+    CanonicalMarkdown {
+        markdown,
+        total_chars,
+        spans,
+    }
 }
 
 #[cfg(test)]
@@ -705,6 +1049,10 @@ mod tests {
             agent: Some("claude"),
             conversation: true,
             user_only: false,
+            offset: 0,
+            max_chars: None,
+            full: false,
+            prefix_digest: None,
         })
         .expect("show exact");
         assert_eq!(
@@ -728,6 +1076,10 @@ mod tests {
             agent: Some("claude"),
             conversation: false,
             user_only: false,
+            offset: 0,
+            max_chars: None,
+            full: false,
+            prefix_digest: None,
         });
         let err = ambiguous.expect_err("prefix must not auto-pick");
         match err {

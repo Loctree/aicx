@@ -1050,6 +1050,10 @@ pub struct ConversationProjection {
     /// execution I/O, and system/hook reminders). See
     /// [`is_harness_injected_noise`].
     pub harness_noise_dropped: usize,
+    /// Count of class-proven tool actions (`FrameClass::ShellAction`) kept out
+    /// of the speech view. Transparency counter only: the filter decision is
+    /// unchanged and the actions remain available via `--kind shell_action`.
+    pub shell_actions_dropped: usize,
 }
 
 /// Head-anchored markers that identify a synthetic, harness-injected user turn
@@ -1181,6 +1185,7 @@ pub fn project_conversation(
 ) -> ConversationProjection {
     let now = Utc::now();
     let mut harness_noise_dropped = 0usize;
+    let mut shell_actions_dropped = 0usize;
     let mut messages: Vec<ConversationMessage> = Vec::with_capacity(entries.len());
     for entry in fold_shell_results(entries.to_vec(), spec) {
         let entry = &entry;
@@ -1203,6 +1208,7 @@ pub fn project_conversation(
         // action itself is never lost: the report view and
         // `--kind shell_action` render it from the substrate.
         if kind == ProjectionKind::ShellAction && entry.frame_class.is_some() {
+            shell_actions_dropped += 1;
             continue;
         }
         if !spec_admits_entry(spec, entry) {
@@ -1240,6 +1246,7 @@ pub fn project_conversation(
 
     let mut projection = drop_exact_short_user_duplicates(messages);
     projection.harness_noise_dropped = harness_noise_dropped;
+    projection.shell_actions_dropped = shell_actions_dropped;
     projection
 }
 
@@ -1301,6 +1308,7 @@ fn drop_exact_short_user_duplicates(messages: Vec<ConversationMessage>) -> Conve
         messages: deduped,
         exact_short_duplicates_dropped,
         harness_noise_dropped: 0,
+        shell_actions_dropped: 0,
     }
 }
 
