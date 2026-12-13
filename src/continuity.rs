@@ -153,6 +153,17 @@ pub fn build_with_scope_at(
     distill_mixed: bool,
     now: DateTime<Utc>,
 ) -> Result<ContinuityPack> {
+    build_pack_at(aicx_home, projects, hours, distill_mixed, now, None)
+}
+
+pub(crate) fn build_pack_at(
+    aicx_home: &Path,
+    projects: &[String],
+    hours: u64,
+    distill_mixed: bool,
+    now: DateTime<Utc>,
+    gate: Option<&crate::privacy_gate::PrivacyGate>,
+) -> Result<ContinuityPack> {
     let config = IntentsConfig {
         project: projects.first().cloned().unwrap_or_default(),
         hours,
@@ -162,10 +173,56 @@ pub fn build_with_scope_at(
         frame_kind: None,
         live: true,
     };
-    let extraction = intents::extract_intents_from_root_at_for_projects_with_stats(
-        &config, projects, aicx_home, now,
-    )?;
+    let mut extraction = if let Some(gate) = gate
+        && !gate.can_use_reader_cache(aicx_home)?
+    {
+        intents::extract_intents_from_root_at_for_projects_with_stats_filtered(
+            &config,
+            projects,
+            &intents::IntentSourceFilter {
+                full_source_scan: true,
+                ..Default::default()
+            },
+            aicx_home,
+            now,
+        )?
+    } else {
+        intents::extract_intents_from_root_at_for_projects_with_stats(
+            &config, projects, aicx_home, now,
+        )?
+    };
 
+    let mut legacy_health_scopes = projects.to_vec();
+    let mut open_work_scopes = projects.to_vec();
+    if let Some(gate) = gate {
+        let catalog = crate::catalog::read_entries_at(aicx_home)?;
+        gate.retain_visible_intent_sources(&catalog, &mut extraction);
+        let catalog_in_project = |entry: &&crate::catalog::CatalogEntry, project: &str| {
+            entry
+                .project
+                .as_deref()
+                .is_some_and(|label| label.eq_ignore_ascii_case(project))
+        };
+        // Raw residual index status has no admission context. A bucket that
+        // contains a denied catalog source cannot supply its freshness counts.
+        legacy_health_scopes.retain(|project| {
+            let mut rows = catalog
+                .iter()
+                .filter(|row| catalog_in_project(row, project))
+                .peekable();
+            rows.peek().is_some() && rows.all(|row| gate.admits_catalog_entry(row))
+        });
+        open_work_scopes.retain(|project| {
+            catalog
+                .iter()
+                .filter(|row| catalog_in_project(row, project))
+                .any(|row| gate.admits_catalog_entry(row))
+                || extraction
+                    .records
+                    .iter()
+                    .any(|record| record.project.eq_ignore_ascii_case(project))
+        });
+    }
     let mixed_scope = extraction.mixed_scope;
     let unplaced_scope = extraction.unplaced_scope;
     let mut records = extraction.records;
@@ -174,7 +231,12 @@ pub fn build_with_scope_at(
     }
     refuse_unplaced_only_window(&records, &unplaced_scope)?;
     refuse_unread_only_window(&records, extraction.stats.source_errors)?;
-    let index_health = collect_index_health(aicx_home, projects, extraction.stats.live_sessions);
+    let index_health = collect_index_health(
+        aicx_home,
+        projects,
+        extraction.stats.live_sessions,
+        &legacy_health_scopes,
+    );
     for record in &mut records {
         if let Some(timestamp) = record_time(record) {
             record.timestamp = Some(timestamp.to_rfc3339());
@@ -205,7 +267,8 @@ pub fn build_with_scope_at(
         candidate_cap: extraction.stats.candidate_cap,
         dropped_candidates: extraction.stats.dropped_candidates,
         unplaced_scope,
-        open_work: Some(crate::open_work::collect(aicx_home, projects)),
+        open_work: (projects.is_empty() || !open_work_scopes.is_empty())
+            .then(|| crate::open_work::collect(aicx_home, &open_work_scopes)),
     })
 }
 
@@ -404,6 +467,7 @@ fn collect_index_health(
     aicx_home: &Path,
     projects: &[String],
     live_sessions: usize,
+    legacy_health_scopes: &[String],
 ) -> IndexHealthLine {
     // All project scopes share one published hybrid generation. Read and
     // verify it once, then aggregate freshness only inside the selected union.
@@ -414,7 +478,10 @@ fn collect_index_health(
     let scopes: Vec<Option<&str>> = if projects.is_empty() {
         vec![None]
     } else {
-        projects.iter().map(|p| Some(p.as_str())).collect()
+        legacy_health_scopes
+            .iter()
+            .map(|p| Some(p.as_str()))
+            .collect()
     };
     if best.is_none() {
         for scope in scopes {
@@ -940,6 +1007,50 @@ enum AddressedTakeKey {
     },
 }
 
+struct AddressedBusPrivacy<'a> {
+    gate: &'a crate::privacy_gate::PrivacyGate,
+    denied_sessions: std::collections::BTreeSet<(String, String)>,
+}
+
+impl<'a> AddressedBusPrivacy<'a> {
+    fn load(aicx_home: &Path, gate: &'a crate::privacy_gate::PrivacyGate) -> Result<Self> {
+        let denied_sessions = crate::catalog::read_entries_at(aicx_home)?
+            .into_iter()
+            .filter(|entry| !gate.admits_catalog_entry(entry))
+            .map(|entry| (entry.agent, entry.session_id))
+            .collect();
+        Ok(Self {
+            gate,
+            denied_sessions,
+        })
+    }
+
+    fn admits_ledger(&self, ledger: &Path) -> bool {
+        self.gate.admits_source_path(ledger)
+            && !self.gate.repo_ignore().ignores_cwd(ledger.to_str())
+    }
+
+    fn admits_message(
+        &self,
+        ledger: &Path,
+        message: &crate::importers::codescribe_bus::BusMessage,
+    ) -> bool {
+        message
+            .recipients
+            .iter()
+            .chain(message.sender.iter())
+            .all(|party| {
+                let denied_native = party.catalog_agent().is_some_and(|agent| {
+                    self.denied_sessions
+                        .contains(&(agent.to_owned(), party.session.clone()))
+                });
+                let denied_bus = crate::importers::codescribe_bus::bus_session_id(ledger, party)
+                    .is_some_and(|id| self.denied_sessions.contains(&("codescribe".into(), id)));
+                !denied_native && !denied_bus
+            })
+    }
+}
+
 /// Render optional addressed speech without changing the project-scoped pack.
 /// The bus is read live, including projects outside the narrative's filter.
 /// Unreadable ledgers fail the request; replay omissions remain explicit.
@@ -948,6 +1059,24 @@ pub fn render_as(
     for_inject: bool,
     addressee: Option<&str>,
 ) -> Result<String> {
+    if addressee.is_none() {
+        return Ok(render(pack, for_inject));
+    }
+    let aicx_home = crate::aicx_home::resolve()?;
+    let user_home = crate::source_path::discovery_home()
+        .ok_or_else(|| anyhow::anyhow!("cannot resolve discovery home for addressed speech"))?;
+    let gate = crate::privacy_gate::PrivacyGate::load(&aicx_home, &user_home)?;
+    render_as_at(pack, for_inject, addressee, &aicx_home, &user_home, &gate)
+}
+
+pub(crate) fn render_as_at(
+    pack: &ContinuityPack,
+    for_inject: bool,
+    addressee: Option<&str>,
+    aicx_home: &Path,
+    user_home: &Path,
+    gate: &crate::privacy_gate::PrivacyGate,
+) -> Result<String> {
     let Some(name) = addressee else {
         return Ok(render(pack, for_inject));
     };
@@ -955,8 +1084,7 @@ pub fn render_as(
     anyhow::ensure!(!name.is_empty(), "addressed name must not be empty");
     let normalized = crate::sanitize::normalize_query(name);
     anyhow::ensure!(!normalized.is_empty(), "addressed name must contain a name");
-    let user_home = crate::os_user_home()
-        .ok_or_else(|| anyhow::anyhow!("cannot resolve operator home for addressed speech"))?;
+    let privacy = AddressedBusPrivacy::load(aicx_home, gate)?;
     let now = DateTime::parse_from_rfc3339(&pack.window_end)?.with_timezone(&Utc);
     let cutoff = intents::window_cutoff(now, pack.hours);
     let mut messages: BTreeMap<
@@ -968,12 +1096,29 @@ pub fn render_as(
     > = BTreeMap::new();
     let mut skipped = 0;
     let mut open = 0;
-    let ledgers = crate::importers::codescribe_bus::discover_bus_ledgers(&user_home);
+    let ledgers = crate::importers::codescribe_bus::discover_bus_ledgers(user_home);
     for ledger in &ledgers {
-        let replay = crate::importers::codescribe_bus::read_bus_ledger(ledger)?;
-        skipped += replay.skipped_records();
-        open += replay.open_takes;
+        if !privacy.admits_ledger(ledger) {
+            continue;
+        }
+        let ledger_path = privacy.gate.source_allowlist().resolve_file(ledger)?;
+        let replay = crate::importers::codescribe_bus::read_bus_ledger(&ledger_path)?;
+        let mut permitted = Vec::new();
+        let skipped_records = replay.skipped_records();
+        let open_takes = replay.open_takes;
+        let mut ledger_fully_visible = true;
         for message in replay.messages {
+            if privacy.admits_message(ledger, &message) {
+                permitted.push(message);
+            } else {
+                ledger_fully_visible = false;
+            }
+        }
+        if ledger_fully_visible {
+            skipped += skipped_records;
+            open += open_takes;
+        }
+        for message in permitted {
             if message.kind.is_human()
                 && message.at >= cutoff
                 && message.at <= now
@@ -1505,8 +1650,11 @@ fn render_addressed_section_for_targets(
     if targets.is_empty() {
         return Ok((String::new(), 0));
     }
-    let user_home = crate::os_user_home()
-        .ok_or_else(|| anyhow::anyhow!("cannot resolve operator home for addressed speech"))?;
+    let aicx_home = crate::aicx_home::resolve()?;
+    let user_home = crate::source_path::discovery_home()
+        .ok_or_else(|| anyhow::anyhow!("cannot resolve discovery home for addressed speech"))?;
+    let gate = crate::privacy_gate::PrivacyGate::load(&aicx_home, &user_home)?;
+    let privacy = AddressedBusPrivacy::load(&aicx_home, &gate)?;
     let now = DateTime::parse_from_rfc3339(&pack.window_end)?.with_timezone(&Utc);
     let cutoff = intents::window_cutoff(now, pack.hours);
     let mut messages: BTreeMap<
@@ -1520,10 +1668,27 @@ fn render_addressed_section_for_targets(
     let mut open = 0;
     let ledgers = crate::importers::codescribe_bus::discover_bus_ledgers(&user_home);
     for ledger in &ledgers {
-        let replay = crate::importers::codescribe_bus::read_bus_ledger(ledger)?;
-        skipped += replay.skipped_records();
-        open += replay.open_takes;
+        if !privacy.admits_ledger(ledger) {
+            continue;
+        }
+        let ledger_path = privacy.gate.source_allowlist().resolve_file(ledger)?;
+        let replay = crate::importers::codescribe_bus::read_bus_ledger(&ledger_path)?;
+        let mut permitted = Vec::new();
+        let skipped_records = replay.skipped_records();
+        let open_takes = replay.open_takes;
+        let mut ledger_fully_visible = true;
         for message in replay.messages {
+            if privacy.admits_message(ledger, &message) {
+                permitted.push(message);
+            } else {
+                ledger_fully_visible = false;
+            }
+        }
+        if ledger_fully_visible {
+            skipped += skipped_records;
+            open += open_takes;
+        }
+        for message in permitted {
             if message.kind.is_human()
                 && message.at >= cutoff
                 && message.at <= now

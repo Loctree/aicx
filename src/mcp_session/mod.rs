@@ -165,16 +165,24 @@ pub fn list_sessions(
     let filters = collect_project_filters(req.project, req.projects);
     let since_dt = lower_bound(req.hours, req.since)?;
     let modified_after = since_dt.map(datetime_to_system_time);
-    let discovered = sessions::discover_sessions_at(
+    let gate = crate::privacy_gate::PrivacyGate::load(req.aicx_home, req.user_home)
+        .map_err(privacy_policy_error)?;
+    let mut discovered = sessions::discover_sessions_at(
         req.user_home,
         modified_after,
         None,
         agent.map(AgentKind::as_str),
     );
+    discovered.retain(|session| gate.admits_session(session));
     let scanned = discovered.len();
     let project_lookup = crate::catalog::CanonicalSessionProjectLookup::load(req.aicx_home);
-    let filters_to_apply =
-        resolve_session_project_filters(&filters, &discovered, req.aicx_home, req.project_match)?;
+    let filters_to_apply = resolve_visible_session_projects(
+        &filters,
+        &discovered,
+        req.aicx_home,
+        req.project_match,
+        &gate,
+    )?;
     let live_paths = live_source_paths(req.aicx_home, req.user_home, since_dt);
     let mut selected = if filters_to_apply.is_empty() {
         discovered
@@ -237,23 +245,28 @@ pub fn continuity_pack_as(
             }),
         ));
     }
+    let user_home =
+        crate::source_path::discovery_home().unwrap_or_else(|| req.aicx_home.to_path_buf());
+    let gate = crate::privacy_gate::PrivacyGate::load(req.aicx_home, &user_home)
+        .map_err(privacy_policy_error)?;
     let selected =
-        resolve_session_project_filters(&filters, &[], req.aicx_home, req.project_match)?;
-    let pack = crate::continuity::build_with_scope_at(
+        resolve_visible_session_projects(&filters, &[], req.aicx_home, req.project_match, &gate)?;
+    let pack = crate::continuity::build_pack_at(
         req.aicx_home,
         &selected,
         req.hours,
         req.distill_mixed,
         req.until.unwrap_or_else(chrono::Utc::now),
+        Some(&gate),
     )
     .map_err(|error| SessionSurfaceError::Internal {
         message: format!("continuity pack: {error}"),
     })?;
-    let mut markdown = crate::continuity::render_as(&pack, false, addressee).map_err(|error| {
-        SessionSurfaceError::Internal {
-            message: format!("addressed speech: {error}"),
-        }
-    })?;
+    let mut markdown =
+        crate::continuity::render_as_at(&pack, false, addressee, req.aicx_home, &user_home, &gate)
+            .map_err(|error| SessionSurfaceError::Internal {
+                message: format!("addressed speech: {error}"),
+            })?;
     if let Some(idx) = markdown.find('\n') {
         markdown.insert(idx + 1, '\n');
         markdown.insert_str(idx + 2, CONTINUITY_BANNER);
@@ -399,6 +412,32 @@ fn datetime_to_system_time(dt: DateTime<Utc>) -> std::time::SystemTime {
     std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs)
 }
 
+fn privacy_policy_error(_: anyhow::Error) -> SessionSurfaceError {
+    SessionSurfaceError::Internal {
+        message: "unable to load AICX privacy policy".into(),
+    }
+}
+
+fn resolve_visible_session_projects(
+    filters: &[String],
+    sessions: &[SessionInfo],
+    aicx_home: &Path,
+    match_mode: ProjectMatchMode,
+    gate: &crate::privacy_gate::PrivacyGate,
+) -> Result<Vec<String>, SessionSurfaceError> {
+    if filters.is_empty() {
+        return Ok(Vec::new());
+    }
+    let identities = crate::catalog::read_entries_at(aicx_home)
+        .map_err(privacy_policy_error)?
+        .into_iter()
+        .filter(|entry| gate.admits_catalog_entry(entry))
+        .filter_map(|entry| entry.project)
+        .collect();
+    let corpus = identity_corpus(sessions, aicx_home, identities);
+    resolve_session_project_filters_in(filters, aicx_home, match_mode, &corpus)
+}
+
 pub fn resolve_session_project_filters(
     filters: &[String],
     sessions: &[SessionInfo],
@@ -408,15 +447,26 @@ pub fn resolve_session_project_filters(
     if filters.is_empty() {
         return Ok(Vec::new());
     }
-    let corpus = identity_corpus(sessions, aicx_home);
+    let identities =
+        legacy_archive::project_identities_for_search_at(aicx_home).unwrap_or_default();
+    let corpus = identity_corpus(sessions, aicx_home, identities);
+    resolve_session_project_filters_in(filters, aicx_home, match_mode, &corpus)
+}
+
+fn resolve_session_project_filters_in(
+    filters: &[String],
+    aicx_home: &Path,
+    match_mode: ProjectMatchMode,
+    corpus: &[String],
+) -> Result<Vec<String>, SessionSurfaceError> {
     let mut resolution =
-        match legacy_archive::resolve_project_identities(filters, &corpus, match_mode) {
+        match legacy_archive::resolve_project_identities(filters, corpus, match_mode) {
             Ok(resolution) => resolution,
             Err(error) => return Err(project_error(error)),
         };
     augment_resolution_with_checkout_aliases(
         filters,
-        &corpus,
+        corpus,
         aicx_home,
         match_mode,
         &mut resolution,
@@ -537,7 +587,11 @@ pub fn augment_resolution_with_checkout_aliases(
     Ok(())
 }
 
-fn identity_corpus(sessions: &[SessionInfo], aicx_home: &Path) -> Vec<String> {
+fn identity_corpus(
+    sessions: &[SessionInfo],
+    aicx_home: &Path,
+    initial: Vec<String>,
+) -> Vec<String> {
     let mut identities = BTreeSet::new();
     let mut seen_lower = BTreeSet::new();
     let mut push_dedup = |candidate: String| {
@@ -545,10 +599,8 @@ fn identity_corpus(sessions: &[SessionInfo], aicx_home: &Path) -> Vec<String> {
             identities.insert(candidate);
         }
     };
-    if let Ok(from_index) = legacy_archive::project_identities_for_search_at(aicx_home) {
-        for item in from_index {
-            push_dedup(item);
-        }
+    for item in initial {
+        push_dedup(item);
     }
     let project_lookup = crate::catalog::CanonicalSessionProjectLookup::load(aicx_home);
     for session in sessions {

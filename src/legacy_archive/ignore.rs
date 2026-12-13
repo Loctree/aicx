@@ -10,6 +10,37 @@ use crate::sanitize;
 
 pub const AICX_IGNORE_FILENAME: &str = ".aicxignore";
 
+fn read_ignore_file(path: &Path) -> Result<Option<String>> {
+    // lstat distinguishes absence from a policy symlink with a missing target.
+    // Once an entry is observed, a failed read (including a race) fails closed.
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => sanitize::read_to_string_validated(path)
+            .map(Some)
+            .with_context(|| format!("Failed to read {}", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("Failed to inspect {}", path.display())),
+    }
+}
+
+fn store_glob(pattern: &str, path: &Path, line: usize) -> Result<Glob> {
+    anyhow::ensure!(
+        !pattern.is_empty(),
+        "Empty {} pattern at line {line}",
+        path.display()
+    );
+    Glob::new(&normalize_aicx_ignore_pattern(pattern))
+        .with_context(|| format!("Invalid {} pattern at line {line}", path.display()))
+}
+
+fn validate_checkout_rule(pattern: &str, negate: bool, path: &Path, line: usize) -> Result<()> {
+    anyhow::ensure!(
+        !negate && !contains_glob_meta(pattern),
+        "Invalid {} checkout rule at line {line}: path prefixes do not support negation or globs",
+        path.display()
+    );
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 struct IgnoreRule {
     negate: bool,
@@ -32,12 +63,9 @@ impl StoreIgnoreMatcher {
 
     fn load(base: &Path) -> Result<Self> {
         let path = base.join(AICX_IGNORE_FILENAME);
-        if !path.exists() {
+        let Some(raw) = read_ignore_file(&path)? else {
             return Ok(Self::empty_at(base));
-        }
-
-        let raw = sanitize::read_to_string_validated(&path)
-            .with_context(|| format!("Failed to read {}", path.display()))?;
+        };
         let mut rules = Vec::new();
 
         for (line_no, line) in raw.lines().enumerate() {
@@ -48,21 +76,10 @@ impl StoreIgnoreMatcher {
 
             let negate = trimmed.starts_with('!');
             let pattern = trimmed.trim_start_matches('!').trim();
-            if pattern.is_empty() {
-                continue;
+            if is_repo_path_pattern(pattern) {
+                validate_checkout_rule(pattern, negate, &path, line_no + 1)?;
             }
-
-            let normalized = normalize_aicx_ignore_pattern(pattern);
-            let matcher = Glob::new(&normalized)
-                .with_context(|| {
-                    format!(
-                        "Invalid {} pattern at line {}: {}",
-                        path.display(),
-                        line_no + 1,
-                        trimmed
-                    )
-                })?
-                .compile_matcher();
+            let matcher = store_glob(pattern, &path, line_no + 1)?.compile_matcher();
 
             rules.push(IgnoreRule { negate, matcher });
         }
@@ -289,17 +306,7 @@ fn is_windows_drive_path(path: &str) -> bool {
 /// checkout denials. `user_home` expands `~`.
 pub fn load_repo_path_ignore(aicx_home: &Path, user_home: &Path) -> Result<RepoPathIgnoreMatcher> {
     let path = aicx_home.join(AICX_IGNORE_FILENAME);
-    if !path.exists() {
-        return Ok(RepoPathIgnoreMatcher {
-            user_home: user_home.to_path_buf(),
-            prefixes: Vec::new(),
-            canonical_prefixes: Vec::new(),
-            canonical_cwds: Arc::default(),
-        });
-    }
-
-    let raw = sanitize::read_to_string_validated(&path)
-        .with_context(|| format!("Failed to read {}", path.display()))?;
+    let raw = read_ignore_file(&path)?.unwrap_or_default();
     let mut prefixes = Vec::new();
 
     for (line_no, line) in raw.lines().enumerate() {
@@ -308,17 +315,11 @@ pub fn load_repo_path_ignore(aicx_home: &Path, user_home: &Path) -> Result<RepoP
             continue;
         }
         let pattern = trimmed.trim_start_matches('!').trim();
-        if pattern.is_empty() || !is_repo_path_pattern(pattern) {
+        if !is_repo_path_pattern(pattern) {
+            store_glob(pattern, &path, line_no + 1)?;
             continue;
         }
-        if trimmed.starts_with('!') || contains_glob_meta(pattern) {
-            anyhow::bail!(
-                "Invalid {} checkout rule at line {}: path prefixes do not support negation or globs: {}",
-                path.display(),
-                line_no + 1,
-                trimmed
-            );
-        }
+        validate_checkout_rule(pattern, trimmed.starts_with('!'), &path, line_no + 1)?;
         let expanded = expand_tilde(pattern, user_home);
         prefixes.push(normalize_cwd_display(&expanded));
     }

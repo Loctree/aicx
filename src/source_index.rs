@@ -374,7 +374,8 @@ pub(crate) struct ValidatedSourceExtracts {
 
 impl ValidatedSourceExtract {
     fn verify_policy_and_scope(&self, phase: &str) -> Result<()> {
-        let user_home = crate::os_user_home().unwrap_or_else(|| self.aicx_home.clone());
+        let user_home =
+            crate::source_path::discovery_home().unwrap_or_else(|| self.aicx_home.clone());
         let ignore = crate::legacy_archive::load_repo_path_ignore(&self.aicx_home, &user_home)?;
         if ignore.fingerprint() != self.repo_path_ignore_fingerprint {
             anyhow::bail!("validated intent privacy policy changed {phase} extract read");
@@ -386,7 +387,8 @@ impl ValidatedSourceExtract {
     }
 
     pub(crate) fn read_verified_body(&self) -> Result<String> {
-        let user_home = crate::os_user_home().unwrap_or_else(|| self.aicx_home.clone());
+        let user_home =
+            crate::source_path::discovery_home().unwrap_or_else(|| self.aicx_home.clone());
         let allow = crate::source_path::SourceAllowlist::for_operator(&user_home, &self.aicx_home);
         let resolved = allow.resolve_file(&self.source_path)?;
         if resolved != self.source_path || allow.open_file(&resolved).is_err() {
@@ -627,7 +629,7 @@ pub fn build_with_mode(
         .into_iter()
         .filter(|entry| project_selected(entry.project.as_deref(), project_filters))
         .collect();
-    let user_home = crate::os_user_home().unwrap_or_else(|| aicx_home.to_path_buf());
+    let user_home = crate::source_path::discovery_home().unwrap_or_else(|| aicx_home.to_path_buf());
     let ignore = crate::legacy_archive::load_repo_path_ignore(aicx_home, &user_home)?;
     let repo_path_ignore_fingerprint = ignore.fingerprint();
     let source_allow = crate::source_path::SourceAllowlist::for_operator(&user_home, aicx_home);
@@ -1513,7 +1515,7 @@ fn withheld_sessions<'a>(
     if entries.peek().is_none() {
         return HashSet::new();
     }
-    let user_home = crate::os_user_home().unwrap_or_else(|| aicx_home.to_path_buf());
+    let user_home = crate::source_path::discovery_home().unwrap_or_else(|| aicx_home.to_path_buf());
     let Ok(ignore) = crate::legacy_archive::load_repo_path_ignore(aicx_home, &user_home) else {
         return HashSet::new();
     };
@@ -1590,7 +1592,10 @@ pub fn search_session_passages(
             "session `{session}` not in durable catalog; run `aicx catalog rebuild` first"
         )
     })?;
-    let document = read_session_document(aicx_home, &entry)?;
+    let user_home = crate::source_path::discovery_home().unwrap_or_else(|| aicx_home.to_path_buf());
+    let gate = crate::privacy_gate::PrivacyGate::load(aicx_home, &user_home)?;
+    let document =
+        read_session_document(aicx_home, &entry, &gate)?.context("session document not found")?;
     let hit_lines = matching_line_numbers(&document.body, query, literal)?;
     let spans = merge_context_spans(&hit_lines, document.body.lines().count(), context);
     let lines: Vec<&str> = document.body.lines().collect();
@@ -1631,35 +1636,45 @@ pub(crate) fn read_catalog_chunk_reference_at(
 ) -> Result<Option<crate::legacy_archive::ReadContextChunk>> {
     use crate::legacy_archive::{Kind, StoredContextFile};
     let entries = crate::catalog::read_entries_at(aicx_home)?;
-    let user_home = crate::os_user_home().unwrap_or_else(|| aicx_home.to_path_buf());
-    let source_allow = crate::source_path::SourceAllowlist::for_operator(&user_home, aicx_home);
+    let user_home = crate::source_path::discovery_home().unwrap_or_else(|| aicx_home.to_path_buf());
+    let gate = crate::privacy_gate::PrivacyGate::load(aicx_home, &user_home)?;
     let mut candidates = Vec::new();
+    let mut documents = HashMap::new();
     for entry in &entries {
-        let mut paths = vec![extract_path_for(aicx_home, &entry.agent, &entry.session_id)];
-        if let Ok(source_path) = source_allow.resolve_file(entry.source_path.as_str()) {
-            paths.push(source_path);
+        if gate.repo_ignore().ignores_cwd(entry.cwd.as_deref()) {
+            continue;
         }
-        for path in paths {
-            let file = StoredContextFile {
-                path,
-                project: entry.project.clone().unwrap_or_else(|| "_unknown".into()),
-                repo: None,
-                date_compact: entry.date.as_deref().unwrap_or_default().replace('-', ""),
-                date_iso: entry.date.clone().unwrap_or_default(),
-                kind: Kind::Conversations,
-                agent: entry.agent.clone(),
-                session_id: entry.session_id.clone(),
-                chunk: 1,
-            };
-            if crate::legacy_archive::context_file_matches_spec(aicx_home, &file, reference) {
-                candidates.push(file);
-            }
+        let Ok(source_path) = gate.source_allowlist().resolve_file(&entry.source_path) else {
+            continue;
+        };
+        let matching: Vec<_> = [
+            extract_path_for(aicx_home, &entry.agent, &entry.session_id),
+            source_path,
+        ]
+        .into_iter()
+        .map(|path| StoredContextFile {
+            path,
+            project: entry.project.clone().unwrap_or_else(|| "_unknown".into()),
+            repo: None,
+            date_compact: entry.date.as_deref().unwrap_or_default().replace('-', ""),
+            date_iso: entry.date.clone().unwrap_or_default(),
+            kind: Kind::Conversations,
+            agent: entry.agent.clone(),
+            session_id: entry.session_id.clone(),
+            chunk: 1,
+        })
+        .filter(|file| crate::legacy_archive::context_file_matches_spec(aicx_home, file, reference))
+        .collect();
+        if !matching.is_empty()
+            && let Some(document) = read_session_document(aicx_home, entry, &gate)?
+        {
+            documents.insert((entry.agent.clone(), entry.session_id.clone()), document);
+            candidates.extend(matching);
         }
     }
-    if candidates.is_empty() {
+    let Some(first) = candidates.first() else {
         return Ok(None);
-    }
-    let first = &candidates[0];
+    };
     anyhow::ensure!(
         candidates
             .iter()
@@ -1668,13 +1683,9 @@ pub(crate) fn read_catalog_chunk_reference_at(
         "ambiguous catalog chunk reference; use a full source or extract path"
     );
     let file = crate::legacy_archive::resolve_context_chunk_file(aicx_home, candidates, reference)?;
-    let entry = entries
-        .iter()
-        .find(|entry| entry.agent == file.agent && entry.session_id == file.session_id)
-        .ok_or_else(|| anyhow::anyhow!("resolved catalog session disappeared"))?;
-    // Cache hash, live source fingerprint, repository scope and ignore rules
-    // are checked by this shared path; stale cache files cannot override source.
-    let document = read_session_document(aicx_home, entry)?;
+    let document = documents
+        .remove(&(file.agent.clone(), file.session_id.clone()))
+        .context("resolved catalog session disappeared")?;
     let bytes = document.body.len() as u64;
     let content = crate::redact::redact_secrets(&document.body);
     let (content, truncated) = crate::legacy_archive::truncate_chars(content, max_chars);
@@ -1698,12 +1709,18 @@ pub(crate) fn read_catalog_chunk_reference_at(
     }))
 }
 
-fn read_session_document(aicx_home: &Path, entry: &CatalogEntry) -> Result<SessionDocument> {
-    let user_home = crate::os_user_home().unwrap_or_else(|| aicx_home.to_path_buf());
-    let ignore = crate::legacy_archive::load_repo_path_ignore(aicx_home, &user_home)?;
+fn read_session_document(
+    aicx_home: &Path,
+    entry: &CatalogEntry,
+    gate: &crate::privacy_gate::PrivacyGate,
+) -> Result<Option<SessionDocument>> {
+    if !gate.admits_catalog_entry(entry) {
+        return Ok(None);
+    }
+    let ignore = gate.repo_ignore();
     let repo_path_ignore_fingerprint = ignore.fingerprint();
     let cache_path = extract_path_for(aicx_home, &entry.agent, &entry.session_id);
-    let source_allow = crate::source_path::SourceAllowlist::for_operator(&user_home, aicx_home);
+    let source_allow = gate.source_allowlist();
     let prior_state = load_parse_state(aicx_home, &repo_path_ignore_fingerprint);
     let session_key = session_state_key(&entry.agent, &entry.session_id);
     if let Some(chunk) = try_reuse_cached_extract(
@@ -1711,16 +1728,16 @@ fn read_session_document(aicx_home: &Path, entry: &CatalogEntry) -> Result<Sessi
         entry,
         &prior_state,
         &session_key,
-        &source_allow,
+        source_allow,
         &repo_path_ignore_fingerprint,
         &mut ScopeLayoutProbe::default(),
     ) {
-        return Ok(SessionDocument {
+        return Ok(Some(SessionDocument {
             body: crate::redact::redact_secrets(&chunk.text),
             source_path: entry.source_path.clone(),
             document_path: cache_path,
             cache_hit: true,
-        });
+        }));
     }
     let source_path = source_allow
         .resolve_file(entry.source_path.as_str())
@@ -1730,15 +1747,18 @@ fn read_session_document(aicx_home: &Path, entry: &CatalogEntry) -> Result<Sessi
                 entry.agent, entry.session_id
             )
         })?;
-    let frames = parse_catalog_source(entry, &source_path, &source_allow)?.frames;
-    let SignalSession { frames, .. } = signal_session(frames, &ignore);
-    let body = render_extract(entry, &frames).body;
-    Ok(SessionDocument {
-        body,
+    let frames = parse_catalog_source(entry, &source_path, source_allow)?.frames;
+    let SignalSession { frames, .. } = signal_session(frames, ignore);
+    let rendered = render_extract(entry, &frames);
+    if rendered.omitted_frames == frames.len() {
+        return Ok(None);
+    }
+    Ok(Some(SessionDocument {
+        body: rendered.body,
         source_path: entry.source_path.clone(),
         document_path: source_path,
         cache_hit: false,
-    })
+    }))
 }
 
 /// Validate published per-session extracts against the same ledger and live
@@ -1748,7 +1768,7 @@ pub(crate) fn validated_cached_extracts_at(
     aicx_home: &Path,
     entries: &[CatalogEntry],
 ) -> Result<ValidatedSourceExtracts> {
-    let user_home = crate::os_user_home().unwrap_or_else(|| aicx_home.to_path_buf());
+    let user_home = crate::source_path::discovery_home().unwrap_or_else(|| aicx_home.to_path_buf());
     let ignore = crate::legacy_archive::load_repo_path_ignore(aicx_home, &user_home)?;
     let repo_path_ignore_fingerprint = ignore.fingerprint();
     let source_allow = crate::source_path::SourceAllowlist::for_operator(&user_home, aicx_home);
@@ -2210,7 +2230,7 @@ pub(crate) fn read_catalog_conversation_checked_with_scope_receipt_at(
     ConversationCoverage,
     ConversationScopeReceipt,
 )> {
-    let user_home = crate::os_user_home().unwrap_or_else(|| aicx_home.to_path_buf());
+    let user_home = crate::source_path::discovery_home().unwrap_or_else(|| aicx_home.to_path_buf());
     let source_allow = crate::source_path::SourceAllowlist::for_operator(&user_home, aicx_home);
     let source_path = source_allow
         .resolve_file(entry.source_path.as_str())
@@ -2305,7 +2325,7 @@ fn signal_session(
 /// re-publish a path `.aicxignore` exists to hide. Each denied path counts as
 /// the checkout it resolves to here, so one repository reached through its
 /// root and a subdirectory is one hidden scope, not two.
-fn scope_report_excluding_ignored(
+pub(crate) fn scope_report_excluding_ignored(
     frames: &mut Vec<TimelineEntry>,
     ignore: &crate::legacy_archive::RepoPathIgnoreMatcher,
 ) -> crate::extraction::conversation::ScopeReport {
@@ -3326,7 +3346,7 @@ pub(crate) fn generation_freshness_observation(
     }
     let observed: Result<String> = (|| {
         let home = crate::aicx_home::resolve()?;
-        let user_home = crate::os_user_home().unwrap_or_else(|| home.clone());
+        let user_home = crate::source_path::discovery_home().unwrap_or_else(|| home.clone());
         let entries = crate::catalog::read_entries_at(&home)?;
         let allow = crate::source_path::SourceAllowlist::for_operator(&user_home, &home);
         let ignore = crate::legacy_archive::load_repo_path_ignore(&home, &user_home)?;
@@ -3362,7 +3382,7 @@ pub(crate) fn verify_generation_policy(manifest: &aicx_retrieve::Manifest) -> Re
 
 pub(crate) fn current_policy_fingerprint() -> Result<String> {
     let home = crate::aicx_home::resolve()?;
-    let user_home = crate::os_user_home().unwrap_or_else(|| home.clone());
+    let user_home = crate::source_path::discovery_home().unwrap_or_else(|| home.clone());
     Ok(crate::legacy_archive::load_repo_path_ignore(&home, &user_home)?.fingerprint())
 }
 
