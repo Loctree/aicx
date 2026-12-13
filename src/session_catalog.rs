@@ -760,6 +760,32 @@ pub struct CatalogLookup {
     pub stats: CatalogIoStats,
 }
 
+/// Outcome of the physical-identity phase of a lookup
+/// ([`SessionCatalog::resolve_physical_with_stats`]).
+///
+/// The physical phase answers only from source coordinates (filename stem,
+/// session directory, lane directory) plus the bounded headers of candidates
+/// whose coordinates already match the query. It never opens an unrelated
+/// header, so a caller can fan it out across every agent and every root at
+/// O(matching files) opens before paying for any full header probe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PhysicalLookup {
+    /// Exactly one source owns the query physically (or as an exact filename
+    /// alias of a physically identified source).
+    Resolved(ResolvedSource),
+    /// More than one physical source answers the query; never auto-picked.
+    Ambiguous(Vec<CatalogCandidateSummary>),
+    /// Source coordinates do not decide the query; only the full bounded
+    /// header probe can (logical ids, header aliases, suffixes, prefixes).
+    NoPhysicalMatch,
+}
+
+#[derive(Debug)]
+pub struct PhysicalLookupResult {
+    pub result: Result<PhysicalLookup, CatalogError>,
+    pub stats: CatalogIoStats,
+}
+
 #[derive(Debug)]
 pub struct CatalogScan {
     pub result: Result<Vec<CatalogSource>, CatalogError>,
@@ -777,8 +803,15 @@ pub struct SessionCatalog {
 struct CandidatePath {
     path: PathBuf,
     filename_aliases: Vec<String>,
-    filename_uuid: Option<String>,
+    /// Identity derived from source coordinates alone (filename UUID, Claude
+    /// `agent-<id>` subagent stem, Grok/Copilot/Junie session directory, Kimi
+    /// `<uuid>[:<lane>]`). When present it owns `source_id`; header ids never
+    /// replace it.
+    physical_source_id: Option<String>,
     fingerprint: SourceFingerprint,
+    /// False while a multi-file bundle fingerprint (Copilot `workspace.yaml`)
+    /// has been deferred; completed only for candidates that are probed.
+    fingerprint_complete: bool,
 }
 
 impl SessionCatalog {
@@ -830,6 +863,25 @@ impl SessionCatalog {
         CatalogScan { result, stats }
     }
 
+    /// Physical phase only: resolve `query` from source coordinates and the
+    /// bounded headers of candidates whose coordinates already match.
+    ///
+    /// Opens zero unrelated headers and never reads a body. Copilot
+    /// `workspace.yaml` sidecars are not opened while walking; the bundle
+    /// fingerprint is completed only for the candidates that are probed.
+    /// [`PhysicalLookup::NoPhysicalMatch`] tells the caller that only the full
+    /// header probe ([`Self::resolve_with_stats`]) can decide the query.
+    pub fn resolve_physical_with_stats(&self, query: &str) -> PhysicalLookupResult {
+        let mut stats = CatalogIoStats::default();
+        let result = match validate_identity(query) {
+            None => Err(CatalogError::InvalidQuery(query.to_string())),
+            Some(query) => self
+                .collect_candidate_paths_deferred(&mut stats)
+                .and_then(|candidates| self.physical_lookup(query, &candidates, &mut stats)),
+        };
+        PhysicalLookupResult { result, stats }
+    }
+
     fn resolve_inner(
         &self,
         query: &str,
@@ -837,67 +889,163 @@ impl SessionCatalog {
     ) -> Result<ResolvedSource, CatalogError> {
         let query = validate_identity(query)
             .ok_or_else(|| CatalogError::InvalidQuery(query.to_string()))?;
-        let candidates = self.collect_candidate_paths(stats)?;
+        let mut candidates = self.collect_candidate_paths_deferred(stats)?;
+        match self.physical_lookup(query.clone(), &candidates, stats)? {
+            PhysicalLookup::Resolved(resolved) => Ok(resolved),
+            PhysicalLookup::Ambiguous(candidates) => {
+                Err(CatalogError::Ambiguous { query, candidates })
+            }
+            PhysicalLookup::NoPhysicalMatch => {
+                self.complete_fingerprints(&mut candidates)?;
+                let sources = self.probe_candidates(&candidates, stats)?;
+                resolve_from_sources(self.agent, query, sources)
+            }
+        }
+    }
 
-        // A filename UUID is the physical source authority. Exact UUID lookup
-        // can therefore open only the matching header and avoid touching an
+    /// Two precedence tiers answered from source coordinates:
+    ///
+    /// 1. exact physical source id (filename UUID, Claude `agent-<id>`,
+    ///    Grok/Copilot/Junie directory, Kimi lane identity);
+    /// 2. exact filename alias of a physically identified source
+    ///    (`rollout-<ts>-<uuid>`, `<ts>_<uuid>`, `session-<id>`,
+    ///    `<uuid>.jsonl`, Gemini `session-*` stems).
+    ///
+    /// Tier 2 yields to the full probe when any candidate *without* a
+    /// physical id carries the same filename alias, because such a candidate
+    /// derives its `source_id` from its header and could outrank the alias.
+    fn physical_lookup(
+        &self,
+        query: String,
+        candidates: &[CandidatePath],
+        stats: &mut CatalogIoStats,
+    ) -> Result<PhysicalLookup, CatalogError> {
+        // A physical identity is the source authority. Exact lookup can
+        // therefore open only the matching header and avoid touching an
         // arbitrarily large unrelated corpus.
         //
         // Cursor stores that same filename UUID once per project the
         // conversation touched. Those copies are one session. Every other
-        // agent still treats two physical files with one filename UUID as
+        // agent still treats two physical files with one identity as
         // ambiguity — a shared catalog must not collapse unrelated sessions.
-        let uuid_matches: Vec<&CandidatePath> = candidates
+        let physical_matches: Vec<&CandidatePath> = candidates
             .iter()
             .filter(|candidate| {
                 candidate
-                    .filename_uuid
+                    .physical_source_id
                     .as_deref()
                     .is_some_and(|id| identity_eq(id, &query))
             })
             .collect();
-        if uuid_matches.len() > 1 {
+        if physical_matches.len() > 1 {
             if self.agent == AgentKind::Cursor && is_uuid(&query) {
-                return self.resolve_cursor_same_id_project_copies(
-                    query,
-                    &uuid_matches,
-                    candidates.len(),
-                    stats,
-                );
+                let completed = self.completed_candidates(&physical_matches)?;
+                let refs = completed.iter().collect::<Vec<_>>();
+                return self
+                    .resolve_cursor_same_id_project_copies(query, &refs, candidates.len(), stats)
+                    .map(PhysicalLookup::Resolved);
             }
-            let mut summaries = uuid_matches
+            let mut summaries = physical_matches
                 .into_iter()
                 .map(|candidate| CatalogCandidateSummary {
-                    source_id: candidate.filename_uuid.clone().unwrap_or_default(),
+                    source_id: candidate.physical_source_id.clone().unwrap_or_default(),
                     logical_session_id: None,
                     path: candidate.path.clone(),
                     identity_inferred: true,
                 })
                 .collect::<Vec<_>>();
             summaries.sort();
-            return Err(CatalogError::Ambiguous {
-                query,
-                candidates: summaries,
-            });
+            return Ok(PhysicalLookup::Ambiguous(summaries));
         }
-        if let Some(candidate) = uuid_matches.first() {
+        if let Some(candidate) = physical_matches.first() {
+            let candidate = self.completed_candidate(candidate)?;
             let source =
-                self.probe_candidate(candidate, stats)?
+                self.probe_candidate(&candidate, stats)?
                     .ok_or_else(|| CatalogError::Missing {
                         query: query.clone(),
                         agent: self.agent,
                         candidates_scanned: candidates.len(),
                     })?;
-            return Ok(ResolvedSource {
+            return Ok(PhysicalLookup::Resolved(ResolvedSource {
                 query,
                 matched_by: MatchKind::ExactSourceId,
                 source,
                 substitution_notice: None,
-            });
+            }));
         }
 
-        let sources = self.probe_candidates(&candidates, stats)?;
-        resolve_from_sources(self.agent, query, sources)
+        let has_alias = |candidate: &&CandidatePath| {
+            candidate
+                .filename_aliases
+                .iter()
+                .any(|alias| identity_eq(alias, &query))
+        };
+        if candidates
+            .iter()
+            .filter(|candidate| candidate.physical_source_id.is_none())
+            .any(|candidate| has_alias(&candidate))
+        {
+            return Ok(PhysicalLookup::NoPhysicalMatch);
+        }
+        let alias_matches: Vec<&CandidatePath> = candidates
+            .iter()
+            .filter(|candidate| candidate.physical_source_id.is_some())
+            .filter(has_alias)
+            .collect();
+        if alias_matches.is_empty() {
+            return Ok(PhysicalLookup::NoPhysicalMatch);
+        }
+        let completed = self.completed_candidates(&alias_matches)?;
+        let sources = self.probe_candidates(&completed, stats)?;
+        if sources.is_empty() {
+            return Ok(PhysicalLookup::NoPhysicalMatch);
+        }
+        // Same precedence table as the full probe, restricted to the sources
+        // whose coordinates matched: a header logical id equal to the query
+        // still reports ExactLogicalId rather than ExactFilenameAlias.
+        match resolve_from_sources(self.agent, query, sources) {
+            Ok(resolved) => Ok(PhysicalLookup::Resolved(resolved)),
+            Err(CatalogError::Ambiguous { candidates, .. }) => {
+                Ok(PhysicalLookup::Ambiguous(candidates))
+            }
+            Err(CatalogError::Missing { .. }) => Ok(PhysicalLookup::NoPhysicalMatch),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Complete a deferred bundle fingerprint for one candidate about to be
+    /// probed. Only Copilot defers (its `workspace.yaml` sidecar is opened and
+    /// hashed); every other agent's fingerprint is already final.
+    fn completed_candidate(
+        &self,
+        candidate: &CandidatePath,
+    ) -> Result<CandidatePath, CatalogError> {
+        let mut candidate = candidate.clone();
+        if !candidate.fingerprint_complete {
+            candidate.fingerprint = source_bundle_fingerprint(&candidate.path)
+                .map_err(|error| catalog_io_error_from_io(candidate.path.clone(), error))?;
+            candidate.fingerprint_complete = true;
+        }
+        Ok(candidate)
+    }
+
+    fn completed_candidates(
+        &self,
+        candidates: &[&CandidatePath],
+    ) -> Result<Vec<CandidatePath>, CatalogError> {
+        candidates
+            .iter()
+            .map(|candidate| self.completed_candidate(candidate))
+            .collect()
+    }
+
+    fn complete_fingerprints(&self, candidates: &mut [CandidatePath]) -> Result<(), CatalogError> {
+        for candidate in candidates.iter_mut() {
+            if !candidate.fingerprint_complete {
+                *candidate = self.completed_candidate(candidate)?;
+            }
+        }
+        Ok(())
     }
 
     /// Cursor writes `<project>/agent-transcripts/<uuid>/<uuid>.jsonl` for
@@ -973,10 +1121,29 @@ impl SessionCatalog {
         self.collect_candidate_paths_with_progress(stats, &mut |_| {})
     }
 
+    /// Walk for a lookup: identical candidates, but multi-file bundle
+    /// fingerprints that need to open a sidecar (Copilot `workspace.yaml`)
+    /// are deferred until the candidate is actually probed.
+    fn collect_candidate_paths_deferred(
+        &self,
+        stats: &mut CatalogIoStats,
+    ) -> Result<Vec<CandidatePath>, CatalogError> {
+        self.collect_candidate_paths_inner(stats, &mut |_| {}, true)
+    }
+
     fn collect_candidate_paths_with_progress(
         &self,
         stats: &mut CatalogIoStats,
         on_progress: &mut dyn FnMut(&CatalogIoStats),
+    ) -> Result<Vec<CandidatePath>, CatalogError> {
+        self.collect_candidate_paths_inner(stats, on_progress, false)
+    }
+
+    fn collect_candidate_paths_inner(
+        &self,
+        stats: &mut CatalogIoStats,
+        on_progress: &mut dyn FnMut(&CatalogIoStats),
+        defer_bundle_io: bool,
     ) -> Result<Vec<CandidatePath>, CatalogError> {
         let mut pending = vec![(self.root.clone(), 0usize)];
         let mut paths = BTreeSet::new();
@@ -1024,7 +1191,16 @@ impl SessionCatalog {
 
         let mut candidates = Vec::with_capacity(paths.len());
         for path in paths {
-            let fingerprint = match source_bundle_fingerprint(&path) {
+            let defer_this = defer_bundle_io && self.agent == AgentKind::Copilot;
+            let fingerprint_result = if defer_this {
+                // Stat only (no open): the sidecar is hashed later, and only
+                // for the candidates a lookup actually probes.
+                fs::metadata(&path)
+                    .and_then(|metadata| SourceFingerprint::from_path(&path, &metadata))
+            } else {
+                source_bundle_fingerprint(&path)
+            };
+            let fingerprint = match fingerprint_result {
                 Ok(fingerprint) => fingerprint,
                 Err(error)
                     if error.kind() == std::io::ErrorKind::PermissionDenied
@@ -1047,11 +1223,15 @@ impl SessionCatalog {
             } else {
                 filename_aliases(&path)
             };
-            let filename_uuid = path
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .and_then(uuid_from_filename)
-                .map(str::to_ascii_lowercase)
+            let physical_source_id = (self.agent == AgentKind::Claude)
+                .then(|| claude_subagent_source_identity(&path))
+                .flatten()
+                .or_else(|| {
+                    path.file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .and_then(uuid_from_filename)
+                        .map(str::to_ascii_lowercase)
+                })
                 .or_else(|| {
                     // Grok layout: `…/<cwd-encoded>/<session-uuid>/chat_history.jsonl`.
                     // The physical session id lives on the parent directory, not the
@@ -1099,8 +1279,8 @@ impl SessionCatalog {
                         .then(|| junie_source_identity(&path))
                         .flatten()
                 });
-            if let Some(ref uuid) = filename_uuid {
-                filename_aliases.push(uuid.clone());
+            if let Some(ref physical) = physical_source_id {
+                filename_aliases.push(physical.clone());
             }
             if self.agent == AgentKind::Junie
                 && let Some(session_dir) = path
@@ -1121,8 +1301,9 @@ impl SessionCatalog {
             candidates.push(CandidatePath {
                 path,
                 filename_aliases,
-                filename_uuid,
+                physical_source_id,
                 fingerprint,
+                fingerprint_complete: !defer_this,
             });
             on_progress(stats);
         }
@@ -1231,7 +1412,7 @@ impl SessionCatalog {
         // catalog identity; the body is opened later, read-only, by the
         // agy materializer.
         if self.agent == AgentKind::Agy {
-            let Some(source_id) = candidate.filename_uuid.clone() else {
+            let Some(source_id) = candidate.physical_source_id.clone() else {
                 return Ok(None);
             };
             return Ok(Some(CatalogSource {
@@ -1306,8 +1487,10 @@ impl SessionCatalog {
             .file_stem()
             .and_then(|stem| stem.to_str())
             .and_then(validate_identity);
+        // Physical identity first: a Claude subagent file whose header
+        // carries the parent's `sessionId` keeps its own `agent-<id>`.
         let Some(source_id) = candidate
-            .filename_uuid
+            .physical_source_id
             .clone()
             .or_else(|| logical_session_id.clone())
             .or(stem_identity)
@@ -1387,13 +1570,22 @@ fn one_or_ambiguous(
 ) -> Result<ResolvedSource, CatalogError> {
     if matches.len() == 1 {
         let source = matches[0].clone();
-        let substitution_notice = matches!(
-            kind,
-            MatchKind::ExactAlias
-                | MatchKind::ExactFilenameAlias
-                | MatchKind::UuidSuffix
-                | MatchKind::UniquePrefix
-        )
+        // A logical id that differs from the physical source id is also a
+        // substitution: the caller named a header id and receives a file
+        // whose identity is something else.
+        let logical_differs = kind == MatchKind::ExactLogicalId
+            && source
+                .logical_session_id
+                .as_deref()
+                .is_some_and(|logical| !identity_eq(logical, &source.source_id));
+        let substitution_notice = (logical_differs
+            || matches!(
+                kind,
+                MatchKind::ExactAlias
+                    | MatchKind::ExactFilenameAlias
+                    | MatchKind::UuidSuffix
+                    | MatchKind::UniquePrefix
+            ))
         .then(|| format!("substituted: {query} → {}", source.source_id));
         return Ok(ResolvedSource {
             query,
@@ -1628,6 +1820,18 @@ fn kimi_source_identity(path: &Path) -> Option<String> {
     } else {
         Some(format!("{uuid}:{agent_dir}"))
     }
+}
+
+/// Physical source identity for a Claude subagent transcript:
+/// `<project>/<parent-uuid>/subagents/agent-<id>.jsonl`. The `agent-<id>` stem
+/// is the subagent's own identity; its header records usually repeat the
+/// parent's `sessionId`, which must never become this file's `source_id`.
+fn claude_subagent_source_identity(path: &Path) -> Option<String> {
+    let stem = path.file_stem()?.to_str()?;
+    if !stem.starts_with("agent-") || stem.len() <= "agent-".len() {
+        return None;
+    }
+    validate_identity(stem).filter(|id| id == stem)
 }
 
 pub(crate) use crate::uuid_shape::is_uuid;

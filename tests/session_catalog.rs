@@ -7,7 +7,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use session_catalog::{AgentKind, CatalogError, MAX_HEADER_BYTES, MatchKind, SessionCatalog};
+use session_catalog::{
+    AgentKind, CatalogError, MAX_HEADER_BYTES, MatchKind, PhysicalLookup, SessionCatalog,
+};
 
 const UUID_A: &str = "019f0000-1111-7111-8111-000000000001";
 const UUID_B: &str = "019f0000-2222-7222-8222-000000000002";
@@ -884,4 +886,179 @@ fn agent_kind_exposes_session_roots_and_parser_kinds() {
         AgentKind::Agy.session_roots(home),
         session_catalog::agy_session_roots(home)
     );
+}
+
+// ---------------------------------------------------------------------------
+// Band 2 / Cut 2.1: physical identity + exact-alias fast path.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn claude_subagent_stem_is_physical_identity_and_never_steals_parent_session_id() {
+    let root = TestRoot::new("claude-subagent-physical");
+    let project = "-Volumes-work-repo";
+    // Parent transcript and a subagent whose header repeats the parent's
+    // `sessionId` WITHOUT sidechain markers (the worst case for stealing).
+    root.write(
+        format!("{project}/{UUID_A}.jsonl"),
+        &format!("{{\"type\":\"user\",\"sessionId\":\"{UUID_A}\"}}\n"),
+    );
+    let subagent = root.write(
+        format!("{project}/{UUID_A}/subagents/agent-a1b2c3d4.jsonl"),
+        &format!("{{\"type\":\"user\",\"sessionId\":\"{UUID_A}\"}}\n"),
+    );
+    for index in 0..64_u32 {
+        root.write(
+            format!("{project}/bulk/aaaaaaaa-bbbb-7ccc-8ddd-{index:012x}.jsonl"),
+            "{}\n",
+        );
+    }
+
+    let catalog = SessionCatalog::new(AgentKind::Claude, root.path()).unwrap();
+    let lookup = catalog.resolve_with_stats("agent-a1b2c3d4");
+    let resolved = lookup.result.unwrap();
+    assert_eq!(resolved.matched_by, MatchKind::ExactSourceId);
+    assert_eq!(resolved.source.source_id, "agent-a1b2c3d4");
+    assert_eq!(resolved.source.path, subagent.canonicalize().unwrap());
+    assert!(resolved.substitution_notice.is_none());
+    assert_eq!(lookup.stats.files_opened, 1);
+    assert_eq!(lookup.stats.body_reads, 0);
+
+    // The parent UUID still lands on the parent file, never the subagent.
+    let parent = catalog.resolve(UUID_A).unwrap();
+    assert_eq!(parent.source.source_id, UUID_A);
+    assert!(parent.source.path.ends_with(format!("{UUID_A}.jsonl")));
+    assert!(!parent.source.path.to_string_lossy().contains("subagents"));
+
+    // Full scan: the subagent keeps its own source id as well.
+    let scanned = catalog.scan_with_stats().result.unwrap();
+    assert!(
+        scanned
+            .iter()
+            .any(|source| source.source_id == "agent-a1b2c3d4")
+    );
+    assert_eq!(
+        scanned
+            .iter()
+            .filter(|source| source.source_id.eq_ignore_ascii_case(UUID_A))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn physical_phase_opens_only_matching_headers_and_defers_everything_else() {
+    let root = TestRoot::new("physical-phase");
+    for index in 0..200_u32 {
+        let id = format!("aaaaaaaa-bbbb-7ccc-8ddd-{index:012x}");
+        root.write(
+            format!("2026/07/13/rollout-2026-07-13T01-02-03-{id}.jsonl"),
+            &codex_meta(&format!("logical-{index}")),
+        );
+    }
+    let stem = format!("rollout-2026-07-14T01-02-03-{UUID_C}");
+    root.write(
+        format!("2026/07/14/{stem}.jsonl"),
+        &codex_meta("target-logical"),
+    );
+    let catalog = SessionCatalog::new(AgentKind::Codex, root.path()).unwrap();
+
+    // Exact physical id.
+    let physical = catalog.resolve_physical_with_stats(UUID_C);
+    let PhysicalLookup::Resolved(resolved) = physical.result.unwrap() else {
+        panic!("expected physical resolution");
+    };
+    assert_eq!(resolved.matched_by, MatchKind::ExactSourceId);
+    assert_eq!(physical.stats.files_opened, 1);
+    assert_eq!(physical.stats.body_reads, 0);
+
+    // Exact filename alias of a physical source: still one header, loud notice.
+    for query in [stem.clone(), format!("{stem}.jsonl")] {
+        let lookup = catalog.resolve_with_stats(&query);
+        let resolved = lookup.result.unwrap();
+        assert_eq!(resolved.matched_by, MatchKind::ExactFilenameAlias);
+        assert_eq!(resolved.source.source_id, UUID_C);
+        assert!(
+            resolved
+                .substitution_notice
+                .as_deref()
+                .is_some_and(|notice| notice.contains(UUID_C)),
+            "alias resolution must stay loud"
+        );
+        assert_eq!(lookup.stats.files_opened, 1, "query={query}");
+        assert_eq!(lookup.stats.body_reads, 0);
+    }
+
+    // A logical id is not decidable from coordinates: zero opens, then the
+    // full probe decides it.
+    let undecided = catalog.resolve_physical_with_stats("target-logical");
+    assert_eq!(undecided.result.unwrap(), PhysicalLookup::NoPhysicalMatch);
+    assert_eq!(undecided.stats.files_opened, 0);
+    let logical = catalog.resolve("target-logical").unwrap();
+    assert_eq!(logical.matched_by, MatchKind::ExactLogicalId);
+    assert_eq!(logical.source.source_id, UUID_C);
+    assert!(
+        logical
+            .substitution_notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("target-logical") && notice.contains(UUID_C)),
+        "logical id that differs from the source id must carry a notice"
+    );
+
+    // Invalid references fail before any walk.
+    assert!(matches!(
+        catalog.resolve_physical_with_stats("../escape").result,
+        Err(CatalogError::InvalidQuery(_))
+    ));
+}
+
+#[test]
+fn physical_duplicate_ids_are_ambiguous_without_opening_any_header() {
+    let root = TestRoot::new("physical-dup");
+    root.write(format!("a/{UUID_A}.jsonl"), &codex_meta("one"));
+    root.write(
+        format!("b/rollout-2026-07-13T01-02-03-{UUID_A}.jsonl"),
+        &codex_meta("two"),
+    );
+    let catalog = SessionCatalog::new(AgentKind::Codex, root.path()).unwrap();
+    let lookup = catalog.resolve_physical_with_stats(UUID_A);
+    let PhysicalLookup::Ambiguous(candidates) = lookup.result.unwrap() else {
+        panic!("duplicate physical ids must be ambiguous");
+    };
+    assert_eq!(candidates.len(), 2);
+    assert_eq!(lookup.stats.files_opened, 0);
+    assert!(matches!(
+        catalog.resolve(UUID_A),
+        Err(CatalogError::Ambiguous { .. })
+    ));
+}
+
+#[test]
+fn copilot_lookup_completes_bundle_fingerprint_only_for_the_probed_source() {
+    let root = TestRoot::new("copilot-deferred");
+    let session_state = root.path().join(".copilot").join("session-state");
+    for id in [UUID_A, UUID_B] {
+        root.write(
+            format!(".copilot/session-state/{id}/events.jsonl"),
+            &format!("{{\"type\":\"session.start\",\"data\":{{\"sessionId\":\"{id}\"}}}}\n"),
+        );
+        root.write(
+            format!(".copilot/session-state/{id}/workspace.yaml"),
+            "name: title\n",
+        );
+    }
+    let catalog = SessionCatalog::new(AgentKind::Copilot, &session_state).unwrap();
+    let lookup = catalog.resolve_with_stats(UUID_B);
+    let resolved = lookup.result.unwrap();
+    assert_eq!(resolved.source.source_id, UUID_B);
+    assert_eq!(lookup.stats.files_opened, 1);
+    assert!(
+        resolved.source.fingerprint.bundle_fingerprint.is_some(),
+        "the probed source carries its completed bundle fingerprint"
+    );
+    let scanned = catalog.scan_with_stats().result.unwrap();
+    let scanned_b = scanned
+        .iter()
+        .find(|source| source.source_id == UUID_B)
+        .unwrap();
+    assert_eq!(scanned_b.fingerprint, resolved.source.fingerprint);
 }
