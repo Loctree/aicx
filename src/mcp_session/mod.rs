@@ -19,7 +19,10 @@ use crate::sessions::{self, SessionInfo};
 
 mod show;
 
-pub use show::{ConversationPayload, SessionShowPayload, ShowSessionRequest, show_session};
+pub use show::{
+    ConversationPayload, DEFAULT_SESSION_PAGE_CHARS, MAX_SESSION_PAGE_CHARS, MessageMapEntry,
+    PREFIX_DIGEST_HEX_LEN, SessionShowPayload, ShowSessionRequest, show_session,
+};
 
 const DEFAULT_LIST_HOURS: u64 = 720;
 const DEFAULT_LIST_LIMIT: usize = 20;
