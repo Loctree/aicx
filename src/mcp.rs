@@ -2590,10 +2590,12 @@ struct McpToolPolicy {
 }
 
 fn disabled_tools_at(home: &std::path::Path, cli: &[String]) -> anyhow::Result<Vec<&'static str>> {
-    let settings = match std::fs::read_to_string(home.join("config.toml")) {
-        Ok(config) => toml::from_str::<McpToolSettings>(&config)?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => McpToolSettings::default(),
-        Err(error) => return Err(error.into()),
+    let config_path = home.join("config.toml");
+    let settings = if config_path.try_exists()? {
+        let config = crate::source_path::read_under_aicx_home(home, &config_path)?;
+        toml::from_str::<McpToolSettings>(&config)?
+    } else {
+        McpToolSettings::default()
     };
     let env = match std::env::var("AICX_MCP_DISABLED_TOOLS") {
         Ok(value) => Some(value),
