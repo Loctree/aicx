@@ -5,7 +5,7 @@
 //! listing and continuity.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use aicx_parser::engine::{
     EngineError, MIN_HUMAN_UTTERANCES, MIN_VISIBLE_TURNS, RefusalEvidence, RefusalReason,
@@ -16,7 +16,10 @@ use serde_json::json;
 use crate::extraction::ConversationMessage;
 use crate::extraction::conversation::{apply_projection, project_conversation, spec_for_user_only};
 use crate::privacy_gate::PrivacyGate;
-use crate::session_catalog::{self, AgentKind, CatalogError, CatalogIoStats, ResolvedSource};
+use crate::session_catalog::{
+    self, AgentKind, CatalogCandidateSummary, CatalogError, CatalogIoStats, MatchKind,
+    PhysicalLookup, ResolvedSource,
+};
 use crate::sessions::{self, SessionInfo};
 
 use super::{SessionListItem, SessionSurfaceError, parse_optional_agent, session_item};
@@ -80,18 +83,16 @@ pub fn show_session(
             message: format!("privacy policy: {error}"),
         }
     })?;
-    let (agent, resolved, stats) =
-        resolve_session_across_agents(req.user_home, req.session, req.agent, &gate)?;
-    let info = session_info_for_resolved(agent, &resolved);
-    if !gate.admits_session(&info) {
-        return Err(session_not_found(
-            req.session,
-            req.agent,
-            stats.metadata_candidates,
-        ));
-    }
+    let (hit, stats) = resolve_session_across_agents(req.user_home, req.session, req.agent, &gate)?;
+    let VisibleHit {
+        agent,
+        resolved,
+        info,
+        metadata_warning,
+    } = hit;
     let live_paths = BTreeSet::new();
-    let warnings = Vec::new();
+    let mut warnings = Vec::new();
+    warnings.extend(metadata_warning);
     let conversation = if req.conversation {
         Some(extract_conversation(
             &resolved,
@@ -118,21 +119,61 @@ pub fn show_session(
     })
 }
 
+/// One privacy-admitted resolution: the catalog source plus metadata read
+/// from that exact file.
+struct VisibleHit {
+    agent: AgentKind,
+    resolved: ResolvedSource,
+    info: SessionInfo,
+    metadata_warning: Option<String>,
+}
+
+/// Privacy-admitted ambiguity candidate (hidden candidates never get here).
+struct VisibleCandidate {
+    agent: AgentKind,
+    summary: CatalogCandidateSummary,
+    info: SessionInfo,
+    metadata_warning: Option<String>,
+}
+
+#[derive(Default)]
+struct PhaseOutcome {
+    hits: Vec<VisibleHit>,
+    candidates: Vec<VisibleCandidate>,
+}
+
+impl PhaseOutcome {
+    fn visible(&self) -> usize {
+        self.hits.len() + self.candidates.len()
+    }
+}
+
+/// Two-phase resolution across every root of every agent in scope.
+///
+/// Phase P asks every catalog for a physical answer (source coordinates and
+/// the headers of matching files only). Phase F — the full bounded header
+/// probe — runs only when Phase P left zero visible candidates. Neither
+/// phase stops at the first root that answers: `sessions` and
+/// `archived_sessions` (or the two omp/agy stores) are equal peers, and a
+/// duplicate across them is ambiguity, never first-root shadowing.
+///
+/// Every hit and every ambiguity candidate passes
+/// [`PrivacyGate::admits_session`] on its own single-file metadata BEFORE it
+/// is counted, so a hidden candidate behaves exactly like an absent one.
+/// `CatalogIoStats` are summed across both phases and every root.
 fn resolve_session_across_agents(
     user_home: &Path,
     query: &str,
     agent: Option<&str>,
     gate: &PrivacyGate,
-) -> Result<(AgentKind, ResolvedSource, CatalogIoStats), SessionSurfaceError> {
+) -> Result<(VisibleHit, CatalogIoStats), SessionSurfaceError> {
     let requested = parse_optional_agent(agent)?;
     let agents: Vec<AgentKind> = requested
         .map(|agent| vec![agent])
         .unwrap_or_else(|| AgentKind::ALL.to_vec());
-    let mut hits = Vec::new();
-    let mut scanned = 0usize;
-    let mut last_missing: Option<(AgentKind, CatalogError)> = None;
+    let mut stats = CatalogIoStats::default();
+    let mut catalogs = Vec::new();
     for agent in agents {
-        let mut agent_hit = None;
         for root in crate::source_path::provider_roots(agent, user_home) {
             if matches!(agent, AgentKind::Copilot | AgentKind::Omp | AgentKind::Agy) {
                 match root.try_exists() {
@@ -145,7 +186,7 @@ fn resolve_session_across_agents(
                                 path: root,
                                 message: error.to_string(),
                             },
-                            scanned,
+                            stats.metadata_candidates,
                         ));
                     }
                 }
@@ -153,96 +194,243 @@ fn resolve_session_across_agents(
                 continue;
             }
             let catalog = session_catalog::SessionCatalog::new(agent, &root)
-                .map_err(|error| catalog_error(agent, error, scanned))?;
+                .map_err(|error| catalog_error(agent, error, stats.metadata_candidates))?;
+            catalogs.push((agent, catalog));
+        }
+    }
+
+    // Phase P: physical identity across every catalog.
+    let mut outcome = PhaseOutcome::default();
+    for (agent, catalog) in &catalogs {
+        let lookup = catalog.resolve_physical_with_stats(query);
+        add_stats(&mut stats, &lookup.stats);
+        match lookup.result {
+            Ok(PhysicalLookup::Resolved(resolved)) => {
+                admit_hit(&mut outcome, *agent, resolved, gate);
+            }
+            Ok(PhysicalLookup::Ambiguous(candidates)) => {
+                admit_candidates(&mut outcome, *agent, candidates, gate);
+            }
+            Ok(PhysicalLookup::NoPhysicalMatch) | Err(CatalogError::Missing { .. }) => {}
+            Err(error) => {
+                return Err(catalog_error(*agent, error, stats.metadata_candidates));
+            }
+        }
+    }
+
+    // Phase F: full bounded header probe, only when nothing visible matched
+    // physically anywhere.
+    if outcome.visible() == 0 {
+        outcome = PhaseOutcome::default();
+        for (agent, catalog) in &catalogs {
             let lookup = catalog.resolve_with_stats(query);
-            scanned += lookup.stats.metadata_candidates;
+            add_stats(&mut stats, &lookup.stats);
             match lookup.result {
-                Ok(resolved) => {
-                    if gate.admits_source_path(&resolved.source.path) {
-                        agent_hit = Some((agent, resolved, lookup.stats));
-                        break;
-                    }
-                    last_missing = Some((
-                        agent,
-                        CatalogError::Missing {
-                            query: query.to_string(),
-                            agent,
-                            candidates_scanned: lookup.stats.metadata_candidates,
-                        },
-                    ));
+                Ok(resolved) => admit_hit(&mut outcome, *agent, resolved, gate),
+                Err(CatalogError::Ambiguous { candidates, .. }) => {
+                    admit_candidates(&mut outcome, *agent, candidates, gate);
                 }
-                Err(CatalogError::Missing { .. }) => {
-                    last_missing = Some((
-                        agent,
-                        CatalogError::Missing {
-                            query: query.to_string(),
-                            agent,
-                            candidates_scanned: lookup.stats.metadata_candidates,
-                        },
-                    ));
-                }
-                Err(CatalogError::Ambiguous { query, candidates }) => {
-                    let visible: Vec<_> = candidates
-                        .into_iter()
-                        .filter(|candidate| gate.admits_source_path(&candidate.path))
-                        .collect();
-                    if visible.is_empty() {
-                        last_missing = Some((
-                            agent,
-                            CatalogError::Missing {
-                                query,
-                                agent,
-                                candidates_scanned: lookup.stats.metadata_candidates,
-                            },
-                        ));
-                    } else {
-                        return Err(catalog_error(
-                            agent,
-                            CatalogError::Ambiguous {
-                                query,
-                                candidates: visible,
-                            },
-                            lookup.stats.metadata_candidates,
-                        ));
-                    }
-                }
+                Err(CatalogError::Missing { .. }) => {}
                 Err(error) => {
-                    return Err(catalog_error(
-                        agent,
-                        error,
-                        lookup.stats.metadata_candidates,
-                    ));
+                    return Err(catalog_error(*agent, error, stats.metadata_candidates));
                 }
             }
         }
-        if let Some(hit) = agent_hit {
-            hits.push(hit);
-        }
     }
-    match hits.len() {
-        1 => Ok(hits.remove(0)),
-        0 => {
-            if let Some((agent, error)) = last_missing {
-                return Err(catalog_error(agent, error, scanned));
+
+    match outcome.visible() {
+        0 => Err(session_not_found(query, agent, stats.metadata_candidates)),
+        1 => {
+            if let Some(hit) = outcome.hits.pop() {
+                return Ok((hit, stats));
             }
-            Err(session_not_found(query, agent, scanned))
+            // One visible candidate out of an ambiguity whose other members
+            // are hidden: hidden acts as absent, so it resolves cleanly.
+            let candidate = outcome
+                .candidates
+                .pop()
+                .expect("exactly one visible candidate");
+            let resolved = resolved_from_candidate(query, candidate.agent, &candidate.summary)?;
+            Ok((
+                VisibleHit {
+                    agent: candidate.agent,
+                    resolved,
+                    info: candidate.info,
+                    metadata_warning: candidate.metadata_warning,
+                },
+                stats,
+            ))
         }
-        _ => Err(SessionSurfaceError::invalid(
-            "session_ambiguous",
-            format!(
-                "session `{query}` matched {} sources across agents; use the full id and/or agent",
-                hits.len()
-            ),
-            json!({
-                "session": query,
-                "candidates": hits.iter().map(|(agent, resolved, _)| json!({
-                    "agent": agent.as_str(),
-                    "session_id": resolved.source.source_id,
-                    "path": resolved.source.path.display().to_string(),
-                })).collect::<Vec<_>>(),
-            }),
-        )),
+        count => {
+            let mut rows = outcome
+                .hits
+                .iter()
+                .map(|hit| {
+                    (
+                        hit.agent.as_str(),
+                        hit.resolved.source.source_id.clone(),
+                        hit.resolved.source.path.display().to_string(),
+                    )
+                })
+                .chain(outcome.candidates.iter().map(|candidate| {
+                    (
+                        candidate.agent.as_str(),
+                        candidate.summary.source_id.clone(),
+                        candidate.summary.path.display().to_string(),
+                    )
+                }))
+                .collect::<Vec<_>>();
+            rows.sort();
+            Err(SessionSurfaceError::invalid(
+                "session_ambiguous",
+                format!("session `{query}` matched {count} sources; use the full id and/or agent"),
+                json!({
+                    "session": query,
+                    "agent": agent,
+                    "candidates": rows.iter().map(|(agent, session_id, path)| json!({
+                        "agent": agent,
+                        "session_id": session_id,
+                        "path": path,
+                    })).collect::<Vec<_>>(),
+                }),
+            ))
+        }
     }
+}
+
+fn admit_hit(
+    outcome: &mut PhaseOutcome,
+    agent: AgentKind,
+    resolved: ResolvedSource,
+    gate: &PrivacyGate,
+) {
+    let (info, metadata_warning) =
+        session_info_for_source(agent, &resolved.source.path, &resolved.source.source_id);
+    if gate.admits_session(&info) {
+        outcome.hits.push(VisibleHit {
+            agent,
+            resolved,
+            info,
+            metadata_warning,
+        });
+    }
+}
+
+fn admit_candidates(
+    outcome: &mut PhaseOutcome,
+    agent: AgentKind,
+    candidates: Vec<CatalogCandidateSummary>,
+    gate: &PrivacyGate,
+) {
+    for summary in candidates {
+        let (info, metadata_warning) =
+            session_info_for_source(agent, &summary.path, &summary.source_id);
+        if gate.admits_session(&info) {
+            outcome.candidates.push(VisibleCandidate {
+                agent,
+                summary,
+                info,
+                metadata_warning,
+            });
+        }
+    }
+}
+
+/// Rebuild a [`ResolvedSource`] for the single visible member of an
+/// ambiguity. The match kind follows the catalog precedence table on the
+/// identities the summary carries; anything but an exact source id is loud.
+fn resolved_from_candidate(
+    query: &str,
+    agent: AgentKind,
+    summary: &CatalogCandidateSummary,
+) -> Result<ResolvedSource, SessionSurfaceError> {
+    let eq = |id: &str| id.eq_ignore_ascii_case(query);
+    let starts = |id: &str| {
+        id.get(..query.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(query))
+    };
+    let matched_by = if eq(&summary.source_id) {
+        MatchKind::ExactSourceId
+    } else if summary.logical_session_id.as_deref().is_some_and(eq) {
+        MatchKind::ExactLogicalId
+    } else if starts(&summary.source_id)
+        || summary.logical_session_id.as_deref().is_some_and(starts)
+    {
+        MatchKind::UniquePrefix
+    } else {
+        MatchKind::ExactAlias
+    };
+    let fingerprint =
+        session_catalog::source_bundle_fingerprint(&summary.path).map_err(|error| {
+            SessionSurfaceError::Internal {
+                message: format!("session catalog I/O at {}: {error}", summary.path.display()),
+            }
+        })?;
+    let substitution_notice = (matched_by != MatchKind::ExactSourceId)
+        .then(|| format!("substituted: {query} → {}", summary.source_id));
+    Ok(ResolvedSource {
+        query: query.to_string(),
+        matched_by,
+        source: session_catalog::CatalogSource {
+            agent,
+            source_id: summary.source_id.clone(),
+            logical_session_id: summary.logical_session_id.clone(),
+            aliases: Vec::new(),
+            filename_aliases: Vec::new(),
+            scoped_children: Vec::new(),
+            path: summary.path.clone(),
+            identity_inferred: summary.identity_inferred,
+            fingerprint,
+            header_truncated: false,
+        },
+        substitution_notice,
+    })
+}
+
+fn add_stats(total: &mut CatalogIoStats, phase: &CatalogIoStats) {
+    total.directories_visited += phase.directories_visited;
+    total.metadata_candidates += phase.metadata_candidates;
+    total.files_opened += phase.files_opened;
+    total.header_lines_read += phase.header_lines_read;
+    total.header_bytes_read += phase.header_bytes_read;
+    total.body_reads += phase.body_reads;
+    total.rejected_paths += phase.rejected_paths;
+}
+
+/// Metadata from exactly the resolved file via the agent's single-file
+/// scanner. When the scanner cannot read it, a catalog-identity fallback is
+/// returned together with an explicit warning — never another file's data.
+fn session_info_for_source(
+    agent: AgentKind,
+    path: &Path,
+    source_id: &str,
+) -> (SessionInfo, Option<String>) {
+    if let Some(info) = sessions::session_info_for_source(agent, path, source_id) {
+        return (info, None);
+    }
+    let fallback = SessionInfo {
+        session_id: source_id.to_string(),
+        agent: agent.as_str().to_string(),
+        project: None,
+        repo_path: None,
+        started_at: None,
+        updated_at: None,
+        message_count: 0,
+        user_message_count: 0,
+        agent_message_count: 0,
+        title: None,
+        source_path: path.to_path_buf(),
+        association: sessions::Association::Unknown,
+        temporal_confidence: sessions::TemporalConfidence::None,
+        session_kind: None,
+    };
+    (
+        fallback,
+        Some(format!(
+            "metadata_unavailable: the {} single-file scanner returned no metadata for this source; session fields show catalog identity only",
+            agent.as_str()
+        )),
+    )
 }
 
 fn session_not_found(query: &str, agent: Option<&str>, scanned: usize) -> SessionSurfaceError {
@@ -305,59 +493,6 @@ fn catalog_error(agent: AgentKind, error: CatalogError, scanned: usize) -> Sessi
             message: format!("session catalog I/O at {}: {message}", path.display()),
         },
     }
-}
-
-fn session_info_for_resolved(agent: AgentKind, resolved: &ResolvedSource) -> SessionInfo {
-    let path = &resolved.source.path;
-    let fallback = SessionInfo {
-        session_id: resolved
-            .source
-            .logical_session_id
-            .clone()
-            .unwrap_or_else(|| resolved.source.source_id.clone()),
-        agent: agent.as_str().to_string(),
-        project: None,
-        repo_path: None,
-        started_at: None,
-        updated_at: None,
-        message_count: 0,
-        user_message_count: 0,
-        agent_message_count: 0,
-        title: None,
-        source_path: path.clone(),
-        association: sessions::Association::Unknown,
-        temporal_confidence: sessions::TemporalConfidence::None,
-        session_kind: None,
-    };
-    sessions::find_session_by_id(&guess_user_home(path, agent), &fallback.session_id)
-        .unwrap_or(fallback)
-}
-
-fn guess_user_home(source: &Path, agent: AgentKind) -> PathBuf {
-    let markers: &[&str] = match agent {
-        AgentKind::Claude => &[".claude"],
-        AgentKind::Codex => &[".codex"],
-        AgentKind::Cursor => &[".cursor"],
-        AgentKind::Gemini => &[".gemini"],
-        AgentKind::Grok => &[".grok"],
-        AgentKind::Junie => &[".junie"],
-        AgentKind::Kimi => &[".kimi-code"],
-        AgentKind::Copilot => &[".copilot"],
-        AgentKind::Omp => &[".omp", ".pi"],
-        AgentKind::Agy => &[".gemini"],
-    };
-    let mut current = source;
-    while let Some(parent) = current.parent() {
-        if current
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| markers.contains(&name))
-        {
-            return parent.to_path_buf();
-        }
-        current = parent;
-    }
-    source.parent().unwrap_or(Path::new("/")).to_path_buf()
 }
 
 fn extract_conversation(
@@ -511,6 +646,7 @@ mod tests {
     use super::*;
     use std::fs;
     use std::io::Write;
+    use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_home(label: &str) -> PathBuf {

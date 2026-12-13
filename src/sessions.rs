@@ -2811,336 +2811,152 @@ pub fn discover_sessions_at(
     discovered
 }
 
-/// Extract the trailing session-id segment from a codex rollout filename stem,
-/// shaped `rollout-<YYYY-MM-DDThh-mm-ss>-<id>`. Returns `None` when the stem
-/// does not follow that shape (callers then fall back to whole-stem matching).
-fn codex_rollout_id_segment(stem: &str) -> Option<&str> {
-    let rest = stem.strip_prefix("rollout-")?;
-    // The timestamp block is a fixed 19-char `YYYY-MM-DDThh-mm-ss`.
-    let ts = rest.get(..19)?;
-    if rest.as_bytes().get(19) != Some(&b'-')
-        || !ts
-            .chars()
-            .all(|c| c.is_ascii_digit() || c == '-' || c == 'T')
-    {
-        return None;
+/// Single-file metadata for one resolved catalog source.
+///
+/// Dispatches to the same per-agent scanner discovery uses, on exactly the
+/// file the catalog resolved, so metadata and transcript can never come from
+/// two different files. The returned `session_id` is always `source_id` (the
+/// catalog identity the caller resolved), never a header id that a scanner
+/// may prefer: a Claude subagent stays `agent-<id>`, a Codex rollout keeps
+/// its physical UUID.
+///
+/// Path-derived context is decoded from the file's own ancestors:
+/// - Claude `<project-dir>/<uuid>.jsonl` and subagent
+///   `<project-dir>/<parent-uuid>/subagents/agent-<id>.jsonl`;
+/// - Cursor `<slug>/agent-transcripts/<uuid>/<uuid>.jsonl`;
+/// - Gemini `<project>/chats/…` (top-level or one nested `<uuid>/` dir);
+/// - Kimi `wd_<slug>_<hex>/session_<uuid>/agents/<lane>/wire.jsonl`.
+pub(crate) fn session_info_for_source(
+    agent: crate::session_catalog::AgentKind,
+    path: &Path,
+    source_id: &str,
+) -> Option<SessionInfo> {
+    use crate::session_catalog::AgentKind;
+    fn ancestor_name(path: &Path, nth: usize) -> Option<&str> {
+        path.ancestors()
+            .nth(nth)
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
     }
-    rest.get(20..).filter(|id| !id.is_empty())
+    let mut info = match agent {
+        AgentKind::Claude => {
+            // Subagent transcripts sit two levels below the project dir.
+            let project_dir = if ancestor_name(path, 1) == Some("subagents") {
+                ancestor_name(path, 3)
+            } else {
+                ancestor_name(path, 1)
+            };
+            let decoded = project_dir.and_then(decode_claude_project_dir);
+            scan_claude_session_file(path, decoded.as_deref())
+        }
+        AgentKind::Codex => scan_codex_session_file(path),
+        AgentKind::Grok => scan_grok_session_file(path),
+        AgentKind::Gemini => {
+            let dir_name = path
+                .ancestors()
+                .skip(1)
+                .find(|dir| dir.file_name().and_then(|name| name.to_str()) == Some("chats"))
+                .and_then(Path::parent)
+                .and_then(Path::file_name)
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            scan_gemini_session_file(path, dir_name)
+        }
+        AgentKind::Junie => scan_junie_session_file(path, source_id),
+        AgentKind::Kimi => {
+            let project = ancestor_name(path, 4).and_then(kimi_project_from_workspace_dir);
+            scan_kimi_session_file(path, source_id, project.as_deref())
+        }
+        AgentKind::Cursor => {
+            let decoded = ancestor_name(path, 3).and_then(decode_cursor_project_slug);
+            scan_cursor_session_file(path, decoded.as_deref())
+        }
+        AgentKind::Copilot => scan_copilot_session_file(path, source_id),
+        AgentKind::Omp => scan_omp_session_file(path, source_id),
+        AgentKind::Agy => scan_agy_session_file(path, source_id),
+    }?;
+    info.session_id = source_id.to_string();
+    info.source_path = path.to_path_buf();
+    Some(info)
 }
 
 /// Locate a single session by id (or unique prefix) for `aicx session show`.
-/// Fast for claude/codex/junie (the id is in the file/dir name, so no file is
-/// read until a name matches); gemini falls back to a header scan (its id
-/// lives inside the file). Returns the first match, trying
-/// claude -> codex -> gemini -> junie. Within every branch an ambiguous
-/// prefix resolves deterministically: candidates are sorted and a warning
-/// names the match count before the first one wins.
+///
+/// Backed by [`crate::session_catalog::SessionCatalog`] across every root of
+/// every agent: first the physical phase (source coordinates, O(matching
+/// files) opens), then — only when no root answers physically — the full
+/// bounded header probe (logical ids, aliases, suffixes, prefixes). Metadata
+/// comes from [`session_info_for_source`] on the resolved file.
+///
+/// Returns `Some` only on a unique hit across agents and roots. An ambiguous
+/// reference returns `None` and names the match count on stderr; there is no
+/// silent first-of-many pick.
 pub fn find_session_by_id(home: &Path, id: &str) -> Option<SessionInfo> {
-    // Claude: file stem IS the session id. Candidates are collected and
-    // sorted so an ambiguous prefix resolves deterministically (warn + first
-    // by path) instead of in fs::read_dir order — mirrors the codex/junie
-    // branches.
-    let claude_root = crate::source_path::resolve_relative_root(home, ".claude/projects");
-    if let Ok(dirs) = fs::read_dir(&claude_root) {
-        let mut candidates: Vec<(PathBuf, Option<String>)> = Vec::new();
-        for d in dirs.flatten() {
-            let dp = d.path();
-            if !dp.is_dir() {
-                continue;
-            }
-            let decoded = decode_claude_project_dir(
-                dp.file_name().and_then(|n| n.to_str()).unwrap_or_default(),
-            );
-            let Ok(files) = fs::read_dir(&dp) else {
-                continue;
-            };
-            for f in files.flatten() {
-                let p = f.path();
-                if p.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                    continue;
-                }
-                let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-                if stem.starts_with(id) {
-                    candidates.push((p, decoded.clone()));
-                }
-            }
-        }
-        candidates.sort();
-        if candidates.len() > 1 {
-            eprintln!(
-                "aicx: session: id '{id}' matches {} claude sessions; using the first (sorted)",
-                candidates.len()
-            );
-        }
-        for (p, decoded) in candidates {
-            if let Some(info) = scan_claude_session_file(&p, decoded.as_deref()) {
-                return Some(info);
-            }
-        }
-    }
+    use crate::session_catalog::{AgentKind, CatalogError, PhysicalLookup, SessionCatalog};
 
-    // Codex: the filename embeds the uuid as the trailing segment of
-    // `rollout-<timestamp>-<id>`; match a prefix of that segment (so an id
-    // prefix never collides with the timestamp block), falling back to a
-    // whole-stem prefix match for non-rollout-shaped names. Walk without
-    // following symlinks and with the same depth cap as discovery.
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    let mut stack = vec![(
-        crate::source_path::resolve_relative_root(home, ".codex/sessions"),
-        0usize,
-    )];
-    while let Some((dir, depth)) = stack.pop() {
-        let Ok(read) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for e in read.flatten() {
-            let Ok(file_type) = e.file_type() else {
-                continue;
-            };
-            let p = e.path();
-            if file_type.is_dir() {
-                if depth < MAX_CODEX_SCAN_DEPTH {
-                    stack.push((p, depth + 1));
-                }
-                continue;
-            }
-            if !file_type.is_file() || p.extension().and_then(|x| x.to_str()) != Some("jsonl") {
-                continue;
-            }
-            let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-            let matched = codex_rollout_id_segment(stem)
-                .map_or_else(|| stem.starts_with(id), |seg| seg.starts_with(id));
-            if matched {
-                candidates.push(p);
-            }
-        }
-    }
-    // Deterministic on ambiguity: warn, then take the lexicographically first.
-    candidates.sort();
-    if candidates.len() > 1 {
-        eprintln!(
-            "aicx: session: id '{id}' matches {} codex rollouts; using the first (sorted)",
-            candidates.len()
-        );
-    }
-    for p in candidates {
-        if let Some(info) = scan_codex_session_file(&p) {
-            return Some(info);
-        }
-    }
-
-    // Gemini: id lives in the header; scan (few files). Matches are collected
-    // and sorted (session id, then path) so an ambiguous prefix resolves
-    // deterministically with a warning — mirrors the codex/junie branches.
-    let gemini_root = crate::source_path::resolve_relative_root(home, ".gemini/tmp");
-    if let Ok(dirs) = fs::read_dir(&gemini_root) {
-        let mut candidates: Vec<SessionInfo> = Vec::new();
-        for d in dirs.flatten() {
-            let dir_name = d
-                .path()
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or_default()
-                .to_string();
-            let Ok(files) = fs::read_dir(d.path().join("chats")) else {
-                continue;
-            };
-            for f in files.flatten() {
-                let p = f.path();
-                let ext = p.extension().and_then(|x| x.to_str());
-                if ext != Some("json") && ext != Some("jsonl") {
-                    continue;
-                }
-                if let Some(info) = scan_gemini_session_file(&p, &dir_name)
-                    && info.session_id.starts_with(id)
-                {
-                    candidates.push(info);
-                }
-            }
-        }
-        candidates.sort_by(|a, b| {
-            a.session_id
-                .cmp(&b.session_id)
-                .then_with(|| a.source_path.cmp(&b.source_path))
-        });
-        if candidates.len() > 1 {
-            eprintln!(
-                "aicx: session: id '{id}' matches {} gemini sessions; using the first (sorted)",
-                candidates.len()
-            );
-        }
-        if let Some(info) = candidates.into_iter().next() {
-            return Some(info);
-        }
-    }
-
-    // Junie: the session id is the dir name minus the `session-` prefix; match
-    // a prefix of that segment, no file read until a name matches. Sorted for
-    // a deterministic pick on ambiguous prefixes (mirrors the codex branch).
-    let junie_root = crate::source_path::resolve_relative_root(home, ".junie/sessions");
-    if let Ok(dirs) = fs::read_dir(&junie_root) {
-        let mut candidates: Vec<(String, PathBuf)> = Vec::new();
-        for d in dirs.flatten() {
-            let dp = d.path();
-            if !dp.is_dir() {
-                continue;
-            }
-            let Some(sid) = dp
-                .file_name()
-                .and_then(|n| n.to_str())
-                .and_then(|n| n.strip_prefix(JUNIE_SESSION_DIR_PREFIX))
-                .filter(|s| !s.is_empty())
-            else {
-                continue;
-            };
-            if !sid.starts_with(id) {
-                continue;
-            }
-            let events = dp.join(JUNIE_EVENTS_FILENAME);
-            if events.is_file() {
-                candidates.push((sid.to_string(), events));
-            }
-        }
-        candidates.sort();
-        if candidates.len() > 1 {
-            eprintln!(
-                "aicx: session: id '{id}' matches {} junie sessions; using the first (sorted)",
-                candidates.len()
-            );
-        }
-        for (sid, events) in candidates {
-            if let Some(info) = scan_junie_session_file(&events, &sid) {
-                return Some(info);
-            }
-        }
-    }
-
-    // Grok: parent-dir UUID of chat_history.jsonl, or a rollout-shaped stem.
-    // Discovery remaps the stem `chat_history` to that UUID.
-    let grok_root = crate::source_path::resolve_relative_root(home, ".grok/sessions");
-    if grok_root.is_dir() {
-        let mut candidates: Vec<SessionInfo> = discover_grok_sessions(&grok_root, None, None)
-            .into_iter()
-            .filter(|info| info.session_id.starts_with(id))
-            .collect();
-        candidates.sort_by(|a, b| {
-            a.session_id
-                .cmp(&b.session_id)
-                .then_with(|| a.source_path.cmp(&b.source_path))
-        });
-        if candidates.len() > 1 {
-            eprintln!(
-                "aicx: session: id '{id}' matches {} grok sessions; using the first (sorted)",
-                candidates.len()
-            );
-        }
-        if let Some(info) = candidates.into_iter().next() {
-            return Some(info);
-        }
-    }
-
-    // Kimi: the session uuid lives on the `session_<uuid>` dir three levels
-    // above `wire.jsonl` (`wire.jsonl` → `<agentId>` → `agents` →
-    // `session_<uuid>`); discovery maps each lane to its catalog identity
-    // (bare uuid for `main`, `<uuid>:<agentId>` for subagents).
-    let kimi_root = crate::source_path::resolve_relative_root(home, ".kimi-code/sessions");
-    if kimi_root.is_dir() {
-        let mut candidates: Vec<SessionInfo> = discover_kimi_sessions(&kimi_root, None)
-            .into_iter()
-            .filter(|info| info.session_id.starts_with(id))
-            .collect();
-        candidates.sort_by(|a, b| {
-            a.session_id
-                .cmp(&b.session_id)
-                .then_with(|| a.source_path.cmp(&b.source_path))
-        });
-        if candidates.len() > 1 {
-            eprintln!(
-                "aicx: session: id '{id}' matches {} kimi sessions; using the first (sorted)",
-                candidates.len()
-            );
-        }
-        if let Some(info) = candidates.into_iter().next() {
-            return Some(info);
-        }
-    }
-
-    for copilot_root in
-        crate::source_path::provider_roots(crate::session_catalog::AgentKind::Copilot, home)
-    {
-        if copilot_root.exists() {
-            match crate::session_catalog::SessionCatalog::new(
-                crate::session_catalog::AgentKind::Copilot,
-                &copilot_root,
-            )
-            .and_then(|catalog| catalog.resolve(id))
-            {
-                Ok(resolved) => {
-                    return scan_copilot_session_file(
-                        &resolved.source.path,
-                        &resolved.source.source_id,
+    let mut catalogs = Vec::new();
+    for agent in AgentKind::ALL {
+        for root in crate::source_path::provider_roots(agent, home) {
+            match root.try_exists() {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    eprintln!(
+                        "aicx: session: cannot inspect {agent} root {}: {error}",
+                        root.display()
                     );
+                    continue;
                 }
-                Err(crate::session_catalog::CatalogError::Missing { .. }) => {}
-                Err(error) => eprintln!("aicx: session: copilot lookup failed: {error}"),
+            }
+            match SessionCatalog::new(agent, &root) {
+                Ok(catalog) => catalogs.push((agent, catalog)),
+                Err(error) => eprintln!("aicx: session: {agent} catalog unavailable: {error}"),
             }
         }
     }
 
-    for omp_root in crate::source_path::provider_roots(crate::session_catalog::AgentKind::Omp, home)
-    {
-        match omp_root.try_exists() {
-            Ok(true) => {}
-            Ok(false) => continue,
-            Err(error) => {
-                eprintln!(
-                    "aicx: session: cannot inspect omp root {}: {error}",
-                    omp_root.display()
-                );
-                continue;
+    // Phase P: source coordinates only, across every root (no first-root win).
+    let mut hits: Vec<(AgentKind, PathBuf, String)> = Vec::new();
+    let mut ambiguous = 0usize;
+    for (agent, catalog) in &catalogs {
+        match catalog.resolve_physical_with_stats(id).result {
+            Ok(PhysicalLookup::Resolved(resolved)) => {
+                hits.push((*agent, resolved.source.path, resolved.source.source_id))
             }
-        }
-        match crate::session_catalog::SessionCatalog::new(
-            crate::session_catalog::AgentKind::Omp,
-            &omp_root,
-        )
-        .and_then(|catalog| catalog.resolve(id))
-        {
-            Ok(resolved) => {
-                return scan_omp_session_file(&resolved.source.path, &resolved.source.source_id);
-            }
-            Err(crate::session_catalog::CatalogError::Missing { .. }) => {}
-            Err(error) => eprintln!("aicx: session: omp lookup failed: {error}"),
+            Ok(PhysicalLookup::Ambiguous(candidates)) => ambiguous += candidates.len(),
+            Ok(PhysicalLookup::NoPhysicalMatch) => {}
+            Err(CatalogError::InvalidQuery(_)) => return None,
+            Err(error) => eprintln!("aicx: session: {agent} lookup failed: {error}"),
         }
     }
 
-    for agy_root in crate::source_path::provider_roots(crate::session_catalog::AgentKind::Agy, home)
-    {
-        match agy_root.try_exists() {
-            Ok(true) => {}
-            Ok(false) => continue,
-            Err(error) => {
-                eprintln!(
-                    "aicx: session: cannot inspect agy root {}: {error}",
-                    agy_root.display()
-                );
-                continue;
+    // Phase F: the full bounded header probe, only when nothing matched
+    // physically anywhere.
+    if hits.is_empty() && ambiguous == 0 {
+        for (agent, catalog) in &catalogs {
+            match catalog.resolve(id) {
+                Ok(resolved) => {
+                    hits.push((*agent, resolved.source.path, resolved.source.source_id))
+                }
+                Err(CatalogError::Ambiguous { candidates, .. }) => {
+                    ambiguous += candidates.len();
+                }
+                Err(CatalogError::Missing { .. }) => {}
+                Err(CatalogError::InvalidQuery(_)) => return None,
+                Err(error) => eprintln!("aicx: session: {agent} lookup failed: {error}"),
             }
-        }
-        match crate::session_catalog::SessionCatalog::new(
-            crate::session_catalog::AgentKind::Agy,
-            &agy_root,
-        )
-        .and_then(|catalog| catalog.resolve(id))
-        {
-            Ok(resolved) => {
-                return scan_agy_session_file(&resolved.source.path, &resolved.source.source_id);
-            }
-            Err(crate::session_catalog::CatalogError::Missing { .. }) => {}
-            Err(error) => eprintln!("aicx: session: agy lookup failed: {error}"),
         }
     }
-    None
+
+    let total = hits.len() + ambiguous;
+    if total > 1 {
+        eprintln!(
+            "aicx: session: id '{id}' matches {total} sessions across agents/roots; use the full id"
+        );
+        return None;
+    }
+    let (agent, path, source_id) = hits.pop()?;
+    session_info_for_source(agent, &path, &source_id)
 }
 
 fn short_title(text: &str) -> String {
@@ -4167,14 +3983,8 @@ mod tests {
         );
         // a timestamp-shaped prefix must NOT match (old `contains` would have)
         assert!(find_session_by_id(&home, "2026").is_none());
-        // ambiguous prefix resolves deterministically (sorted, first wins)
-        let ambiguous = find_session_by_id(&home, "019c");
-        assert_eq!(
-            ambiguous
-                .expect("ambiguous prefix still resolves")
-                .session_id,
-            "019c1111-aaaa"
-        );
+        // An ambiguous prefix never auto-picks a winner: None + stderr count.
+        assert!(find_session_by_id(&home, "019c").is_none());
         let _ = fs::remove_dir_all(&home);
     }
 
@@ -4283,11 +4093,9 @@ mod tests {
     }
 
     #[test]
-    fn find_session_by_id_claude_ambiguous_prefix_resolves_deterministically() {
+    fn find_session_by_id_claude_ambiguous_prefix_fails_closed() {
         let home = temp_root("claude_ambiguous");
-        // Two sessions sharing the `abc1` prefix in DIFFERENT project dirs:
-        // fs::read_dir order is unspecified, so without sorting the winner
-        // would be arbitrary. Sorted by path, `-proj-a` wins.
+        // Two sessions sharing the `abc1` prefix in DIFFERENT project dirs.
         let proj_a = home.join(".claude").join("projects").join("-proj-a");
         let proj_b = home.join(".claude").join("projects").join("-proj-b");
         fs::create_dir_all(&proj_a).unwrap();
@@ -4307,22 +4115,21 @@ mod tests {
             ],
         );
 
-        let found = find_session_by_id(&home, "abc1");
+        // Two sessions share the prefix: no first-of-many pick.
+        assert!(find_session_by_id(&home, "abc1").is_none());
+        // The unique full id still resolves, with metadata from that file.
+        let s = find_session_by_id(&home, "abc1zzzz-in-a").expect("exact id resolves");
         let _ = fs::remove_dir_all(&home);
-        let s = found.expect("ambiguous prefix still resolves");
-        // Lexicographically first PATH wins (-proj-a sorts before -proj-b),
-        // independent of read_dir enumeration order.
         assert_eq!(s.session_id, "abc1zzzz-in-a");
         assert_eq!(s.repo_path.as_deref(), Some("/proj/a"));
     }
 
     #[test]
-    fn find_session_by_id_gemini_ambiguous_prefix_resolves_deterministically() {
+    fn find_session_by_id_gemini_ambiguous_prefix_fails_closed() {
         let home = temp_root("gemini_ambiguous");
         let chats = home.join(".gemini").join("tmp").join("proj").join("chats");
         fs::create_dir_all(&chats).unwrap();
-        // Same `g-abc1` prefix; sorted by session id, `g-abc1-aaa` must win
-        // even though its file name sorts AFTER the other one.
+        // Same `g-abc1` prefix in two files.
         fs::write(
             chats.join("session-1.json"),
             r#"{"sessionId":"g-abc1-zzz","messages":[{"id":"1","type":"user","content":"z"}]}"#,
@@ -4334,10 +4141,10 @@ mod tests {
         )
         .unwrap();
 
-        let found = find_session_by_id(&home, "g-abc1");
+        assert!(find_session_by_id(&home, "g-abc1").is_none());
+        let s = find_session_by_id(&home, "g-abc1-aaa").expect("exact id resolves");
         let _ = fs::remove_dir_all(&home);
-        let s = found.expect("ambiguous prefix still resolves");
-        assert_eq!(s.session_id, "g-abc1-aaa", "smallest session id wins");
+        assert_eq!(s.session_id, "g-abc1-aaa");
     }
 
     /// Make `path` unreadable (mode 000). Returns false when permissions are
@@ -4518,25 +4325,10 @@ mod tests {
         let sessions = discover_codex_sessions(&root, None);
         assert_eq!(sessions.len(), 1, "only the in-cap rollout is discovered");
         assert_eq!(sessions[0].session_id, "incap1111");
-        // The find-by-id walk applies the same cap.
-        assert!(find_session_by_id(&home, "incap1111").is_some());
+        // find-by-id is catalog-backed: the catalog walk cap
+        // (session_catalog MAX_SCAN_DEPTH) governs it, never a deeper walk.
         assert!(find_session_by_id(&home, "beyond2222").is_none());
         let _ = fs::remove_dir_all(&home);
-    }
-
-    #[test]
-    fn codex_rollout_id_segment_parses_rollout_shape() {
-        assert_eq!(
-            codex_rollout_id_segment("rollout-2026-01-29T13-58-09-019c09d5-aaaa"),
-            Some("019c09d5-aaaa")
-        );
-        // non-rollout shapes fall back to None (whole-stem match applies)
-        assert_eq!(codex_rollout_id_segment("rollout-garbage"), None);
-        assert_eq!(codex_rollout_id_segment("some-other-file"), None);
-        assert_eq!(
-            codex_rollout_id_segment("rollout-2026-01-29T13-58-09-"),
-            None
-        );
     }
 
     #[test]
