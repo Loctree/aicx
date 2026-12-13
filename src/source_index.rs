@@ -3056,6 +3056,30 @@ fn load_parse_state(aicx_home: &Path, repo_path_ignore_fingerprint: &str) -> Sou
     state
 }
 
+/// Returns `true` when `parse_state.json` exists for the current schema and
+/// signal-filter version but was written under a different `.aicxignore`
+/// fingerprint. Callers bypass the stale index ledger and re-read live sources
+/// under the updated privacy policy rather than marking every session
+/// `ledger_unproven`.
+pub(crate) fn parse_state_ignore_fingerprint_stale(
+    aicx_home: &Path,
+    repo_path_ignore_fingerprint: &str,
+) -> bool {
+    let path = parse_state_path(aicx_home);
+    if !path.is_file() {
+        return false;
+    }
+    let Ok(raw) = crate::source_path::read_under_aicx_home(aicx_home, &path) else {
+        return false;
+    };
+    let Ok(state) = serde_json::from_str::<SourceParseState>(&raw) else {
+        return false;
+    };
+    state.schema == PARSE_STATE_SCHEMA
+        && state.signal_filter_version == SIGNAL_FILTER_VERSION
+        && state.repo_path_ignore_fingerprint != repo_path_ignore_fingerprint
+}
+
 fn write_parse_state(aicx_home: &Path, state: &SourceParseState) -> Result<()> {
     let path = parse_state_path(aicx_home);
     if let Some(parent) = path.parent() {

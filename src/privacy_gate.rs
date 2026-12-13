@@ -52,8 +52,15 @@ impl PrivacyGate {
 
     pub(crate) fn can_use_reader_cache(&self, aicx_home: &Path) -> anyhow::Result<bool> {
         // The existing reader cache has an OS-home policy key. A tilde rule
-        // with a different meaning under the discovery root must use the
-        // native reader directly instead of reusing that cache's receipt.
+        // with a different meaning under the discovery root, or a live
+        // `.aicxignore` edit newer than the published parse-state ledger, must
+        // bypass the stale index/cache ledger and scan live sources directly.
+        if crate::source_index::parse_state_ignore_fingerprint_stale(
+            aicx_home,
+            &self.ignore.fingerprint(),
+        ) {
+            return Ok(false);
+        }
         let os_home = crate::os_user_home().unwrap_or_else(|| aicx_home.to_path_buf());
         let cache_policy = load_repo_path_ignore(aicx_home, &os_home)?;
         Ok(cache_policy.fingerprint() == self.ignore.fingerprint())
