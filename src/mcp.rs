@@ -37,6 +37,10 @@ use rmcp::transport::streamable_http_server::session::{
     local::{LocalSessionManager, LocalSessionManagerError, SessionConfig, SessionTransport},
 };
 
+mod session_tool;
+
+pub use session_tool::SessionParams;
+
 // ============================================================================
 // Tool parameter & result types
 // ============================================================================
@@ -943,24 +947,6 @@ pub struct SessionsParams {
     pub limit: usize,
 }
 
-fn default_session_conversation() -> bool {
-    true
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct SessionParams {
-    /// Session id or unique prefix. Ambiguous prefixes fail closed with candidates.
-    pub session: String,
-    /// Optional agent so a shared prefix is not searched across every runtime.
-    pub agent: Option<String>,
-    /// Include the conversation extract (default true). Metadata is always returned.
-    #[serde(default = "default_session_conversation")]
-    pub conversation: bool,
-    /// Keep only user turns in the extract.
-    #[serde(default)]
-    pub user_only: bool,
-}
-
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ContinuityParams {
     /// Inclusive RFC3339 window end; defaults to current UTC time.
@@ -1226,7 +1212,6 @@ fn render_mcp_fuzzy_fallback_payload(
 
 #[derive(Clone)]
 pub struct AicxMcpServer {
-    #[allow(dead_code)]
     tool_router: ToolRouter<Self>,
     embedder_unavailable_until: Arc<Mutex<Option<Instant>>>,
     idle_memory: Arc<McpIdleMemoryManager>,
@@ -1248,7 +1233,7 @@ impl AicxMcpServer {
 
     fn with_idle_memory(idle_memory: Arc<McpIdleMemoryManager>) -> Self {
         Self {
-            tool_router: Self::tool_router(),
+            tool_router: Self::tool_router() + Self::session_tool_router(),
             embedder_unavailable_until: Arc::new(Mutex::new(None)),
             idle_memory,
         }
@@ -2061,33 +2046,6 @@ impl AicxMcpServer {
     }
 
     #[tool(
-        name = "aicx_session",
-        description = "Open one session by id or unique prefix: metadata plus the conversation extract (`aicx sessions show` + `aicx extract <agent> --session … --conversation`). Ambiguous prefixes and missing ids fail closed with candidate counts. Does not attach or resume a provider session."
-    )]
-    async fn session_show(
-        &self,
-        Parameters(params): Parameters<SessionParams>,
-    ) -> Result<CallToolResult, McpError> {
-        let _request_activity = self.idle_memory.begin_request();
-        tracing::info!(target: "mcp.audit", tool_name = "aicx_session", "mcp tool invoked");
-        validate_string_len(Some(params.session.as_str()), 256, "session")?;
-        validate_string_len(params.agent.as_deref(), 64, "agent")?;
-        let user_home = crate::source_path::discovery_home()
-            .ok_or_else(|| McpError::internal_error("No operator home directory", None))?;
-        let payload = mcp_session::show_session(mcp_session::ShowSessionRequest {
-            user_home: &user_home,
-            session: &params.session,
-            agent: params.agent.as_deref(),
-            conversation: params.conversation,
-            user_only: params.user_only,
-        })
-        .map_err(mcp_session::SessionSurfaceError::into_mcp)?;
-        let json = serde_json::to_string(&payload)
-            .map_err(|e| McpError::internal_error(format!("Serialize session JSON: {e}"), None))?;
-        Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
-    }
-
-    #[tool(
         name = "aicx_continuity",
         description = "Render the multi-agent continuity pack (NOW / PEERS / DECISIONS / TASKS / SOURCES / INDEX HEALTH) from a live parse, same as `aicx continuity show`. Project filter is required and exact. Optional `as` adds ADDRESSED TO <NAME>: cross-project Codescribe bus speech matching structured recipients/audience (case/diacritic-insensitive); dictation has no addressee and is excluded. The pack is context transport only: it never selects native resume and never tells the agent to recover or continue a previous provider session."
     )]
@@ -2144,7 +2102,7 @@ impl AicxMcpServer {
 // ServerHandler impl
 // ============================================================================
 
-#[rmcp::tool_handler]
+#[rmcp::tool_handler(router = self.tool_router)]
 impl rmcp::handler::server::ServerHandler for AicxMcpServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(

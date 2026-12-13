@@ -76,6 +76,8 @@ mod locks;
 #[cfg(feature = "app")]
 pub mod mcp;
 #[cfg(feature = "app")]
+pub mod mcp_call_log;
+#[cfg(feature = "app")]
 pub mod mcp_session;
 #[cfg(feature = "app")]
 pub mod onboarding;
@@ -94,6 +96,8 @@ pub mod output;
 pub mod overlay;
 #[cfg(feature = "app")]
 pub mod parser_dispatch;
+#[cfg(feature = "app")]
+pub mod privacy_gate;
 mod process_liveness;
 #[cfg(feature = "app")]
 pub mod progress;
