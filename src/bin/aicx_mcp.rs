@@ -73,6 +73,10 @@ struct Args {
     #[arg(long = "no-require-auth", action = clap::ArgAction::SetTrue)]
     no_require_auth: bool,
 
+    /// Disable an MCP tool. Repeat to disable more than one.
+    #[arg(long = "disable-tool", value_name = "NAME")]
+    disabled_tools: Vec<String>,
+
     /// Drop idle request memory after this many minutes (stdio and HTTP).
     #[arg(long, default_value_t = 15, value_parser = clap::value_parser!(u64).range(1..))]
     idle_drop_minutes: u64,
@@ -123,6 +127,7 @@ fn lifecycle_from_args(args: &Args) -> McpLifecycleConfig {
     McpLifecycleConfig {
         idle_memory_drop_after: Duration::from_secs(args.idle_drop_minutes.saturating_mul(60)),
         auto_refresh_interval,
+        disabled_tools: args.disabled_tools.clone(),
         ..McpLifecycleConfig::default()
     }
 }

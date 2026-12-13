@@ -74,13 +74,14 @@ pub const MCP_IDLE_MEMORY_DROP_AFTER: Duration = Duration::from_secs(15 * 60);
 /// the config" against "stop hammering the same broken path".
 const MCP_EMBEDDER_NEGATIVE_TTL: Duration = Duration::from_secs(5 * 60);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct McpLifecycleConfig {
     pub idle_memory_drop_after: Duration,
     /// `Some(interval)` makes this server own periodic catalog/index refresh.
     /// `None` — the default — keeps it a reader.
     pub auto_refresh_interval: Option<Duration>,
     pub auto_refresh_hours: u64,
+    pub disabled_tools: Vec<String>,
 }
 
 impl Default for McpLifecycleConfig {
@@ -92,6 +93,7 @@ impl Default for McpLifecycleConfig {
             idle_memory_drop_after: MCP_IDLE_MEMORY_DROP_AFTER,
             auto_refresh_interval: None,
             auto_refresh_hours: MCP_AUTO_REFRESH_HOURS,
+            disabled_tools: Vec::new(),
         }
     }
 }
@@ -1274,6 +1276,13 @@ impl AicxMcpServer {
 
     #[tool(
         name = "aicx_search",
+        annotations(
+            title = "Search AICX",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         description = "Search the CURRENT source/extract index. Automatically uses lexical plus semantic passage fusion when CURRENT contains vectors. Set deep=false for lexical search. Filesystem-fuzzy fallback applies only when the hybrid index is missing (IndexNotBuilt), with an explicit `semantic_fallback` payload. A dense or model failure can serve the verified published Tantivy index with a diagnostic. A base validation error fails the request. strict_semantic=true also refuses the filesystem fallback. Filter pushdown (agent/score/date/hours) iterates a bounded semantic retrieval pool (up to 10x the requested limit) so a corpus whose top-N raw hits all sit outside the filter window still surfaces inside-window matches further down the ranking instead of returning silent-empty. When the cap is examined without satisfying the limit, the response carries a `filter_pushdown` payload with `kind=\"filter_yielded_partial\"` so callers can distinguish bounded under-delivery from a genuinely empty corpus."
     )]
     async fn search(
@@ -1341,7 +1350,7 @@ impl AicxMcpServer {
             .clone()
             .filter(|projects| !projects.is_empty())
             .unwrap_or_else(|| project.clone().into_iter().collect());
-        let aicx_home = crate::aicx_home::ensure()
+        let aicx_home = crate::aicx_home::resolve()
             .map_err(|e| McpError::internal_error(format!("AICX home error: {e}"), None))?;
         let project_scopes_owned =
             search_project_scopes(&aicx_home, &owned_projects, project_match)?;
@@ -1516,6 +1525,13 @@ impl AicxMcpServer {
 
     #[tool(
         name = "aicx_read",
+        annotations(
+            title = "Read an AICX chunk",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        ),
         description = "Read one canonical AICX chunk by path, file name, or compact reference. Use after aicx_search, aicx_steer, or CLI refs/search output to pull the actual chunk content into context."
     )]
     async fn read_chunk(
@@ -1534,6 +1550,13 @@ impl AicxMcpServer {
 
     #[tool(
         name = "aicx_rank",
+        annotations(
+            title = "Rank AICX chunks",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        ),
         description = "Rank stored AI session chunks by content quality. Shows signal density, noise ratio, and quality labels (HIGH/MEDIUM/LOW/NOISE) per chunk. Use --strict to filter noise."
     )]
     async fn rank_artifacts(
@@ -1562,7 +1585,7 @@ impl AicxMcpServer {
             std::time::SystemTime::now()
                 - std::time::Duration::from_secs(hours.saturating_mul(3600).min(365 * 24 * 3600))
         };
-        let aicx_home = crate::aicx_home::ensure()
+        let aicx_home = crate::aicx_home::resolve()
             .map_err(|e| McpError::internal_error(format!("AICX home error: {e}"), None))?;
         let resolution = resolve_mcp_projects(
             &aicx_home,
@@ -1689,6 +1712,13 @@ impl AicxMcpServer {
 
     #[tool(
         name = "aicx_steer",
+        annotations(
+            title = "Find AICX steering records",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        ),
         description = "Retrieve chunks by steering metadata. project/projects are exact by default and ambiguous bare names fail with candidates; set project_match=fuzzy explicitly for family search. Supports run_id, prompt_id, agent, kind, frame_kind, and date filters."
     )]
     async fn steer(
@@ -1727,7 +1757,7 @@ impl AicxMcpServer {
             .filter(|projects| !projects.is_empty())
             .unwrap_or_else(|| params.project.clone().into_iter().collect());
         let project_match = parse_project_match(params.project_match.as_deref())?;
-        let aicx_home = crate::aicx_home::ensure()
+        let aicx_home = crate::aicx_home::resolve()
             .map_err(|e| McpError::internal_error(format!("AICX home error: {e}"), None))?;
         let project_scopes = search_project_scopes(&aicx_home, &owned_projects, project_match)?;
         let mut metadatas = Vec::new();
@@ -1783,7 +1813,7 @@ impl AicxMcpServer {
         }
         metadatas.truncate(limit);
 
-        let aicx_home = crate::aicx_home::ensure()
+        let aicx_home = crate::aicx_home::resolve()
             .map_err(|e| McpError::internal_error(format!("AICX home error: {e}"), None))?;
         let oracle_status = OracleStatus::metadata_steer(
             &aicx_home,
@@ -1828,6 +1858,13 @@ impl AicxMcpServer {
 
     #[tool(
         name = "aicx_intents",
+        annotations(
+            title = "Read AICX intents",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        ),
         description = "Retrieve structured intents, decisions, outcomes, and tasks from the durable catalog plus allowlisted session sources. Supports project/projects and source_chunk back-references."
     )]
     async fn intents(
@@ -1881,7 +1918,7 @@ impl AicxMcpServer {
             .filter(|projects| !projects.is_empty())
             .unwrap_or_else(|| params.project.clone().into_iter().collect());
         let project_match = parse_project_match(params.project_match.as_deref())?;
-        let aicx_home = crate::aicx_home::ensure()
+        let aicx_home = crate::aicx_home::resolve()
             .map_err(|e| McpError::internal_error(format!("AICX home error: {e}"), None))?;
         let project_resolution = if owned_projects.is_empty() {
             legacy_archive::ProjectIdentityResolution {
@@ -1985,6 +2022,13 @@ impl AicxMcpServer {
 
     #[tool(
         name = "aicx_index_status",
+        annotations(
+            title = "Check AICX index status",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        ),
         description = "Report the truthful state of the AICX index relative to what search uses. Prefers hybrid CURRENT (lexical-first source generation under indexed/_all/hybrid) when present — same surface as `aicx search`. Falls back to residual store-card + embeddings.ndjson status only when CURRENT is absent. Returns readiness (ready/stale_chunks/stale_index/pending/missing), backend (hybrid_lexical|hybrid|ndjson), catalog session counts, pending_chunks, project_bucket, committed_at."
     )]
     async fn index_status(
@@ -1993,7 +2037,7 @@ impl AicxMcpServer {
     ) -> Result<CallToolResult, McpError> {
         let _request_activity = self.idle_memory.begin_request();
         tracing::info!(target: "mcp.audit", tool_name = "aicx_index_status", "mcp tool invoked");
-        let aicx_home = crate::aicx_home::ensure()
+        let aicx_home = crate::aicx_home::resolve()
             .map_err(|e| McpError::internal_error(format!("AICX home error: {e}"), None))?;
         let status = api::index_status_at(&aicx_home, params.project.as_deref())
             .map_err(|e| McpError::internal_error(format!("index status: {e}"), None))?;
@@ -2005,6 +2049,13 @@ impl AicxMcpServer {
 
     #[tool(
         name = "aicx_sessions",
+        annotations(
+            title = "List AICX sessions",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        ),
         description = "List live agent sessions the way `aicx sessions list` does: agent, project/root, id, title, updated, live. Project filters are exact (owner/repo, owner/, /repo, unique bare name). An empty list for a resolved project means that project has no sessions in the window — scanned/matched counts are always returned. Unknown or ambiguous project ids fail closed; this is not an index search and does not rebuild anything."
     )]
     async fn sessions_list(
@@ -2025,7 +2076,7 @@ impl AicxMcpServer {
         let project_match = parse_project_match(params.project_match.as_deref())?;
         let user_home = crate::source_path::discovery_home()
             .ok_or_else(|| McpError::internal_error("No operator home directory", None))?;
-        let aicx_home = crate::aicx_home::ensure()
+        let aicx_home = crate::aicx_home::resolve()
             .map_err(|e| McpError::internal_error(format!("AICX home error: {e}"), None))?;
         let projects = params.projects.unwrap_or_default();
         let payload = mcp_session::list_sessions(mcp_session::ListSessionsRequest {
@@ -2047,6 +2098,13 @@ impl AicxMcpServer {
 
     #[tool(
         name = "aicx_continuity",
+        annotations(
+            title = "Read AICX continuity",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        ),
         description = "Render the multi-agent continuity pack (NOW / PEERS / DECISIONS / TASKS / SOURCES / INDEX HEALTH) from a live parse, same as `aicx continuity show`. Project filter is required and exact. Optional `as` adds ADDRESSED TO <NAME>: cross-project Codescribe bus speech matching structured recipients/audience (case/diacritic-insensitive); dictation has no addressee and is excluded. The pack is context transport only: it never selects native resume and never tells the agent to recover or continue a previous provider session."
     )]
     async fn continuity(
@@ -2064,7 +2122,7 @@ impl AicxMcpServer {
             }
         }
         let project_match = parse_project_match(params.project_match.as_deref())?;
-        let aicx_home = crate::aicx_home::ensure()
+        let aicx_home = crate::aicx_home::resolve()
             .map_err(|e| McpError::internal_error(format!("AICX home error: {e}"), None))?;
         let projects = params.projects.unwrap_or_default();
         let payload = mcp_session::continuity_pack_as(
@@ -2178,6 +2236,69 @@ pub const MCP_TOOL_SURFACE: &[&str] = &[
     "aicx_continuity",
 ];
 
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct McpToolSettings {
+    mcp: McpToolPolicy,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct McpToolPolicy {
+    disabled_tools: Vec<String>,
+}
+
+fn disabled_tools_at(home: &std::path::Path, cli: &[String]) -> anyhow::Result<Vec<&'static str>> {
+    let settings = match std::fs::read_to_string(home.join("config.toml")) {
+        Ok(config) => toml::from_str::<McpToolSettings>(&config)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => McpToolSettings::default(),
+        Err(error) => return Err(error.into()),
+    };
+    let env = match std::env::var("AICX_MCP_DISABLED_TOOLS") {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(error) => return Err(error.into()),
+    };
+    let mut disabled = Vec::new();
+    for name in cli
+        .iter()
+        .chain(&settings.mcp.disabled_tools)
+        .map(String::as_str)
+        .chain(env.iter().flat_map(|value| value.split(',')))
+        .map(str::trim)
+    {
+        anyhow::ensure!(!name.is_empty(), "disabled MCP tool name must not be empty");
+        let Some(&known_name) = MCP_TOOL_SURFACE.iter().find(|&&known| known == name) else {
+            anyhow::bail!("unknown disabled MCP tool name: {name:?}");
+        };
+        if !disabled.contains(&known_name) {
+            disabled.push(known_name);
+        }
+    }
+    anyhow::ensure!(
+        disabled.len() < MCP_TOOL_SURFACE.len(),
+        "cannot disable every MCP tool"
+    );
+    Ok(disabled)
+}
+
+fn configured_mcp_server(
+    lifecycle: &McpLifecycleConfig,
+    home: &std::path::Path,
+) -> anyhow::Result<AicxMcpServer> {
+    let disabled = disabled_tools_at(home, &lifecycle.disabled_tools)?;
+    let idle_memory = Arc::new(McpIdleMemoryManager::new(lifecycle.idle_memory_drop_after));
+    let mut server = AicxMcpServer::with_idle_memory(idle_memory.clone());
+    for name in disabled {
+        anyhow::ensure!(
+            server.tool_router.disable_route(name),
+            "missing MCP route: {name}"
+        );
+    }
+    spawn_mcp_idle_memory_cleanup(idle_memory, MCP_IDLE_MEMORY_SWEEP_INTERVAL);
+    Ok(server)
+}
+
 /// Run MCP server over stdio transport.
 pub async fn run_stdio() -> anyhow::Result<()> {
     run_stdio_with_lifecycle(McpLifecycleConfig::default()).await
@@ -2191,18 +2312,24 @@ pub async fn run_stdio_with_lifecycle(lifecycle: McpLifecycleConfig) -> anyhow::
         .try_init()
         .ok();
 
+    let home = crate::aicx_home::resolve()?;
+    let server = configured_mcp_server(&lifecycle, &home)?;
+    let active_tools: Vec<_> = server
+        .tool_router
+        .list_all()
+        .into_iter()
+        .map(|tool| tool.name)
+        .collect();
+
     // F-P3-18: stdio bypasses HTTP auth (no network surface) — log it so
     // the audit trail captures the security posture explicitly.
     tracing::info!(
         target: "mcp.audit",
         auth = "stdio_no_network",
-        tools = ?MCP_TOOL_SURFACE,
+        tools = ?active_tools,
         "mcp server starting (stdio)"
     );
 
-    let idle_memory = Arc::new(McpIdleMemoryManager::new(lifecycle.idle_memory_drop_after));
-    spawn_mcp_idle_memory_cleanup(idle_memory.clone(), MCP_IDLE_MEMORY_SWEEP_INTERVAL);
-    let server = AicxMcpServer::with_idle_memory(idle_memory);
     let service = match rmcp::ServiceExt::serve(server, rmcp::transport::io::stdio()).await {
         Ok(service) => service,
         Err(rmcp::service::ServerInitializeError::ConnectionClosed(_)) => {
@@ -2261,6 +2388,15 @@ pub async fn run_http_config_with_lifecycle(
     let auth_source_label = auth_config.source.describe();
     let auth_enforced = auth_config.is_enforced();
     validate_http_auth_policy(http_config.host, &auth_config)?;
+    let aicx_home = crate::aicx_home::resolve()?;
+    let server = configured_mcp_server(&lifecycle, &aicx_home)?;
+    let active_tools: Vec<_> = server
+        .tool_router
+        .list_all()
+        .into_iter()
+        .map(|tool| tool.name)
+        .collect();
+    crate::aicx_home::ensure()?;
 
     // F-P3-18: emit the truthful auth posture + tool surface as a single
     // tracing event so security review can audit boot configuration
@@ -2269,7 +2405,7 @@ pub async fn run_http_config_with_lifecycle(
         target: "mcp.audit",
         auth_enabled = auth_enforced,
         auth_source = %auth_source_label,
-        tools = ?MCP_TOOL_SURFACE,
+        tools = ?active_tools,
         host = %http_config.host,
         port = http_config.port,
         allow_any_host = http_config.allow_any_host,
@@ -2286,13 +2422,15 @@ pub async fn run_http_config_with_lifecycle(
     };
     let session_manager = configured_mcp_session_manager();
     spawn_mcp_session_cleanup(session_manager.clone(), MCP_SESSION_SWEEP_INTERVAL);
-    let idle_memory = Arc::new(McpIdleMemoryManager::new(lifecycle.idle_memory_drop_after));
-    spawn_mcp_idle_memory_cleanup(idle_memory.clone(), MCP_IDLE_MEMORY_SWEEP_INTERVAL);
     if let Some(interval) = lifecycle.auto_refresh_interval {
         spawn_mcp_auto_refresh(interval, lifecycle.auto_refresh_hours);
     }
     let service = rmcp::transport::streamable_http_server::StreamableHttpService::new(
-        move || Ok(AicxMcpServer::with_idle_memory(idle_memory.clone())),
+        move || {
+            let mut session_server = AicxMcpServer::with_idle_memory(server.idle_memory.clone());
+            session_server.tool_router = server.tool_router.clone();
+            Ok(session_server)
+        },
         session_manager,
         config,
     );
@@ -2306,7 +2444,6 @@ pub async fn run_http_config_with_lifecycle(
         }),
     );
 
-    let aicx_home = crate::aicx_home::ensure()?;
     let app = hybrid_http_app(
         http_config.clone(),
         auth_config.clone(),

@@ -19,9 +19,7 @@ pub async fn search_steer_index(
 }
 
 fn open_current_adapter() -> Result<aicx_retrieve::TantivyAdapter> {
-    let hybrid_root =
-        crate::vector_index::hybrid_root_dir(None).context("resolve global hybrid index root")?;
-    open_current_adapter_in(hybrid_root)
+    open_current_adapter_at(&crate::aicx_home::resolve()?)
 }
 
 /// Open the committed CURRENT lexical generation under a specific AICX home.
@@ -68,7 +66,8 @@ fn open_current_adapter_in(
             tantivy_meta.display()
         );
     }
-    aicx_retrieve::TantivyAdapter::new(generation).context("open CURRENT Tantivy metadata index")
+    aicx_retrieve::TantivyAdapter::open_existing(generation)
+        .context("open CURRENT Tantivy metadata index")
 }
 
 fn search_generation_metadata(
