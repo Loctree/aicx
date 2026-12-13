@@ -15,7 +15,29 @@ pub async fn search_steer_index(
     limit: usize,
 ) -> Result<Vec<serde_json::Value>> {
     let adapter = open_current_adapter()?;
-    search_generation_metadata(&adapter, filter, limit)
+    search_generation_metadata(&adapter, filter, limit, |_| true)
+}
+
+pub(crate) fn search_steer_index_visible(
+    home: &std::path::Path,
+    privacy: &crate::search_engine::IndexPrivacy,
+    filter: &SteerFilter<'_>,
+    limit: usize,
+) -> Result<(Vec<serde_json::Value>, bool)> {
+    let (adapter, manifest) = open_current_at(home)?;
+    let policy = manifest.source_policy_fingerprint.as_deref();
+    let matches = search_generation_metadata(&adapter, filter, limit, |metadata| {
+        privacy.admits_metadata(metadata, policy)
+    })?;
+    Ok((matches, privacy.policy_differs(policy)))
+}
+
+pub(crate) fn open_current_at(
+    home: &std::path::Path,
+) -> Result<(aicx_retrieve::TantivyAdapter, aicx_retrieve::Manifest)> {
+    let hybrid_root =
+        crate::vector_index::hybrid_root_dir_at(home, None).context("resolve hybrid index root")?;
+    open_current_adapter_in(hybrid_root)
 }
 
 fn open_current_adapter() -> Result<aicx_retrieve::TantivyAdapter> {
@@ -30,14 +52,12 @@ fn open_current_adapter() -> Result<aicx_retrieve::TantivyAdapter> {
 pub(crate) fn open_current_adapter_at(
     aicx_home: &std::path::Path,
 ) -> Result<aicx_retrieve::TantivyAdapter> {
-    let hybrid_root = crate::vector_index::hybrid_root_dir_at(aicx_home, None)
-        .context("resolve hybrid index root")?;
-    open_current_adapter_in(hybrid_root)
+    open_current_at(aicx_home).map(|(adapter, _)| adapter)
 }
 
 fn open_current_adapter_in(
     hybrid_root: std::path::PathBuf,
-) -> Result<aicx_retrieve::TantivyAdapter> {
+) -> Result<(aicx_retrieve::TantivyAdapter, aicx_retrieve::Manifest)> {
     let generation = crate::vector_index::resolve_hybrid_generation_dir(&hybrid_root);
     let manifest_path = generation.join("manifest.json");
     if !manifest_path.is_file() {
@@ -66,20 +86,22 @@ fn open_current_adapter_in(
             tantivy_meta.display()
         );
     }
-    aicx_retrieve::TantivyAdapter::open_existing(generation)
-        .context("open CURRENT Tantivy metadata index")
+    let adapter = aicx_retrieve::TantivyAdapter::open_existing(generation)
+        .context("open CURRENT Tantivy metadata index")?;
+    Ok((adapter, manifest))
 }
 
 fn search_generation_metadata(
     adapter: &aicx_retrieve::TantivyAdapter,
     filter: &SteerFilter<'_>,
     limit: usize,
+    mut admits: impl FnMut(&serde_json::Value) -> bool,
 ) -> Result<Vec<serde_json::Value>> {
     if limit == 0 {
         return Ok(Vec::new());
     }
     let mut matches = adapter.scan_metadata(adapter.doc_count, |metadata| {
-        metadata_matches(metadata, filter)
+        metadata_matches(metadata, filter) && admits(metadata)
     })?;
     for metadata in &mut matches {
         if metadata.get("path").is_none()
@@ -194,7 +216,7 @@ mod tests {
             project: Some("vetcoders/aicx"),
             ..SteerFilter::default()
         };
-        let matches = search_generation_metadata(&adapter, &filter, 10).unwrap();
+        let matches = search_generation_metadata(&adapter, &filter, 10, |_| true).unwrap();
 
         assert_eq!(matches.len(), 2);
         assert_eq!(matches[0]["date"], "2026-07-23");

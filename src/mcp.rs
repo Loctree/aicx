@@ -690,11 +690,12 @@ fn search_project_scopes(
     aicx_home: &std::path::Path,
     projects: &[String],
     match_mode: legacy_archive::ProjectMatchMode,
+    privacy: &crate::search_engine::IndexPrivacy,
 ) -> Result<Vec<Option<String>>, McpError> {
     if projects.is_empty() {
         return Ok(vec![None]);
     }
-    let resolution = resolve_mcp_projects(aicx_home, projects, match_mode, true)?;
+    let resolution = resolve_visible_mcp_projects(aicx_home, projects, match_mode, true, privacy)?;
     Ok(resolution.selected.into_iter().map(Some).collect())
 }
 
@@ -729,6 +730,52 @@ fn project_resolution_mcp_error(error: legacy_archive::ProjectResolutionError) -
     McpError::invalid_params(format!("Project filter: {error}"), Some(payload))
 }
 
+fn load_index_privacy(
+    home: &std::path::Path,
+) -> Result<crate::search_engine::IndexPrivacy, McpError> {
+    crate::search_engine::IndexPrivacy::load(home)
+        .map_err(|_| McpError::internal_error("unable to load live AICX privacy policy", None))
+}
+
+fn resolve_visible_mcp_projects(
+    home: &std::path::Path,
+    projects: &[String],
+    match_mode: legacy_archive::ProjectMatchMode,
+    include_index: bool,
+    privacy: &crate::search_engine::IndexPrivacy,
+) -> Result<legacy_archive::ProjectIdentityResolution, McpError> {
+    let mut corpus = std::collections::BTreeSet::new();
+    if home.is_dir() {
+        corpus.extend(
+            legacy_archive::scan_context_files_at(home)
+                .map_err(|_| McpError::internal_error("unable to read visible AICX store", None))?
+                .into_iter()
+                .map(|file| file.project),
+        );
+    }
+    if include_index {
+        corpus.extend(
+            privacy
+                .visible_catalog()
+                .filter_map(|entry| entry.project.clone()),
+        );
+    }
+    let corpus: Vec<_> = corpus.into_iter().collect();
+    legacy_archive::require_project_resolution(projects, &corpus, match_mode)
+        .map_err(project_resolution_mcp_error)
+}
+
+fn flag_live_privacy(payload: String, changed: bool) -> Result<String, McpError> {
+    if !changed {
+        return Ok(payload);
+    }
+    let mut value: serde_json::Value = serde_json::from_str(&payload)
+        .map_err(|_| McpError::internal_error("serialize AICX privacy status", None))?;
+    value[crate::search_engine::LIVE_PRIVACY_REASON] = serde_json::Value::Bool(true);
+    Ok(value.to_string())
+}
+
+#[cfg(test)]
 fn resolve_mcp_projects(
     aicx_home: &std::path::Path,
     projects: &[String],
@@ -1075,9 +1122,22 @@ fn build_mcp_semantic_filters(
             date_hi,
             hours_cutoff,
             legacy_dense: false,
-            deep: params
-                .deep
-                .unwrap_or_else(crate::vector_index::current_has_semantic_index),
+            deep: params.deep.unwrap_or_else(|| {
+                crate::aicx_home::resolve()
+                    .ok()
+                    .and_then(|home| crate::vector_index::hybrid_root_dir_at(&home, None).ok())
+                    .and_then(|root| {
+                        aicx_retrieve::Manifest::read_from_path(
+                            &crate::vector_index::resolve_hybrid_generation_dir(&root)
+                                .join("manifest.json"),
+                        )
+                        .ok()
+                    })
+                    .is_some_and(|manifest| {
+                        manifest.dense_kind == aicx_retrieve::MMAP_DENSE_KIND
+                            && manifest.dense_count > 0
+                    })
+            }),
         },
     }
 }
@@ -1352,8 +1412,9 @@ impl AicxMcpServer {
             .unwrap_or_else(|| project.clone().into_iter().collect());
         let aicx_home = crate::aicx_home::resolve()
             .map_err(|e| McpError::internal_error(format!("AICX home error: {e}"), None))?;
+        let privacy = Arc::new(load_index_privacy(&aicx_home)?);
         let project_scopes_owned =
-            search_project_scopes(&aicx_home, &owned_projects, project_match)?;
+            search_project_scopes(&aicx_home, &owned_projects, project_match, &privacy)?;
         let project_scopes: Vec<Option<&str>> = project_scopes_owned
             .iter()
             .map(|scope| scope.as_deref())
@@ -1390,9 +1451,12 @@ impl AicxMcpServer {
         };
         let first_request = request.clone();
         let first_query = query.clone();
-        let retrieval = tokio::task::spawn_blocking(move || first_request.retrieve(&first_query))
-            .await
-            .map_err(|_| McpError::internal_error("published search worker failed", None))?;
+        let first_privacy = privacy.clone();
+        let retrieval = tokio::task::spawn_blocking(move || {
+            first_request.retrieve_with_privacy(&first_query, &first_privacy, true)
+        })
+        .await
+        .map_err(|_| McpError::internal_error("published search worker failed", None))?;
         let attach = |info: &crate::retrieval_quality::SearchTelemetry, payload| {
             info.attach(payload)
                 .map_err(|_| McpError::internal_error("serialize retrieval quality", None))
@@ -1415,7 +1479,39 @@ impl AicxMcpServer {
         if pass.dense_failure == Some("embedder_unavailable") {
             self.mark_embedder_unavailable(Instant::now(), MCP_EMBEDDER_NEGATIVE_TTL);
         }
+        let snapshot = pass.filtered.outcome.retrieval_status.clone();
+        let privacy_changed = snapshot.as_ref().is_some_and(|status| {
+            status.freshness_reason == crate::search_engine::LIVE_PRIVACY_REASON
+        });
+        pass.filtered
+            .outcome
+            .results
+            .retain(|hit| privacy.admits_result(hit));
         telemetry.apply(&quality, &query, &request, &mut pass).await;
+        pass.filtered
+            .outcome
+            .results
+            .retain(|hit| privacy.admits_result(hit));
+        if pass
+            .filtered
+            .outcome
+            .retrieval_status
+            .as_ref()
+            .map(|status| status.generation_id.as_str())
+            != snapshot
+                .as_ref()
+                .map(|status| status.generation_id.as_str())
+        {
+            pass.filtered.outcome.retrieval_status = None;
+            pass.filtered.outcome.scanned = pass.filtered.outcome.results.len();
+            pass.filtered.diagnostic = None;
+        } else if let Some(snapshot) = snapshot
+            && let Some(status) = pass.filtered.outcome.retrieval_status.as_mut()
+        {
+            status.source_chunk_count = snapshot.source_chunk_count;
+            status.lexical_doc_count = snapshot.lexical_doc_count;
+            status.dense_count = snapshot.dense_count;
+        }
         let crate::search_engine::FilteredSemanticOutcome {
             outcome,
             diagnostic: pushdown_diagnostic,
@@ -1467,7 +1563,8 @@ impl AicxMcpServer {
                         McpError::internal_error(format!("Attach index snapshot: {e}"), None)
                     })?;
             return Ok(CallToolResult::success(vec![ContentBlock::text(attach(
-                &telemetry, payload,
+                &telemetry,
+                flag_live_privacy(payload, privacy_changed)?,
             )?)]));
         }
 
@@ -1519,7 +1616,8 @@ impl AicxMcpServer {
                 })?;
 
         Ok(CallToolResult::success(vec![ContentBlock::text(attach(
-            &telemetry, payload,
+            &telemetry,
+            flag_live_privacy(payload, privacy_changed)?,
         )?)]))
     }
 
@@ -1587,11 +1685,13 @@ impl AicxMcpServer {
         };
         let aicx_home = crate::aicx_home::resolve()
             .map_err(|e| McpError::internal_error(format!("AICX home error: {e}"), None))?;
-        let resolution = resolve_mcp_projects(
+        let privacy = load_index_privacy(&aicx_home)?;
+        let resolution = resolve_visible_mcp_projects(
             &aicx_home,
             std::slice::from_ref(&requested_project),
             project_match,
             false,
+            &privacy,
         )?;
         let mut scored = Vec::new();
 
@@ -1759,8 +1859,11 @@ impl AicxMcpServer {
         let project_match = parse_project_match(params.project_match.as_deref())?;
         let aicx_home = crate::aicx_home::resolve()
             .map_err(|e| McpError::internal_error(format!("AICX home error: {e}"), None))?;
-        let project_scopes = search_project_scopes(&aicx_home, &owned_projects, project_match)?;
+        let privacy = load_index_privacy(&aicx_home)?;
+        let project_scopes =
+            search_project_scopes(&aicx_home, &owned_projects, project_match, &privacy)?;
         let mut metadatas = Vec::new();
+        let mut policy_changed = false;
 
         for project in project_scopes {
             let filter = crate::steer_index::SteerFilter {
@@ -1773,9 +1876,11 @@ impl AicxMcpServer {
                 date_lo: date_lo.as_deref(),
                 date_hi: date_hi.as_deref(),
             };
-            let mut batch = crate::steer_index::search_steer_index(&filter, limit)
-                .await
-                .map_err(|e| McpError::internal_error(format!("Index error: {e}"), None))?;
+            let (mut batch, changed) = crate::steer_index::search_steer_index_visible(
+                &aicx_home, &privacy, &filter, limit,
+            )
+            .map_err(|e| McpError::internal_error(format!("Index error: {e}"), None))?;
+            policy_changed |= changed;
             metadatas.append(&mut batch);
         }
         dedup_metadata_by_path(&mut metadatas);
@@ -1813,8 +1918,6 @@ impl AicxMcpServer {
         }
         metadatas.truncate(limit);
 
-        let aicx_home = crate::aicx_home::resolve()
-            .map_err(|e| McpError::internal_error(format!("AICX home error: {e}"), None))?;
         let oracle_status = OracleStatus::metadata_steer(
             &aicx_home,
             metadatas.len(),
@@ -1853,7 +1956,9 @@ impl AicxMcpServer {
             .map_err(|e| McpError::internal_error(format!("Serialize steer JSON: {e}"), None))?
         };
 
-        Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(
+            flag_live_privacy(json, policy_changed)?,
+        )]))
     }
 
     #[tool(
@@ -1920,6 +2025,7 @@ impl AicxMcpServer {
         let project_match = parse_project_match(params.project_match.as_deref())?;
         let aicx_home = crate::aicx_home::resolve()
             .map_err(|e| McpError::internal_error(format!("AICX home error: {e}"), None))?;
+        let privacy = load_index_privacy(&aicx_home)?;
         let project_resolution = if owned_projects.is_empty() {
             legacy_archive::ProjectIdentityResolution {
                 selected: Vec::new(),
@@ -1928,7 +2034,13 @@ impl AicxMcpServer {
                 match_mode: project_match,
             }
         } else {
-            resolve_mcp_projects(&aicx_home, &owned_projects, project_match, true)?
+            resolve_visible_mcp_projects(
+                &aicx_home,
+                &owned_projects,
+                project_match,
+                true,
+                &privacy,
+            )?
         };
         let effective_projects = project_resolution.selected.clone();
 
@@ -1946,14 +2058,25 @@ impl AicxMcpServer {
             agent: params.agent.clone(),
             date_lo: params.since.clone(),
             date_hi: params.until.clone(),
-            full_source_scan: params.full_rescan,
+            full_source_scan: params.full_rescan
+                || !privacy.can_use_reader_cache().map_err(|_| {
+                    McpError::internal_error("unable to load live AICX privacy policy", None)
+                })?,
         };
-        let extraction = intents::extract_intents_with_stats_for_projects_filtered(
-            &config,
-            &effective_projects,
-            &source_filter,
-        )
-        .map_err(|e| McpError::internal_error(format!("Extract intents: {e}"), None))?;
+        let mut extraction =
+            intents::extract_intents_from_root_at_for_projects_with_stats_filtered(
+                &config,
+                &effective_projects,
+                &source_filter,
+                &aicx_home,
+                chrono::Utc::now(),
+            )
+            .map_err(|e| McpError::internal_error(format!("Extract intents: {e}"), None))?;
+        privacy
+            .retain_visible_intent_sources(&mut extraction)
+            .map_err(|_| {
+                McpError::internal_error("unable to read visible AICX intent sources", None)
+            })?;
         let records = extraction.records;
 
         let limit_capped = params.limit.min(500);
@@ -2039,7 +2162,7 @@ impl AicxMcpServer {
         tracing::info!(target: "mcp.audit", tool_name = "aicx_index_status", "mcp tool invoked");
         let aicx_home = crate::aicx_home::resolve()
             .map_err(|e| McpError::internal_error(format!("AICX home error: {e}"), None))?;
-        let status = api::index_status_at(&aicx_home, params.project.as_deref())
+        let status = api::visible_index_status_at(&aicx_home, params.project.as_deref())
             .map_err(|e| McpError::internal_error(format!("index status: {e}"), None))?;
         let json = serde_json::to_string(&status).map_err(|e| {
             McpError::internal_error(format!("Serialize index status JSON: {e}"), None)

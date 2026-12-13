@@ -336,7 +336,9 @@ pub fn scan_context_files_raw() -> Result<Vec<StoredContextFile>> {
 pub fn scan_context_files_at(base: &Path) -> Result<Vec<StoredContextFile>> {
     let base = sanitize::validate_dir_path(base)?;
     let ignore = load_ignore_matcher_at(&base)?;
-    scan_context_files_with_ignore(&base, &ignore)
+    let mut files = scan_context_files_with_ignore(&base, &ignore)?;
+    filter_visible_store_files(&base, &mut files)?;
+    Ok(files)
 }
 
 pub fn scan_context_files_project_at(
@@ -365,6 +367,7 @@ pub fn scan_context_files_project_at(
         scan_non_repository_store(&non_repo_root, &ignore, &mut files)?;
     }
 
+    filter_visible_store_files(&base, &mut files)?;
     sort_context_files(&mut files);
     Ok(files)
 }
@@ -394,6 +397,90 @@ fn scan_context_files_with_ignore(
     sort_context_files(&mut files);
 
     Ok(files)
+}
+
+fn filter_visible_store_files(base: &Path, files: &mut Vec<StoredContextFile>) -> Result<()> {
+    #[cfg(feature = "app")]
+    let home = crate::source_path::discovery_home().unwrap_or_else(|| base.to_path_buf());
+    #[cfg(not(feature = "app"))]
+    let home = crate::os_user_home().unwrap_or_else(|| base.to_path_buf());
+    let ignore = load_repo_path_ignore(base, &home)?;
+    if ignore.is_empty() {
+        return Ok(());
+    }
+
+    // Some historical cards only record a project slug. Consult catalog
+    // attribution where it proves a denied checkout.
+    #[cfg(feature = "app")]
+    let denied_projects: BTreeSet<_> = crate::catalog::read_entries_at(base)?
+        .into_iter()
+        .filter(|entry| ignore.ignores_cwd(entry.cwd.as_deref()))
+        .filter_map(|entry| entry.project.map(|project| project.to_ascii_lowercase()))
+        .collect();
+    #[cfg(not(feature = "app"))]
+    let denied_projects = BTreeSet::<String>::new();
+
+    files.retain(|file| {
+        if ignore.ignores_cwd(file.path.to_str()) || ignore.ignores_cwd(Some(&file.project)) {
+            return false;
+        }
+        let Some(metadata) = visible_store_card_metadata(&ignore, &file.path) else {
+            return false;
+        };
+        metadata
+            .get("cwd")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|cwd| !cwd.trim().is_empty())
+            || !denied_projects.contains(&file.project.to_ascii_lowercase())
+    });
+    Ok(())
+}
+
+#[cfg(feature = "app")]
+pub(crate) fn store_card_paths_visible(ignore: &RepoPathIgnoreMatcher, path: &Path) -> bool {
+    visible_store_card_metadata(ignore, path).is_some()
+}
+
+fn visible_store_card_metadata(
+    ignore: &RepoPathIgnoreMatcher,
+    path: &Path,
+) -> Option<serde_json::Value> {
+    let sidecar = sidecar_path_for_chunk(path);
+    let metadata = match fs::symlink_metadata(&sidecar) {
+        Ok(_) => match sanitize::read_to_string_validated(&sidecar)
+            .and_then(|raw| Ok(serde_json::from_str::<serde_json::Value>(&raw)?))
+        {
+            Ok(metadata) if metadata.is_object() => metadata,
+            _ => return None,
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => serde_json::Value::Null,
+        Err(_) => return None,
+    };
+    metadata_paths_visible(ignore, &metadata).then_some(metadata)
+}
+
+pub(crate) fn metadata_paths_visible(
+    ignore: &RepoPathIgnoreMatcher,
+    metadata: &serde_json::Value,
+) -> bool {
+    let path_fields = [
+        "cwd",
+        "project",
+        "path",
+        "source_path",
+        "source_catalog_path",
+        "source_file",
+    ];
+    let workdir_fields = ["scope_workdirs", "workdirs"];
+    path_fields
+        .into_iter()
+        .all(|field| !ignore.ignores_cwd(metadata.get(field).and_then(serde_json::Value::as_str)))
+        && workdir_fields.into_iter().all(|field| {
+            metadata
+                .get(field)
+                .and_then(serde_json::Value::as_array)
+                .is_none_or(|paths| paths.iter().all(|path| !ignore.ignores_cwd(path.as_str())))
+        })
 }
 
 fn sort_context_files(files: &mut [StoredContextFile]) {

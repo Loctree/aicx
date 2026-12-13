@@ -23,7 +23,7 @@ std::thread_local! {
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use aicx_retrieve::{
     ExecutedPath, LexicalEvidenceClass, RequestedMode, RetrievalCompleteness, RetrievalEvidence,
@@ -224,6 +224,176 @@ pub struct HybridRetrievalStatus {
     pub dense_kind: String,
     pub corpus_freshness: String,
     pub freshness_reason: &'static str,
+}
+
+pub(crate) const LIVE_PRIVACY_REASON: &str = "privacy_policy_newer_than_index";
+
+/// A read-only view of the publisher's local scope receipts. This ledger
+/// records the actual span cwds and tool workdirs, including absorbed windows.
+#[derive(Deserialize)]
+struct PublishedScopeLedger {
+    repo_path_ignore_fingerprint: String,
+    sessions: HashMap<String, PublishedScopeRow>,
+}
+
+#[derive(Deserialize)]
+struct PublishedScopeRow {
+    source_path: String,
+    extract_relpath: String,
+    scope_paths: Vec<String>,
+    scope_environment: String,
+    scope_unattributed: bool,
+    withheld: bool,
+}
+
+pub(crate) struct IndexPrivacy {
+    home: std::path::PathBuf,
+    gate: crate::privacy_gate::PrivacyGate,
+    fingerprint: String,
+    entries: HashMap<String, crate::catalog::CatalogEntry>,
+    scope_ledger: Option<PublishedScopeLedger>,
+}
+
+impl IndexPrivacy {
+    pub(crate) fn load(home: &Path) -> anyhow::Result<Self> {
+        let discovery = crate::source_path::discovery_home().unwrap_or_else(|| home.to_path_buf());
+        let gate = crate::privacy_gate::PrivacyGate::load(home, &discovery)?;
+        let fingerprint = gate.repo_ignore().fingerprint();
+        let entries = crate::catalog::read_entries_at(home)?
+            .into_iter()
+            .map(|entry| (format!("{}:{}", entry.agent, entry.session_id), entry))
+            .collect();
+        let scope_ledger = if gate.repo_ignore().is_empty() {
+            None
+        } else {
+            crate::source_path::open_under_aicx_home(
+                home,
+                &home.join("indexed/_all/source_parse_state.v1.json"),
+            )
+            .ok()
+            .and_then(|file| serde_json::from_reader(std::io::BufReader::new(file)).ok())
+        };
+        Ok(Self {
+            home: home.to_path_buf(),
+            gate,
+            fingerprint,
+            entries,
+            scope_ledger,
+        })
+    }
+
+    pub(crate) fn can_use_reader_cache(&self) -> anyhow::Result<bool> {
+        self.gate.can_use_reader_cache(&self.home)
+    }
+
+    pub(crate) fn retain_visible_intent_sources(
+        &self,
+        extraction: &mut crate::intents::IntentExtraction,
+    ) -> anyhow::Result<()> {
+        let catalog = crate::catalog::read_entries_at(&self.home)?;
+        self.gate
+            .retain_visible_intent_sources(&catalog, extraction);
+        Ok(())
+    }
+
+    pub(crate) fn policy_differs(&self, published: Option<&str>) -> bool {
+        published.map_or(!self.gate.repo_ignore().is_empty(), |policy| {
+            policy != self.fingerprint
+        })
+    }
+
+    pub(crate) fn visible_catalog(&self) -> impl Iterator<Item = &crate::catalog::CatalogEntry> {
+        self.entries
+            .values()
+            .filter(|entry| self.gate.admits_catalog_entry(entry))
+    }
+
+    pub(crate) fn admits_metadata(
+        &self,
+        metadata: &serde_json::Value,
+        published: Option<&str>,
+    ) -> bool {
+        let string = |field| metadata.get(field).and_then(serde_json::Value::as_str);
+        let Some(path) = string("source_path").or_else(|| string("path")) else {
+            return false;
+        };
+        let path = self.home.join(path);
+        if !self.gate.admits_source_path(&path)
+            || !crate::legacy_archive::metadata_paths_visible(self.gate.repo_ignore(), metadata)
+        {
+            return false;
+        }
+        let source = string("source_catalog_path");
+        if let Some(source) = source
+            && !self.gate.admits_source_path(Path::new(source))
+        {
+            return false;
+        }
+
+        let key = string("agent")
+            .zip(string("session_id"))
+            .map(|(agent, id)| format!("{agent}:{id}"));
+        let entry = key.as_ref().and_then(|key| self.entries.get(key));
+        if entry.is_some_and(|entry| !self.gate.admits_catalog_entry(entry)) {
+            return false;
+        }
+        if source.is_none() && !path.starts_with(self.home.join("extracts")) {
+            return self.gate.repo_ignore().is_empty()
+                || crate::legacy_archive::store_card_paths_visible(self.gate.repo_ignore(), &path);
+        }
+        let Some((key, entry)) = key.as_ref().zip(entry) else {
+            return false;
+        };
+        if source.is_some_and(|source| source != entry.source_path) {
+            return false;
+        }
+        if self.gate.repo_ignore().is_empty() || !self.policy_differs(published) {
+            return true;
+        }
+        // A changed policy may deny a workdir absent from the hit's projected
+        // cwd. Serve a stored source extract only with scope evidence from
+        // the policy under which it was published.
+        self.scope_ledger
+            .as_ref()
+            .filter(|ledger| published == Some(ledger.repo_path_ignore_fingerprint.as_str()))
+            .and_then(|ledger| ledger.sessions.get(key))
+            .is_some_and(|row| {
+                !row.withheld
+                    && !row.scope_unattributed
+                    && !row.scope_environment.is_empty()
+                    && row.source_path == entry.source_path
+                    && self.home.join(&row.extract_relpath) == path
+                    && row
+                        .scope_paths
+                        .iter()
+                        .all(|cwd| !self.gate.repo_ignore().ignores_cwd(Some(cwd)))
+            })
+    }
+
+    pub(crate) fn admits_result(&self, hit: &FuzzyResult) -> bool {
+        let path = self.home.join(&hit.path);
+        let ignore = self.gate.repo_ignore();
+        if !self.gate.admits_source_path(&path)
+            || ignore.ignores_cwd(hit.cwd.as_deref())
+            || ignore.ignores_cwd(path.to_str())
+        {
+            return false;
+        }
+        let mut matched = false;
+        for entry in self.entries.values().filter(|entry| {
+            (entry.agent == hit.agent
+                && hit.session_id.as_ref().is_some_and(|id| {
+                    id == &entry.session_id || Some(id) == entry.logical_session_id.as_ref()
+                }))
+                || Path::new(&entry.source_path) == path
+        }) {
+            matched = true;
+            if !self.gate.admits_catalog_entry(entry) {
+                return false;
+            }
+        }
+        matched || !path.starts_with(self.home.join("extracts"))
+    }
 }
 
 /// What re-admits a generation after a privacy-policy change. A lexical-only
@@ -610,10 +780,12 @@ pub fn try_semantic_search(
         frame_kind_filter,
         kind_filter,
         None,
+        None,
     )
     .map(|(outcome, _)| outcome)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn try_semantic_search_with_boundary(
     store_root: &Path,
     query: &str,
@@ -622,6 +794,7 @@ fn try_semantic_search_with_boundary(
     frame_kind_filter: Option<FrameKind>,
     kind_filter: Option<&str>,
     candidate_filters: Option<&SemanticSearchFilters>,
+    privacy: Option<&IndexPrivacy>,
 ) -> std::result::Result<(SemanticOutcome, CandidateBoundary), SemanticError> {
     validate_search_frame_kind(frame_kind_filter)?;
     // Doctrine (2026-07-23): always query the published `_all` hybrid
@@ -666,6 +839,7 @@ fn try_semantic_search_with_boundary(
                 frame_kind_filter,
                 kind_filter,
                 candidate_filters,
+                privacy,
             )?
         };
         boundary.examined = boundary.examined.saturating_add(scope_boundary.examined);
@@ -903,6 +1077,7 @@ fn try_lexical_search_native(
     frame_kind_filter: Option<FrameKind>,
     kind_filter: Option<&str>,
     candidate_filters: Option<&SemanticSearchFilters>,
+    privacy: Option<&IndexPrivacy>,
 ) -> std::result::Result<(SemanticOutcome, CandidateBoundary), SemanticError> {
     if query.trim().is_empty() {
         return Err(SemanticError::NoResults {
@@ -981,8 +1156,9 @@ fn try_lexical_search_native(
         &manifest.source_policy_fingerprint,
     ) {
         ("2.0" | "3.0", Some(expected)) => {
-            if crate::source_index::current_policy_fingerprint().map_err(|_| policy_error())?
-                != *expected
+            if privacy.is_none()
+                && crate::source_index::current_policy_fingerprint().map_err(|_| policy_error())?
+                    != *expected
             {
                 return Err(SemanticError::RetrievalManifestStale {
                     path: manifest_path.clone(),
@@ -1062,6 +1238,11 @@ fn try_lexical_search_native(
         })
     })?;
 
+    let published_policy = manifest.source_policy_fingerprint.as_deref();
+    let mut raw = raw;
+    if let Some(privacy) = privacy {
+        raw.retain(|hit| privacy.admits_metadata(&hit.metadata, published_policy));
+    }
     let examined = raw.len();
     let mut hits: Vec<aicx_retrieve::Hit> = raw
         .into_iter()
@@ -1174,7 +1355,26 @@ fn try_lexical_search_native(
     rank_lexical_candidates(query, &mut results);
     let mut results = dedupe_semantic_results(results);
     results.truncate(limit);
-    let retrieval_status = HybridRetrievalStatus::from(&manifest);
+    let mut retrieval_status = HybridRetrievalStatus::from(&manifest);
+    if let Some(privacy) = privacy {
+        // Count visible metadata without materializing it for the client.
+        let mut visible = 0;
+        lexical
+            .scan_metadata(lexical.doc_count, |metadata| {
+                visible += usize::from(privacy.admits_metadata(metadata, published_policy));
+                false
+            })
+            .map_err(|_| policy_error())?;
+        retrieval_status.source_chunk_count = visible;
+        retrieval_status.lexical_doc_count = visible;
+        if visible < manifest.lexical_doc_count {
+            retrieval_status.dense_count = 0;
+        }
+        if privacy.policy_differs(published_policy) {
+            retrieval_status.corpus_freshness = "stale".into();
+            retrieval_status.freshness_reason = LIVE_PRIVACY_REASON;
+        }
+    }
     let source_probe_timed_out = retrieval_status.freshness_reason == "source_probe_timed_out";
     // Prefer indexed preview metadata. Only open source files when preview is
     // empty, the path exists, and the source freshness probe did not time out —
@@ -2770,6 +2970,24 @@ impl PublishedHits {
 
 impl PublishedSearch {
     pub fn retrieve(&self, query: &str) -> Result<PublishedHits, SemanticError> {
+        let privacy = IndexPrivacy::load(&self.home).map_err(|_| self.privacy_error())?;
+        self.retrieve_with_privacy(query, &privacy, false)
+    }
+
+    fn privacy_error(&self) -> SemanticError {
+        SemanticError::RetrievalManifestStale {
+            path: self.home.clone(),
+            reason: "unable to load live AICX privacy policy".into(),
+            recommendation: "inspect AICX privacy settings and catalog".into(),
+        }
+    }
+
+    pub(crate) fn retrieve_with_privacy(
+        &self,
+        query: &str,
+        privacy: &IndexPrivacy,
+        allow_live_snapshot: bool,
+    ) -> Result<PublishedHits, SemanticError> {
         validate_search_frame_kind(self.frame)?;
         if query.trim().is_empty() || query.contains('\0') {
             return Err(SemanticError::InvalidQuery {
@@ -2783,9 +3001,25 @@ impl PublishedSearch {
             .map(Option::as_deref)
             .collect::<Vec<_>>();
         let retrieve = |filters: &SemanticSearchFilters| {
-            let mut result = try_semantic_search_filtered(
-                &self.home, query, self.limit, &scopes, self.frame, self.kind, filters,
+            let mut result = try_semantic_search_filtered_with_privacy(
+                &self.home,
+                query,
+                self.limit,
+                &scopes,
+                self.frame,
+                self.kind,
+                filters,
+                allow_live_snapshot.then_some(privacy),
             )?;
+            let before = result.outcome.results.len();
+            result
+                .outcome
+                .results
+                .retain(|hit| privacy.admits_result(hit));
+            if before != result.outcome.results.len() && (filters.deep || filters.legacy_dense) {
+                result.outcome.scanned = result.outcome.results.len();
+                result.diagnostic = None;
+            }
             // The distill axis is an indexed scalar, already enforced by retrieval.
             if let Some(kind) = self.kind.filter(|kind| *kind != "distill:decision") {
                 result.outcome.results.retain(|hit| hit.kind == kind);
@@ -2821,11 +3055,31 @@ impl PublishedSearch {
                 dense_failure: None,
             });
         }
-        let failure = if self.embedder_cached_unavailable {
+        let policy_changed = base
+            .outcome
+            .retrieval_status
+            .as_ref()
+            .is_some_and(|status| status.freshness_reason == LIVE_PRIVACY_REASON);
+        let failure = if policy_changed {
+            LIVE_PRIVACY_REASON
+        } else if self.embedder_cached_unavailable {
             "embedder_negative_cache"
         } else {
             match retrieve(&self.filters) {
                 Ok(mut filtered) => {
+                    if allow_live_snapshot
+                        && let (Some(dense), Some(lexical)) = (
+                            filtered.outcome.retrieval_status.as_mut(),
+                            base.outcome.retrieval_status.as_ref(),
+                        )
+                        && dense.generation_id == lexical.generation_id
+                    {
+                        dense.source_chunk_count = lexical.source_chunk_count;
+                        dense.lexical_doc_count = lexical.lexical_doc_count;
+                        dense.dense_count = lexical.dense_count;
+                        filtered.outcome.scanned = filtered.outcome.results.len();
+                        filtered.diagnostic = None;
+                    }
                     // Semantic retrieval augments the validated lexical pool;
                     // it must not hide a strong Tantivy answer from reranking.
                     merge_lexical_candidates(&base.outcome.results, &mut filtered.outcome.results);
@@ -2941,6 +3195,29 @@ pub fn try_semantic_search_filtered(
     kind_filter: Option<&str>,
     post_filters: &SemanticSearchFilters,
 ) -> std::result::Result<FilteredSemanticOutcome, SemanticError> {
+    try_semantic_search_filtered_with_privacy(
+        aicx_home,
+        query,
+        user_limit,
+        project_filters,
+        frame_kind_filter,
+        kind_filter,
+        post_filters,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_semantic_search_filtered_with_privacy(
+    aicx_home: &Path,
+    query: &str,
+    user_limit: usize,
+    project_filters: &[Option<&str>],
+    frame_kind_filter: Option<FrameKind>,
+    kind_filter: Option<&str>,
+    post_filters: &SemanticSearchFilters,
+    privacy: Option<&IndexPrivacy>,
+) -> Result<FilteredSemanticOutcome, SemanticError> {
     let fetch_limit = semantic_fetch_limit(user_limit, frame_kind_filter, post_filters);
 
     let (outcome, candidate_boundary) = try_semantic_search_with_boundary(
@@ -2951,6 +3228,7 @@ pub fn try_semantic_search_filtered(
         frame_kind_filter,
         kind_filter,
         Some(post_filters),
+        privacy,
     )?;
 
     let SemanticSearchOutcome {
@@ -3620,6 +3898,11 @@ pub fn fuzzy_search_with_post_filters(
     let fetch_limit = fuzzy_fetch_limit(limit, post_filters.is_active());
     let (mut results, scanned) =
         crate::rank::fuzzy_search_store(aicx_home, query, fetch_limit, project_scopes, frame_kind)?;
+    let home = crate::source_path::discovery_home().unwrap_or_else(|| aicx_home.to_path_buf());
+    let ignore = crate::legacy_archive::load_repo_path_ignore(aicx_home, &home)?;
+    results.retain(|hit| {
+        !ignore.ignores_cwd(hit.cwd.as_deref()) && !ignore.ignores_cwd(Some(&hit.path))
+    });
     apply_fuzzy_post_filters(&mut results, post_filters);
     // Doctrine 2026-07-23: filesystem-fuzzy is the last resort when no
     // hybrid index exists. Recency-ranked literal — not letter-soup of

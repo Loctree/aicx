@@ -352,6 +352,24 @@ pub fn index_status_at(base: &Path, project: Option<&str>) -> Result<IndexStatus
     index_status_at_with_sessions(base, project, None)
 }
 
+#[cfg(feature = "app")]
+pub(crate) fn visible_index_status_at(base: &Path, project: Option<&str>) -> Result<IndexStatus> {
+    let privacy = crate::search_engine::IndexPrivacy::load(base)?;
+    if let Some(status) = hybrid_current_index_status_scoped(base, project, None, Some(&privacy))? {
+        return Ok(status);
+    }
+    legacy_index_status(
+        base,
+        project,
+        None,
+        privacy
+            .visible_catalog()
+            .map(|entry| (entry.project.clone(), entry.source_mtime_ns))
+            .collect(),
+        true,
+    )
+}
+
 /// (project, source_mtime_ns) per catalog row — the census fingerprint is the
 /// zero-walk freshness truth for status surfaces.
 #[cfg(feature = "app")]
@@ -392,30 +410,68 @@ fn index_status_at_with_sessions(
         return Ok(status);
     }
 
-    let project_bucket = canonical_bucket_name(project);
+    legacy_index_status(
+        base,
+        project,
+        source_sessions_override,
+        catalog_rows_for_status(base),
+        false,
+    )
+}
+
+fn legacy_index_status(
+    base: &Path,
+    project: Option<&str>,
+    source_sessions_override: Option<&[SessionInfo]>,
+    catalog_rows: Vec<(Option<String>, Option<u64>)>,
+    private: bool,
+) -> Result<IndexStatus> {
+    let residual_mill_present = residual_store_surface_present(base);
+    let chunks = if residual_mill_present {
+        crate::legacy_archive::scan_context_files_project_at(base, project).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let known_project = project.is_none_or(|filter| {
+        chunks
+            .iter()
+            .any(|chunk| chunk.project.eq_ignore_ascii_case(filter.trim()))
+            || catalog_rows.iter().any(|(project, _)| {
+                project
+                    .as_deref()
+                    .is_some_and(|label| label.eq_ignore_ascii_case(filter.trim()))
+            })
+    });
+    let unknown_private_project = private && !known_project;
+    let project_bucket = if unknown_private_project {
+        "_unknown".to_owned()
+    } else {
+        canonical_bucket_name(project)
+    };
     let semantic_index_path = semantic_index_path_for_bucket(base, &project_bucket);
     let temp_index_path = semantic_index_path.with_extension("ndjson.tmp");
-    let semantic_index_mtime = semantic_index_path
-        .metadata()
-        .ok()
-        .and_then(|metadata| metadata.modified().ok());
-    let temp_metadata = temp_index_path.metadata().ok();
+    let semantic_index_mtime = (!unknown_private_project)
+        .then(|| semantic_index_path.metadata().ok()?.modified().ok())
+        .flatten();
+    let temp_metadata = (!unknown_private_project)
+        .then(|| temp_index_path.metadata().ok())
+        .flatten();
     let temp_index_mtime = temp_metadata
         .as_ref()
         .and_then(|metadata| metadata.modified().ok());
-    let temp_index_bytes = temp_metadata.as_ref().map(|metadata| metadata.len());
+    let temp_index_bytes = (!private)
+        .then(|| temp_metadata.as_ref().map(|metadata| metadata.len()))
+        .flatten();
     let semantic_index_present = semantic_index_mtime.is_some();
     let temp_index_present = temp_index_mtime.is_some();
 
     // Boundedness first: when CURRENT/catalog/residual mill are all absent,
     // report Missing immediately. Never walk live agent trees (codex 42 GB,
     // claude 5.9 GB) just to print "missing" — audit measured >60 s hangs.
-    let catalog_rows = catalog_rows_for_status(base);
     let catalog_entries: Vec<Option<String>> = catalog_rows
         .iter()
         .map(|(project, _)| project.clone())
         .collect();
-    let residual_mill_present = residual_store_surface_present(base);
     if catalog_entries.is_empty()
         && !residual_mill_present
         && !semantic_index_present
@@ -513,9 +569,7 @@ fn index_status_at_with_sessions(
             temp_index_bytes: None,
             readiness: IndexReadiness::Missing,
             backend: "catalog_only".to_string(),
-            project_bucket: project_filter
-                .map(|filter| canonical_bucket_name(Some(filter)))
-                .unwrap_or_else(|| "_all".to_string()),
+            project_bucket,
             committed_at: None,
             lexical_status: "missing".to_string(),
             dense_status: "missing".to_string(),
@@ -528,11 +582,6 @@ fn index_status_at_with_sessions(
         });
     }
 
-    let chunks = if residual_mill_present {
-        crate::legacy_archive::scan_context_files_project_at(base, project).unwrap_or_default()
-    } else {
-        Vec::new()
-    };
     let newest_chunk = chunks
         .iter()
         .filter_map(|chunk| chunk.path.metadata().ok()?.modified().ok())
@@ -543,7 +592,7 @@ fn index_status_at_with_sessions(
     let discovered_sessions;
     let source_sessions = match source_sessions_override {
         Some(sessions) => sessions,
-        None if !catalog_entries.is_empty() => {
+        None if private || !catalog_entries.is_empty() => {
             // Empty slice: chunking lag uses catalog counts injected below.
             discovered_sessions = Vec::new();
             &discovered_sessions
@@ -555,8 +604,21 @@ fn index_status_at_with_sessions(
         }
     };
     let chunking = calculate_chunking_lag(source_sessions, newest_chunk);
-    let semantic_index_rows = count_index_rows(&semantic_index_path)?;
-    let temp_index_rows = count_index_rows(&temp_index_path)?;
+    let (semantic_index_rows, temp_index_rows) = if unknown_private_project {
+        (0, 0)
+    } else if private {
+        let paths: std::collections::BTreeSet<_> =
+            chunks.iter().map(|chunk| chunk.path.as_path()).collect();
+        (
+            count_visible_legacy_rows(&semantic_index_path, &paths)?,
+            count_visible_legacy_rows(&temp_index_path, &paths)?,
+        )
+    } else {
+        (
+            count_index_rows(&semantic_index_path)?,
+            count_index_rows(&temp_index_path)?,
+        )
+    };
     let semantic_lag_secs = match (newest_chunk, semantic_index_mtime) {
         (Some(chunk), Some(index)) => Some(
             chunk
@@ -663,7 +725,7 @@ fn residual_store_surface_present(base: &Path) -> bool {
 /// so callers can fall back to residual store/NDJSON status for migration.
 #[cfg(feature = "app")]
 fn hybrid_current_index_status(base: &Path, project: Option<&str>) -> Result<Option<IndexStatus>> {
-    hybrid_current_index_status_scoped(base, project, None)
+    hybrid_current_index_status_scoped(base, project, None, None)
 }
 
 #[cfg(feature = "app")]
@@ -671,7 +733,8 @@ pub(crate) fn hybrid_index_status_for_projects(
     base: &Path,
     projects: &[String],
 ) -> Result<Option<IndexStatus>> {
-    hybrid_current_index_status_scoped(base, None, Some(projects))
+    let privacy = crate::search_engine::IndexPrivacy::load(base)?;
+    hybrid_current_index_status_scoped(base, None, Some(projects), Some(&privacy))
 }
 
 #[cfg(feature = "app")]
@@ -679,6 +742,7 @@ fn hybrid_current_index_status_scoped(
     base: &Path,
     project: Option<&str>,
     projects: Option<&[String]>,
+    privacy: Option<&crate::search_engine::IndexPrivacy>,
 ) -> Result<Option<IndexStatus>> {
     // Source-driven publish always lands in the global `_all` bucket; project
     // is a search-time filter, not a separate generation.
@@ -702,8 +766,15 @@ fn hybrid_current_index_status_scoped(
         return Ok(None);
     }
 
-    let catalog_rows = catalog_rows_for_status(base);
-    let catalog_total = catalog_rows.len();
+    let catalog_rows = privacy.map_or_else(
+        || catalog_rows_for_status(base),
+        |privacy| {
+            privacy
+                .visible_catalog()
+                .map(|entry| (entry.project.clone(), entry.source_mtime_ns))
+                .collect()
+        },
+    );
     let project_filter = project.map(str::trim).filter(|value| !value.is_empty());
     let in_scope: Vec<_> = catalog_rows
         .iter()
@@ -757,7 +828,6 @@ fn hybrid_current_index_status_scoped(
     // generation was built. The earlier `catalog_total - lexical_doc_count`
     // equation counted skipped roots and zero-signal sessions as unpublished,
     // so it never reached 0 and every fresh index still read as stale.
-    let _ = catalog_total;
     let pending = sessions_newer;
     let readiness = if sessions_newer > 0 {
         IndexReadiness::StaleChunks
@@ -771,12 +841,41 @@ fn hybrid_current_index_status_scoped(
         "hybrid"
     };
 
+    let mut visible_docs = manifest.lexical_doc_count;
+    let mut visible_dense = manifest.dense_count;
+    if let Some(privacy) = privacy {
+        let adapter = aicx_retrieve::TantivyAdapter::open_existing(generation_dir.clone())?;
+        let policy = manifest.source_policy_fingerprint.as_deref();
+        visible_docs = 0;
+        adapter.scan_metadata(adapter.doc_count, |metadata| {
+            let label = metadata.get("project").and_then(serde_json::Value::as_str);
+            let matches_scope = project_filter.is_none_or(|project| {
+                label.is_some_and(|label| label.eq_ignore_ascii_case(project))
+            }) && projects.filter(|projects| !projects.is_empty()).is_none_or(
+                |projects| {
+                    label.is_some_and(|label| {
+                        projects
+                            .iter()
+                            .any(|project| label.eq_ignore_ascii_case(project))
+                    })
+                },
+            );
+            visible_docs += usize::from(matches_scope && privacy.admits_metadata(metadata, policy));
+            false
+        })?;
+        // A vector can represent a passage, so document counts cannot be
+        // subtracted from the global vector count under a restricted view.
+        if visible_docs != manifest.lexical_doc_count {
+            visible_dense = 0;
+        }
+    }
+
     let (lexical_status, mut dense_status, dense_kind, dense_count, mut dense_recommendation) =
-        plane_fields_from_manifest(
-            &manifest.dense_kind,
-            manifest.dense_count,
-            manifest.lexical_doc_count,
-        );
+        plane_fields_from_manifest(&manifest.dense_kind, visible_dense, visible_docs);
+    if visible_dense == 0 && manifest.dense_count > 0 {
+        dense_status = "unverified".into();
+        dense_recommendation = None;
+    }
     if dense_status == "ready" && manifest.open_dense_payload(&generation_dir).is_err() {
         dense_status = "invalid".into();
         dense_recommendation = Some(
@@ -785,10 +884,10 @@ fn hybrid_current_index_status_scoped(
     }
     Ok(Some(IndexStatus {
         // For the extract-era store, "chunks" == signal session documents.
-        canonical_chunks: manifest.lexical_doc_count,
+        canonical_chunks: visible_docs,
         semantic_index_present: true,
         semantic_index_path: Some(path_for_json(&manifest_path)),
-        semantic_index_rows: manifest.lexical_doc_count,
+        semantic_index_rows: visible_docs,
         newest_chunk_mtime: generation_mtime.clone(),
         source_sessions: catalog_in_scope,
         newest_session_updated_at: newest_session_mtime_ns.and_then(mtime_ns_to_rfc3339),
@@ -808,7 +907,13 @@ fn hybrid_current_index_status_scoped(
         // Surface the requested filter label for operators, but the generation
         // is always the global CURRENT under `_all`.
         project_bucket: project_filter
-            .map(|filter| canonical_bucket_name(Some(filter)))
+            .map(|filter| {
+                if privacy.is_some() && catalog_in_scope == 0 && visible_docs == 0 {
+                    "_unknown".to_owned()
+                } else {
+                    canonical_bucket_name(Some(filter))
+                }
+            })
             .unwrap_or_else(|| "_all".to_string()),
         committed_at,
         lexical_status,
@@ -954,6 +1059,33 @@ fn canonical_bucket_name(project: Option<&str>) -> String {
 
 fn semantic_index_path_for_bucket(base: &Path, bucket: &str) -> PathBuf {
     base.join("indexed").join(bucket).join("embeddings.ndjson")
+}
+
+fn count_visible_legacy_rows(
+    path: &Path,
+    visible: &std::collections::BTreeSet<&Path>,
+) -> Result<usize> {
+    #[derive(serde::Deserialize)]
+    struct Row {
+        path: std::path::PathBuf,
+    }
+    if !path.exists() || visible.is_empty() {
+        return Ok(0);
+    }
+    let file = crate::sanitize::open_file_validated(path)?;
+    let mut reader = BufReader::new(file);
+    let _ = crate::sanitize::read_line_capped(&mut reader, crate::sanitize::MAX_VALIDATED_BYTES)?;
+    let mut count = 0;
+    while let Some(line) =
+        crate::sanitize::read_line_capped(&mut reader, crate::sanitize::MAX_VALIDATED_BYTES)?
+    {
+        if let Ok(row) = serde_json::from_str::<Row>(&line.line)
+            && visible.contains(row.path.as_path())
+        {
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 fn count_index_rows(path: &Path) -> Result<usize> {
