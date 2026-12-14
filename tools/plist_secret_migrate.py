@@ -1,11 +1,20 @@
 #!/usr/bin/env python3
 """Move secret-named LaunchAgent environment values into <AICX_HOME>/secrets.env.
 
-The loader contract is src/secrets_env.rs. This helper prints key names, constant
-refusal reasons, and the destination path only. It never prints a secret value.
+The loader contract is src/secrets_env.rs and src/aicx_home.rs. This helper
+prints key names, constant refusal reasons, and the destination path only.
+It never prints a secret value.
 
-A key already present in secrets.env is removed from the plist only when the
-unquoted file value equals the plist value. A different value stays in the plist.
+Explicit AICX_HOME values are kept verbatim, including surrounding spaces.
+When the plist has no AICX_HOME and the shell does, that pointer is written
+into the plist so the restarted job can find secrets.env. The `replacement`
+policy ignores the old plist's AICX_HOME and stores the credential where the
+replacement job will look.
+
+A key already present in secrets.env is removed only when the first
+loader-visible value equals the plist value. Records split on LF, matching
+the Rust loader. One lock file per home covers the read, the secrets.env
+replace, and the plist update.
 
 Exit 0 when the plist no longer contains a secret-named key.
 Exit 3 when one or more secret-named keys were kept.
@@ -23,7 +32,7 @@ import tempfile
 import unicodedata
 from pathlib import Path
 
-MAX_SECRETS_ENV_BYTES = 128 * 1024
+MAX_ENV_FILE_BYTES = 128 * 1024
 HEADER = "# aicx manages this file. It must never be committed.\n"
 SECRET_NAME = re.compile(r"^(?:.*_)?(?:API_KEY|TOKEN|SECRET|PASSWORD)$", re.IGNORECASE)
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -63,13 +72,20 @@ def main(argv: list[str]) -> int:
         mode = argv[3] if len(argv) > 3 else "report"
         if mode not in {"report", "quiet"}:
             mode = "report"
-        return migrate(Path(argv[2]), mode)
+        home_policy = argv[4] if len(argv) > 4 else "plist"
+        if home_policy not in {"plist", "replacement"}:
+            print(
+                "  kept secret env keys in plist: migration helper was invoked incorrectly",
+                flush=True,
+            )
+            return 1
+        return migrate(Path(argv[2]), mode, home_policy)
     except Exception:
         print("  kept secret env keys in plist: migration failed", flush=True)
         return 1
 
 
-def migrate(path: Path, mode: str) -> int:
+def migrate(path: Path, mode: str, home_policy: str = "plist") -> int:
     try:
         data = plistlib.loads(path.read_bytes())
     except Exception:
@@ -87,7 +103,7 @@ def migrate(path: Path, mode: str) -> int:
         return 0
 
     refused: dict[str, str] = {}
-    quoted_secrets: dict[str, str] = {}
+    quoted_lines: dict[str, str] = {}
     for key in migratable_names:
         code = refusal_code(key, env.get(key))
         if code is not None:
@@ -97,23 +113,67 @@ def migrate(path: Path, mode: str) -> int:
         if not isinstance(value, str):
             refused[key] = REASON_NOT_TEXT
             continue
-        quoted_secrets[key] = quote_accepted_secret(value)
+        quoted_lines[key] = quote_accepted_secret(value)
 
-    if not quoted_secrets:
+    if not quoted_lines:
         report(migratable_names, set(), set(), refused, mode)
         return 3
 
-    home = resolve_aicx_home(env)
-    if isinstance(home, str):
-        for key in quoted_secrets:
-            refused[key] = home
+    resolved = resolve_aicx_home(env, home_policy)
+    if isinstance(resolved, str):
+        for key in quoted_lines:
+            refused[key] = resolved
         report(migratable_names, set(), set(), refused, mode)
         return 3
 
+    home, pointer_action, pointer_value = resolved
+    reason = ensure_home(home)
+    if reason is not None:
+        for key in quoted_lines:
+            refused[key] = reason
+        report(migratable_names, set(), set(), refused, mode)
+        return 3
+
+    lock_fd = acquire_home_lock(home)
+    if isinstance(lock_fd, str):
+        for key in quoted_lines:
+            refused[key] = lock_fd
+        report(migratable_names, set(), set(), refused, mode)
+        return 3
+
+    try:
+        return commit_migration(
+            path,
+            data,
+            env,
+            mode,
+            home,
+            pointer_action,
+            pointer_value,
+            quoted_lines,
+            refused,
+            migratable_names,
+        )
+    finally:
+        os.close(lock_fd)
+
+
+def commit_migration(
+    path: Path,
+    data: dict,
+    env: dict,
+    mode: str,
+    home: Path,
+    pointer_action: str,
+    pointer_value: str,
+    quoted_lines: dict[str, str],
+    refused: dict[str, str],
+    migratable_names: list[str],
+) -> int:
     secrets_path = home / "secrets.env"
     existing = read_secrets_file(secrets_path)
     if isinstance(existing, str):
-        for key in quoted_secrets:
+        for key in quoted_lines:
             refused[key] = existing
         report(migratable_names, set(), set(), refused, mode)
         return 3
@@ -128,7 +188,7 @@ def migrate(path: Path, mode: str) -> int:
     elif payload and not payload.endswith("\n"):
         payload += "\n"
 
-    for key in sorted(quoted_secrets):
+    for key in sorted(quoted_lines):
         plist_value = env.get(key)
         if not isinstance(plist_value, str):
             refused[key] = REASON_NOT_TEXT
@@ -139,9 +199,9 @@ def migrate(path: Path, mode: str) -> int:
             else:
                 refused[key] = REASON_DIFFERENT
             continue
-        line = key + "=" + quoted_secrets[key] + "\n"
+        line = key + "=" + quoted_lines[key] + "\n"
         candidate = payload + line
-        if len(candidate.encode("utf-8")) > MAX_SECRETS_ENV_BYTES:
+        if len(candidate.encode("utf-8")) > MAX_ENV_FILE_BYTES:
             refused[key] = REASON_WOULD_EXCEED
             continue
         payload += line
@@ -150,12 +210,6 @@ def migrate(path: Path, mode: str) -> int:
     removed = list(already)
     if appended or (already and file_mode is not None and file_mode & 0o077):
         if appended or text is None:
-            reason = ensure_home(home)
-            if reason is not None:
-                for key in list(appended) + list(already):
-                    refused[key] = reason
-                report(migratable_names, set(), set(), refused, mode)
-                return 3
             reason = atomic_write(secrets_path, payload.encode("utf-8"))
             if reason is not None:
                 for key in list(appended) + list(already):
@@ -180,6 +234,10 @@ def migrate(path: Path, mode: str) -> int:
 
     for key in removed:
         env.pop(key, None)
+    if pointer_action == "set":
+        env["AICX_HOME"] = pointer_value
+    elif pointer_action == "clear":
+        env.pop("AICX_HOME", None)
     if not replace_plist(path, data):
         print("  kept secret env keys in plist: cannot write plist", flush=True)
         return 1
@@ -203,13 +261,23 @@ def quote_accepted_secret(value: str) -> str:
     return "'" + value + "'"
 
 
-def resolve_aicx_home(env: dict) -> Path | str:
-    plist_home = env.get("AICX_HOME")
-    if isinstance(plist_home, str) and plist_home.strip():
-        return Path(plist_home.strip())
-    from_env = os.environ.get("AICX_HOME", "")
-    if from_env.strip():
-        return Path(from_env.strip())
+def resolve_aicx_home(env: dict, home_policy: str) -> tuple[Path, str, str] | str:
+    """Return (home, pointer action, pointer value) or a refusal code.
+
+    Pointer actions:
+    - keep: leave AICX_HOME in the plist unchanged
+    - set: write pointer value into the plist
+    - clear: remove AICX_HOME so the job uses bootstrap resolution
+    Explicit plist and environment values are not stripped. src/aicx_home.rs
+    treats any non-empty AICX_HOME as the home, spaces included.
+    """
+    if home_policy != "replacement":
+        plist_home = env.get("AICX_HOME")
+        if isinstance(plist_home, str) and plist_home != "":
+            return (Path(plist_home), "keep", "")
+    from_env = os.environ.get("AICX_HOME")
+    if isinstance(from_env, str) and from_env != "":
+        return (Path(from_env), "set", from_env)
     user_home = os_user_home()
     if user_home is None:
         return REASON_NO_HOME
@@ -217,7 +285,10 @@ def resolve_aicx_home(env: dict) -> Path | str:
     configured = configured_home(user_home, default_home)
     if isinstance(configured, str):
         return configured
-    return configured or default_home
+    home = configured or default_home
+    if home_policy == "replacement":
+        return (home, "clear", "")
+    return (home, "keep", "")
 
 
 def os_user_home() -> Path | None:
@@ -399,10 +470,10 @@ def read_secrets_file(path: Path) -> tuple[str | None, int | None, bool] | str:
         return REASON_SYMLINK
     if not stat.S_ISREG(info.st_mode):
         return REASON_NOT_REGULAR
-    if info.st_size > MAX_SECRETS_ENV_BYTES:
+    if info.st_size > MAX_ENV_FILE_BYTES:
         return REASON_TOO_BIG
     try:
-        raw = read_nofollow(path, MAX_SECRETS_ENV_BYTES + 1)
+        raw = read_nofollow(path, MAX_ENV_FILE_BYTES + 1)
     except OSError:
         return REASON_UNREADABLE
     if isinstance(raw, str):
@@ -411,7 +482,7 @@ def read_secrets_file(path: Path) -> tuple[str | None, int | None, bool] | str:
         if raw == "code:not_file":
             return REASON_NOT_REGULAR
         return REASON_UNREADABLE
-    if len(raw) > MAX_SECRETS_ENV_BYTES:
+    if len(raw) > MAX_ENV_FILE_BYTES:
         return REASON_TOO_BIG
     try:
         text = raw.decode("utf-8")
@@ -444,9 +515,24 @@ def read_nofollow(path: Path, limit: int) -> bytes | str:
         os.close(fd)
 
 
+def loader_lines(raw: str) -> list[str]:
+    """Match Rust str::lines: split on LF, drop one trailing LF, strip one CR."""
+    if raw == "":
+        return []
+    parts = raw.split("\n")
+    if raw.endswith("\n"):
+        parts = parts[:-1]
+    lines: list[str] = []
+    for part in parts:
+        if part.endswith("\r"):
+            part = part[:-1]
+        lines.append(part)
+    return lines
+
+
 def parse_present_values(raw: str) -> dict[str, str]:
     found: dict[str, str] = {}
-    for line in raw.splitlines():
+    for line in loader_lines(raw):
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
@@ -460,6 +546,8 @@ def parse_present_values(raw: str) -> dict[str, str]:
             continue
         value = unquote(value.strip())
         if "\0" in value:
+            continue
+        if key in found:
             continue
         found[key] = value
     return found
@@ -495,8 +583,53 @@ def ensure_home(home: Path) -> str | None:
             os.umask(previous)
         home.chmod(0o700)
     except OSError:
+        try:
+            if home.is_dir():
+                return None
+        except OSError:
+            return REASON_HOME
         return REASON_HOME
     return None
+
+
+def write_all(fd: int, payload: bytes) -> None:
+    view = memoryview(payload)
+    while len(view) > 0:
+        written = os.write(fd, view)
+        if written <= 0:
+            raise OSError("incomplete write")
+        view = view[written:]
+
+
+def acquire_home_lock(home: Path) -> int | str:
+    """Lock a stable file next to secrets.env.
+
+    Renaming secrets.env replaces its inode, so a lock on that file would not
+    cover the next reader. The lock file itself holds no secret bytes.
+    """
+    try:
+        import fcntl
+    except ImportError:
+        return REASON_WRITE
+    lock_path = home / ".secrets.env.lock"
+    flags = os.O_CREAT | os.O_RDWR
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    try:
+        fd = os.open(lock_path, flags, 0o600)
+    except OSError:
+        return REASON_WRITE
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            os.close(fd)
+            return REASON_WRITE
+        os.fchmod(fd, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    except OSError:
+        os.close(fd)
+        return REASON_WRITE
+    return fd
 
 
 def atomic_write(path: Path, payload: bytes) -> str | None:
@@ -508,7 +641,7 @@ def atomic_write(path: Path, payload: bytes) -> str | None:
     tmp = Path(tmp_name)
     try:
         os.fchmod(fd, 0o600)
-        os.write(fd, payload)
+        write_all(fd, payload)
         os.fsync(fd)
     except OSError:
         os.close(fd)
@@ -594,11 +727,11 @@ def reason_text(code: str) -> str:
     if code == REASON_NOT_REGULAR:
         return "secrets.env is not a regular file"
     if code == REASON_TOO_BIG:
-        return "secrets.env exceeds " + str(MAX_SECRETS_ENV_BYTES) + " bytes"
+        return "secrets.env exceeds the size cap"
     if code == REASON_UTF8:
         return "secrets.env is not valid UTF-8"
     if code == REASON_WOULD_EXCEED:
-        return "secrets.env would exceed " + str(MAX_SECRETS_ENV_BYTES) + " bytes"
+        return "secrets.env would exceed the size cap"
     if code == REASON_HOME:
         return "cannot create AICX_HOME"
     if code == REASON_WRITE:
