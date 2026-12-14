@@ -110,8 +110,10 @@ struct ConversationCache {
 /// device and inode, or Windows creation time. Its length may grow.
 /// Copilot `workspace.yaml` is not an event stream, so its digest must match
 /// exactly, including a recorded absence. An Antigravity `.db-wal` frame can
-/// supersede pages already read, so that sidecar's identity and length must
-/// both match; a longer WAL is not a prefix.
+/// supersede pages already read, so that sidecar's identity, length, and
+/// header must all match. A longer WAL is not a prefix, and neither is a
+/// same-length rewrite: `wal_checkpoint(RESTART)` overwrites the header salt
+/// and checkpoint sequence without a new inode.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct SourceGeneration {
     len: u64,
@@ -127,14 +129,28 @@ struct SourceGeneration {
     wal: Option<WalSidecar>,
 }
 
-/// Identity and length of an Antigravity `.db-wal`. `present: false` is a
-/// recorded absence, distinct from a source that has no WAL contract.
+/// Identity, length, and header of an Antigravity `.db-wal`. `present: false`
+/// is a recorded absence, distinct from a source that has no WAL contract.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct WalSidecar {
     present: bool,
     len: u64,
     identity: Vec<u64>,
+    /// First 32 bytes of the WAL header, hex-encoded: magic, version, page
+    /// size, checkpoint sequence, and the two salt words. Older slots omit
+    /// it and deserialize as `None`, so fallback refuses them once the live
+    /// WAL has a header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    header: Option<String>,
 }
+
+/// SQLite's WAL header is 32 bytes. The checkpoint sequence and salt live here
+/// and change when `wal_checkpoint(RESTART)` resets the log.
+const WAL_HEADER_BYTES: u64 = 32;
+/// A writer can append between the two identity samples. Retry that race a
+/// few times, then accept the latest sample when every change was a longer
+/// file of the same identity with the same sidecars.
+const IDENTITY_CHECK_ATTEMPTS: usize = 4;
 
 #[derive(Serialize, Deserialize)]
 struct OutputReceipt {
@@ -717,12 +733,36 @@ fn source_state(allow: &SourceAllowlist, source: &str) -> SourceState {
 }
 
 fn ready_source(allow: &SourceAllowlist, source: &Path) -> Result<(PathBuf, SourceFingerprint)> {
+    let mut append = None;
+    for attempt in 0..IDENTITY_CHECK_ATTEMPTS {
+        match observe_ready_source(allow, source)? {
+            ReadySample::Stable(found) => return Ok(found),
+            ReadySample::Append(found) => {
+                append = Some(found);
+                if attempt + 1 == IDENTITY_CHECK_ATTEMPTS {
+                    return Ok(append.expect("append sample"));
+                }
+            }
+        }
+    }
+    append.context("overlay source changed while checking its identity")
+}
+
+enum ReadySample {
+    /// Both identity samples matched.
+    Stable((PathBuf, SourceFingerprint)),
+    /// The second sample is a longer file of the same identity, with the
+    /// same workspace and WAL evidence. A live append, not an access failure.
+    Append((PathBuf, SourceFingerprint)),
+}
+
+fn observe_ready_source(allow: &SourceAllowlist, source: &Path) -> Result<ReadySample> {
     let path = allow.resolve_file(source)?;
     // Opening without reading proves current readability; stat alone cannot
     // detect ACL/permission failures and must not authorize stale claims.
     let file = allow.open_file(source)?;
     let metadata = file.metadata()?;
-    let fingerprint = fingerprint(&metadata)?;
+    let opened = fingerprint(&metadata)?;
     let bundle = crate::session_catalog::source_bundle_fingerprint(&path)?.bundle_fingerprint;
     let workspace_sidecar = workspace_sidecar_evidence(&path);
     let wal_sidecar = wal_sidecar_evidence(&path);
@@ -744,31 +784,65 @@ fn ready_source(allow: &SourceAllowlist, source: &Path) -> Result<(PathBuf, Sour
         }
         hasher.finalize()
     };
+    #[cfg(test)]
+    tests::during_identity_check(&path);
     let live_path = allow.resolve_file(source)?;
-    if path != live_path
-        || fingerprint != self::fingerprint(&fs::metadata(&live_path)?)?
-        || bundle
-            != crate::session_catalog::source_bundle_fingerprint(&live_path)?.bundle_fingerprint
-        || workspace_sidecar != workspace_sidecar_evidence(&live_path)
-        || wal_sidecar != wal_sidecar_evidence(&live_path)
+    if path != live_path {
+        bail!("overlay source changed while checking its identity");
+    }
+    let live_metadata = fs::metadata(&live_path)?;
+    let live_fingerprint = fingerprint(&live_metadata)?;
+    let live_bundle =
+        crate::session_catalog::source_bundle_fingerprint(&live_path)?.bundle_fingerprint;
+    let live_workspace = workspace_sidecar_evidence(&live_path);
+    let live_wal = wal_sidecar_evidence(&live_path);
+    let mut first = opened;
+    first.workspace_sidecar = workspace_sidecar.clone();
+    first.wal_sidecar = wal_sidecar.clone();
+    let mut live = live_fingerprint;
+    live.bundle_fingerprint = live_bundle.clone();
+    live.workspace_sidecar = live_workspace;
+    live.wal_sidecar = live_wal;
+    if first.workspace_sidecar == live.workspace_sidecar
+        && first.wal_sidecar == live.wal_sidecar
+        && live.len > first.len
+        && source_identity(&first) == source_identity(&live)
+    {
+        // The mixed bundle digest also covers the event file's length, so an
+        // append changes it. Sidecar equality is the companion check.
+        return Ok(ReadySample::Append((path, live)));
+    }
+    if fingerprint_metadata_changed(&first, &live)
+        || bundle != live_bundle
+        || first.workspace_sidecar != live.workspace_sidecar
+        || first.wal_sidecar != live.wal_sidecar
     {
         bail!("overlay source changed while checking its identity");
     }
     #[cfg(not(unix))]
-    let fingerprint = {
-        let mut fingerprint = fingerprint;
+    let first = {
+        let mut first = first;
         for bytes in content_digest.chunks_exact(8) {
-            fingerprint
+            first
                 .platform_identity
                 .push(u64::from_le_bytes(bytes.try_into()?));
         }
-        fingerprint
+        first
     };
-    let mut fingerprint = fingerprint;
+    let mut fingerprint = first;
     fingerprint.bundle_fingerprint = bundle;
     fingerprint.workspace_sidecar = workspace_sidecar;
     fingerprint.wal_sidecar = wal_sidecar;
-    Ok((path, fingerprint))
+    Ok(ReadySample::Stable((path, fingerprint)))
+}
+
+/// Metadata words only. Sidecars are compared separately, and `len` growth is
+/// an append rather than a new identity.
+fn fingerprint_metadata_changed(first: &SourceFingerprint, live: &SourceFingerprint) -> bool {
+    first.len != live.len
+        || first.modified_ns != live.modified_ns
+        || first.created_ns != live.created_ns
+        || first.platform_identity != live.platform_identity
 }
 
 /// Content digest of Copilot `workspace.yaml`, independent of the event
@@ -808,9 +882,10 @@ fn workspace_sidecar_evidence(path: &Path) -> Option<String> {
     Some(hex::encode(hasher.finalize()))
 }
 
-/// Antigravity `.db-wal` identity and length. `None` means this path is not
-/// an Antigravity database. A missing WAL is `present: false`, so appearance
-/// and removal both break continuity.
+/// Antigravity `.db-wal` identity, length, and header. `None` means this path
+/// is not an Antigravity database. A missing WAL is `present: false`, so
+/// appearance and removal both break continuity. The header catches a
+/// `wal_checkpoint(RESTART)` that overwrites the file in place.
 fn wal_sidecar_evidence(path: &Path) -> Option<WalSidecar> {
     if !crate::session_catalog::is_agy_source_file(path) {
         return None;
@@ -821,12 +896,22 @@ fn wal_sidecar_evidence(path: &Path) -> Option<WalSidecar> {
             present: true,
             len: metadata.len(),
             identity: file_identity(&metadata),
+            header: Some(wal_header_evidence(&wal)),
         }),
         _ => Some(WalSidecar {
             present: false,
             len: 0,
             identity: Vec::new(),
+            header: None,
         }),
+    }
+}
+
+fn wal_header_evidence(wal: &Path) -> String {
+    match read_bounded_regular(wal, WAL_HEADER_BYTES) {
+        Ok(bytes) if bytes.is_empty() => "empty".to_owned(),
+        Ok(bytes) => hex::encode(bytes),
+        Err(_) => "unreadable".to_owned(),
     }
 }
 
@@ -1151,7 +1236,8 @@ enum SourcePublication {
 /// them requires that source to still be readable at the same resolved path,
 /// on the same device and inode (creation time on Windows), and at least as
 /// long as the read, with the same workspace digest and the same `.db-wal`
-/// identity and length. A source that was not readable contributed no frames.
+/// identity, length, and header. A source that was not readable contributed
+/// no frames.
 fn source_publication(before: &SourceState, after: &SourceState) -> SourcePublication {
     match (before, after) {
         (SourceState::Missing | SourceState::Unavailable { .. }, _) => SourcePublication::Publish,
@@ -1447,10 +1533,15 @@ mod tests {
 
     type SourceReadHook = Box<dyn FnMut(&CatalogEntry)>;
 
+    type IdentityCheckHook = Box<dyn FnMut(&Path)>;
+
     thread_local! {
         /// Runs between a source read and its re-stat, so a test can play a
         /// writer that appends while overlay is reading.
         static AFTER_SOURCE_READ: std::cell::RefCell<Option<SourceReadHook>> =
+            const { std::cell::RefCell::new(None) };
+        /// Runs between the two identity samples inside `ready_source`.
+        static DURING_IDENTITY_CHECK: std::cell::RefCell<Option<IdentityCheckHook>> =
             const { std::cell::RefCell::new(None) };
     }
 
@@ -1466,8 +1557,21 @@ mod tests {
         AFTER_SOURCE_READ.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
     }
 
+    pub(super) fn during_identity_check(path: &Path) {
+        DURING_IDENTITY_CHECK.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().as_mut() {
+                hook(path);
+            }
+        });
+    }
+
+    fn while_checking_identity(hook: impl FnMut(&Path) + 'static) {
+        DURING_IDENTITY_CHECK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
     fn writer_settles() {
         AFTER_SOURCE_READ.with(|slot| *slot.borrow_mut() = None);
+        DURING_IDENTITY_CHECK.with(|slot| *slot.borrow_mut() = None);
     }
 
     fn append_line(path: &str) {
@@ -2026,6 +2130,172 @@ mod tests {
         let message = format!(
             "{:#}",
             result.expect_err("removing .db-wal after a clean read must not be published")
+        );
+        assert!(
+            message.contains("sidecar changed during build"),
+            "{message}"
+        );
+    }
+
+    fn arm_after_session_1(flag: &std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        let flag = flag.clone();
+        while_reading(move |entry| {
+            if entry.session_id == "session-1" {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+    }
+
+    #[test]
+    fn append_during_closing_identity_check_is_a_live_writer() {
+        let fixture = Fixture::new();
+        claim_cache_owner(&fixture.root, &fixture.home, "Loctree/aicx").unwrap();
+        let session_0 = PathBuf::from(&fixture.rows[0].source_path)
+            .canonicalize()
+            .unwrap();
+        let armed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        arm_after_session_1(&armed);
+        let target = session_0.clone();
+        while_checking_identity(move |checked| {
+            if armed.load(std::sync::atomic::Ordering::SeqCst) && checked == target {
+                armed.store(false, std::sync::atomic::Ordering::SeqCst);
+                append_line(&target.to_string_lossy());
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let (items, _) = result.expect("an append during the closing re-stat is a live writer");
+        assert!(items.iter().any(|item| item.session_id == "session-0"));
+        assert!(items.iter().any(|item| item.session_id == "session-1"));
+    }
+
+    #[test]
+    fn removal_during_closing_identity_check_is_still_lost() {
+        let fixture = Fixture::new();
+        claim_cache_owner(&fixture.root, &fixture.home, "Loctree/aicx").unwrap();
+        let session_0 = PathBuf::from(&fixture.rows[0].source_path)
+            .canonicalize()
+            .unwrap();
+        let armed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        arm_after_session_1(&armed);
+        let target = session_0.clone();
+        while_checking_identity(move |checked| {
+            if armed.load(std::sync::atomic::Ordering::SeqCst) && checked == target {
+                armed.store(false, std::sync::atomic::Ordering::SeqCst);
+                fs::remove_file(&target).unwrap();
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let message = format!(
+            "{:#}",
+            result.expect_err("a source removed during the closing re-stat is not an append")
+        );
+        assert!(
+            message.contains("unreadable or changed resolved path"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn same_length_wal_header_rewrite_does_not_reuse_its_previous_generation() {
+        let mut fixture = Fixture::new();
+        let (source, wal) = retarget_session_0_to_agy(&mut fixture);
+        let (warm, _) = fixture.load(false);
+        assert!(warm.iter().any(|item| item.session_id == "session-0"));
+        let mut bytes = fs::read(&wal).unwrap();
+        assert!(!bytes.is_empty());
+        bytes[0] ^= 0xff;
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new().write(true).open(&wal).unwrap();
+        file.write_all(&bytes).unwrap();
+        append_line(&source.to_string_lossy());
+        append_while_reading("session-0");
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let (items, stats) = result.expect("a rewritten wal header is skipped, not fatal");
+        assert!(
+            items.iter().all(|item| item.session_id != "session-0"),
+            "frames from before a same-length wal rewrite must not be republished"
+        );
+        assert!(items.iter().any(|item| item.session_id == "session-1"));
+        assert!(!stats.feed_cache_hit);
+    }
+
+    /// The WAL file is removed when the last connection closes, so the
+    /// returned connection has to stay open until the evidence is read.
+    fn open_restarted_agy_db(path: &Path) -> rusqlite::Connection {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, body TEXT)", [])
+            .unwrap();
+        conn.execute("INSERT INTO t (body) VALUES (?1)", ["old claim"])
+            .unwrap();
+        conn.query_row("PRAGMA wal_checkpoint(RESTART)", [], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })
+        .unwrap();
+        conn
+    }
+
+    fn rewrite_wal_transaction(conn: &rusqlite::Connection) {
+        conn.execute("UPDATE t SET body = ?1 WHERE id = 1", ["new claim"])
+            .unwrap();
+    }
+
+    fn agy_db(home: &Path) -> PathBuf {
+        home.join(".gemini/antigravity-cli/conversations/11111111-1111-4111-8111-111111111111.db")
+    }
+
+    #[test]
+    fn wal_checkpoint_restart_rewrites_the_header_at_the_same_length() {
+        let fixture = Fixture::new();
+        let db = agy_db(&fixture.home);
+        let conn = open_restarted_agy_db(&db);
+        let allow = source_allowlist(&fixture.home);
+        let before = ready_source(&allow, &db).unwrap();
+        rewrite_wal_transaction(&conn);
+        let after = ready_source(&allow, &db).unwrap();
+        let was = before.1.wal_sidecar.clone().unwrap();
+        let now = after.1.wal_sidecar.clone().unwrap();
+        assert!(was.present && now.present);
+        assert_eq!(was.len, now.len, "restart reuse keeps the wal length");
+        assert_eq!(
+            was.identity, now.identity,
+            "restart reuse keeps the wal inode"
+        );
+        assert_ne!(was.header, now.header);
+        assert_eq!(before.1.len, after.1.len);
+        assert_eq!(source_identity(&before.1), source_identity(&after.1));
+        assert!(!fingerprint_continues(&before.1, &after.1));
+        assert!(!SourceGeneration::capture(&before.1).continues_into(&after.1));
+    }
+
+    #[test]
+    fn wal_checkpoint_rewrite_after_a_clean_read_is_not_published() {
+        let mut fixture = Fixture::new();
+        let db = agy_db(&fixture.home);
+        let conn = std::sync::Arc::new(std::sync::Mutex::new(open_restarted_agy_db(&db)));
+        fixture.rows[0].source_path = db.to_string_lossy().into_owned();
+        fixture.write_catalog();
+        claim_cache_owner(&fixture.root, &fixture.home, "Loctree/aicx").unwrap();
+        let during_build = conn.clone();
+        while_reading(move |entry| {
+            if entry.session_id == "session-1" {
+                rewrite_wal_transaction(&during_build.lock().expect("wal connection"));
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        drop(conn);
+        let message = format!(
+            "{:#}",
+            result.expect_err("a wal checkpoint rewrite after a clean read must not be published")
         );
         assert!(
             message.contains("sidecar changed during build"),
@@ -2836,6 +3106,7 @@ mod tests {
                     present: true,
                     len: 32,
                     identity: vec![7, 9],
+                    header: None,
                 });
             }
             other => panic!("expected a readable source, got {other:?}"),
@@ -2893,11 +3164,32 @@ mod tests {
                 present: true,
                 len: 8,
                 identity: vec![7, 9],
+                header: None,
             });
         }
         let wal_error = restated_ready_source(&was, &wal, "session.log")
             .expect_err("a longer wal is not an append");
         assert!(format!("{wal_error:#}").contains("sidecar changed"));
+
+        let header = WalSidecar {
+            present: true,
+            len: 32,
+            identity: vec![1, 2],
+            header: Some("aa".to_owned()),
+        };
+        let mut was_header = ready_state("/tmp/session.log", 10);
+        let mut rewritten = ready_state("/tmp/session.log", 10);
+        if let SourceState::Ready { fingerprint, .. } = &mut was_header {
+            fingerprint.wal_sidecar = Some(header.clone());
+        }
+        if let SourceState::Ready { fingerprint, .. } = &mut rewritten {
+            let mut header = header;
+            header.header = Some("bb".to_owned());
+            fingerprint.wal_sidecar = Some(header);
+        }
+        let header_error = restated_ready_source(&was_header, &rewritten, "session.log")
+            .expect_err("a same-length wal header rewrite is not an append");
+        assert!(format!("{header_error:#}").contains("sidecar changed"));
     }
 
     fn ready_state(path: &str, len: u64) -> SourceState {
