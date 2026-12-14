@@ -192,6 +192,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn parse_secrets_env_does_not_treat_file_separator_as_whitespace() {
+        // U+001C is not Unicode White_Space. Python str.strip removes it;
+        // str::trim must leave the line unread so a later valid TOKEN wins.
+        let parsed = parse_secrets_env("\u{001c}TOKEN=old\nTOKEN=visible\n");
+        assert_eq!(parsed, vec![("TOKEN".to_string(), "visible".to_string())]);
+
+        let spaced = parse_secrets_env(" \u{00a0}TOKEN=old\n");
+        assert_eq!(spaced, vec![("TOKEN".to_string(), "old".to_string())]);
+
+        let value = parse_secrets_env("TOKEN=\u{001c}old\n");
+        assert_eq!(
+            value,
+            vec![("TOKEN".to_string(), "\u{001c}old".to_string())]
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn read_secrets_env_text_enforces_0600_and_rejects_symlinks() {

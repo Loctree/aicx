@@ -168,7 +168,7 @@ fn cli_and_mcp_render_identical_search_items() {
         &post_filters,
     )
     .expect("mcp-path fuzzy retrieval");
-    let results = aicx::search_engine::finalize_fuzzy_results(results, None, None, LIMIT);
+    let results = aicx::search_engine::finalize_fuzzy_results(QUERY, results, None, None, LIMIT);
     let oracle_status = aicx::rank::search_oracle_status(&aicx_home, &results, scanned);
     let rendered =
         aicx::rank::render_search_json_with_oracle(&aicx_home, &results, scanned, oracle_status)
