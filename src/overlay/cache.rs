@@ -31,6 +31,15 @@ struct SourceFingerprint {
     /// A native session can depend on an unchanged event stream and a changed
     /// workspace sidecar. Both overlay and ordinary readers share this key.
     bundle_fingerprint: Option<String>,
+    /// Copilot `workspace.yaml` content digest, or `"absent"` when that
+    /// sidecar is missing. `None` for sources that are not Copilot events.
+    /// Omitted when `None` so ordinary-log cache keys stay valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace_sidecar: Option<String>,
+    /// Antigravity `.db-wal` identity and length, including a recorded
+    /// absence. `None` for sources that are not Antigravity databases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wal_sidecar: Option<WalSidecar>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -86,19 +95,43 @@ struct ConversationCache {
     /// fallback rejects them rather than guessing which policy they served.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     provenance: Option<String>,
-    /// Length and file identity captured when these frames were read.
-    /// Busy fallback may reuse the slot only when the live file is still
-    /// that generation and at least this long. Absent on older slots:
-    /// an exact key hit still accepts them, and fallback rejects them.
+    /// Length, file identity, and companion sidecars captured when these
+    /// frames were read. Busy fallback may reuse the slot only when the
+    /// event file is still that generation and at least this long, and the
+    /// workspace and WAL evidence still match. Absent on older slots: an
+    /// exact key hit still accepts them, and fallback rejects them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_generation: Option<SourceGeneration>,
 }
 
-/// Prefix evidence for one complete read. Identity is the part of the
-/// fingerprint that an append does not change: Unix device and inode, or
-/// Windows creation time.
+/// Prefix evidence for one complete read.
+///
+/// The event file's identity is the part an append does not change: Unix
+/// device and inode, or Windows creation time. Its length may grow.
+/// Copilot `workspace.yaml` is not an event stream, so its digest must match
+/// exactly, including a recorded absence. An Antigravity `.db-wal` frame can
+/// supersede pages already read, so that sidecar's identity and length must
+/// both match; a longer WAL is not a prefix.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct SourceGeneration {
+    len: u64,
+    identity: Vec<u64>,
+    /// `None` when the source is not a Copilot events file. Older slots omit
+    /// this and deserialize as `None`, so fallback refuses them once the live
+    /// source carries workspace evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace: Option<String>,
+    /// `None` when the source is not an Antigravity database. Same fallback
+    /// rule as `workspace` for slots written before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wal: Option<WalSidecar>,
+}
+
+/// Identity and length of an Antigravity `.db-wal`. `present: false` is a
+/// recorded absence, distinct from a source that has no WAL contract.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct WalSidecar {
+    present: bool,
     len: u64,
     identity: Vec<u64>,
 }
@@ -446,14 +479,14 @@ pub(super) fn load_catalog_feed(
             let allow = source_allowlist(home);
             let after = source_state(&allow, &row.entry.source_path);
             if restated_ready_source(&row.state, &after, &row.entry.source_path)? {
-                // A live writer (Antigravity keeps its conversation database
-                // open for the whole session) must not fail every other
-                // session's claims. The re-stat stayed on the same file and
-                // did not shrink it. Serve the last complete read when that
-                // slot shares this policy, catalog row, and path, and its
-                // recorded generation is still a prefix of the live file.
-                // Keep the feed out of the cache so the next run reads the
-                // source fresh. Without such a slot, skip the source.
+                // A live event-log append must not fail every other session's
+                // claims. The re-stat stayed on the same file, did not shrink
+                // it, and left workspace and WAL evidence unchanged. Serve the
+                // last complete read when that slot shares this policy,
+                // catalog row, and path, and its recorded generation is still
+                // a prefix of the live file with the same sidecars. Keep the
+                // feed out of the cache so the next run reads the source
+                // fresh. Without such a slot, skip the source.
                 cacheable = false;
                 let SourceState::Ready {
                     fingerprint: live, ..
@@ -691,6 +724,8 @@ fn ready_source(allow: &SourceAllowlist, source: &Path) -> Result<(PathBuf, Sour
     let metadata = file.metadata()?;
     let fingerprint = fingerprint(&metadata)?;
     let bundle = crate::session_catalog::source_bundle_fingerprint(&path)?.bundle_fingerprint;
+    let workspace_sidecar = workspace_sidecar_evidence(&path);
+    let wal_sidecar = wal_sidecar_evidence(&path);
     // Non-Unix metadata APIs do not expose the same cheap inode/ctime
     // guarantee. Be conservative: hash bytes with bounded memory rather than
     // trusting a same-size edit whose mtime was restored. Still no reparse.
@@ -714,6 +749,8 @@ fn ready_source(allow: &SourceAllowlist, source: &Path) -> Result<(PathBuf, Sour
         || fingerprint != self::fingerprint(&fs::metadata(&live_path)?)?
         || bundle
             != crate::session_catalog::source_bundle_fingerprint(&live_path)?.bundle_fingerprint
+        || workspace_sidecar != workspace_sidecar_evidence(&live_path)
+        || wal_sidecar != wal_sidecar_evidence(&live_path)
     {
         bail!("overlay source changed while checking its identity");
     }
@@ -729,7 +766,96 @@ fn ready_source(allow: &SourceAllowlist, source: &Path) -> Result<(PathBuf, Sour
     };
     let mut fingerprint = fingerprint;
     fingerprint.bundle_fingerprint = bundle;
+    fingerprint.workspace_sidecar = workspace_sidecar;
+    fingerprint.wal_sidecar = wal_sidecar;
     Ok((path, fingerprint))
+}
+
+/// Content digest of Copilot `workspace.yaml`, independent of the event
+/// file's length. `None` means this path is not a Copilot events file.
+/// `"absent"` is a recorded missing sidecar, so removal is not continuity.
+fn workspace_sidecar_evidence(path: &Path) -> Option<String> {
+    if !crate::session_catalog::is_copilot_source_file(path) {
+        return None;
+    }
+    let Some(sidecar) = path.parent().map(|parent| parent.join("workspace.yaml")) else {
+        return Some("absent".to_owned());
+    };
+    let Ok(metadata) = fs::symlink_metadata(&sidecar) else {
+        return Some("absent".to_owned());
+    };
+    if !metadata.is_file() {
+        return Some("absent".to_owned());
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(b"copilot-workspace.yaml\0");
+    hasher.update(metadata.len().to_le_bytes());
+    let limit = crate::session_catalog::MAX_HEADER_BYTES as u64;
+    if metadata.len() > limit {
+        hasher.update(b"oversized\0");
+        for word in file_identity(&metadata) {
+            hasher.update(word.to_le_bytes());
+        }
+    } else {
+        match read_bounded_regular(&sidecar, limit) {
+            Ok(bytes) => {
+                hasher.update(b"content\0");
+                hasher.update(&bytes);
+            }
+            Err(_) => hasher.update(b"unreadable\0"),
+        }
+    }
+    Some(hex::encode(hasher.finalize()))
+}
+
+/// Antigravity `.db-wal` identity and length. `None` means this path is not
+/// an Antigravity database. A missing WAL is `present: false`, so appearance
+/// and removal both break continuity.
+fn wal_sidecar_evidence(path: &Path) -> Option<WalSidecar> {
+    if !crate::session_catalog::is_agy_source_file(path) {
+        return None;
+    }
+    let wal = path.with_extension("db-wal");
+    match fs::symlink_metadata(&wal) {
+        Ok(metadata) if metadata.is_file() => Some(WalSidecar {
+            present: true,
+            len: metadata.len(),
+            identity: file_identity(&metadata),
+        }),
+        _ => Some(WalSidecar {
+            present: false,
+            len: 0,
+            identity: Vec::new(),
+        }),
+    }
+}
+
+fn read_bounded_regular(path: &Path, limit: u64) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let file = crate::sanitize::open_file_validated(path)?;
+    let mut bytes = Vec::new();
+    file.take(limit).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Device and inode on Unix, creation time on Windows. ctime and mtime move
+/// on append and must not be part of sidecar identity.
+fn file_identity(metadata: &fs::Metadata) -> Vec<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        vec![metadata.dev(), metadata.ino()]
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        vec![metadata.creation_time()]
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = metadata;
+        Vec::new()
+    }
 }
 
 fn fingerprint(metadata: &fs::Metadata) -> Result<SourceFingerprint> {
@@ -770,6 +896,8 @@ fn fingerprint(metadata: &fs::Metadata) -> Result<SourceFingerprint> {
             .map(|time| time.as_nanos()),
         platform_identity,
         bundle_fingerprint: None,
+        workspace_sidecar: None,
+        wal_sidecar: None,
     })
 }
 
@@ -817,11 +945,15 @@ impl SourceGeneration {
         Self {
             len: fingerprint.len,
             identity: source_identity(fingerprint).to_vec(),
+            workspace: fingerprint.workspace_sidecar.clone(),
+            wal: fingerprint.wal_sidecar.clone(),
         }
     }
 
     fn continues_into(&self, live: &SourceFingerprint) -> bool {
-        live.len >= self.len && self.identity == source_identity(live)
+        file_prefix_continues(self.len, &self.identity, live)
+            && self.workspace == live.workspace_sidecar
+            && self.wal == live.wal_sidecar
     }
 }
 
@@ -838,8 +970,23 @@ fn source_identity(fingerprint: &SourceFingerprint) -> &[u64] {
     &words[..width.min(words.len())]
 }
 
+fn file_prefix_continues(len: u64, identity: &[u64], live: &SourceFingerprint) -> bool {
+    live.len >= len && identity == source_identity(live)
+}
+
+/// Event-log growth is continuous. A Copilot workspace edit or removal is
+/// not, and neither is any change to an Antigravity `.db-wal`: a WAL frame
+/// can rewrite pages without touching the main database.
 fn fingerprint_continues(recorded: &SourceFingerprint, live: &SourceFingerprint) -> bool {
-    live.len >= recorded.len && source_identity(recorded) == source_identity(live)
+    file_prefix_continues(recorded.len, source_identity(recorded), live)
+        && recorded.workspace_sidecar == live.workspace_sidecar
+        && recorded.wal_sidecar == live.wal_sidecar
+}
+
+fn sidecar_changed(recorded: &SourceFingerprint, live: &SourceFingerprint) -> bool {
+    file_prefix_continues(recorded.len, source_identity(recorded), live)
+        && (recorded.workspace_sidecar != live.workspace_sidecar
+            || recorded.wal_sidecar != live.wal_sidecar)
 }
 
 fn conversation_cache_checksum(
@@ -900,10 +1047,12 @@ fn fallback_slot_matches(
 /// Re-stat of a source that was readable at the start of the build.
 ///
 /// `Ok(true)` means the same file is still readable and only grew: a live
-/// append. `Ok(false)` means the re-stat matches the opening state. A shorter
-/// file or a new device/inode is a truncation or replacement. A missing file,
-/// a permission or allowlist failure, or a different resolved path is not an
-/// append either.
+/// append of the event stream, with workspace and WAL evidence unchanged.
+/// `Ok(false)` means the re-stat matches the opening state. A shorter file
+/// or a new device/inode is a truncation or replacement. A workspace edit
+/// or removal, or any `.db-wal` identity or length change, is a sidecar
+/// change. A missing file, a permission or allowlist failure, or a different
+/// resolved path is not an append either.
 fn restated_ready_source(before: &SourceState, after: &SourceState, source: &str) -> Result<bool> {
     match (before, after) {
         (
@@ -916,6 +1065,18 @@ fn restated_ready_source(before: &SourceState, after: &SourceState, source: &str
                 fingerprint: now_fp,
             },
         ) if was == now && fingerprint_continues(was_fp, now_fp) => Ok(before != after),
+        (
+            SourceState::Ready {
+                path: was,
+                fingerprint: was_fp,
+            },
+            SourceState::Ready {
+                path: now,
+                fingerprint: now_fp,
+            },
+        ) if was == now && sidecar_changed(was_fp, now_fp) => {
+            bail!("overlay source sidecar changed during read: {source}");
+        }
         (SourceState::Ready { path: was, .. }, SourceState::Ready { path: now, .. })
             if was == now =>
         {
@@ -941,11 +1102,12 @@ fn ensure_unchanged(before: &Snapshot, after: &Snapshot) -> Result<()> {
 }
 
 /// The closing check of a feed build. A live append may change a source
-/// fingerprint after its read when the file is still the same generation and
-/// at least as long as the bytes already read. Availability, the resolved
-/// path, truncation, and replacement are not appends. Policy and catalog
-/// rows must still be identical, because no per-source check covers the
-/// selection itself.
+/// fingerprint after its read when the event file is still the same
+/// generation and at least as long as the bytes already read, and its
+/// workspace and WAL evidence are unchanged. Availability, the resolved
+/// path, truncation, replacement, a workspace edit or removal, and any
+/// `.db-wal` change are not appends. Policy and catalog rows must still be
+/// identical, because no per-source check covers the selection itself.
 ///
 /// Comparing every fingerprint word here made a build over many live
 /// sessions fail without end: a full-history build takes minutes, and some
@@ -970,6 +1132,9 @@ fn ensure_catalog_unchanged(before: &Snapshot, after: &Snapshot) -> Result<()> {
             SourcePublication::Replaced => bail!(
                 "overlay source was truncated or replaced during build; retry after it settles"
             ),
+            SourcePublication::SidecarChanged => {
+                bail!("overlay source sidecar changed during build; retry after it settles")
+            }
         }
     }
     Ok(())
@@ -979,12 +1144,14 @@ enum SourcePublication {
     Publish,
     Lost,
     Replaced,
+    SidecarChanged,
 }
 
 /// Frames were taken from a source that was readable at `before`. Publishing
 /// them requires that source to still be readable at the same resolved path,
 /// on the same device and inode (creation time on Windows), and at least as
-/// long as the read. A source that was not readable contributed no frames.
+/// long as the read, with the same workspace digest and the same `.db-wal`
+/// identity and length. A source that was not readable contributed no frames.
 fn source_publication(before: &SourceState, after: &SourceState) -> SourcePublication {
     match (before, after) {
         (SourceState::Missing | SourceState::Unavailable { .. }, _) => SourcePublication::Publish,
@@ -998,6 +1165,16 @@ fn source_publication(before: &SourceState, after: &SourceState) -> SourcePublic
                 fingerprint: now_fp,
             },
         ) if was == now && fingerprint_continues(was_fp, now_fp) => SourcePublication::Publish,
+        (
+            SourceState::Ready {
+                path: was,
+                fingerprint: was_fp,
+            },
+            SourceState::Ready {
+                path: now,
+                fingerprint: now_fp,
+            },
+        ) if was == now && sidecar_changed(was_fp, now_fp) => SourcePublication::SidecarChanged,
         (SourceState::Ready { path: was, .. }, SourceState::Ready { path: now, .. })
             if was == now =>
         {
@@ -1644,6 +1821,216 @@ mod tests {
         );
         assert!(items.iter().any(|item| item.session_id == "session-1"));
         assert!(!stats.feed_cache_hit);
+    }
+
+    fn retarget_session_0_to_copilot(fixture: &mut Fixture) -> (PathBuf, PathBuf) {
+        let session = fixture
+            .home
+            .join(".copilot/session-state/00000000-0000-0000-0000-000000000042");
+        fs::create_dir_all(&session).unwrap();
+        let source = session.join("events.jsonl");
+        fs::write(
+            &source,
+            "DECISION: preserve source 0 in src/source-0.rs\nWHY: keep every original evidence reference.\n",
+        )
+        .unwrap();
+        let workspace = session.join("workspace.yaml");
+        fs::write(&workspace, "cwd: /repo/aicx-0\nrepository: Loctree/aicx\n").unwrap();
+        fixture.rows[0].source_path = source.to_string_lossy().into_owned();
+        fixture.write_catalog();
+        (source, workspace)
+    }
+
+    fn retarget_session_0_to_agy(fixture: &mut Fixture) -> (PathBuf, PathBuf) {
+        let dir = fixture.home.join(".gemini/antigravity-cli/conversations");
+        fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("11111111-1111-4111-8111-111111111111.db");
+        fs::write(
+            &source,
+            "DECISION: preserve source 0 in src/source-0.rs\nWHY: keep every original evidence reference.\n",
+        )
+        .unwrap();
+        let wal = source.with_extension("db-wal");
+        fs::write(&wal, b"wal-frame-0").unwrap();
+        fixture.rows[0].source_path = source.to_string_lossy().into_owned();
+        fixture.write_catalog();
+        (source, wal)
+    }
+
+    fn grow_wal(path: &Path) {
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        file.write_all(b"wal-update-or-delete").unwrap();
+    }
+
+    #[test]
+    fn copilot_event_append_with_a_stable_workspace_still_serves_last_read() {
+        let mut fixture = Fixture::new();
+        let (source, _) = retarget_session_0_to_copilot(&mut fixture);
+        let (warm, _) = fixture.load(false);
+        assert!(warm.iter().any(|item| item.session_id == "session-0"));
+        append_line(&source.to_string_lossy());
+        append_while_reading("session-0");
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let (busy, _) =
+            result.expect("an event append must not fail when workspace.yaml is stable");
+        assert!(
+            busy.iter().any(|item| item.session_id == "session-0"),
+            "a stable workspace still allows the last complete read"
+        );
+    }
+
+    #[test]
+    fn workspace_edit_after_a_clean_read_is_not_published() {
+        let mut fixture = Fixture::new();
+        let (_, workspace) = retarget_session_0_to_copilot(&mut fixture);
+        claim_cache_owner(&fixture.root, &fixture.home, "Loctree/aicx").unwrap();
+        while_reading(move |entry| {
+            if entry.session_id == "session-1" {
+                fs::write(&workspace, "cwd: /repo/other\nrepository: Other/repo\n").unwrap();
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let message = format!(
+            "{:#}",
+            result.expect_err("a workspace.yaml edit after a clean read must not be published")
+        );
+        assert!(
+            message.contains("sidecar changed during build"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn workspace_removal_after_a_clean_read_is_not_published() {
+        let mut fixture = Fixture::new();
+        let (_, workspace) = retarget_session_0_to_copilot(&mut fixture);
+        claim_cache_owner(&fixture.root, &fixture.home, "Loctree/aicx").unwrap();
+        while_reading(move |entry| {
+            if entry.session_id == "session-1" {
+                fs::remove_file(&workspace).unwrap();
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let message = format!(
+            "{:#}",
+            result.expect_err("removing workspace.yaml after a clean read must not be published")
+        );
+        assert!(
+            message.contains("sidecar changed during build"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn workspace_edit_does_not_reuse_its_previous_generation() {
+        let mut fixture = Fixture::new();
+        let (source, workspace) = retarget_session_0_to_copilot(&mut fixture);
+        let (warm, _) = fixture.load(false);
+        assert!(warm.iter().any(|item| item.session_id == "session-0"));
+        fs::write(&workspace, "cwd: /repo/other\nrepository: Other/repo\n").unwrap();
+        append_line(&source.to_string_lossy());
+        append_while_reading("session-0");
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let (items, stats) = result.expect("a stale workspace slot is skipped, not fatal");
+        assert!(
+            items.iter().all(|item| item.session_id != "session-0"),
+            "frames attributed to the previous workspace.yaml must not be republished"
+        );
+        assert!(items.iter().any(|item| item.session_id == "session-1"));
+        assert!(!stats.feed_cache_hit);
+    }
+
+    #[test]
+    fn workspace_removal_does_not_reuse_its_previous_generation() {
+        let mut fixture = Fixture::new();
+        let (source, workspace) = retarget_session_0_to_copilot(&mut fixture);
+        let (warm, _) = fixture.load(false);
+        assert!(warm.iter().any(|item| item.session_id == "session-0"));
+        fs::remove_file(&workspace).unwrap();
+        append_line(&source.to_string_lossy());
+        append_while_reading("session-0");
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let (items, stats) = result.expect("a removed workspace slot is skipped, not fatal");
+        assert!(
+            items.iter().all(|item| item.session_id != "session-0"),
+            "frames attributed to a removed workspace.yaml must not be republished"
+        );
+        assert!(items.iter().any(|item| item.session_id == "session-1"));
+        assert!(!stats.feed_cache_hit);
+    }
+
+    #[test]
+    fn wal_growth_after_a_clean_read_is_not_published() {
+        let mut fixture = Fixture::new();
+        let (_, wal) = retarget_session_0_to_agy(&mut fixture);
+        claim_cache_owner(&fixture.root, &fixture.home, "Loctree/aicx").unwrap();
+        while_reading(move |entry| {
+            if entry.session_id == "session-1" {
+                grow_wal(&wal);
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let message = format!(
+            "{:#}",
+            result.expect_err("a .db-wal change after a clean read must not be published")
+        );
+        assert!(
+            message.contains("sidecar changed during build"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn wal_growth_does_not_reuse_its_previous_generation() {
+        let mut fixture = Fixture::new();
+        let (source, wal) = retarget_session_0_to_agy(&mut fixture);
+        let (warm, _) = fixture.load(false);
+        assert!(warm.iter().any(|item| item.session_id == "session-0"));
+        grow_wal(&wal);
+        append_line(&source.to_string_lossy());
+        append_while_reading("session-0");
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let (items, stats) = result.expect("a stale wal slot is skipped, not fatal");
+        assert!(
+            items.iter().all(|item| item.session_id != "session-0"),
+            "frames from before a .db-wal update must not be republished"
+        );
+        assert!(items.iter().any(|item| item.session_id == "session-1"));
+        assert!(!stats.feed_cache_hit);
+    }
+
+    #[test]
+    fn wal_removal_after_a_clean_read_is_not_published() {
+        let mut fixture = Fixture::new();
+        let (_, wal) = retarget_session_0_to_agy(&mut fixture);
+        claim_cache_owner(&fixture.root, &fixture.home, "Loctree/aicx").unwrap();
+        while_reading(move |entry| {
+            if entry.session_id == "session-1" {
+                fs::remove_file(&wal).unwrap();
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let message = format!(
+            "{:#}",
+            result.expect_err("removing .db-wal after a clean read must not be published")
+        );
+        assert!(
+            message.contains("sidecar changed during build"),
+            "{message}"
+        );
     }
 
     struct Fixture {
@@ -2427,6 +2814,38 @@ mod tests {
             format!("{replaced_error:#}").contains("truncated or replaced"),
             "{replaced_error:#}"
         );
+
+        let mut workspace = snapshot(&fixture.home, "Loctree/aicx").unwrap();
+        match &mut workspace.rows[0].state {
+            SourceState::Ready { fingerprint, .. } => {
+                fingerprint.workspace_sidecar = Some("absent".to_owned());
+            }
+            other => panic!("expected a readable source, got {other:?}"),
+        }
+        let workspace_error = ensure_catalog_unchanged(&before, &workspace)
+            .expect_err("a workspace sidecar change is not an append");
+        assert!(
+            format!("{workspace_error:#}").contains("sidecar changed"),
+            "{workspace_error:#}"
+        );
+
+        let mut wal = snapshot(&fixture.home, "Loctree/aicx").unwrap();
+        match &mut wal.rows[0].state {
+            SourceState::Ready { fingerprint, .. } => {
+                fingerprint.wal_sidecar = Some(WalSidecar {
+                    present: true,
+                    len: 32,
+                    identity: vec![7, 9],
+                });
+            }
+            other => panic!("expected a readable source, got {other:?}"),
+        }
+        let wal_error = ensure_catalog_unchanged(&before, &wal)
+            .expect_err("a wal sidecar change is not an append");
+        assert!(
+            format!("{wal_error:#}").contains("sidecar changed"),
+            "{wal_error:#}"
+        );
     }
 
     #[test]
@@ -2459,6 +2878,26 @@ mod tests {
         let replaced_error = restated_ready_source(&was, &replaced, "session.log")
             .expect_err("a new file identity is not an append");
         assert!(format!("{replaced_error:#}").contains("truncated or replaced"));
+
+        let mut workspace = ready_state("/tmp/session.log", 12);
+        if let SourceState::Ready { fingerprint, .. } = &mut workspace {
+            fingerprint.workspace_sidecar = Some("other-cwd".to_owned());
+        }
+        let workspace_error = restated_ready_source(&was, &workspace, "session.log")
+            .expect_err("a workspace edit is not an append");
+        assert!(format!("{workspace_error:#}").contains("sidecar changed"));
+
+        let mut wal = ready_state("/tmp/session.log", 12);
+        if let SourceState::Ready { fingerprint, .. } = &mut wal {
+            fingerprint.wal_sidecar = Some(WalSidecar {
+                present: true,
+                len: 8,
+                identity: vec![7, 9],
+            });
+        }
+        let wal_error = restated_ready_source(&was, &wal, "session.log")
+            .expect_err("a longer wal is not an append");
+        assert!(format!("{wal_error:#}").contains("sidecar changed"));
     }
 
     fn ready_state(path: &str, len: u64) -> SourceState {
@@ -2470,6 +2909,8 @@ mod tests {
                 created_ns: None,
                 platform_identity: vec![7, 9],
                 bundle_fingerprint: None,
+                workspace_sidecar: None,
+                wal_sidecar: None,
             },
         }
     }
