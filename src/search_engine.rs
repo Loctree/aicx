@@ -696,7 +696,11 @@ fn try_semantic_search_with_boundary(
         merged_results.append(&mut outcome.results);
     }
     apply_recency_prior(&mut merged_results);
-    merged_results.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| b.date.cmp(&a.date)));
+    merged_results.sort_by(|a, b| {
+        cmp_public_project_tier(query, a, b)
+            .then_with(|| b.score.cmp(&a.score))
+            .then_with(|| b.date.cmp(&a.date))
+    });
     let mut merged_results = dedupe_semantic_results(merged_results);
     merged_results.truncate(limit);
     // Read-side guard. Generations published before the index redacted at
@@ -1245,6 +1249,20 @@ fn lexical_query_terms(query: &str) -> Vec<String> {
         .collect()
 }
 
+/// Same prefix window as snippet extraction. A five-character stem keeps
+/// Polish inflection (`Żaglówce`) as body evidence. Project identity
+/// stays exact-token and does not use this predicate.
+fn folded_text_mentions_term(folded: &str, term: &str) -> bool {
+    if folded.contains(term) {
+        return true;
+    }
+    if term.chars().count() < 5 {
+        return false;
+    }
+    let prefix: String = term.chars().take(5).collect();
+    folded.contains(&prefix)
+}
+
 fn lexical_body_mentions_query(query: &str, lines: &[String]) -> bool {
     let terms = lexical_query_terms(query);
     if terms.is_empty() {
@@ -1256,7 +1274,9 @@ fn lexical_body_mentions_query(query: &str, lines: &[String]) -> bool {
             return false;
         }
         let folded = normalize_query(trimmed);
-        terms.iter().any(|term| folded.contains(term))
+        terms
+            .iter()
+            .any(|term| folded_text_mentions_term(&folded, term))
     })
 }
 
@@ -1274,6 +1294,39 @@ fn project_rank_tier(query: &str, result: &FuzzyResult) -> u8 {
     } else {
         1
     }
+}
+
+/// Project tier for a published lexical hit. Other backends stay at 0 so
+/// their existing score order is unchanged.
+pub(crate) fn public_project_tier(query: &str, result: &FuzzyResult) -> u8 {
+    if result.label.starts_with(BACKEND_LEXICAL) {
+        project_rank_tier(query, result)
+    } else {
+        0
+    }
+}
+
+fn cmp_public_project_tier(
+    query: &str,
+    earlier: &FuzzyResult,
+    later: &FuzzyResult,
+) -> std::cmp::Ordering {
+    public_project_tier(query, later).cmp(&public_project_tier(query, earlier))
+}
+
+fn is_generated_project_match_snippet(result: &FuzzyResult) -> bool {
+    let mut saw_label = false;
+    for line in &result.matched_lines {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !trimmed.starts_with("project match:") {
+            return false;
+        }
+        saw_label = true;
+    }
+    saw_label
 }
 
 fn apply_project_match_snippet(query: &str, result: &mut FuzzyResult) {
@@ -2869,7 +2922,11 @@ impl PublishedSearch {
                 Ok(mut filtered) => {
                     // Semantic retrieval augments the validated lexical pool;
                     // it must not hide a strong Tantivy answer from reranking.
-                    merge_lexical_candidates(&base.outcome.results, &mut filtered.outcome.results);
+                    merge_lexical_candidates(
+                        query,
+                        &base.outcome.results,
+                        &mut filtered.outcome.results,
+                    );
                     return Ok(PublishedHits {
                         filtered,
                         dense_failure: None,
@@ -2885,7 +2942,7 @@ impl PublishedSearch {
     }
 }
 
-fn merge_lexical_candidates(lexical: &[FuzzyResult], hybrid: &mut Vec<FuzzyResult>) {
+fn merge_lexical_candidates(query: &str, lexical: &[FuzzyResult], hybrid: &mut Vec<FuzzyResult>) {
     let capacity = hybrid.len().max(lexical.len());
     for candidate in lexical {
         let existing =
@@ -2905,7 +2962,11 @@ fn merge_lexical_candidates(lexical: &[FuzzyResult], hybrid: &mut Vec<FuzzyResul
             hybrid.push(candidate.clone());
         }
     }
-    hybrid.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| b.date.cmp(&a.date)));
+    hybrid.sort_by(|a, b| {
+        cmp_public_project_tier(query, a, b)
+            .then_with(|| b.score.cmp(&a.score))
+            .then_with(|| b.date.cmp(&a.date))
+    });
     *hybrid = dedupe_semantic_results(std::mem::take(hybrid));
     hybrid.truncate(capacity);
 }
@@ -3050,8 +3111,8 @@ fn apply_default_semantic_quality(
         result.score = semantic_quality_score(query, result);
     }
     results.sort_by(|a, b| {
-        b.score
-            .cmp(&a.score)
+        cmp_public_project_tier(query, a, b)
+            .then_with(|| b.score.cmp(&a.score))
             .then_with(|| b.density.total_cmp(&a.density))
             .then_with(|| b.date.cmp(&a.date))
     });
@@ -3449,7 +3510,11 @@ fn dedupe_semantic_results(results: Vec<FuzzyResult>) -> Vec<FuzzyResult> {
                 ))
             });
         let snippet_key = normalize_query(&result.matched_lines.join("\n"));
-        let snippet_duplicate = snippet_key.len() >= 24
+        // A generated project label is identical for every session in that
+        // project. Snippet dedupe would collapse them into one hit. Session
+        // identity still collapses real duplicates.
+        let snippet_duplicate = !is_generated_project_match_snippet(&result)
+            && snippet_key.len() >= 24
             && !seen_snippets.insert(format!(
                 "{}|{}|{}",
                 result.project,
@@ -3677,7 +3742,11 @@ pub fn fuzzy_search_with_post_filters(
 /// accepts `"newest"` / `"oldest"` / `"score"`. `None` falls back to descending
 /// score; any unknown token falls back to `"newest"` (timestamp/date
 /// descending), matching the unit test below.
+///
+/// Default and `"score"` order keep a lexical project tier ahead of score.
+/// `"newest"` and `"oldest"` stay chronological: the operator asked for time.
 pub fn finalize_fuzzy_results(
+    query: &str,
     mut results: Vec<crate::rank::FuzzyResult>,
     kind_filter: Option<&str>,
     sort: Option<&str>,
@@ -3693,16 +3762,20 @@ pub fn finalize_fuzzy_results(
             match sort_order {
                 "newest" => t_b.cmp(t_a),
                 "oldest" => t_a.cmp(t_b),
-                "score" => b.score.cmp(&a.score).then(t_b.cmp(t_a)),
+                "score" => cmp_public_project_tier(query, a, b)
+                    .then_with(|| b.score.cmp(&a.score))
+                    .then(t_b.cmp(t_a)),
                 _ => t_b.cmp(t_a),
             }
         }),
-        // Default: score first, then recency — fuzzy fallback must not bury
-        // fresh hits under letter-soup scoring of stale cards.
+        // Default: project tier, then score, then recency. Fuzzy fallback
+        // labels are not lexical, so they still sort by score and date.
         None => results.sort_by(|a, b| {
             let t_a = a.timestamp.as_deref().unwrap_or(a.date.as_str());
             let t_b = b.timestamp.as_deref().unwrap_or(b.date.as_str());
-            b.score.cmp(&a.score).then_with(|| t_b.cmp(t_a))
+            cmp_public_project_tier(query, a, b)
+                .then_with(|| b.score.cmp(&a.score))
+                .then_with(|| t_b.cmp(t_a))
         }),
     }
     results.into_iter().take(limit).collect()
@@ -3803,6 +3876,37 @@ mod tests {
 
         assert_eq!(deduped.len(), 1);
         assert_eq!(deduped[0].label, "copy-0", "best-ranked copy must win");
+    }
+
+    #[test]
+    fn dedupe_keeps_distinct_sessions_that_share_a_project_match_label() {
+        let mut first = fuzzy(40, "conversations", "2026-08-01", None);
+        first.project = "zaglowka".to_string();
+        first.frame_kind = Some("conversation".to_string());
+        first.session_id = Some("session-a".to_string());
+        first.path = "/extracts/a.md".to_string();
+        first.file.clone_from(&first.path);
+        first.matched_lines = vec!["project match: zaglowka".to_string()];
+        let mut second = first.clone();
+        second.session_id = Some("session-b".to_string());
+        second.path = "/extracts/b.md".to_string();
+        second.file.clone_from(&second.path);
+        second.score = 30;
+        let mut same_session = first.clone();
+        same_session.path = "/extracts/a-copy.md".to_string();
+        same_session.file.clone_from(&same_session.path);
+        same_session.score = 10;
+
+        let deduped = dedupe_semantic_results(vec![first, second, same_session]);
+
+        assert_eq!(
+            deduped
+                .iter()
+                .filter_map(|result| result.session_id.as_deref())
+                .collect::<Vec<_>>(),
+            vec!["session-a", "session-b"],
+            "{deduped:?}"
+        );
     }
 
     #[test]
@@ -4132,6 +4236,101 @@ mod tests {
     }
 
     #[test]
+    fn lexical_rank_keeps_an_inflected_excerpt_above_a_project_label() {
+        let mut inflected = fuzzy(20, "conversations", "2026-07-01", None);
+        inflected.label = "inflected".to_string();
+        inflected.project = "zaglowka".to_string();
+        inflected.density = 4.0;
+        inflected.matched_lines = vec!["Do żaglówki dołączono zapasowy maszt.".to_string()];
+
+        let mut project_only = fuzzy(40, "conversations", "2026-08-01", None);
+        project_only.label = "project-only".to_string();
+        project_only.project = "zaglowka".to_string();
+        project_only.density = 8.0;
+
+        let mut results = vec![project_only, inflected];
+        rank_lexical_candidates("żaglówka", &mut results);
+
+        assert_eq!(results[0].label, "inflected", "{results:?}");
+        assert_eq!(
+            results[0].matched_lines,
+            vec!["Do żaglówki dołączono zapasowy maszt.".to_string()]
+        );
+        assert_eq!(
+            results[1].matched_lines,
+            vec!["project match: zaglowka".to_string()]
+        );
+    }
+
+    #[test]
+    fn lexical_rank_does_not_promote_an_echo_only_project_session() {
+        let mut echo = fuzzy(90, "conversations", "2026-08-03", None);
+        echo.label = "echo".to_string();
+        echo.project = "zaglowka".to_string();
+        echo.density = 12.0;
+        echo.matched_lines = vec!["aicx search 'zaglowka'".to_string()];
+
+        let mut mention = fuzzy(40, "conversations", "2026-08-02", None);
+        mention.label = "mention".to_string();
+        mention.project = "other-notes".to_string();
+        mention.density = 9.0;
+        mention.matched_lines =
+            vec!["The model catalog lists ZAGLOWKA as its third kit.".to_string()];
+
+        let mut results = vec![echo, mention];
+        rank_lexical_candidates("żaglówka", &mut results);
+
+        assert_eq!(results[0].label, "mention", "{results:?}");
+        assert_eq!(results[1].label, "echo");
+        assert!(
+            results[1].density.is_sign_negative(),
+            "echo density must stay demoted: {}",
+            results[1].density
+        );
+        assert!(
+            results[1]
+                .matched_lines
+                .iter()
+                .all(|line| !line.starts_with("project match:")),
+            "a matching project must not replace the echo: {:?}",
+            results[1].matched_lines
+        );
+    }
+
+    #[test]
+    fn public_search_keeps_project_tier_ahead_of_a_body_mention() {
+        let mut project_only = fuzzy(5, "conversations", "2026-08-01", None);
+        project_only.label = "lexical_tantivy:project-only".to_string();
+        project_only.project = "zaglowka".to_string();
+        project_only.density = 1.3;
+        project_only.matched_lines = vec!["project match: zaglowka".to_string()];
+        project_only.session_id = Some("project-session".to_string());
+
+        let mut mention = fuzzy(90, "conversations", "2026-08-02", None);
+        mention.label = "lexical_tantivy:mention".to_string();
+        mention.project = "other-notes".to_string();
+        mention.density = 9.0;
+        mention.matched_lines =
+            vec!["The model catalog lists ZAGLOWKA as its third kit.".to_string()];
+        mention.session_id = Some("mention-session".to_string());
+
+        let ranked = apply_default_semantic_quality(
+            vec![mention.clone(), project_only.clone()],
+            "żaglówka",
+            None,
+        );
+        assert_eq!(
+            ranked[0].label, "lexical_tantivy:project-only",
+            "{ranked:?}"
+        );
+
+        let finalized =
+            finalize_fuzzy_results("żaglówka", vec![mention, project_only], None, None, 1);
+        assert_eq!(finalized.len(), 1);
+        assert_eq!(finalized[0].label, "lexical_tantivy:project-only");
+    }
+
+    #[test]
     fn lexical_rank_puts_subject_decision_above_newer_narration() {
         let mut narration = fuzzy(100, "conversations", "2026-07-24", None);
         narration.label = "narration".to_string();
@@ -4268,7 +4467,7 @@ mod tests {
             fuzzy(50, "decision", "2026-01-01", None),
             fuzzy(30, "decision", "2026-01-01", None),
         ];
-        let out = finalize_fuzzy_results(input, None, None, 10);
+        let out = finalize_fuzzy_results("", input, None, None, 10);
         assert_eq!(
             out.iter().map(|r| r.score).collect::<Vec<_>>(),
             vec![50, 30, 10]
@@ -4282,12 +4481,12 @@ mod tests {
             fuzzy(10, "decision", "2026-01-03", Some("2026-01-03T00:00:00Z")),
             fuzzy(10, "decision", "2026-01-02", Some("2026-01-02T00:00:00Z")),
         ];
-        let newest = finalize_fuzzy_results(input.clone(), None, Some("newest"), 10);
+        let newest = finalize_fuzzy_results("", input.clone(), None, Some("newest"), 10);
         assert_eq!(
             newest.iter().map(|r| r.date.clone()).collect::<Vec<_>>(),
             vec!["2026-01-03", "2026-01-02", "2026-01-01"]
         );
-        let oldest = finalize_fuzzy_results(input, None, Some("oldest"), 10);
+        let oldest = finalize_fuzzy_results("", input, None, Some("oldest"), 10);
         assert_eq!(
             oldest.iter().map(|r| r.date.clone()).collect::<Vec<_>>(),
             vec!["2026-01-01", "2026-01-02", "2026-01-03"]
@@ -4302,7 +4501,7 @@ mod tests {
             fuzzy(70, "decision", "2026-01-01", None),
             fuzzy(60, "decision", "2026-01-01", None),
         ];
-        let out = finalize_fuzzy_results(input, Some("decision"), None, 2);
+        let out = finalize_fuzzy_results("", input, Some("decision"), None, 2);
         assert_eq!(out.len(), 2, "kind retain then truncate to limit");
         assert!(out.iter().all(|r| r.kind == "decision"));
         assert_eq!(
@@ -4320,7 +4519,7 @@ mod tests {
             fuzzy(10, "decision", "2026-01-01", Some("2026-01-01T00:00:00Z")),
             fuzzy(10, "decision", "2026-01-02", Some("2026-01-02T00:00:00Z")),
         ];
-        let out = finalize_fuzzy_results(input, None, Some("nonsense"), 10);
+        let out = finalize_fuzzy_results("", input, None, Some("nonsense"), 10);
         assert_eq!(
             out.iter().map(|r| r.date.clone()).collect::<Vec<_>>(),
             vec!["2026-01-02", "2026-01-01"]
@@ -5803,7 +6002,7 @@ mod tests {
                 hit
             })
             .collect();
-        merge_lexical_candidates(std::slice::from_ref(&lexical), &mut hybrid);
+        merge_lexical_candidates("query", std::slice::from_ref(&lexical), &mut hybrid);
         assert_eq!(hybrid[0].session_id.as_deref(), Some("lexical-winner"));
         assert_eq!(hybrid[0].matched_lines, lexical.matched_lines);
         assert_eq!(hybrid.len(), 12);
