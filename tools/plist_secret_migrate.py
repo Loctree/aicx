@@ -7,9 +7,12 @@ It never prints a secret value.
 
 Explicit AICX_HOME values are kept verbatim, including surrounding spaces.
 When the plist has no AICX_HOME and the shell does, that pointer is written
-into the plist so the restarted job can find secrets.env. The `replacement`
-policy ignores the old plist's AICX_HOME and stores the credential where the
-replacement job will look.
+into the plist so the restarted job can find secrets.env. When AICX_HOME
+is unset, the plist policy resolves bootstrap config from the unit's HOME,
+because the restarted job keeps that variable. The `replacement` policy
+ignores the old plist's AICX_HOME and HOME and stores the credential where
+the replacement job will look. It does not edit that plist unless every
+secret-named key can move.
 
 A key already present in secrets.env is removed only when the first
 loader-visible value equals the plist value. Records split on LF, matching
@@ -35,7 +38,9 @@ from pathlib import Path
 MAX_ENV_FILE_BYTES = 128 * 1024
 HEADER = "# aicx manages this file. It must never be committed.\n"
 SECRET_NAME = re.compile(r"^(?:.*_)?(?:API_KEY|TOKEN|SECRET|PASSWORD)$", re.IGNORECASE)
-ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# \Z, not $: Python's $ also matches before a final newline, which would
+# accept "TOKEN\n" and write a record the loader cannot read.
+ENV_NAME = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
 _TABLE_HEADER = re.compile(r"^\[\s*([A-Za-z0-9_.-]+)\s*\]$")
 _ASSIGNMENT = re.compile(r"^([A-Za-z0-9_-]+)\s*=\s*(.*)$")
 _NUMBER = re.compile(r"[+-]?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$")
@@ -153,6 +158,7 @@ def migrate(path: Path, mode: str, home_policy: str = "plist") -> int:
             quoted_lines,
             refused,
             migratable_names,
+            home_policy,
         )
     finally:
         os.close(lock_fd)
@@ -169,6 +175,7 @@ def commit_migration(
     quoted_lines: dict[str, str],
     refused: dict[str, str],
     migratable_names: list[str],
+    home_policy: str,
 ) -> int:
     secrets_path = home / "secrets.env"
     existing = read_secrets_file(secrets_path)
@@ -206,6 +213,12 @@ def commit_migration(
             continue
         payload += line
         appended.append(key)
+
+    # The installer aborts on exit 3 before its rollback trap exists. A partial
+    # replacement would leave the live unit pointed at a different home.
+    if home_policy == "replacement" and refused:
+        report(migratable_names, set(), set(), refused, mode)
+        return 3
 
     removed = list(already)
     if appended or (already and file_mode is not None and file_mode & 0o077):
@@ -246,7 +259,7 @@ def commit_migration(
 
 
 def refusal_code(key: str, value: object) -> str | None:
-    if not ENV_NAME.match(key):
+    if ENV_NAME.fullmatch(key) is None:
         return REASON_INVALID_NAME
     if not isinstance(value, str):
         return REASON_NOT_TEXT
@@ -278,7 +291,10 @@ def resolve_aicx_home(env: dict, home_policy: str) -> tuple[Path, str, str] | st
     from_env = os.environ.get("AICX_HOME")
     if isinstance(from_env, str) and from_env != "":
         return (Path(from_env), "set", from_env)
-    user_home = os_user_home()
+    if home_policy == "replacement":
+        user_home = os_user_home()
+    else:
+        user_home = plist_user_home(env) or os_user_home()
     if user_home is None:
         return REASON_NO_HOME
     default_home = user_home / ".aicx"
@@ -289,6 +305,15 @@ def resolve_aicx_home(env: dict, home_policy: str) -> tuple[Path, str, str] | st
     if home_policy == "replacement":
         return (home, "clear", "")
     return (home, "keep", "")
+
+
+def plist_user_home(env: dict) -> Path | None:
+    """HOME on the unit. The plist policy uses it for bootstrap resolution."""
+    for key in ("HOME", "USERPROFILE"):
+        value = env.get(key)
+        if isinstance(value, str) and value.strip():
+            return Path(value)
+    return None
 
 
 def os_user_home() -> Path | None:
@@ -542,7 +567,7 @@ def parse_present_values(raw: str) -> dict[str, str]:
         if not separator:
             continue
         key = key.strip()
-        if not ENV_NAME.match(key):
+        if ENV_NAME.fullmatch(key) is None:
             continue
         value = unquote(value.strip())
         if "\0" in value:
@@ -748,7 +773,7 @@ def report(
     secrets_path: Path | None = None,
 ) -> None:
     for env_name in env_names:
-        if not ENV_NAME.match(env_name):
+        if ENV_NAME.fullmatch(env_name) is None:
             print(
                 "  kept secret env key in plist: key is not a valid environment name",
                 flush=True,

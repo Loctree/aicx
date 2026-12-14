@@ -62,7 +62,11 @@ def fixture(tmp: Path) -> tuple[Path, Path, dict[str, str], Path, Path]:
             "args = sys.argv[1:]\n"
             "path = Path(args[-1])\n"
             "data = plistlib.loads(path.read_bytes())\n"
-            "if args[0] == '-extract': print(json.dumps(data[args[1]]))\n"
+            "if args[0] == '-extract':\n"
+            "    if args[1] not in data:\n"
+            "        sys.stderr.write(args[1] + ': Could not extract value, error: No value at that key path or invalid key path: ' + args[1] + '\\n')\n"
+            "        raise SystemExit(1)\n"
+            "    print(json.dumps(data[args[1]]))\n"
             "elif args[0] == '-replace':\n"
             " data[args[1]] = json.loads(args[3]) if args[2] == '-json' else args[3]\n"
             " path.write_bytes(plistlib.dumps(data, sort_keys=False))\n"
@@ -634,7 +638,7 @@ def test_secret_migration_uses_env_then_default_home(tmp: Path) -> None:
 
 
 def run_migrate_helper(
-    plist: Path, env: dict[str, str]
+    plist: Path, env: dict[str, str], policy: str = "plist"
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
@@ -644,6 +648,7 @@ def run_migrate_helper(
             "migrate",
             str(plist),
             "report",
+            policy,
         ],
         env=env,
         capture_output=True,
@@ -1873,6 +1878,164 @@ def test_repair_migrates_xml_escaped_keys_before_snapshot(tmp: Path) -> None:
     assert_secret_unprinted(result, probe)
 
 
+def test_scheduler_refreshes_a_clean_plist_without_python(tmp: Path) -> None:
+    agents, _, env, _, _ = fixture(tmp)
+    plist = agents / "com.loctree.aicx.reindex.plist"
+    write_secret_plist(
+        plist,
+        "com.loctree.aicx.reindex",
+        ["/old/aicx", "index"],
+        {"PATH": "/fixture/bin:/usr/bin:/bin"},
+    )
+    marker = tmp / "python3-called"
+    fake_python = Path(env["PATH"].split(":")[0]) / "python3"
+    fake_python.write_text(
+        "#!/bin/sh\nprintf called > \"$AICX_PYTHON_STUB_MARKER\"\nexit 127\n",
+        encoding="utf-8",
+    )
+    fake_python.chmod(0o755)
+    run_env = dict(env)
+    run_env["AICX_PYTHON_STUB_MARKER"] = str(marker)
+    result = run_scheduler(run_env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not marker.exists()
+    replaced = plistlib.loads(plist.read_bytes())
+    assert replaced["Label"] == "com.loctree.aicx.reindex"
+    assert "maintain" in replaced["ProgramArguments"]
+
+
+def test_scheduler_partial_secret_does_not_retarget_home(tmp: Path) -> None:
+    agents, _, env, _, _ = fixture(tmp)
+    plist = agents / "com.loctree.aicx.reindex.plist"
+    old_home = tmp / "old-home"
+    new_home = tmp / "installer-home"
+    canary_val = secret_canary()
+    write_secret_plist(
+        plist,
+        "com.loctree.aicx.reindex",
+        ["/old/aicx", "index"],
+        {
+            "PATH": "/fixture/bin",
+            "AICX_HOME": str(old_home),
+            "TOKEN": canary_val,
+            "API_KEY": "line-one\nline-two",
+        },
+    )
+    before = plist.read_bytes()
+    run_env = dict(env)
+    run_env["AICX_HOME"] = str(new_home)
+    result = run_scheduler(run_env, check=False)
+    assert result.returncode != 0
+    assert plist.read_bytes() == before
+    assert "was not replaced" in result.stderr
+    assert not (new_home / "secrets.env").exists()
+    assert not (old_home / "secrets.env").exists()
+    assert_secret_unprinted(result, canary_val)
+
+
+def test_trailing_newline_in_env_name_stays_in_the_plist(tmp: Path) -> None:
+    tmp.mkdir(parents=True, exist_ok=True)
+    home = tmp / "home"
+    plist = tmp / "unit.plist"
+    canary_val = secret_canary()
+    write_secret_plist(
+        plist,
+        "com.loctree.aicx.mcp",
+        ["/bin/aicx"],
+        {"AICX_HOME": str(home), "TOKEN\n": canary_val},
+    )
+    env = os.environ.copy()
+    env["HOME"] = str(tmp / "user-home")
+    env.pop("AICX_HOME", None)
+    result = run_migrate_helper(plist, env)
+    assert result.returncode == 3, result.stdout + result.stderr
+    loaded = plistlib.loads(plist.read_bytes())
+    assert loaded["EnvironmentVariables"]["TOKEN\n"] == canary_val
+    assert not (home / "secrets.env").exists()
+    assert_secret_unprinted(result, canary_val)
+
+
+def test_plist_home_selects_the_service_bootstrap_directory(tmp: Path) -> None:
+    tmp.mkdir(parents=True, exist_ok=True)
+    service_home = tmp / "service-home"
+    repair_home = tmp / "repair-home"
+    configured = tmp / "configured-home"
+    bootstrap = service_home / ".aicx"
+    bootstrap.mkdir(parents=True)
+    (bootstrap / "config.toml").write_text(
+        f'[storage]\nhome = "{configured}"\n',
+        encoding="utf-8",
+    )
+    plist = tmp / "unit.plist"
+    canary_val = secret_canary()
+    write_secret_plist(
+        plist,
+        "com.loctree.aicx.mcp",
+        ["/bin/aicx"],
+        {"HOME": str(service_home), "API_KEY": canary_val},
+    )
+    env = os.environ.copy()
+    env["HOME"] = str(repair_home)
+    env.pop("AICX_HOME", None)
+    result = run_migrate_helper(plist, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert_secrets_file(configured / "secrets.env", f'API_KEY="{canary_val}"')
+    assert not (service_home / ".aicx" / "secrets.env").exists()
+    assert not (repair_home / ".aicx" / "secrets.env").exists()
+    loaded = plistlib.loads(plist.read_bytes())
+    assert loaded["EnvironmentVariables"]["HOME"] == str(service_home)
+    assert "AICX_HOME" not in loaded["EnvironmentVariables"]
+    assert "API_KEY" not in loaded["EnvironmentVariables"]
+    assert_secret_unprinted(result, canary_val)
+
+
+def test_plist_home_without_config_uses_that_directory(tmp: Path) -> None:
+    tmp.mkdir(parents=True, exist_ok=True)
+    service_home = tmp / "service-home"
+    repair_home = tmp / "repair-home"
+    plist = tmp / "unit.plist"
+    canary_val = secret_canary()
+    write_secret_plist(
+        plist,
+        "com.loctree.aicx.mcp",
+        ["/bin/aicx"],
+        {"HOME": str(service_home), "TOKEN": canary_val},
+    )
+    env = os.environ.copy()
+    env["HOME"] = str(repair_home)
+    env.pop("AICX_HOME", None)
+    result = run_migrate_helper(plist, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert_secrets_file(service_home / ".aicx" / "secrets.env", f'TOKEN="{canary_val}"')
+    assert not (repair_home / ".aicx" / "secrets.env").exists()
+    assert_secret_unprinted(result, canary_val)
+
+
+def test_replacement_ignores_plist_home_override(tmp: Path) -> None:
+    tmp.mkdir(parents=True, exist_ok=True)
+    service_home = tmp / "service-home"
+    repair_home = tmp / "repair-home"
+    plist = tmp / "unit.plist"
+    canary_val = secret_canary()
+    write_secret_plist(
+        plist,
+        "com.loctree.aicx.reindex",
+        ["/bin/aicx"],
+        {"HOME": str(service_home), "API_KEY": canary_val},
+    )
+    env = os.environ.copy()
+    env["HOME"] = str(repair_home)
+    env.pop("AICX_HOME", None)
+    result = run_migrate_helper(plist, env, "replacement")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert_secrets_file(repair_home / ".aicx" / "secrets.env", f'API_KEY="{canary_val}"')
+    assert not (service_home / ".aicx" / "secrets.env").exists()
+    loaded = plistlib.loads(plist.read_bytes())
+    assert "API_KEY" not in loaded["EnvironmentVariables"]
+    assert loaded["EnvironmentVariables"]["HOME"] == str(service_home)
+    assert_secret_unprinted(result, canary_val)
+
+
 def test_repair_parse_failure_does_not_skip_migration(tmp: Path) -> None:
     agents, _, env, _, _ = fixture(tmp)
     plist = agents / "com.loctree.aicx.mcp.plist"
@@ -1948,6 +2111,12 @@ def main() -> None:
         test_size_cap_log_names_the_key_only(base / "size-cap-log")
         test_scheduler_migrates_xml_escaped_secret_keys(base / "scheduler-escaped")
         test_scheduler_refuses_unparsed_plist(base / "scheduler-unparsed")
+        test_scheduler_refreshes_a_clean_plist_without_python(base / "scheduler-no-python")
+        test_scheduler_partial_secret_does_not_retarget_home(base / "scheduler-partial")
+        test_trailing_newline_in_env_name_stays_in_the_plist(base / "newline-name")
+        test_plist_home_selects_the_service_bootstrap_directory(base / "plist-home-config")
+        test_plist_home_without_config_uses_that_directory(base / "plist-home-default")
+        test_replacement_ignores_plist_home_override(base / "replacement-ignores-home")
         test_repair_migrates_xml_escaped_keys_before_snapshot(base / "repair-escaped")
         test_repair_parse_failure_does_not_skip_migration(base / "repair-unparsed")
         if os.uname().sysname != "Darwin":

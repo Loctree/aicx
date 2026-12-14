@@ -184,6 +184,7 @@ mod tests {
         assert!(!INSTALL_REINDEX_SCRIPT.contains("scheduled-refresh.py"));
         assert!(REPAIR_MCP_SCRIPT.contains("AICX_PLIST_SECRET_HELPER"));
         assert!(INSTALL_REINDEX_SCRIPT.contains("AICX_PLIST_SECRET_HELPER"));
-        assert!(PLIST_SECRET_HELPER.contains("MAX_SECRETS_ENV_BYTES"));
+        assert!(PLIST_SECRET_HELPER.contains("MAX_ENV_FILE_BYTES"));
+        assert!(PLIST_SECRET_HELPER.contains("128 * 1024"));
     }
 }
