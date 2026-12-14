@@ -810,11 +810,12 @@ enum ListedKind {
 fn open_absolute_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
     #[cfg(unix)]
     {
-        let mut current = open_unix_dir(libc::AT_FDCWD, std::ffi::OsStr::new("/"))?;
+        use std::os::fd::AsRawFd;
+        let mut names = Vec::new();
         for component in path.components() {
             match component {
                 Component::RootDir | Component::CurDir => {}
-                Component::Normal(name) => current = open_child_nofollow(&current, name)?,
+                Component::Normal(name) => names.push(name.to_os_string()),
                 _ => {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::InvalidInput,
@@ -823,7 +824,19 @@ fn open_absolute_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
                 }
             }
         }
-        Ok(current)
+        // Ancestors only need search permission. `O_PATH` (Linux) opens them
+        // without read. The catalog root itself is enumerated, so it is opened
+        // read-only.
+        let mut current =
+            open_unix_dir(libc::AT_FDCWD, std::ffi::OsStr::new("/"), names.is_empty())?;
+        if names.is_empty() {
+            return Ok(current);
+        }
+        let leaf = names.pop().expect("names is non-empty");
+        for name in &names {
+            current = open_unix_dir(current.as_raw_fd(), name, false)?;
+        }
+        open_unix_dir(current.as_raw_fd(), &leaf, true)
     }
     #[cfg(not(unix))]
     {
@@ -882,7 +895,7 @@ fn open_child_nofollow(
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
-        open_unix_dir(parent.as_raw_fd(), name)
+        open_unix_dir(parent.as_raw_fd(), name, true)
     }
     #[cfg(not(unix))]
     {
@@ -891,7 +904,30 @@ fn open_child_nofollow(
 }
 
 #[cfg(unix)]
-fn open_unix_dir(dirfd: libc::c_int, name: &std::ffi::OsStr) -> std::io::Result<std::fs::File> {
+fn unix_dir_flags(readable: bool) -> libc::c_int {
+    let access = if readable {
+        libc::O_RDONLY
+    } else {
+        // Search-only. Linux `O_PATH` does not require read permission.
+        // Platforms without it still open read-only.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            libc::O_PATH
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            libc::O_RDONLY
+        }
+    };
+    access | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC
+}
+
+#[cfg(unix)]
+fn open_unix_dir(
+    dirfd: libc::c_int,
+    name: &std::ffi::OsStr,
+    readable: bool,
+) -> std::io::Result<std::fs::File> {
     use std::os::fd::FromRawFd;
     use std::os::unix::ffi::OsStrExt;
     let c_name = std::ffi::CString::new(name.as_bytes()).map_err(|_| {
@@ -903,13 +939,7 @@ fn open_unix_dir(dirfd: libc::c_int, name: &std::ffi::OsStr) -> std::io::Result<
     // SAFETY: `dirfd` is `AT_FDCWD` or an open directory we own. `c_name` is a
     // NUL-terminated name. `O_NOFOLLOW` applies to that one component, so an
     // ancestor swap cannot be followed by opening the full path later.
-    let fd = unsafe {
-        libc::openat(
-            dirfd,
-            c_name.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )
-    };
+    let fd = unsafe { libc::openat(dirfd, c_name.as_ptr(), unix_dir_flags(readable)) };
     if fd < 0 {
         Err(std::io::Error::last_os_error())
     } else {
@@ -1356,64 +1386,70 @@ unsafe extern "system" {
 #[cfg(all(test, unix))]
 #[derive(Clone)]
 enum DescentSwap {
-    /// Replace the queued directory itself with a symlink to this outside tree.
-    Leaf(PathBuf),
-    /// Move the queued directory's parent outside the root and leave a symlink
+    /// Replace this exact directory with a symlink to `outside`.
+    Leaf {
+        directory: PathBuf,
+        outside: PathBuf,
+    },
+    /// Move this directory's parent outside the root and leave a symlink
     /// behind, preserving the leaf inode.
-    Ancestor(PathBuf),
+    Ancestor {
+        directory: PathBuf,
+        outside: PathBuf,
+    },
+}
+
+// Per-thread so parallel catalog tests cannot overwrite each other's fixture.
+#[cfg(all(test, unix))]
+thread_local! {
+    static DESCENT_SWAP: std::cell::RefCell<Option<DescentSwap>> =
+        const { std::cell::RefCell::new(None) };
+    static STRIP_SEARCH_ON: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(all(test, unix))]
-static DESCENT_SWAP: std::sync::Mutex<Option<DescentSwap>> = std::sync::Mutex::new(None);
-
-#[cfg(all(test, unix))]
-static STRIP_SEARCH_ON: std::sync::Mutex<Option<std::ffi::OsString>> = std::sync::Mutex::new(None);
-
-#[cfg(all(test, unix))]
 fn note_before_descent(path: &Path) {
-    let Some(swap) = DESCENT_SWAP.lock().ok().and_then(|guard| guard.clone()) else {
+    let swap = DESCENT_SWAP.with(|slot| slot.borrow().clone());
+    let Some(swap) = swap else {
         return;
     };
-    match swap {
-        DescentSwap::Leaf(outside) => {
-            if path.file_name() != Some(std::ffi::OsStr::new("antigravity-cli")) {
-                return;
-            }
-            let parked = path.with_file_name("antigravity-cli.real");
-            if parked.exists() {
-                return;
-            }
-            if fs::rename(path, &parked).is_ok() {
-                let _ = std::os::unix::fs::symlink(&outside, path);
-            }
+    let (directory, outside, ancestor) = match &swap {
+        DescentSwap::Leaf { directory, outside } => (directory, outside, false),
+        DescentSwap::Ancestor { directory, outside } => (directory, outside, true),
+    };
+    if path != directory {
+        return;
+    }
+    DESCENT_SWAP.with(|slot| *slot.borrow_mut() = None);
+    if ancestor {
+        let Some(parent) = path.parent() else {
+            return;
+        };
+        let parked = outside.join("ancestor");
+        if parked.exists() {
+            return;
         }
-        DescentSwap::Ancestor(outside) => {
-            if path.file_name() != Some(std::ffi::OsStr::new("antigravity-cli")) {
-                return;
-            }
-            let Some(ancestor) = path.parent() else {
-                return;
-            };
-            if ancestor.file_name() != Some(std::ffi::OsStr::new("ancestor")) {
-                return;
-            }
-            let parked = outside.join("ancestor");
-            if parked.exists() {
-                return;
-            }
-            if fs::rename(ancestor, &parked).is_ok() {
-                let _ = std::os::unix::fs::symlink(&parked, ancestor);
-            }
+        if fs::rename(parent, &parked).is_ok() {
+            let _ = std::os::unix::fs::symlink(&parked, parent);
         }
+        return;
+    }
+    let parked = path.with_file_name("antigravity-cli.real");
+    if parked.exists() {
+        return;
+    }
+    if fs::rename(path, &parked).is_ok() {
+        let _ = std::os::unix::fs::symlink(outside, path);
     }
 }
 
 #[cfg(all(test, unix))]
 fn note_after_open(path: &Path) {
-    let Some(name) = STRIP_SEARCH_ON.lock().ok().and_then(|guard| guard.clone()) else {
+    let Some(expected) = STRIP_SEARCH_ON.with(|slot| slot.borrow().clone()) else {
         return;
     };
-    if path.file_name() != Some(name.as_os_str()) {
+    if path != expected {
         return;
     }
     let Ok(metadata) = fs::metadata(path) else {
@@ -1429,29 +1465,36 @@ fn note_after_open(path: &Path) {
 fn note_before_descent(_path: &Path) {}
 
 #[cfg(all(test, windows))]
-static WINDOWS_POST_OPEN_SWAP: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+#[derive(Clone)]
+struct WindowsPostOpenSwap {
+    directory: PathBuf,
+    outside: PathBuf,
+}
+
+#[cfg(all(test, windows))]
+thread_local! {
+    static WINDOWS_POST_OPEN_SWAP: std::cell::RefCell<Option<WindowsPostOpenSwap>> =
+        const { std::cell::RefCell::new(None) };
+}
 
 /// Replaces the opened directory with a junction after the handle exists, so a
 /// path-based `read_dir` would enumerate the replacement and a handle-based
 /// listing would not.
 #[cfg(all(test, windows))]
 fn note_after_open(path: &Path) {
-    let Some(outside) = WINDOWS_POST_OPEN_SWAP
-        .lock()
-        .ok()
-        .and_then(|guard| guard.clone())
-    else {
+    let Some(swap) = WINDOWS_POST_OPEN_SWAP.with(|slot| slot.borrow().clone()) else {
         return;
     };
-    if path.file_name() != Some(std::ffi::OsStr::new("antigravity-cli")) {
+    if path != swap.directory {
         return;
     }
+    WINDOWS_POST_OPEN_SWAP.with(|slot| *slot.borrow_mut() = None);
     let parked = path.with_file_name("antigravity-cli.real");
     if parked.exists() {
         return;
     }
     if fs::rename(path, &parked).is_ok() {
-        let _ = std::os::windows::fs::symlink_dir(&outside, path);
+        let _ = std::os::windows::fs::symlink_dir(&swap.outside, path);
     }
 }
 
@@ -1742,13 +1785,9 @@ impl SessionCatalog {
             note_after_open(&directory);
             let children = match list_opened_dir(&opened) {
                 Ok(children) => children,
-                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-                    return Err(catalog_io_error_from_io(safe, error));
-                }
-                Err(_error) if directory != self.root => {
-                    stats.rejected_paths += 1;
-                    continue;
-                }
+                // `EIO` and permission errors are incomplete scans, not
+                // containment rejections. Swallowing them would report success
+                // with a missing subtree.
                 Err(error) => return Err(catalog_io_error_from_io(safe, error)),
             };
             for child in children {
@@ -2532,13 +2571,16 @@ mod copilot_tests {
         struct ClearSwap;
         impl Drop for ClearSwap {
             fn drop(&mut self) {
-                if let Ok(mut guard) = super::DESCENT_SWAP.lock() {
-                    *guard = None;
-                }
+                super::DESCENT_SWAP.with(|slot| *slot.borrow_mut() = None);
             }
         }
         let _clear = ClearSwap;
-        *super::DESCENT_SWAP.lock().unwrap() = Some(super::DescentSwap::Leaf(outside.clone()));
+        super::DESCENT_SWAP.with(|slot| {
+            *slot.borrow_mut() = Some(super::DescentSwap::Leaf {
+                directory: base.join("antigravity-cli"),
+                outside: outside.clone(),
+            });
+        });
 
         let scan = SessionCatalog::new(AgentKind::Agy, &base)
             .unwrap()
@@ -2589,13 +2631,16 @@ mod copilot_tests {
         struct ClearSwap;
         impl Drop for ClearSwap {
             fn drop(&mut self) {
-                if let Ok(mut guard) = super::DESCENT_SWAP.lock() {
-                    *guard = None;
-                }
+                super::DESCENT_SWAP.with(|slot| *slot.borrow_mut() = None);
             }
         }
         let _clear = ClearSwap;
-        *super::DESCENT_SWAP.lock().unwrap() = Some(super::DescentSwap::Ancestor(outside.clone()));
+        super::DESCENT_SWAP.with(|slot| {
+            *slot.borrow_mut() = Some(super::DescentSwap::Ancestor {
+                directory: base.join("ancestor").join("antigravity-cli"),
+                outside: outside.clone(),
+            });
+        });
 
         let scan = SessionCatalog::new(AgentKind::Agy, &base)
             .unwrap()
@@ -2630,13 +2675,11 @@ mod copilot_tests {
         struct Restore;
         impl Drop for Restore {
             fn drop(&mut self) {
-                if let Ok(mut guard) = super::STRIP_SEARCH_ON.lock() {
-                    *guard = None;
-                }
+                super::STRIP_SEARCH_ON.with(|slot| *slot.borrow_mut() = None);
             }
         }
         let _restore = Restore;
-        *super::STRIP_SEARCH_ON.lock().unwrap() = Some(std::ffi::OsString::from("locked"));
+        super::STRIP_SEARCH_ON.with(|slot| *slot.borrow_mut() = Some(locked.clone()));
 
         let scan = SessionCatalog::new(AgentKind::Claude, &base)
             .unwrap()
@@ -2656,9 +2699,64 @@ mod copilot_tests {
         fs::remove_dir_all(&base).unwrap();
     }
 
+    /// Ancestors are opened search-only. Enumerated directories stay readable.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ancestor_components_open_with_o_path() {
+        let search = super::unix_dir_flags(false);
+        let readable = super::unix_dir_flags(true);
+        assert_ne!(search & libc::O_PATH, 0);
+        assert_eq!(readable & libc::O_PATH, 0);
+        assert_ne!(search & libc::O_DIRECTORY, 0);
+        assert_ne!(search & libc::O_NOFOLLOW, 0);
+        assert_ne!(readable & libc::O_DIRECTORY, 0);
+        assert_ne!(readable & libc::O_NOFOLLOW, 0);
+    }
+
+    /// An ancestor that is searchable but not readable must still open. The
+    /// walk uses `O_PATH` for those components and `O_RDONLY` only for
+    /// directories it enumerates.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn execute_only_ancestor_still_scans() {
+        let nonce = std::process::id();
+        let base = std::env::temp_dir().join(format!("aicx-opath-{nonce}"));
+        let _ = fs::remove_dir_all(&base);
+        let gate = base.join("gate");
+        let leaf = gate.join("leaf");
+        fs::create_dir_all(&leaf).unwrap();
+        fs::write(leaf.join("note.jsonl"), "{}\n").unwrap();
+        struct Restore(PathBuf);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                if let Ok(metadata) = fs::metadata(&self.0) {
+                    let mut permissions = metadata.permissions();
+                    use std::os::unix::fs::PermissionsExt;
+                    permissions.set_mode(0o755);
+                    let _ = fs::set_permissions(&self.0, permissions);
+                }
+                if let Some(parent) = self.0.parent() {
+                    let _ = fs::remove_dir_all(parent);
+                }
+            }
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = fs::metadata(&gate).unwrap().permissions();
+        permissions.set_mode(0o111);
+        fs::set_permissions(&gate, permissions).unwrap();
+        let _restore = Restore(gate);
+
+        let scan = SessionCatalog::new(AgentKind::Claude, &leaf)
+            .unwrap()
+            .scan_with_stats();
+        let sources = scan.result.expect("execute-only ancestor scan");
+        assert_eq!(sources.len(), 1, "{sources:?}");
+    }
+
     /// The directory handle is already open when its path becomes a junction.
-    /// Enumerating that path would admit the outside database; enumerating the
-    /// handle must keep the original child.
+    /// The next descent reopens `antigravity-cli/conversations` from the root
+    /// and rejects that junction, so the original child is omitted. The
+    /// outside database must not be admitted either.
     #[cfg(windows)]
     #[test]
     fn opened_directory_replaced_by_junction_is_not_enumerated() {
@@ -2683,13 +2781,16 @@ mod copilot_tests {
         struct ClearSwap;
         impl Drop for ClearSwap {
             fn drop(&mut self) {
-                if let Ok(mut guard) = super::WINDOWS_POST_OPEN_SWAP.lock() {
-                    *guard = None;
-                }
+                super::WINDOWS_POST_OPEN_SWAP.with(|slot| *slot.borrow_mut() = None);
             }
         }
         let _clear = ClearSwap;
-        *super::WINDOWS_POST_OPEN_SWAP.lock().unwrap() = Some(outside.clone());
+        super::WINDOWS_POST_OPEN_SWAP.with(|slot| {
+            *slot.borrow_mut() = Some(super::WindowsPostOpenSwap {
+                directory: base.join("antigravity-cli"),
+                outside: outside.clone(),
+            });
+        });
 
         let scan = SessionCatalog::new(AgentKind::Agy, &base)
             .unwrap()
@@ -2700,14 +2801,19 @@ mod copilot_tests {
             "post-open replacement did not run"
         );
         assert!(
-            sources.iter().any(|source| source.source_id == kept_id),
-            "original child missing: {sources:?}"
+            fs::symlink_metadata(base.join("antigravity-cli"))
+                .expect("replacement path")
+                .file_type()
+                .is_symlink(),
+            "replacement is not a junction"
         );
         assert!(
-            sources
-                .iter()
-                .all(|source| source.source_id != escaped_id && !source.path.starts_with(&outside)),
-            "junction replacement admitted {sources:?}"
+            sources.iter().all(|source| {
+                source.source_id != kept_id
+                    && source.source_id != escaped_id
+                    && !source.path.starts_with(&outside)
+            }),
+            "replaced subtree was admitted: {sources:?}"
         );
         fs::remove_dir_all(&base).unwrap();
         fs::remove_dir_all(&outside).unwrap();
