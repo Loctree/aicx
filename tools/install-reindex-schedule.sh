@@ -124,41 +124,33 @@ plist_secret_helper() {
   return 1
 }
 
-# Return 0 when migration must run. Return 1 only when the plist was parsed
-# and its EnvironmentVariables dict has no secret-named key. A checker crash
-# or an unreadable plist also returns 0: raw grep misses &#79; inside a key,
-# and treating a failed parse as "clean" would skip migration.
+# Return 0 when migration must run. Return 1 only when plutil parsed the plist
+# and its EnvironmentVariables dict has no secret-named key. plutil decodes
+# XML character references, so &#79; inside a key is visible here. A missing
+# EnvironmentVariables dict is clean. Any other plutil failure returns 0:
+# treating an unreadable plist as clean would skip migration. python3 is
+# required only after this check says a secret key is present.
 plist_needs_secret_migration() {
   local file="$1"
-  local status=0
+  local decoded="" status=0 err
   if [ ! -f "$file" ]; then
     return 1
   fi
-  python3 -I - "$file" <<'PY' || status=$?
-import plistlib
-import re
-import sys
-
-secret_name = re.compile(r"^(?:.*_)?(?:API_KEY|TOKEN|SECRET|PASSWORD)$", re.IGNORECASE)
-try:
-    with open(sys.argv[1], "rb") as handle:
-        data = plistlib.loads(handle.read())
-except Exception:
-    raise SystemExit(3)
-if not isinstance(data, dict):
-    raise SystemExit(3)
-env = data.get("EnvironmentVariables")
-if not isinstance(env, dict):
-    raise SystemExit(0)
-for name in env:
-    if secret_name.match(str(name)):
-        raise SystemExit(3)
-raise SystemExit(0)
-PY
-  if [ "$status" -eq 0 ]; then
-    return 1
+  err="$(mktemp "${TMPDIR:-/tmp}/aicx-plist-check.XXXXXX")"
+  decoded="$(plutil -extract EnvironmentVariables json -o - "$file" 2>"$err")" || status=$?
+  if [ "$status" -ne 0 ]; then
+    if grep -q "No value at that key path" "$err"; then
+      rm -f "$err"
+      return 1
+    fi
+    rm -f "$err"
+    return 0
   fi
-  return 0
+  rm -f "$err"
+  if printf '%s\n' "$decoded" | grep -E -i -q '"([A-Za-z0-9_]*_)?(API_KEY|TOKEN|SECRET|PASSWORD)"[[:space:]]*:'; then
+    return 0
+  fi
+  return 1
 }
 
 # Exit 3 means at least one secret key was kept. Callers must not overwrite
