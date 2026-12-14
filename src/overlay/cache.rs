@@ -79,6 +79,13 @@ struct ConversationCache {
     scope: ScopeReport,
     coverage: ConversationCoverage,
     scope_receipt: crate::source_index::ConversationScopeReceipt,
+    /// Policy, catalog row, and resolved path that produced these frames.
+    /// The source fingerprint is not part of it, so a live append can reuse
+    /// the slot. Slots written before this field existed deserialize as
+    /// `None`: an exact key hit still accepts them, and a busy-writer
+    /// fallback rejects them rather than guessing which policy they served.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provenance: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -251,6 +258,7 @@ fn load_source_conversation_inner(
                 scope: scope.clone(),
                 coverage: coverage.clone(),
                 scope_receipt: scope_receipt.clone(),
+                provenance: None,
             },
         )?;
         validate_reader_root(&root, &canonical_home, &root_identity)?;
@@ -370,6 +378,11 @@ pub(super) fn load_catalog_feed(
             continue;
         };
         let key = digest(&(&before.policy, row))?;
+        // Provenance binds the slot to this build's policy, catalog row, and
+        // resolved path. A later busy read may reuse the slot only when this
+        // matches, so a fingerprint change cannot smuggle in frames from an
+        // older ignore policy or a different path.
+        let provenance = frame_provenance(&before.policy, &row.entry, path)?;
         // One replaceable slot per catalog source identity, not one permanent
         // file for each append. A changed row cannot reuse the previous key.
         let slot = digest(&(
@@ -386,14 +399,12 @@ pub(super) fn load_catalog_feed(
         let (frames, scope, coverage, scope_receipt) = if let Some(saved) = saved
             && saved.schema == CACHE_SCHEMA
             && saved.key == key
+            && saved
+                .provenance
+                .as_ref()
+                .is_none_or(|saved_provenance| saved_provenance == &provenance)
             && saved.coverage.cacheable()
-            && saved.checksum
-                == digest(&(
-                    &saved.frames,
-                    &saved.scope,
-                    &saved.coverage,
-                    &saved.scope_receipt,
-                ))?
+            && saved.checksum == cached_conversation_checksum(&saved)?
             && source_scope_validator.is_current(&row.entry, &saved.scope_receipt)
         {
             stats.source_sessions_reused += 1;
@@ -413,29 +424,29 @@ pub(super) fn load_catalog_feed(
             // Even a parser failure must not hide a source changing underneath
             // us. Re-stat after the read before using or persisting its frames.
             let allow = source_allowlist(home);
-            if source_state(&allow, &row.entry.source_path) != row.state {
+            let after = source_state(&allow, &row.entry.source_path);
+            if restated_ready_source(&row.state, &after, &row.entry.source_path)? {
                 // A live writer (Antigravity keeps its conversation database
                 // open for the whole session) must not fail every other
-                // session's claims. Serve this source's last complete read when
-                // one exists — conversation logs only grow, so it is an honest
+                // session's claims. The source is still readable at the same
+                // approved path; only its fingerprint moved. Serve the last
+                // complete read when that slot was written for this policy,
+                // catalog row, and path — logs only grow, so it is an honest
                 // prefix — and keep the feed out of the cache so the next run
-                // reads the source fresh. Without one, skip the source: its
-                // claims were never in the feed, so nothing is hidden.
+                // reads the source fresh. Without such a slot, skip the
+                // source: its claims were never in the feed, so nothing is hidden.
                 cacheable = false;
                 let fallback = if rebuild {
                     None
                 } else {
                     read_json::<ConversationCache>(root, &source_cache)?.filter(|saved| {
-                        saved.schema == CACHE_SCHEMA
-                            && saved.coverage.cacheable()
-                            && digest(&(
-                                &saved.frames,
-                                &saved.scope,
-                                &saved.coverage,
-                                &saved.scope_receipt,
-                            ))
-                            .is_ok_and(|checksum| checksum == saved.checksum)
-                            && source_scope_validator.is_current(&row.entry, &saved.scope_receipt)
+                        fallback_slot_matches(
+                            saved,
+                            &provenance,
+                            &row.entry,
+                            &mut source_scope_validator,
+                        )
+                        .unwrap_or(false)
                     })
                 };
                 let note = format!(
@@ -444,7 +455,7 @@ pub(super) fn load_catalog_feed(
                     if fallback.is_some() {
                         "served its last complete read"
                     } else {
-                        "no complete read yet, skipped"
+                        "no usable complete read, skipped"
                     }
                 );
                 eprintln!("overlay: {note}");
@@ -479,16 +490,18 @@ pub(super) fn load_catalog_feed(
                                 &ConversationCache {
                                     schema: CACHE_SCHEMA.to_owned(),
                                     key,
-                                    checksum: digest(&(
+                                    checksum: conversation_cache_checksum(
                                         &frames,
                                         &scope,
                                         &coverage,
                                         &scope_receipt,
-                                    ))?,
+                                        Some(&provenance),
+                                    )?,
                                     frames: frames.clone(),
                                     scope: scope.clone(),
                                     coverage: coverage.clone(),
                                     scope_receipt: scope_receipt.clone(),
+                                    provenance: Some(provenance),
                                 },
                             )?;
                         } else {
@@ -764,6 +777,71 @@ fn missing_allowed_source(allow: &SourceAllowlist, path: &Path) -> bool {
     false
 }
 
+fn frame_provenance(policy: &str, entry: &CatalogEntry, path: &Path) -> Result<String> {
+    digest(&(policy, entry, path))
+}
+
+fn conversation_cache_checksum(
+    frames: &[TimelineEntry],
+    scope: &ScopeReport,
+    coverage: &ConversationCoverage,
+    scope_receipt: &crate::source_index::ConversationScopeReceipt,
+    provenance: Option<&str>,
+) -> Result<String> {
+    match provenance {
+        Some(provenance) => digest(&(frames, scope, coverage, scope_receipt, provenance)),
+        None => digest(&(frames, scope, coverage, scope_receipt)),
+    }
+}
+
+fn cached_conversation_checksum(saved: &ConversationCache) -> Result<String> {
+    conversation_cache_checksum(
+        &saved.frames,
+        &saved.scope,
+        &saved.coverage,
+        &saved.scope_receipt,
+        saved.provenance.as_deref(),
+    )
+}
+
+/// Common integrity checks for a source slot. The caller decides whether the
+/// slot's key or its provenance must match this build.
+fn fallback_slot_matches(
+    saved: &ConversationCache,
+    provenance: &str,
+    entry: &CatalogEntry,
+    scope_validator: &mut crate::source_index::ConversationScopeValidator,
+) -> Result<bool> {
+    Ok(saved.schema == CACHE_SCHEMA
+        && saved.coverage.cacheable()
+        && saved.provenance.as_deref() == Some(provenance)
+        && saved.checksum == cached_conversation_checksum(saved)?
+        && scope_validator.is_current(entry, &saved.scope_receipt))
+}
+
+/// Re-stat of a source that was readable at the start of the build.
+///
+/// `Ok(true)` means the file is still readable at the same resolved path and
+/// only its fingerprint changed: a live append. `Ok(false)` means the re-stat
+/// matches the opening state. A missing file, a permission or allowlist
+/// failure, or a different resolved path is not an append.
+fn restated_ready_source(before: &SourceState, after: &SourceState, source: &str) -> Result<bool> {
+    match (before, after) {
+        (SourceState::Ready { path: was, .. }, SourceState::Ready { path: now, .. })
+            if was == now =>
+        {
+            Ok(before != after)
+        }
+        (SourceState::Ready { .. }, SourceState::Ready { .. }) => {
+            bail!("overlay source changed resolved path during read: {source}");
+        }
+        (SourceState::Ready { .. }, _) => {
+            bail!("overlay source is no longer readable at its approved path: {source}");
+        }
+        _ => Ok(false),
+    }
+}
+
 fn ensure_unchanged(before: &Snapshot, after: &Snapshot) -> Result<()> {
     if before.key != after.key {
         bail!(
@@ -773,28 +851,52 @@ fn ensure_unchanged(before: &Snapshot, after: &Snapshot) -> Result<()> {
     Ok(())
 }
 
-/// The closing check of a feed build. Every source read was already re-stated
-/// against its opening fingerprint (or served from its last complete read and
-/// kept out of the cache), so the frames are consistent with `before.key` even
-/// when a live writer appends after its read: the next build sees a new key and
-/// re-reads it. What no per-source check covers is the selection itself, so the
-/// policy and the catalog rows must still be identical.
+/// The closing check of a feed build. A live append may change a source
+/// fingerprint after its read: that read was re-stated, or a reused slot is
+/// an earlier complete read, and the next build sees a new key. Availability
+/// and the resolved path are not appends. A source that was readable must
+/// still be readable at the same path, or this build does not publish.
+/// Policy and catalog rows must still be identical, because no per-source
+/// check covers the selection itself.
 ///
-/// Comparing source states here as well made a build over many live sessions
-/// fail without end: a full-history build takes minutes, and some active
+/// Comparing fingerprints here made a build over many live sessions fail
+/// without end: a full-history build takes minutes, and some active
 /// conversation always grows in that window.
 fn ensure_catalog_unchanged(before: &Snapshot, after: &Snapshot) -> Result<()> {
-    let consistent = before.policy == after.policy
+    let selection_unchanged = before.policy == after.policy
         && before.rows.len() == after.rows.len()
         && before
             .rows
             .iter()
             .zip(&after.rows)
             .all(|(was, now)| was.entry == now.entry);
-    if !consistent {
+    if !selection_unchanged {
         bail!("overlay catalog or policy changed during build; retry after the catalog settles");
     }
+    let still_publishable = before
+        .rows
+        .iter()
+        .zip(&after.rows)
+        .all(|(was, now)| source_remains_publishable(&was.state, &now.state));
+    if !still_publishable {
+        bail!(
+            "overlay source became unreadable or changed resolved path during build; retry after it settles"
+        );
+    }
     Ok(())
+}
+
+/// Frames were taken from a source that was readable at `before`. Publishing
+/// them requires that source to still be readable at the same resolved path.
+/// The fingerprint may move. A source that was not readable contributed no
+/// frames, so a later state change does not rewrite the feed.
+fn source_remains_publishable(before: &SourceState, after: &SourceState) -> bool {
+    match before {
+        SourceState::Ready { path, .. } => {
+            matches!(after, SourceState::Ready { path: now, .. } if now == path)
+        }
+        SourceState::Missing | SourceState::Unavailable { .. } => true,
+    }
 }
 
 pub(super) fn claim_cache_owner(root: &Path, home: &Path, repo_id: &str) -> Result<()> {
@@ -1189,6 +1291,116 @@ mod tests {
         let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
         writer_settles();
         assert!(result.is_err(), "a catalog change is not a busy writer");
+    }
+
+    #[test]
+    fn source_removed_during_its_read_does_not_serve_cached_frames() {
+        let fixture = Fixture::new();
+        fixture.load(false);
+        // The warm slot must miss, or the build never re-reads and the removal
+        // happens after publication.
+        append_line(&fixture.rows[0].source_path);
+        let path = fixture.rows[0].source_path.clone();
+        while_reading(move |entry| {
+            if entry.session_id == "session-0" {
+                fs::remove_file(&path).unwrap();
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let error = result.expect_err("a source that disappears is not a live append");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("no longer readable"),
+            "cached frames must not stand in for a source that failed its access check: {message}"
+        );
+    }
+
+    #[test]
+    fn busy_fallback_does_not_republish_frames_from_an_older_ignore_policy() {
+        let fixture = Fixture::new();
+        fixture.load(false);
+        fs::write(fixture.home.join(".aicxignore"), "/repo/aicx-0\n").unwrap();
+        append_line(&fixture.rows[0].source_path);
+        append_while_reading("session-0");
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let (items, stats) = result.expect("one busy source must not fail the overlay");
+        assert!(
+            items.iter().all(|item| item.session_id != "session-0"),
+            "frames cached under the previous ignore policy must not be republished"
+        );
+        assert!(items.iter().any(|item| item.session_id == "session-1"));
+        assert!(!stats.feed_cache_hit);
+    }
+
+    #[test]
+    fn busy_fallback_rejects_a_slot_that_has_no_policy_provenance() {
+        let fixture = Fixture::new();
+        fixture.load(false);
+        rewrite_slot_without_provenance(&fixture, &fixture.rows[0]);
+        append_line(&fixture.rows[0].source_path);
+        append_while_reading("session-0");
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let (items, stats) = result.expect("a slot without provenance is skipped, not fatal");
+        assert!(
+            items.iter().all(|item| item.session_id != "session-0"),
+            "a pre-provenance slot does not prove which policy produced its frames"
+        );
+        assert!(items.iter().any(|item| item.session_id == "session-1"));
+        assert!(!stats.feed_cache_hit);
+    }
+
+    #[test]
+    fn exact_source_hit_still_accepts_a_slot_written_before_provenance() {
+        let fixture = Fixture::new();
+        fixture.load(false);
+        fs::remove_file(fixture.root.join("catalog-feed-v1.json")).unwrap();
+        rewrite_slot_without_provenance(&fixture, &fixture.rows[0]);
+        let (items, stats) = fixture.load(false);
+        assert_eq!(stats.source_sessions_parsed, 0);
+        assert_eq!(stats.source_sessions_reused, 2);
+        assert!(items.iter().any(|item| item.session_id == "session-0"));
+    }
+
+    #[test]
+    fn reused_source_that_disappears_before_publish_is_not_served() {
+        let fixture = Fixture::new();
+        fixture.load(false);
+        // session-1 must be parsed so the build stays open after session-0's
+        // slot was reused with no per-read re-stat.
+        append_line(&fixture.rows[1].source_path);
+        let session_0 = fixture.rows[0].source_path.clone();
+        while_reading(move |entry| {
+            if entry.session_id == "session-1" {
+                fs::remove_file(&session_0).unwrap();
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let error = result.expect_err("a reused slot is not published after its source disappears");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("became unreadable or changed resolved path"),
+            "{message}"
+        );
+    }
+
+    fn rewrite_slot_without_provenance(fixture: &Fixture, row: &CatalogEntry) {
+        let slot = digest(&(&row.agent, &row.session_id, &row.source_path)).unwrap();
+        let path = fixture.root.join(format!("catalog-source-v1-{slot}.json"));
+        let mut saved: ConversationCache = read_json(&fixture.root, &path).unwrap().unwrap();
+        saved.checksum = conversation_cache_checksum(
+            &saved.frames,
+            &saved.scope,
+            &saved.coverage,
+            &saved.scope_receipt,
+            None,
+        )
+        .unwrap();
+        saved.provenance = None;
+        atomic_write_json(&path, &saved).unwrap();
     }
 
     struct Fixture {
@@ -1902,6 +2114,83 @@ mod tests {
         fs::write(&fixture.rows[0].source_path, "new source body").unwrap();
         let after = snapshot(&fixture.home, "Loctree/aicx").unwrap();
         assert!(ensure_unchanged(&before, &after).is_err());
+    }
+
+    #[test]
+    fn closing_check_allows_a_fingerprint_change_and_rejects_a_lost_source() {
+        let fixture = Fixture::new();
+        let before = snapshot(&fixture.home, "Loctree/aicx").unwrap();
+        let mut appended = snapshot(&fixture.home, "Loctree/aicx").unwrap();
+        match &mut appended.rows[0].state {
+            SourceState::Ready { fingerprint, .. } => fingerprint.len += 1,
+            other => panic!("expected a readable source, got {other:?}"),
+        }
+        ensure_catalog_unchanged(&before, &appended)
+            .expect("a fingerprint change is a live append, not a failed access check");
+
+        let mut lost = snapshot(&fixture.home, "Loctree/aicx").unwrap();
+        lost.rows[0].state = SourceState::Missing;
+        assert!(
+            ensure_catalog_unchanged(&before, &lost).is_err(),
+            "a source that disappears before publication must not keep its claims"
+        );
+
+        let mut denied = snapshot(&fixture.home, "Loctree/aicx").unwrap();
+        denied.rows[0].state = SourceState::Unavailable {
+            reason: "left the allowlist".to_owned(),
+        };
+        assert!(ensure_catalog_unchanged(&before, &denied).is_err());
+
+        let mut moved = snapshot(&fixture.home, "Loctree/aicx").unwrap();
+        match &mut moved.rows[0].state {
+            SourceState::Ready { path, .. } => {
+                let relocated = path.with_file_name("relocated.log");
+                *path = relocated;
+            }
+            other => panic!("expected a readable source, got {other:?}"),
+        }
+        assert!(
+            ensure_catalog_unchanged(&before, &moved).is_err(),
+            "a resolved-path change is not a live append"
+        );
+
+        let mut policy = snapshot(&fixture.home, "Loctree/aicx").unwrap();
+        policy.policy.push('x');
+        assert!(ensure_catalog_unchanged(&before, &policy).is_err());
+    }
+
+    #[test]
+    fn restated_source_is_an_append_only_at_the_same_path() {
+        let was = ready_state("/tmp/session.log", 10);
+        let appended = ready_state("/tmp/session.log", 11);
+        assert!(
+            restated_ready_source(&was, &appended, "session.log").expect("same path"),
+            "a fingerprint change at the same path is a live append"
+        );
+        assert!(
+            !restated_ready_source(&was, &was, "session.log").expect("unchanged"),
+            "an unchanged re-stat is not a busy writer"
+        );
+        let moved = ready_state("/tmp/other.log", 10);
+        let moved_error = restated_ready_source(&was, &moved, "session.log")
+            .expect_err("a new resolved path is not an append");
+        assert!(format!("{moved_error:#}").contains("resolved path"));
+        let missing = restated_ready_source(&was, &SourceState::Missing, "session.log")
+            .expect_err("a missing source is not an append");
+        assert!(format!("{missing:#}").contains("no longer readable"));
+    }
+
+    fn ready_state(path: &str, len: u64) -> SourceState {
+        SourceState::Ready {
+            path: PathBuf::from(path),
+            fingerprint: SourceFingerprint {
+                len,
+                modified_ns: 1,
+                created_ns: None,
+                platform_identity: vec![7],
+                bundle_fingerprint: None,
+            },
+        }
     }
 
     #[test]
