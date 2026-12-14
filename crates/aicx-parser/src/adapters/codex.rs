@@ -1499,6 +1499,15 @@ impl<'a> Assembly<'a> {
     }
 
     fn finish(mut self, classified: Vec<ClassifiedUnit>) -> Result<UnvalidatedParse, AdapterError> {
+        // Take this before `finalize_window` stamps the open window and
+        // before `finish` drops the empty draft a closing `turn_context`
+        // leaves behind. That draft starts at the current turn count, so a
+        // later tool call has no earlier message in this window to re-scope.
+        // A window that already holds turns is still open.
+        let open_turn_window = match self.segments.last() {
+            Some(segment) => self.turns.len() as u64 > segment.start_turn,
+            None => !self.turns.is_empty(),
+        };
         self.finalize_window();
         if let Some(last) = self.segments.last_mut() {
             last.ended_at = self.ended_at.clone();
@@ -1533,6 +1542,7 @@ impl<'a> Assembly<'a> {
                 opaque_reasoning_present: self.opaque_reasoning,
                 unsupported_visible_event: self.unsupported_visible,
                 compaction_boundary_present: self.compaction_boundary_present,
+                open_turn_window,
             },
             malformed_tail_present: self.malformed_tail,
             visible_event_lost: self.visible_lost,
@@ -2545,6 +2555,29 @@ mod tests {
             "message before the first tool call shares the window scope"
         );
         let _ = std::fs::remove_dir_all(&fleet);
+    }
+
+    /// A tool call appended into the current window re-scopes messages that
+    /// are already in it. The window stays open until the next `turn_context`.
+    #[test]
+    fn an_unclosed_turn_window_stays_open_until_the_next_turn_context() {
+        let open = r#"{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"s1","cwd":"/sessions/olive"}}
+{"timestamp":"2026-01-01T00:01:00Z","type":"turn_context","payload":{"cwd":"/sessions/olive"}}
+{"timestamp":"2026-01-01T00:01:10Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"DECISION: preserve the olive claim in src/olive.rs"}]}}
+"#;
+        let model = parse(open.as_bytes(), "s1");
+        assert!(
+            model.coverage.status.boundary_flags.open_turn_window,
+            "a message with no following turn_context can still be rescoped"
+        );
+        let closed = format!(
+            "{open}{{\"timestamp\":\"2026-01-01T00:02:00Z\",\"type\":\"turn_context\",\"payload\":{{\"cwd\":\"/sessions/olive\"}}}}\n"
+        );
+        let model = parse(closed.as_bytes(), "s1");
+        assert!(
+            !model.coverage.status.boundary_flags.open_turn_window,
+            "the next turn_context closes the window that held the message"
+        );
     }
 
     /// A readable tool call is a turn, so a window whose only record is one

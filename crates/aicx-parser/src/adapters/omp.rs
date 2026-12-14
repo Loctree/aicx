@@ -1180,6 +1180,7 @@ impl Analysis {
                     opaque_reasoning_present: self.opaque_reasoning,
                     unsupported_visible_event: self.unsupported_visible,
                     compaction_boundary_present: !self.epochs.is_empty(),
+                    open_turn_window: false,
                 },
                 malformed_tail_present: self.malformed_tail,
                 visible_event_lost: self.visible_lost,
