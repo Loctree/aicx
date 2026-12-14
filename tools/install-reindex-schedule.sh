@@ -147,7 +147,12 @@ plist_needs_secret_migration() {
     return 0
   fi
   rm -f "$err"
-  if printf '%s\n' "$decoded" | grep -E -i -q '"([A-Za-z0-9_]*_)?(API_KEY|TOKEN|SECRET|PASSWORD)"[[:space:]]*:'; then
+  # Same names the helper treats as secret, including a hyphen or a JSON
+  # escape before the final underscore (MY-APP_TOKEN, weird\"_TOKEN). A name
+  # the helper will only refuse must still reach it, or the template overwrite
+  # deletes the credential. Names that merely contain those letters
+  # (NOTATOKEN, TOKEN_FILE) stay on the native path.
+  if printf '%s\n' "$decoded" | grep -E -i -q '"((\\.|[^"\\])*_)?(API_KEY|TOKEN|SECRET|PASSWORD)"[[:space:]]*:'; then
     return 0
   fi
   return 1
@@ -272,14 +277,45 @@ mkdir -p "$HOME/Library/LaunchAgents" "$LOG_DIR"
 
 CANONICAL_BACKUP="$(mktemp "${TMPDIR:-/tmp}/aicx-reindex-canonical.XXXXXX")"
 LEGACY_BACKUP="$(mktemp "${TMPDIR:-/tmp}/aicx-reindex-legacy.XXXXXX")"
+CANONICAL_ORIGINAL=""
+LEGACY_ORIGINAL=""
 CANONICAL_EXISTED=0
 LEGACY_EXISTED=0
+# Snapshot both units before either migration commits. A legacy refusal used
+# to exit after the canonical plist had already been retargeted, and the
+# rollback trap was not installed yet.
+if [ -f "$PLIST" ]; then
+  CANONICAL_ORIGINAL="$(mktemp "${TMPDIR:-/tmp}/aicx-reindex-canonical-orig.XXXXXX")"
+  cp "$PLIST" "$CANONICAL_ORIGINAL"
+fi
+if [ -f "$LEGACY_PLIST" ]; then
+  LEGACY_ORIGINAL="$(mktemp "${TMPDIR:-/tmp}/aicx-reindex-legacy-orig.XXXXXX")"
+  cp "$LEGACY_PLIST" "$LEGACY_ORIGINAL"
+fi
+migration_failed=0
 if [ -f "$PLIST" ]; then
   if ! migrate_plist_secrets "$PLIST" report replacement; then
-    echo "Error: reindex schedule kept secret env keys in $PLIST; the plist was not replaced" >&2
-    rm -f "$CANONICAL_BACKUP" "$LEGACY_BACKUP"
-    exit 1
+    migration_failed=1
   fi
+fi
+if [ -f "$LEGACY_PLIST" ]; then
+  if ! migrate_plist_secrets "$LEGACY_PLIST" report replacement; then
+    migration_failed=1
+  fi
+fi
+if [ "$migration_failed" -ne 0 ]; then
+  if [ -n "$CANONICAL_ORIGINAL" ]; then
+    cp "$CANONICAL_ORIGINAL" "$PLIST"
+  fi
+  if [ -n "$LEGACY_ORIGINAL" ]; then
+    cp "$LEGACY_ORIGINAL" "$LEGACY_PLIST"
+  fi
+  rm -f "$CANONICAL_BACKUP" "$LEGACY_BACKUP" "$CANONICAL_ORIGINAL" "$LEGACY_ORIGINAL"
+  echo "Error: reindex schedule kept secret env keys; the plist was not replaced" >&2
+  exit 1
+fi
+rm -f "$CANONICAL_ORIGINAL" "$LEGACY_ORIGINAL"
+if [ -f "$PLIST" ]; then
   if plist_is_restorable "$PLIST"; then
     CANONICAL_EXISTED=1
     cp "$PLIST" "$CANONICAL_BACKUP"
@@ -288,11 +324,6 @@ if [ -f "$PLIST" ]; then
   fi
 fi
 if [ -f "$LEGACY_PLIST" ]; then
-  if ! migrate_plist_secrets "$LEGACY_PLIST" report replacement; then
-    echo "Error: reindex schedule kept secret env keys in $LEGACY_PLIST; the plist was not replaced" >&2
-    rm -f "$CANONICAL_BACKUP" "$LEGACY_BACKUP"
-    exit 1
-  fi
   if plist_is_restorable "$LEGACY_PLIST"; then
     LEGACY_EXISTED=1
     cp "$LEGACY_PLIST" "$LEGACY_BACKUP"

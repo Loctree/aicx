@@ -6,13 +6,17 @@ prints key names, constant refusal reasons, and the destination path only.
 It never prints a secret value.
 
 Explicit AICX_HOME values are kept verbatim, including surrounding spaces.
+A relative value is opened from the job's working directory: the unit's
+WorkingDirectory, or / when launchd has none. Replacement builds a unit
+with no WorkingDirectory, so a relative shell home is opened from /.
 When the plist has no AICX_HOME and the shell does, that pointer is written
 into the plist so the restarted job can find secrets.env. When AICX_HOME
 is unset, the plist policy resolves bootstrap config from the unit's HOME,
 because the restarted job keeps that variable. The `replacement` policy
-ignores the old plist's AICX_HOME and HOME and stores the credential where
-the replacement job will look. It does not edit that plist unless every
-secret-named key can move.
+ignores the old plist's AICX_HOME and HOME, stores the credential where
+the replacement job will look, and pins that absolute path in the plist so
+a rollback does not follow the old HOME. It does not edit that plist unless
+every secret-named key can move.
 
 A key already present in secrets.env is removed only when the first
 loader-visible value equals the plist value. Records split on LF, matching
@@ -124,7 +128,7 @@ def migrate(path: Path, mode: str, home_policy: str = "plist") -> int:
         report(migratable_names, set(), set(), refused, mode)
         return 3
 
-    resolved = resolve_aicx_home(env, home_policy)
+    resolved = resolve_aicx_home(env, home_policy, data.get("WorkingDirectory"))
     if isinstance(resolved, str):
         for key in quoted_lines:
             refused[key] = resolved
@@ -274,7 +278,31 @@ def quote_accepted_secret(value: str) -> str:
     return "'" + value + "'"
 
 
-def resolve_aicx_home(env: dict, home_policy: str) -> tuple[Path, str, str] | str:
+def launchd_cwd(working_directory: object, *, replacement: bool) -> Path:
+    """Directory the job will have as its cwd when it opens a relative home.
+
+    launchd uses WorkingDirectory, and / when that key is absent. A replacement
+    unit is generated without WorkingDirectory, so its cwd is /.
+    """
+    if replacement:
+        return Path("/")
+    if isinstance(working_directory, str) and working_directory != "":
+        if Path(working_directory).is_absolute():
+            return Path(working_directory)
+        return Path("/") / working_directory
+    return Path("/")
+
+
+def rooted(value: str, base: Path) -> Path:
+    """Open an absolute home as written. A relative home joins the job cwd."""
+    if Path(value).is_absolute():
+        return Path(value)
+    return base / value
+
+
+def resolve_aicx_home(
+    env: dict, home_policy: str, working_directory: object = None
+) -> tuple[Path, str, str] | str:
     """Return (home, pointer action, pointer value) or a refusal code.
 
     Pointer actions:
@@ -282,15 +310,17 @@ def resolve_aicx_home(env: dict, home_policy: str) -> tuple[Path, str, str] | st
     - set: write pointer value into the plist
     - clear: remove AICX_HOME so the job uses bootstrap resolution
     Explicit plist and environment values are not stripped. src/aicx_home.rs
-    treats any non-empty AICX_HOME as the home, spaces included.
+    treats any non-empty AICX_HOME as the home, spaces included. Relative
+    values are opened from launchd_cwd, not from this process's cwd.
     """
+    base = launchd_cwd(working_directory, replacement=home_policy == "replacement")
     if home_policy != "replacement":
         plist_home = env.get("AICX_HOME")
         if isinstance(plist_home, str) and plist_home != "":
-            return (Path(plist_home), "keep", "")
+            return (rooted(plist_home, base), "keep", "")
     from_env = os.environ.get("AICX_HOME")
     if isinstance(from_env, str) and from_env != "":
-        return (Path(from_env), "set", from_env)
+        return (rooted(from_env, base), "set", from_env)
     if home_policy == "replacement":
         user_home = os_user_home()
     else:
@@ -302,8 +332,12 @@ def resolve_aicx_home(env: dict, home_policy: str) -> tuple[Path, str, str] | st
     if isinstance(configured, str):
         return configured
     home = configured or default_home
+    if not home.is_absolute():
+        home = rooted(str(home), base)
     if home_policy == "replacement":
-        return (home, "clear", "")
+        # The rollback copy is this plist. Pin the directory that received
+        # the credential so a restored HOME override cannot hide it.
+        return (home, "set", str(home))
     return (home, "keep", "")
 
 
