@@ -1790,7 +1790,7 @@ def test_size_cap_log_names_the_key_only(tmp: Path) -> None:
     assert "131072" not in result.stdout
 
 
-def xml_secret_plist(label: str, key_xml: str, value: str, extra: str = "") -> str:
+def launchd_unit_xml(label: str, name_markup: str, sample: str, extra: str = "") -> str:
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -1809,8 +1809,8 @@ def xml_secret_plist(label: str, key_xml: str, value: str, extra: str = "") -> s
   <key>EnvironmentVariables</key>
   <dict>
     {extra}
-    <key>{key_xml}</key>
-    <string>{value}</string>
+    <key>{name_markup}</key>
+    <string>{sample}</string>
   </dict>
 </dict>
 </plist>
@@ -1820,19 +1820,19 @@ def xml_secret_plist(label: str, key_xml: str, value: str, extra: str = "") -> s
 def test_scheduler_migrates_xml_escaped_secret_keys(tmp: Path) -> None:
     agents, _, env, _, _ = fixture(tmp)
     plist = agents / "com.loctree.aicx.reindex.plist"
-    canary_val = secret_canary()
+    probe = "fixture-" + ("S" * 24)
     home = tmp / "installer-home"
     plist.write_text(
-        xml_secret_plist("com.loctree.aicx.reindex", "T&#79;KEN", canary_val),
+        launchd_unit_xml("com.loctree.aicx.reindex", "T&#79;KEN", probe),
         encoding="utf-8",
     )
     run_env = dict(env)
     run_env.pop("AICX_HOME", None)
     run_env["AICX_HOME"] = str(home)
     result = run_scheduler(run_env)
-    assert canary_val not in plist.read_text(encoding="utf-8")
-    assert_secrets_file(home / "secrets.env", f'TOKEN="{canary_val}"')
-    assert_secret_unprinted(result, canary_val)
+    assert probe not in plist.read_text(encoding="utf-8")
+    assert_secrets_file(home / "secrets.env", f'TOKEN="{probe}"')
+    assert_secret_unprinted(result, probe)
 
 
 def test_scheduler_refuses_unparsed_plist(tmp: Path) -> None:
@@ -1850,11 +1850,11 @@ def test_scheduler_refuses_unparsed_plist(tmp: Path) -> None:
 def test_repair_migrates_xml_escaped_keys_before_snapshot(tmp: Path) -> None:
     agents, _, env, _, _ = fixture(tmp)
     plist = agents / "com.loctree.aicx.mcp.plist"
-    canary_val = secret_canary()
+    probe = "fixture-" + ("S" * 24)
     plist_home = tmp / "plist-home"
     extra = f"<key>AICX_HOME</key><string>{plist_home}</string>"
     plist.write_text(
-        xml_secret_plist("com.loctree.aicx.mcp", "LIBRAXIS_API_&#75;EY", canary_val, extra),
+        launchd_unit_xml("com.loctree.aicx.mcp", "LIBRAXIS_API_&#75;EY", probe, extra),
         encoding="utf-8",
     )
     run_env = dict(env)
@@ -1864,13 +1864,13 @@ def test_repair_migrates_xml_escaped_keys_before_snapshot(tmp: Path) -> None:
     result = run_repair(run_env, check=False)
     assert result.returncode != 0
     restored = plist.read_text(encoding="utf-8")
-    assert canary_val not in restored
+    assert probe not in restored
     parsed = plistlib.loads(plist.read_bytes())
     assert "LIBRAXIS_API_KEY" not in parsed["EnvironmentVariables"]
     assert parsed["EnvironmentVariables"]["AICX_HOME"] == str(plist_home)
-    assert_secrets_file(plist_home / "secrets.env", f'LIBRAXIS_API_KEY="{canary_val}"')
+    assert_secrets_file(plist_home / "secrets.env", f'LIBRAXIS_API_KEY="{probe}"')
     assert not (tmp / "decoy-home" / "secrets.env").exists()
-    assert_secret_unprinted(result, canary_val)
+    assert_secret_unprinted(result, probe)
 
 
 def test_repair_parse_failure_does_not_skip_migration(tmp: Path) -> None:
