@@ -49,6 +49,7 @@ def fixture(tmp: Path) -> tuple[Path, Path, dict[str, str], Path, Path]:
 
     if os.uname().sysname != "Darwin":
         # Exercise the real shell control flow on Linux too; only OS APIs are mocked.
+        # macOS plutil -extract -o - writes a missing-key error to stdout, not stderr.
         machine = "arm64" if os.uname().machine in ("arm64", "aarch64") else "x86_64"
         uname = fake_bin / "uname"
         uname.write_text(
@@ -65,7 +66,7 @@ def fixture(tmp: Path) -> tuple[Path, Path, dict[str, str], Path, Path]:
             "data = plistlib.loads(path.read_bytes())\n"
             "if args[0] == '-extract':\n"
             "    if args[1] not in data:\n"
-            "        sys.stderr.write(args[1] + ': Could not extract value, error: No value at that key path or invalid key path: ' + args[1] + '\\n')\n"
+            "        sys.stdout.write(args[1] + ': Could not extract value, error: No value at that key path or invalid key path: ' + args[1] + '\\n')\n"
             "        raise SystemExit(1)\n"
             "    print(json.dumps(data[args[1]]))\n"
             "elif args[0] == '-replace':\n"

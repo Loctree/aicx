@@ -126,11 +126,11 @@ plist_secret_helper() {
 
 # Return 0 when migration must run. Return 1 only when the plist was parsed
 # and its EnvironmentVariables dict has no secret-named key. A missing dict
-# is clean and does not need python3. When the dict exists, classification
-# is `scan` on the migration helper: the same SECRET_NAME predicate migrate
-# uses, applied to decoded keys. A JSON-text pattern misses a key whose
-# JSON encoding hides the suffix (TOKEN followed by a newline). A missing
-# helper or a failed scan returns 0 so the plist is not overwritten.
+# is clean and does not need python3. macOS plutil writes that missing-key
+# error to stdout when -o - is set, not to stderr. When the dict exists,
+# classification is `scan` on the migration helper: the same SECRET_NAME
+# predicate migrate uses, applied to decoded keys. A missing helper or a
+# failed scan returns 0 so the plist is not overwritten.
 plist_needs_secret_migration() {
   local file="$1"
   local status=0 err helper
@@ -138,7 +138,7 @@ plist_needs_secret_migration() {
     return 1
   fi
   err="$(mktemp "${TMPDIR:-/tmp}/aicx-plist-check.XXXXXX")"
-  plutil -extract EnvironmentVariables json -o - "$file" >/dev/null 2>"$err" || status=$?
+  plutil -extract EnvironmentVariables json -o - "$file" >"$err" 2>&1 || status=$?
   if [ "$status" -ne 0 ]; then
     if grep -q "No value at that key path" "$err"; then
       rm -f "$err"
