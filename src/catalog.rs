@@ -548,13 +548,42 @@ pub struct HotRefreshReport {
 /// 30 s stays comfortably inside the ≤60 s live-window freshness SLA.
 const LIVE_DELTA_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Extraction lanes compute their cutoff from independent `Utc::now()` calls;
-/// treat cutoffs within a minute as the same window for cache purposes.
+/// Clock skew between `Utc::now()` and a handoff `--until` stamped a moment
+/// earlier. A cached scan may also start earlier than the request: continuity
+/// refreshes at least 48h from now, while the pack window can be a shorter
+/// lookback from `--until`. That earlier scan already saw every source the
+/// narrower window can admit. A later (narrower) cached cutoff is not a
+/// superset and is not reused.
 const LIVE_DELTA_CUTOFF_TOLERANCE_NS: u128 = 60 * 1_000_000_000;
 
-#[allow(clippy::type_complexity)]
-static LIVE_DELTA_CACHE: std::sync::Mutex<Option<(Instant, PathBuf, PathBuf, u128, LiveDelta)>> =
-    std::sync::Mutex::new(None);
+fn live_delta_cutoff_covers(cached_cutoff: u128, requested_cutoff: u128) -> bool {
+    cached_cutoff <= requested_cutoff.saturating_add(LIVE_DELTA_CUTOFF_TOLERANCE_NS)
+}
+
+struct LiveDeltaCache {
+    stamp: Instant,
+    home: PathBuf,
+    user_home: PathBuf,
+    cutoff: u128,
+    /// Identity of this cache slot. `refresh_hot` clears admission flags only
+    /// when the slot it consumed is still the current one, including when the
+    /// hit was a covering earlier cutoff rather than an exact match.
+    generation: u64,
+    delta: LiveDelta,
+}
+
+#[cfg(not(test))]
+static LIVE_DELTA_CACHE: std::sync::Mutex<Option<LiveDeltaCache>> = std::sync::Mutex::new(None);
+static LIVE_DELTA_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+// Unit tests run in parallel and share the process cache. A thread-local slot
+// keeps one test's covering-cutoff assertion from observing another test's
+// refresh.
+#[cfg(test)]
+thread_local! {
+    static ISOLATED_LIVE_DELTA: std::cell::RefCell<Option<LiveDeltaCache>> =
+        const { std::cell::RefCell::new(None) };
+}
 
 // A synthetic test delta must survive cache invalidation by other tests and
 // must never fall through to the developer's real session roots.
@@ -567,6 +596,16 @@ thread_local! {
 }
 
 pub fn live_delta(home: &Path, user_home: &Path, cutoff_unix_ns: u128) -> Result<LiveDelta> {
+    live_delta_with_generation(home, user_home, cutoff_unix_ns).map(|(_, delta)| delta)
+}
+
+/// `generation == 0` is the thread-local test fixture, which is not the
+/// process cache and must not be reconciled by `refresh_hot`.
+fn live_delta_with_generation(
+    home: &Path,
+    user_home: &Path,
+    cutoff_unix_ns: u128,
+) -> Result<(u64, LiveDelta)> {
     #[cfg(test)]
     if let Some(delta) = TEST_LIVE_DELTA_CACHE.with(|fixture| {
         fixture
@@ -578,28 +617,91 @@ pub fn live_delta(home: &Path, user_home: &Path, cutoff_unix_ns: u128) -> Result
                     .then(|| delta.clone())
             })
     }) {
-        return Ok(delta);
+        return Ok((0, delta));
     }
-    if let Ok(guard) = LIVE_DELTA_CACHE.lock()
-        && let Some((stamp, cached_home, cached_user_home, cached_cutoff, delta)) = guard.as_ref()
-        && stamp.elapsed() < LIVE_DELTA_CACHE_TTL
-        && cached_home == home
-        && cached_user_home == user_home
-        && cached_cutoff.abs_diff(cutoff_unix_ns) <= LIVE_DELTA_CUTOFF_TOLERANCE_NS
-    {
-        return Ok(delta.clone());
+    // The guard must end before the uncached scan. A let-chain temporary would
+    // still be held across that scan and deadlock on the store below.
+    if let Some(hit) = load_live_delta(home, user_home, cutoff_unix_ns) {
+        return Ok(hit);
     }
     let delta = live_delta_uncached(home, user_home, cutoff_unix_ns)?;
-    if let Ok(mut guard) = LIVE_DELTA_CACHE.lock() {
-        *guard = Some((
-            Instant::now(),
-            home.to_path_buf(),
-            user_home.to_path_buf(),
-            cutoff_unix_ns,
-            delta.clone(),
-        ));
+    let generation = LIVE_DELTA_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    store_live_delta(LiveDeltaCache {
+        stamp: Instant::now(),
+        home: home.to_path_buf(),
+        user_home: user_home.to_path_buf(),
+        cutoff: cutoff_unix_ns,
+        generation,
+        delta: delta.clone(),
+    });
+    Ok((generation, delta))
+}
+
+fn live_delta_matches(
+    cached: &LiveDeltaCache,
+    home: &Path,
+    user_home: &Path,
+    cutoff_unix_ns: u128,
+) -> bool {
+    cached.stamp.elapsed() < LIVE_DELTA_CACHE_TTL
+        && cached.home == home
+        && cached.user_home == user_home
+        && live_delta_cutoff_covers(cached.cutoff, cutoff_unix_ns)
+}
+
+fn load_live_delta(
+    home: &Path,
+    user_home: &Path,
+    cutoff_unix_ns: u128,
+) -> Option<(u64, LiveDelta)> {
+    #[cfg(test)]
+    {
+        ISOLATED_LIVE_DELTA.with(|slot| {
+            let slot = slot.borrow();
+            let cached = slot.as_ref()?;
+            live_delta_matches(cached, home, user_home, cutoff_unix_ns)
+                .then(|| (cached.generation, cached.delta.clone()))
+        })
     }
-    Ok(delta)
+    #[cfg(not(test))]
+    {
+        let guard = LIVE_DELTA_CACHE.lock().ok();
+        guard.as_ref().and_then(|guard| {
+            let cached = guard.as_ref()?;
+            live_delta_matches(cached, home, user_home, cutoff_unix_ns)
+                .then(|| (cached.generation, cached.delta.clone()))
+        })
+    }
+}
+
+fn store_live_delta(entry: LiveDeltaCache) {
+    #[cfg(test)]
+    ISOLATED_LIVE_DELTA.with(|slot| *slot.borrow_mut() = Some(entry));
+    #[cfg(not(test))]
+    if let Ok(mut guard) = LIVE_DELTA_CACHE.lock() {
+        *guard = Some(entry);
+    }
+}
+
+fn reconcile_live_delta(generation: u64, home: &Path, user_home: &Path) {
+    let clear = |cached: &mut LiveDeltaCache| {
+        if cached.generation == generation && cached.home == home && cached.user_home == user_home {
+            cached.delta.unadmitted.clear();
+            cached.delta.changed.clear();
+        }
+    };
+    #[cfg(test)]
+    ISOLATED_LIVE_DELTA.with(|slot| {
+        if let Some(cached) = slot.borrow_mut().as_mut() {
+            clear(cached);
+        }
+    });
+    #[cfg(not(test))]
+    if let Ok(mut cache) = LIVE_DELTA_CACHE.lock()
+        && let Some(cached) = cache.as_mut()
+    {
+        clear(cached);
+    }
 }
 
 /// Supply a thread-local delta so tests exercise the intents live window
@@ -795,7 +897,12 @@ pub fn refresh_hot(
         });
     }
 
-    let delta = live_delta_uncached(home, user_home, cutoff_unix_ns)?;
+    // Fill the live-delta cache so the extract that follows this refresh does
+    // not walk the same roots again. This is the existing cache, not a second
+    // memo. After a durable write the cached delta must not still advertise
+    // those rows as unadmitted — the catalog now holds them — but the scan
+    // itself stays valid for the rest of the TTL.
+    let (generation, delta) = live_delta_with_generation(home, user_home, cutoff_unix_ns)?;
     let scanned_live_sessions = delta.live_sessions;
     let changed_sessions = delta.changed.len();
     let admitted_sessions = delta.unadmitted.len();
@@ -840,8 +947,8 @@ pub fn refresh_hot(
     }
     legacy_archive::atomic_write::atomic_write(&catalog_path, body.as_bytes())
         .with_context(|| format!("write hot-refreshed catalog {}", catalog_path.display()))?;
-    if let Ok(mut cache) = LIVE_DELTA_CACHE.lock() {
-        *cache = None;
+    if generation != 0 {
+        reconcile_live_delta(generation, home, user_home);
     }
 
     Ok(HotRefreshReport {
@@ -1504,6 +1611,7 @@ fn enrich_runtime_runs(by_id: &mut BTreeMap<(String, String), CatalogEntry>, use
     let Ok(entries) = fs::read_dir(&runs) else {
         return;
     };
+    let machine = hostname();
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_dir() {
@@ -1541,7 +1649,7 @@ fn enrich_runtime_runs(by_id: &mut BTreeMap<(String, String), CatalogEntry>, use
             source_mtime_ns,
             source_bundle_fingerprint: None,
             title: Some("runtime_run transcript".to_string()),
-            machine: hostname(),
+            machine: machine.clone(),
             logical_session_id: None,
             session_kind: None,
         });
@@ -2190,19 +2298,71 @@ pub(crate) fn canonicalize_project_slug(raw: &str) -> String {
         .join("/")
 }
 
+#[cfg(test)]
+static HOSTNAME_LIBC_RESOLVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `HOSTNAME` / `HOST` stay live on every call. On non-Unix, `COMPUTERNAME`
+/// does too. Only the platform fallback is cached: a hot refresh used to spawn
+/// `hostname` once per runtime-run row (thousands of processes, most of the
+/// 15s launcher budget).
 fn hostname() -> Option<String> {
     std::env::var("HOSTNAME")
-        .or_else(|_| std::env::var("HOST"))
         .ok()
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            let output = std::process::Command::new("hostname").output().ok()?;
-            if !output.status.success() {
-                return None;
-            }
-            let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if name.is_empty() { None } else { Some(name) }
+        .filter(|name| !name.is_empty())
+        .or_else(|| std::env::var("HOST").ok().filter(|name| !name.is_empty()))
+        .or_else(computer_name)
+        .or_else(libc_hostname_cached)
+}
+
+/// Windows publishes the machine name in `COMPUTERNAME`. Unix ignores it so
+/// the libc fallback below stays the same path it was.
+#[cfg(unix)]
+fn computer_name() -> Option<String> {
+    None
+}
+
+#[cfg(not(unix))]
+fn computer_name() -> Option<String> {
+    std::env::var("COMPUTERNAME")
+        .ok()
+        .filter(|name| !name.is_empty())
+}
+
+fn libc_hostname_cached() -> Option<String> {
+    static CACHED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            #[cfg(test)]
+            HOSTNAME_LIBC_RESOLVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            libc_hostname()
         })
+        .clone()
+}
+
+#[cfg(unix)]
+fn libc_hostname() -> Option<String> {
+    let mut buf = [0u8; 256];
+    // SAFETY: `buf` is a writable 256-byte buffer. `gethostname` writes a
+    // NUL-terminated name into it and does not retain the pointer.
+    let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast::<libc::c_char>(), buf.len()) };
+    if rc != 0 {
+        return None;
+    }
+    let end = buf.iter().position(|byte| *byte == 0).unwrap_or(buf.len());
+    let name = String::from_utf8_lossy(&buf[..end]).trim().to_string();
+    if name.is_empty() { None } else { Some(name) }
+}
+
+/// `libc::gethostname` is not in the Windows libc surface. One `hostname`
+/// spawn per process replaces the per-row spawn this cache removed.
+#[cfg(not(unix))]
+fn libc_hostname() -> Option<String> {
+    let output = std::process::Command::new("hostname").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if name.is_empty() { None } else { Some(name) }
 }
 
 #[cfg(test)]
@@ -2470,6 +2630,53 @@ mod tests {
             "admitted session still reported unadmitted: {:?}",
             after.unadmitted
         );
+    }
+
+    #[test]
+    fn refresh_hot_reconciles_covering_cutoff_cache() {
+        let dir = test_root("covering-cutoff");
+        let home = dir.join(".aicx");
+        let user = dir.join("user");
+        fs::create_dir_all(sessions_path_for(&home).parent().unwrap()).unwrap();
+        fs::write(sessions_path_for(&home), b"").unwrap();
+        fs::create_dir_all(user.join(".claude").join("projects").join("proj")).unwrap();
+        let session = user
+            .join(".claude")
+            .join("projects")
+            .join("proj")
+            .join("cccccccc-dddd-eeee-ffff-000000000001.jsonl");
+        let mut file = File::create(&session).unwrap();
+        writeln!(
+            file,
+            r#"{{"type":"user","sessionId":"cccccccc-dddd-eeee-ffff-000000000001","message":{{"content":"covering cutoff"}}}}"#
+        )
+        .unwrap();
+
+        ISOLATED_LIVE_DELTA.with(|slot| *slot.borrow_mut() = None);
+        let early = live_delta(&home, &user, 0).unwrap();
+        assert_eq!(early.unadmitted.len(), 1);
+        let later = 60 * 1_000_000_000;
+        let report = refresh_hot(&home, &user, later).unwrap();
+        assert_eq!(report.admitted_sessions, 1);
+
+        ISOLATED_LIVE_DELTA.with(|slot| {
+            let cached = slot.borrow();
+            let cached = cached.as_ref().expect("covering scan stays cached");
+            assert_eq!(cached.home, home);
+            assert_eq!(cached.cutoff, 0, "exact-cutoff replace would hide the bug");
+            assert!(
+                cached.delta.unadmitted.is_empty() && cached.delta.changed.is_empty(),
+                "covering hit left rows unadmitted: {:?}",
+                cached.delta.unadmitted
+            );
+        });
+        let again = live_delta(&home, &user, later).unwrap();
+        assert!(
+            again.unadmitted.is_empty(),
+            "next covered request rewrote admitted rows: {:?}",
+            again.unadmitted
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -3194,5 +3401,19 @@ mod tests {
         assert!(exact_xbus.unresolved_filters.is_empty());
         assert_eq!(exact_xbus.selected, vec!["vetcoders/x9bus".to_string()]);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn libc_hostname_fallback_resolves_once() {
+        let _ = libc_hostname_cached();
+        let before = HOSTNAME_LIBC_RESOLVES.load(Ordering::Relaxed);
+        let first = libc_hostname_cached();
+        let second = libc_hostname_cached();
+        let after = HOSTNAME_LIBC_RESOLVES.load(Ordering::Relaxed);
+        assert_eq!(
+            before, after,
+            "a second libc hostname lookup must not resolve again"
+        );
+        assert_eq!(first, second);
     }
 }
