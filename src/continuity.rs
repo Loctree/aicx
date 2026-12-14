@@ -988,15 +988,17 @@ fn bus_coverage_line(skipped: usize, open: usize, cold_ledgers: usize) -> Option
     };
     let verb = if cold_ledgers == 1 { "was" } else { "were" };
     Some(format!(
-        "- bus coverage: {skipped} skipped records; {open} open takes withheld in ledgers touched inside the window; {cold_ledgers} {ledgers} last written before the window {verb} not read\n"
+        "- bus coverage: {skipped} skipped records; {open} open takes withheld in read ledgers (not window-scoped); {cold_ledgers} {ledgers} last written before the window {verb} not read\n"
     ))
 }
 
 /// Render optional addressed speech without changing the project-scoped pack.
 /// The bus is read live, including projects outside the narrative's filter.
-/// Ledgers last written before the window are not read; the coverage line
-/// counts them. Unreadable ledgers touched inside the window fail the
-/// request; replay omissions remain explicit.
+/// Ledgers last written before the window start are not read; the coverage
+/// line counts them. Skipped records and open takes are totals over the
+/// ledgers that were read, including files last written after the window
+/// end, so those totals are not window-scoped. An unreadable ledger that
+/// is not skipped fails the request; replay omissions remain explicit.
 pub fn render_as(
     pack: &ContinuityPack,
     for_inject: bool,
@@ -2981,6 +2983,8 @@ mod tests {
         assert!(!full.contains("were not read"));
         let partial = bus_coverage_line(4, 0, 2).expect("cold census");
         assert!(partial.contains("2 ledgers last written before the window were not read"));
+        assert!(partial.contains("read ledgers (not window-scoped)"));
+        assert!(!partial.contains("touched inside the window"));
         assert!(!partial.contains("all ledgers, not window-scoped"));
         let one = bus_coverage_line(0, 0, 1).expect("one cold ledger is still named");
         assert!(one.contains("1 ledger last written before the window was not read"));
