@@ -469,6 +469,7 @@ impl SearchTelemetry {
 
     pub fn finalize(
         &self,
+        query: &str,
         mut hits: Vec<FuzzyResult>,
         kind: Option<&str>,
         sort: Option<&str>,
@@ -476,24 +477,27 @@ impl SearchTelemetry {
     ) -> Vec<FuzzyResult> {
         if self.reranked() && matches!(sort, None | Some("score")) {
             hits.retain(|hit| kind.is_none_or(|k| hit.kind == k));
-            if let Some(query) = self.quality.as_ref().map(|q| q.original_query.as_str()) {
-                // Exact project intent outranks a cross-encoder's preference
-                // for generic discussion. The stable sort preserves the
-                // model's order among results from the same project.
-                hits.sort_by(|a, b| {
-                    crate::search_engine::project_query_overlap(query, b)
-                        .cmp(&crate::search_engine::project_query_overlap(query, a))
-                        .then_with(|| {
-                            crate::search_engine::lexical_result_evidence_class(query, b).cmp(
-                                &crate::search_engine::lexical_result_evidence_class(query, a),
-                            )
-                        })
-                });
-            }
+            // Exact project intent outranks a cross-encoder's preference
+            // for generic discussion. The stable sort preserves the
+            // model's order among results from the same project. A lexical
+            // project tier still leads, so rerank cannot bury it under score.
+            hits.sort_by(|a, b| {
+                crate::search_engine::public_project_tier(query, b)
+                    .cmp(&crate::search_engine::public_project_tier(query, a))
+                    .then_with(|| {
+                        crate::search_engine::project_query_overlap(query, b)
+                            .cmp(&crate::search_engine::project_query_overlap(query, a))
+                    })
+                    .then_with(|| {
+                        crate::search_engine::lexical_result_evidence_class(query, b).cmp(
+                            &crate::search_engine::lexical_result_evidence_class(query, a),
+                        )
+                    })
+            });
             hits.truncate(limit);
             hits
         } else {
-            finalize_fuzzy_results(hits, kind, sort, limit)
+            finalize_fuzzy_results(query, hits, kind, sort, limit)
         }
     }
 
@@ -546,6 +550,8 @@ mod tests {
             matched_lines: vec![text.into()],
             session_id: Some("fixture".into()),
             cwd: None,
+            retrieved_project_tier: None,
+            lexical_echo_only: false,
         }
     }
 
@@ -582,7 +588,7 @@ mod tests {
             quality: Some(report),
             dense_failure: None,
         };
-        let hits = telemetry.finalize(vec![generic, expected], None, None, 2);
+        let hits = telemetry.finalize(query, vec![generic, expected], None, None, 2);
         assert_eq!(hits[0].project, "loctree/aicx");
     }
 }

@@ -1194,8 +1194,13 @@ fn render_mcp_fuzzy_fallback_payload(
         req.post_filters,
     )
     .map_err(|e| McpError::internal_error(format!("Filesystem fuzzy search: {e}"), None))?;
-    let results =
-        crate::search_engine::finalize_fuzzy_results(results, req.kind_filter, req.sort, req.limit);
+    let results = crate::search_engine::finalize_fuzzy_results(
+        req.query,
+        results,
+        req.kind_filter,
+        req.sort,
+        req.limit,
+    );
     let source_paths_verified = crate::oracle::verify_paths(
         results
             .iter()
@@ -1481,7 +1486,13 @@ impl AicxMcpServer {
         // the fuzzy fallback. Kind is already pushed into the semantic query,
         // but we still pass it as a defensive retain (matching the CLI tail) so
         // an off-kind hit cannot slip through if the semantic backend regresses.
-        let results = telemetry.finalize(results, kind_filter_dir, params.sort.as_deref(), limit);
+        let results = telemetry.finalize(
+            &query,
+            results,
+            kind_filter_dir,
+            params.sort.as_deref(),
+            limit,
+        );
 
         let source_paths_verified = crate::oracle::verify_paths(
             results
