@@ -2998,14 +2998,20 @@ fn merge_lexical_candidates(query: &str, lexical: &[FuzzyResult], hybrid: &mut V
             // The fused row keeps its semantic passages and its hybrid label.
             // The lexical tier still has to travel with the session, or a
             // project-only lexical hit sorts above this project-and-body one.
-            if let Some(tier) = candidate.retrieved_project_tier.filter(|tier| *tier > 0) {
+            // A benchmark demotion often exists only as negative density.
+            // Copying the tier without that demotion promotes the session again.
+            let demoted = candidate.lexical_echo_only || candidate.density.is_sign_negative();
+            if demoted {
+                fused.lexical_echo_only = true;
+                if !fused.density.is_sign_negative() {
+                    fused.density = -fused.density.abs();
+                }
+                fused.retrieved_project_tier = Some(0);
+            } else if let Some(tier) = candidate.retrieved_project_tier.filter(|tier| *tier > 0) {
                 let current = fused.retrieved_project_tier.unwrap_or(0);
                 if tier > current {
                     fused.retrieved_project_tier = Some(tier);
                 }
-            }
-            if candidate.lexical_echo_only {
-                fused.lexical_echo_only = true;
             }
         } else {
             hybrid.push(candidate.clone());
@@ -4465,6 +4471,56 @@ mod tests {
         assert!(
             hybrid.iter().all(|hit| hit.label != "hybrid_rrf:unrelated"),
             "the limit must drop the unrelated row, not the project-and-body overlap: {hybrid:?}"
+        );
+    }
+
+    #[test]
+    fn deep_merge_propagates_a_benchmark_demotion_that_has_no_echo_flag() {
+        let mut demoted = fuzzy(80, "conversations", "2026-08-03", None);
+        demoted.label = "lexical_tantivy:bench".to_string();
+        demoted.project = "zaglowka".to_string();
+        demoted.session_id = Some("session-bench".to_string());
+        demoted.density = -4.0;
+        demoted.lexical_echo_only = false;
+        demoted.retrieved_project_tier = Some(2);
+        demoted.matched_lines = vec!["depot latency golden query".to_string()];
+
+        let mut project_only = fuzzy(40, "conversations", "2026-08-01", None);
+        project_only.label = "lexical_tantivy:project-only".to_string();
+        project_only.project = "zaglowka".to_string();
+        project_only.session_id = Some("session-only".to_string());
+        project_only.retrieved_project_tier = Some(1);
+        project_only.matched_lines = vec!["project match: zaglowka".to_string()];
+
+        let mut hybrid_bench = fuzzy(90, "conversations", "2026-08-03", None);
+        hybrid_bench.label = "hybrid_rrf:bench".to_string();
+        hybrid_bench.project = "zaglowka".to_string();
+        hybrid_bench.session_id = Some("session-bench".to_string());
+        hybrid_bench.score = 90;
+        hybrid_bench.density = 6.0;
+        hybrid_bench.retrieved_project_tier = Some(2);
+        hybrid_bench.matched_lines = vec!["Semantic passage about the benchmark.".to_string()];
+
+        let mut hybrid = vec![hybrid_bench];
+        merge_lexical_candidates("żaglówka", &[demoted, project_only], &mut hybrid);
+
+        assert_eq!(
+            hybrid[0].label, "lexical_tantivy:project-only",
+            "{hybrid:?}"
+        );
+        let fused = hybrid
+            .iter()
+            .find(|hit| hit.label == "hybrid_rrf:bench")
+            .expect("overlap stays in the pool");
+        assert!(
+            fused.density.is_sign_negative(),
+            "hybrid density must carry the lexical demotion: {}",
+            fused.density
+        );
+        assert_eq!(public_project_tier("żaglówka", fused), 0);
+        assert_eq!(
+            fused.matched_lines,
+            vec!["Semantic passage about the benchmark.".to_string()]
         );
     }
 

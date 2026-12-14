@@ -704,9 +704,20 @@ fn benchmark_echo_blocked_the_excerpt(body: &str, query: &str) -> bool {
         .any(|line| normalized_line_matches_terms(&normalize_query(line), &terms, &prefixes))
 }
 
+/// Same echo sentence snippet extraction skips. A decision and a search
+/// command can share one line; only the command sentence is an echo.
+fn fragment_is_search_echo(candidate: &str, normalized: &str, normalized_query: &str) -> bool {
+    let lower = candidate.to_ascii_lowercase();
+    normalized == normalized_query
+        || lower.contains("runtime-acceptance query=")
+        || lower.contains("aicx search")
+        || lower.trim_start().starts_with("query=")
+}
+
 /// Every query hit in this body is a search command or the bare query inside
-/// a benchmark transcript. A neighbouring real sentence keeps the body as
-/// evidence. This is a line scan: snippet ranking stays the expensive path.
+/// a benchmark transcript. Judged on the same cleaned sentence fragments as
+/// snippet extraction, so a real decision sharing the command's line stays
+/// evidence.
 fn excerpt_is_echo_only(body: &str, query: &str) -> bool {
     if !body_records_search_benchmark(body) {
         return false;
@@ -718,14 +729,23 @@ fn excerpt_is_echo_only(body: &str, query: &str) -> bool {
     let normalized_query = normalize_query(query);
     let mut saw_match = false;
     for line in body.lines() {
-        let normalized = normalize_query(line);
-        if !normalized_line_matches_terms(&normalized, &terms, &prefixes) {
+        let normalized_line = normalize_query(line);
+        if !normalized_line_matches_terms(&normalized_line, &terms, &prefixes) {
             continue;
         }
-        saw_match = true;
-        let echo_line = line_is_search_benchmark_marker(line) || normalized == normalized_query;
-        if !echo_line {
-            return false;
+        for sentence in sentence_fragments(line) {
+            let candidate = clean_excerpt_candidate(sentence);
+            if candidate.is_empty() {
+                continue;
+            }
+            let normalized = normalize_query(candidate);
+            if !normalized_line_matches_terms(&normalized, &terms, &prefixes) {
+                continue;
+            }
+            saw_match = true;
+            if !fragment_is_search_echo(candidate, &normalized, &normalized_query) {
+                return false;
+            }
         }
     }
     saw_match
@@ -780,12 +800,8 @@ fn query_context_lines(body: &str, query: &str) -> Vec<String> {
                 continue;
             }
             let normalized = normalize_query(candidate);
-            let lower = candidate.to_ascii_lowercase();
             if benchmark_context
-                && (normalized == normalized_query
-                    || lower.contains("runtime-acceptance query=")
-                    || lower.contains("aicx search")
-                    || lower.trim_start().starts_with("query="))
+                && fragment_is_search_echo(candidate, &normalized, &normalized_query)
             {
                 discovery_order += 1;
                 continue;
@@ -2648,6 +2664,57 @@ mod swap_tests {
         let lines = query_context_lines(body, "parcels depot-log");
         assert!(lines.join("\n").contains("routing contract"));
         assert!(!lines.join("\n").contains("aicx search"));
+        assert!(
+            !excerpt_is_echo_only(body, "parcels depot-log"),
+            "a decision sharing the command's line is not an echo-only body"
+        );
+    }
+
+    #[test]
+    fn decision_sharing_a_line_with_a_search_command_keeps_tier_two() {
+        let tmp = TempDir::new().unwrap();
+        let mut adapter = TantivyAdapter::new(tmp.path().to_path_buf()).unwrap();
+        adapter
+            .build(&[
+                ChunkRef {
+                    id: "echo".to_string(),
+                    source_path: "/sessions/echo.md".to_string(),
+                    text: "aicx search 'zaglowka'\n".repeat(40),
+                    metadata: serde_json::json!({"project": "zaglowka"}),
+                },
+                ChunkRef {
+                    id: "decision".to_string(),
+                    source_path: "/sessions/decision.md".to_string(),
+                    text: "Decision: the zaglowka kit must include a rudder pin. Run aicx search 'zaglowka' for acceptance.".to_string(),
+                    metadata: serde_json::json!({"project": "zaglowka"}),
+                },
+            ])
+            .unwrap();
+
+        let hits = adapter
+            .query(&LexicalQuery {
+                text: "żaglówka".to_string(),
+                limit: 1,
+                filters: FilterSet::default(),
+            })
+            .unwrap();
+
+        assert_eq!(
+            hits.first().map(|hit| hit.chunk_id.as_str()),
+            Some("decision"),
+            "the mixed line must stay evidence ahead of a pure search command: {:?}",
+            hits.iter()
+                .map(|hit| hit.chunk_id.as_str())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            hits[0]
+                .metadata
+                .get(LEXICAL_PROJECT_TIER_META)
+                .and_then(serde_json::Value::as_u64),
+            Some(2)
+        );
+        assert!(hits[0].metadata.get(LEXICAL_ECHO_ONLY_META).is_none());
     }
 
     #[test]
