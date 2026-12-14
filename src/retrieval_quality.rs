@@ -550,6 +550,8 @@ mod tests {
             matched_lines: vec![text.into()],
             session_id: Some("fixture".into()),
             cwd: None,
+            retrieved_project_tier: None,
+            lexical_echo_only: false,
         }
     }
 
