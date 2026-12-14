@@ -17,11 +17,6 @@ note() { printf '  %s\n' "$*"; }
 
 # Secret-named keys are migrated by tools/plist_secret_migrate.py before removal.
 # AICX_PLIST_SECRET_HELPER is the embedded path used by `bash -s` (no $0 sibling).
-plist_secret_keys() {
-  grep -Eio '<key>[^<]*(API_KEY|TOKEN|SECRET|PASSWORD)</key>' "$1" 2>/dev/null \
-    | sed -e 's/<key>//' -e 's/<\/key>//' || true
-}
-
 plist_secret_helper() {
   if [ -n "${AICX_PLIST_SECRET_HELPER:-}" ] && [ -f "$AICX_PLIST_SECRET_HELPER" ]; then
     printf '%s\n' "$AICX_PLIST_SECRET_HELPER"
@@ -39,20 +34,41 @@ plist_secret_helper() {
   return 1
 }
 
+# Return 0 when migration must run. Return 1 only when the plist was parsed
+# and its EnvironmentVariables dict has no secret-named key. A checker crash
+# or an unreadable plist also returns 0: raw grep misses &#75; inside a key,
+# and treating a failed parse as "clean" would skip migration.
 plist_needs_secret_migration() {
   local file="$1"
-  local magic
+  local status=0
   if [ ! -f "$file" ]; then
     return 1
   fi
-  magic="$(head -c 6 "$file" 2>/dev/null || true)"
-  if [ "$magic" = "bplist" ]; then
-    return 0
+  python3 -I - "$file" <<'PY' || status=$?
+import plistlib
+import re
+import sys
+
+secret_name = re.compile(r"^(?:.*_)?(?:API_KEY|TOKEN|SECRET|PASSWORD)$", re.IGNORECASE)
+try:
+    with open(sys.argv[1], "rb") as handle:
+        data = plistlib.loads(handle.read())
+except Exception:
+    raise SystemExit(3)
+if not isinstance(data, dict):
+    raise SystemExit(3)
+env = data.get("EnvironmentVariables")
+if not isinstance(env, dict):
+    raise SystemExit(0)
+for name in env:
+    if secret_name.match(str(name)):
+        raise SystemExit(3)
+raise SystemExit(0)
+PY
+  if [ "$status" -eq 0 ]; then
+    return 1
   fi
-  if [ -n "$(plist_secret_keys "$file")" ]; then
-    return 0
-  fi
-  return 1
+  return 0
 }
 
 migrate_plist_secrets() {
@@ -72,7 +88,7 @@ migrate_plist_secrets() {
   # Status 3 keeps a key on purpose. Any other failure is a helper crash:
   # leave the keys in the plist and let repair continue.
   local status=0
-  python3 -I "$helper" migrate "$plist" "$mode" || status=$?
+  python3 -I "$helper" migrate "$plist" "$mode" plist || status=$?
   if [ "$status" -eq 0 ] || [ "$status" -eq 3 ]; then
     return "$status"
   fi

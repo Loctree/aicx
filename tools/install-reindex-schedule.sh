@@ -98,10 +98,6 @@ resolve_native_aicx_bin() {
 # A previous plist is only worth restoring on rollback when it is not an
 # interpreter/script loop. Secret-named keys are migrated before that check.
 # Key NAMES are reported, never values.
-plist_secret_keys() {
-  grep -Eio '<key>[^<]*(API_KEY|TOKEN|SECRET|PASSWORD)</key>' "$1" 2>/dev/null \
-    | sed -e 's/<key>//' -e 's/<\/key>//' || true
-}
 plist_is_restorable() {
   local file="$1"
   if grep -Eiq 'python|\.py</string>' "$file" 2>/dev/null; then
@@ -128,20 +124,41 @@ plist_secret_helper() {
   return 1
 }
 
+# Return 0 when migration must run. Return 1 only when the plist was parsed
+# and its EnvironmentVariables dict has no secret-named key. A checker crash
+# or an unreadable plist also returns 0: raw grep misses &#79; inside a key,
+# and treating a failed parse as "clean" would skip migration.
 plist_needs_secret_migration() {
   local file="$1"
-  local magic
+  local status=0
   if [ ! -f "$file" ]; then
     return 1
   fi
-  magic="$(head -c 6 "$file" 2>/dev/null || true)"
-  if [ "$magic" = "bplist" ]; then
-    return 0
+  python3 -I - "$file" <<'PY' || status=$?
+import plistlib
+import re
+import sys
+
+secret_name = re.compile(r"^(?:.*_)?(?:API_KEY|TOKEN|SECRET|PASSWORD)$", re.IGNORECASE)
+try:
+    with open(sys.argv[1], "rb") as handle:
+        data = plistlib.loads(handle.read())
+except Exception:
+    raise SystemExit(3)
+if not isinstance(data, dict):
+    raise SystemExit(3)
+env = data.get("EnvironmentVariables")
+if not isinstance(env, dict):
+    raise SystemExit(0)
+for name in env:
+    if secret_name.match(str(name)):
+        raise SystemExit(3)
+raise SystemExit(0)
+PY
+  if [ "$status" -eq 0 ]; then
+    return 1
   fi
-  if [ -n "$(plist_secret_keys "$file")" ]; then
-    return 0
-  fi
-  return 1
+  return 0
 }
 
 # Exit 3 means at least one secret key was kept. Callers must not overwrite
@@ -149,6 +166,7 @@ plist_needs_secret_migration() {
 migrate_plist_secrets() {
   local plist="$1"
   local mode="${2:-report}"
+  local home_policy="${3:-plist}"
   local helper
   if [ ! -f "$plist" ]; then
     return 0
@@ -163,7 +181,7 @@ migrate_plist_secrets() {
   # Status 3 keeps a key on purpose. Any other failure is a helper crash.
   # Return 3 so the caller does not replace the plist and drop the key.
   local status=0
-  python3 -I "$helper" migrate "$plist" "$mode" || status=$?
+  python3 -I "$helper" migrate "$plist" "$mode" "$home_policy" || status=$?
   if [ "$status" -eq 0 ] || [ "$status" -eq 3 ]; then
     return "$status"
   fi
@@ -265,7 +283,7 @@ LEGACY_BACKUP="$(mktemp "${TMPDIR:-/tmp}/aicx-reindex-legacy.XXXXXX")"
 CANONICAL_EXISTED=0
 LEGACY_EXISTED=0
 if [ -f "$PLIST" ]; then
-  if ! migrate_plist_secrets "$PLIST"; then
+  if ! migrate_plist_secrets "$PLIST" report replacement; then
     echo "Error: reindex schedule kept secret env keys in $PLIST; the plist was not replaced" >&2
     rm -f "$CANONICAL_BACKUP" "$LEGACY_BACKUP"
     exit 1
@@ -278,7 +296,7 @@ if [ -f "$PLIST" ]; then
   fi
 fi
 if [ -f "$LEGACY_PLIST" ]; then
-  if ! migrate_plist_secrets "$LEGACY_PLIST"; then
+  if ! migrate_plist_secrets "$LEGACY_PLIST" report replacement; then
     echo "Error: reindex schedule kept secret env keys in $LEGACY_PLIST; the plist was not replaced" >&2
     rm -f "$CANONICAL_BACKUP" "$LEGACY_BACKUP"
     exit 1
