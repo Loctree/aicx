@@ -422,6 +422,12 @@ impl ValidatedSourceExtract {
 pub(crate) struct ConversationScopeReceipt {
     pub recorded_workdirs: Vec<String>,
     pub scope_environment: String,
+    /// `Some(true)` means the parser proved every turn window was closed, so
+    /// a later tool-call workdir cannot re-scope the frames in this slot.
+    /// `Some(false)` is an open Codex window. `None` is a slot from before
+    /// this proof existed and is not proof. Busy fallback requires `Some(true)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_windows_closed: Option<bool>,
 }
 
 #[derive(Default)]
@@ -1235,6 +1241,7 @@ fn index_parsed_session(
         frames,
         distill,
         recorded_workdirs,
+        scope_windows_closed: _,
     } = parsed;
     let raw_frames = frames.len();
     // Same one step as the intent lane: whatever `.aicxignore` hides is
@@ -1839,6 +1846,7 @@ pub(crate) fn validated_cached_extracts_at(
                 scope_receipt: ConversationScopeReceipt {
                     recorded_workdirs: record.scope_paths.clone(),
                     scope_environment: record.scope_environment.clone(),
+                    scope_windows_closed: None,
                 },
             },
         );
@@ -1936,6 +1944,10 @@ struct ParsedCatalogSource {
     /// at the source, because frames alone lose it — a re-scoped window's
     /// frames carry the resolved checkout, not the cwd the turn recorded.
     recorded_workdirs: Vec<String>,
+    /// False when a Codex turn window is still open. A tool call appended
+    /// into that window re-scopes messages already parsed. Other agents and
+    /// a Codex file whose last window was closed by `turn_context` are true.
+    scope_windows_closed: bool,
 }
 
 /// Every working directory a parsed session RECORDED: each span's cwd as
@@ -1988,6 +2000,7 @@ fn parse_catalog_source_checked(
                     frames: Vec::new(),
                     distill: None,
                     recorded_workdirs: Vec::new(),
+                    scope_windows_closed: true,
                 },
                 ConversationCoverage::CompleteVisible,
             ));
@@ -2001,6 +2014,7 @@ fn parse_catalog_source_checked(
             ParsedCatalogSource {
                 distill: None,
                 recorded_workdirs: entry.cwd.iter().cloned().collect(),
+                scope_windows_closed: true,
                 frames: vec![TimelineEntry {
                     timestamp,
                     agent: entry.agent.clone(),
@@ -2084,6 +2098,12 @@ fn parse_catalog_source_checked(
             frames,
             distill,
             recorded_workdirs: model_recorded_workdirs(parsed.model()),
+            scope_windows_closed: !parsed
+                .model()
+                .coverage
+                .status
+                .boundary_flags
+                .open_turn_window,
         },
         coverage,
     ))
@@ -2222,6 +2242,7 @@ pub(crate) fn read_catalog_conversation_checked_with_scope_receipt_at(
         })?;
     let (parsed_source, coverage) =
         parse_catalog_source_checked(entry, &source_path, &source_allow)?;
+    let scope_windows_closed = parsed_source.scope_windows_closed;
     let recorded_workdirs = parsed_source.recorded_workdirs.clone();
     let ignore = crate::legacy_archive::load_repo_path_ignore(aicx_home, &user_home)?;
     let SignalSession { frames, scope, .. } = signal_session(parsed_source.frames, &ignore);
@@ -2235,6 +2256,7 @@ pub(crate) fn read_catalog_conversation_checked_with_scope_receipt_at(
         ConversationScopeReceipt {
             recorded_workdirs,
             scope_environment,
+            scope_windows_closed: Some(scope_windows_closed),
         },
     ))
 }
@@ -2614,6 +2636,9 @@ fn parse_large_codex_signal_checked(
         }
         window_frames.push(message_frame);
     }
+    // The final flush drains the window that a `turn_context` never closed.
+    // A later tool call in that window re-scopes the messages already in it.
+    let scope_windows_closed = window_frames.is_empty() && window_call.is_none();
     if window_frames.is_empty() {
         window_frames.extend(call_frame(window_call, baseline_cwd.clone()));
     }
@@ -2630,6 +2655,7 @@ fn parse_large_codex_signal_checked(
             frames,
             distill: None,
             recorded_workdirs: recorded_workdirs.into_iter().collect(),
+            scope_windows_closed,
         },
         if stable {
             ConversationCoverage::BoundedProjection { skipped_records }
@@ -2776,6 +2802,7 @@ fn parse_codescribe_bus_source(
             frames,
             distill: None,
             recorded_workdirs: entry.cwd.iter().cloned().collect(),
+            scope_windows_closed: true,
         },
         coverage,
     ))
@@ -2809,6 +2836,7 @@ fn parse_codescribe_transcript_source(
             frames,
             distill: None,
             recorded_workdirs: Vec::new(),
+            scope_windows_closed: true,
         },
         ConversationCoverage::CompleteVisible,
     ))
@@ -5702,6 +5730,7 @@ mod aicxignore_index_lane {
                 frames,
                 distill: None,
                 recorded_workdirs,
+                scope_windows_closed: true,
             };
             index_parsed_session(
                 &self.root,
