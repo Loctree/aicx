@@ -35,6 +35,13 @@ pub struct BoundaryFlags {
     /// backward-compatible serde of older coverage snapshots.
     #[serde(default)]
     pub compaction_boundary_present: bool,
+    /// The last Codex turn window still has turns a later tool-call workdir
+    /// can re-scope. Closed only once a following `turn_context` opens the
+    /// next window. Other agents leave this false: they do not re-scope
+    /// earlier records of an open window. Default false so older coverage
+    /// snapshots still deserialize.
+    #[serde(default)]
+    pub open_turn_window: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
