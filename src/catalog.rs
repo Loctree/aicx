@@ -2213,15 +2213,31 @@ pub(crate) fn canonicalize_project_slug(raw: &str) -> String {
 #[cfg(test)]
 static HOSTNAME_LIBC_RESOLVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// `HOSTNAME` / `HOST` stay live on every call. Only the libc fallback is
-/// cached: a hot refresh used to spawn `/bin/hostname` once per runtime-run
-/// row (thousands of processes, most of the 15s launcher budget).
+/// `HOSTNAME` / `HOST` stay live on every call. On non-Unix, `COMPUTERNAME`
+/// does too. Only the platform fallback is cached: a hot refresh used to spawn
+/// `hostname` once per runtime-run row (thousands of processes, most of the
+/// 15s launcher budget).
 fn hostname() -> Option<String> {
     std::env::var("HOSTNAME")
         .ok()
         .filter(|name| !name.is_empty())
         .or_else(|| std::env::var("HOST").ok().filter(|name| !name.is_empty()))
+        .or_else(computer_name)
         .or_else(libc_hostname_cached)
+}
+
+/// Windows publishes the machine name in `COMPUTERNAME`. Unix ignores it so
+/// the libc fallback below stays the same path it was.
+#[cfg(unix)]
+fn computer_name() -> Option<String> {
+    None
+}
+
+#[cfg(not(unix))]
+fn computer_name() -> Option<String> {
+    std::env::var("COMPUTERNAME")
+        .ok()
+        .filter(|name| !name.is_empty())
 }
 
 fn libc_hostname_cached() -> Option<String> {
@@ -2235,6 +2251,7 @@ fn libc_hostname_cached() -> Option<String> {
         .clone()
 }
 
+#[cfg(unix)]
 fn libc_hostname() -> Option<String> {
     let mut buf = [0u8; 256];
     // SAFETY: `buf` is a writable 256-byte buffer. `gethostname` writes a
@@ -2245,6 +2262,18 @@ fn libc_hostname() -> Option<String> {
     }
     let end = buf.iter().position(|byte| *byte == 0).unwrap_or(buf.len());
     let name = String::from_utf8_lossy(&buf[..end]).trim().to_string();
+    if name.is_empty() { None } else { Some(name) }
+}
+
+/// `libc::gethostname` is not in the Windows libc surface. One `hostname`
+/// spawn per process replaces the per-row spawn this cache removed.
+#[cfg(not(unix))]
+fn libc_hostname() -> Option<String> {
+    let output = std::process::Command::new("hostname").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
     if name.is_empty() { None } else { Some(name) }
 }
 
