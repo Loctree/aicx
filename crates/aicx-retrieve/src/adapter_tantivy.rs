@@ -27,6 +27,14 @@ use crate::{ChunkRef, FilterSet, Hit, LexicalCommitId, LexicalIndex, LexicalQuer
 pub const TANTIVY_KIND: &str = "tantivy_lexical";
 pub const TANTIVY_SCHEMA_VERSION: &str = "tantivy_lexical_v3_folded_dictation";
 pub const TANTIVY_INDEX_DIR: &str = "tantivy_lex";
+/// Query-time project tier stamped on a hit. 2 = project and a real body
+/// line, 1 = project only, 0 = text or echo. Not an indexed field.
+pub const LEXICAL_PROJECT_TIER_META: &str = "lexical_project_tier";
+/// The only query occurrences in this body are search-command echoes.
+pub const LEXICAL_ECHO_ONLY_META: &str = "lexical_echo_only";
+/// Echoes repeat the query and fill the first BM25 window. Scan one extra
+/// window so a genuine hit is still in hand before the cutoff.
+const ECHO_SCAN_WINDOWS: usize = 2;
 
 const BODY_TOKENIZER: &str = "aicx_body_pl_en";
 const FOLDED_TOKENIZER: &str = "aicx_folded_pl_en";
@@ -533,13 +541,35 @@ impl TantivyAdapter {
     ) -> Result<Hit> {
         let document: TantivyDocument =
             searcher.doc(address).context("load tantivy hit document")?;
+        self.hit_from_document(&document, score, rank)
+    }
 
-        let chunk_id = required_text(&document, self.fields.id, "id")?;
-        let source_path = required_text(&document, self.fields.source_path, "source_path")?;
-        let agent = text_or_empty(&document, self.fields.agent);
-        let date = text_or_empty(&document, self.fields.date);
-        let project = text_or_empty(&document, self.fields.project);
-        let metadata_json = text_or_empty(&document, self.fields.metadata_json);
+    fn hit_with_body(
+        &self,
+        searcher: &Searcher,
+        score: Score,
+        rank: usize,
+        address: DocAddress,
+    ) -> Result<(Hit, String)> {
+        let document: TantivyDocument =
+            searcher.doc(address).context("load tantivy hit document")?;
+        let body = text_or_empty(&document, self.fields.body);
+        let hit = self.hit_from_document(&document, score, rank)?;
+        Ok((hit, body))
+    }
+
+    fn hit_from_document(
+        &self,
+        document: &TantivyDocument,
+        score: Score,
+        rank: usize,
+    ) -> Result<Hit> {
+        let chunk_id = required_text(document, self.fields.id, "id")?;
+        let source_path = required_text(document, self.fields.source_path, "source_path")?;
+        let agent = text_or_empty(document, self.fields.agent);
+        let date = text_or_empty(document, self.fields.date);
+        let project = text_or_empty(document, self.fields.project);
+        let metadata_json = text_or_empty(document, self.fields.metadata_json);
         let mut metadata = serde_json::from_str(&metadata_json)
             .unwrap_or_else(|_| serde_json::Value::Object(Default::default()));
         ensure_metadata_field(&mut metadata, "source_path", source_path);
@@ -672,6 +702,49 @@ fn benchmark_echo_blocked_the_excerpt(body: &str, query: &str) -> bool {
     }
     body.lines()
         .any(|line| normalized_line_matches_terms(&normalize_query(line), &terms, &prefixes))
+}
+
+/// Every query hit in this body is a search command or the bare query inside
+/// a benchmark transcript. A neighbouring real sentence keeps the body as
+/// evidence. This is a line scan: snippet ranking stays the expensive path.
+fn excerpt_is_echo_only(body: &str, query: &str) -> bool {
+    if !body_records_search_benchmark(body) {
+        return false;
+    }
+    let (terms, prefixes) = query_lexical_terms(query);
+    if terms.is_empty() {
+        return false;
+    }
+    let normalized_query = normalize_query(query);
+    let mut saw_match = false;
+    for line in body.lines() {
+        let normalized = normalize_query(line);
+        if !normalized_line_matches_terms(&normalized, &terms, &prefixes) {
+            continue;
+        }
+        saw_match = true;
+        let echo_line = line_is_search_benchmark_marker(line) || normalized == normalized_query;
+        if !echo_line {
+            return false;
+        }
+    }
+    saw_match
+}
+
+fn stamp_retrieval_marks(hit: &mut Hit, tier: u8, echo: bool) {
+    let Some(object) = hit.metadata.as_object_mut() else {
+        return;
+    };
+    object.insert(
+        LEXICAL_PROJECT_TIER_META.to_string(),
+        serde_json::Value::from(tier),
+    );
+    if echo {
+        object.insert(
+            LEXICAL_ECHO_ONLY_META.to_string(),
+            serde_json::Value::Bool(true),
+        );
+    }
 }
 
 fn query_context_lines(body: &str, query: &str) -> Vec<String> {
@@ -1423,7 +1496,16 @@ impl LexicalIndex for TantivyAdapter {
         } else {
             self.doc_count.max(q.limit)
         };
-        let top_docs = self.search_top_docs(&searcher, query.as_ref(), search_limit, &q.filters)?;
+        // Echo-only sessions outscore a single genuine mention. Scan a second
+        // window and classify them before the cutoff, or the genuine hit is
+        // already gone when ranking demotes the echo.
+        let echo_scan_limit = if q.filters.values.is_empty() {
+            q.limit.saturating_mul(ECHO_SCAN_WINDOWS)
+        } else {
+            search_limit
+        };
+        let top_docs =
+            self.search_top_docs(&searcher, query.as_ref(), echo_scan_limit, &q.filters)?;
 
         // Body lanes never see the project string. Merge an exact project-field
         // retrieval beside them so a session that lives in the queried project
@@ -1440,22 +1522,37 @@ impl LexicalIndex for TantivyAdapter {
             hit: Hit,
             tier: u8,
             order: usize,
-        }
-        fn push_ranked(
-            ranked: &mut Vec<RankedHit>,
-            seen: &mut HashSet<String>,
-            hit: Hit,
-            tier: u8,
-        ) -> bool {
-            if !seen.insert(hit.chunk_id.clone()) {
-                return false;
-            }
-            let order = ranked.len();
-            ranked.push(RankedHit { hit, tier, order });
-            true
+            echo: bool,
         }
         let mut ranked = Vec::new();
         let mut seen = HashSet::new();
+        let mut echoes_kept = 0usize;
+        let push_ranked = |ranked: &mut Vec<RankedHit>,
+                           seen: &mut HashSet<String>,
+                           echoes_kept: &mut usize,
+                           mut hit: Hit,
+                           tier: u8,
+                           echo: bool|
+         -> bool {
+            if !seen.insert(hit.chunk_id.clone()) {
+                return false;
+            }
+            if echo && *echoes_kept == q.limit {
+                return false;
+            }
+            stamp_retrieval_marks(&mut hit, tier, echo);
+            if echo {
+                *echoes_kept += 1;
+            }
+            let order = ranked.len();
+            ranked.push(RankedHit {
+                hit,
+                tier,
+                order,
+                echo,
+            });
+            true
+        };
         if !terms.is_empty() {
             let project_values = self.matching_project_values(&searcher, &terms)?;
             if !project_values.is_empty() {
@@ -1475,19 +1572,24 @@ impl LexicalIndex for TantivyAdapter {
                     Box::new(project_query.clone()),
                 ]);
                 let intersection_docs =
-                    self.search_top_docs(&searcher, &intersection, search_limit, &q.filters)?;
+                    self.search_top_docs(&searcher, &intersection, echo_scan_limit, &q.filters)?;
                 let mut accepted = 0usize;
                 for (score, address) in intersection_docs {
                     if accepted == q.limit {
                         break;
                     }
-                    let hit = self.hit_from_doc(&searcher, score, ranked.len(), address)?;
+                    let (hit, body) =
+                        self.hit_with_body(&searcher, score, ranked.len(), address)?;
                     if !filter_matches(&hit.metadata, &q.filters)
                         || !metadata_matches_identity(&hit.metadata, &terms)
                     {
                         continue;
                     }
-                    if push_ranked(&mut ranked, &mut seen, hit, 2) {
+                    let echo = excerpt_is_echo_only(&body, &q.text);
+                    let tier = if echo { 0 } else { 2 };
+                    if push_ranked(&mut ranked, &mut seen, &mut echoes_kept, hit, tier, echo)
+                        && !echo
+                    {
                         accepted += 1;
                     }
                 }
@@ -1504,7 +1606,7 @@ impl LexicalIndex for TantivyAdapter {
                     {
                         continue;
                     }
-                    if push_ranked(&mut ranked, &mut seen, hit, 1) {
+                    if push_ranked(&mut ranked, &mut seen, &mut echoes_kept, hit, 1, false) {
                         accepted += 1;
                     }
                 }
@@ -1515,24 +1617,28 @@ impl LexicalIndex for TantivyAdapter {
             if accepted == q.limit {
                 break;
             }
-            let hit = self.hit_from_doc(&searcher, score, ranked.len(), address)?;
-            if !filter_matches(&hit.metadata, &q.filters) {
+            let (hit, body) = self.hit_with_body(&searcher, score, ranked.len(), address)?;
+            if !filter_matches(&hit.metadata, &q.filters) || seen.contains(&hit.chunk_id) {
                 continue;
             }
-            // A body hit that also names the project outranks a project-only hit.
-            let tier = if metadata_matches_identity(&hit.metadata, &terms) {
+            let echo = excerpt_is_echo_only(&body, &q.text);
+            // A body hit that also names the project outranks a project-only
+            // hit, unless that body is only the search command.
+            let tier = if echo {
+                0
+            } else if metadata_matches_identity(&hit.metadata, &terms) {
                 2
             } else {
                 0
             };
-            if push_ranked(&mut ranked, &mut seen, hit, tier) {
+            if push_ranked(&mut ranked, &mut seen, &mut echoes_kept, hit, tier, echo) && !echo {
                 accepted += 1;
             }
         }
         ranked.sort_by(|left, right| {
-            right
-                .tier
-                .cmp(&left.tier)
+            left.echo
+                .cmp(&right.echo)
+                .then_with(|| right.tier.cmp(&left.tier))
                 .then_with(|| right.hit.score.total_cmp(&left.hit.score))
                 .then_with(|| left.order.cmp(&right.order))
         });
@@ -2314,6 +2420,14 @@ mod swap_tests {
             .map(|hit| hit.chunk_id.as_str())
             .collect::<Vec<_>>();
         assert_eq!(ids[0], "project-and-body", "{ids:?}");
+        assert_eq!(
+            hits[0]
+                .metadata
+                .get(LEXICAL_PROJECT_TIER_META)
+                .and_then(serde_json::Value::as_u64),
+            Some(2),
+            "retrieval must carry the body match past the preview: {ids:?}"
+        );
         assert_eq!(ids[1], "project-only", "{ids:?}");
         assert!(ids.contains(&"mention-b"), "{ids:?}");
         assert!(ids.contains(&"mention-c"), "{ids:?}");
@@ -2406,6 +2520,65 @@ mod swap_tests {
             !snippets.contains_key("echo-only"),
             "an echo-only body must keep its preview instead of a project label: {snippets:?}"
         );
+    }
+
+    #[test]
+    fn echo_only_project_sessions_do_not_fill_the_result_window() {
+        let tmp = TempDir::new().unwrap();
+        let mut adapter = TantivyAdapter::new(tmp.path().to_path_buf()).unwrap();
+        let mut chunks = Vec::new();
+        for index in 0..2 {
+            let preview = (0..6)
+                .map(|line| format!("Assembly step {line} uses a brass fitting."))
+                .collect::<Vec<_>>()
+                .join("\n");
+            chunks.push(ChunkRef {
+                id: format!("echo-{index}"),
+                source_path: format!("/sessions/echo-{index}.md"),
+                text: format!("{preview}\n{}", "aicx search 'zaglowka'\n".repeat(40)),
+                metadata: serde_json::json!({"project": "zaglowka"}),
+            });
+        }
+        chunks.push(ChunkRef {
+            id: "genuine".to_string(),
+            source_path: "/sessions/genuine.md".to_string(),
+            text: "A spare sail from ZAGLOWKA fits the smallest hull.".to_string(),
+            metadata: serde_json::json!({"project": "notes"}),
+        });
+        adapter.build(&chunks).unwrap();
+
+        let hits = adapter
+            .query(&LexicalQuery {
+                text: "żaglówka".to_string(),
+                limit: 2,
+                filters: FilterSet::default(),
+            })
+            .unwrap();
+
+        assert_eq!(
+            hits.first().map(|hit| hit.chunk_id.as_str()),
+            Some("genuine"),
+            "a window of echo-only project sessions must not drop the genuine text hit: {:?}",
+            hits.iter()
+                .map(|hit| hit.chunk_id.as_str())
+                .collect::<Vec<_>>()
+        );
+        for hit in hits.iter().filter(|hit| hit.chunk_id.starts_with("echo-")) {
+            assert_eq!(
+                hit.metadata.get(LEXICAL_ECHO_ONLY_META),
+                Some(&serde_json::Value::Bool(true)),
+                "{} must stay an echo after the command falls past the preview",
+                hit.chunk_id
+            );
+            assert_eq!(
+                hit.metadata
+                    .get(LEXICAL_PROJECT_TIER_META)
+                    .and_then(serde_json::Value::as_u64),
+                Some(0),
+                "{}",
+                hit.chunk_id
+            );
+        }
     }
 
     #[test]
