@@ -560,9 +560,20 @@ fn live_delta_cutoff_covers(cached_cutoff: u128, requested_cutoff: u128) -> bool
     cached_cutoff <= requested_cutoff.saturating_add(LIVE_DELTA_CUTOFF_TOLERANCE_NS)
 }
 
-#[allow(clippy::type_complexity)]
-static LIVE_DELTA_CACHE: std::sync::Mutex<Option<(Instant, PathBuf, PathBuf, u128, LiveDelta)>> =
-    std::sync::Mutex::new(None);
+struct LiveDeltaCache {
+    stamp: Instant,
+    home: PathBuf,
+    user_home: PathBuf,
+    cutoff: u128,
+    /// Identity of this cache slot. `refresh_hot` clears admission flags only
+    /// when the slot it consumed is still the current one, including when the
+    /// hit was a covering earlier cutoff rather than an exact match.
+    generation: u64,
+    delta: LiveDelta,
+}
+
+static LIVE_DELTA_CACHE: std::sync::Mutex<Option<LiveDeltaCache>> = std::sync::Mutex::new(None);
+static LIVE_DELTA_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 // A synthetic test delta must survive cache invalidation by other tests and
 // must never fall through to the developer's real session roots.
@@ -575,6 +586,16 @@ thread_local! {
 }
 
 pub fn live_delta(home: &Path, user_home: &Path, cutoff_unix_ns: u128) -> Result<LiveDelta> {
+    live_delta_with_generation(home, user_home, cutoff_unix_ns).map(|(_, delta)| delta)
+}
+
+/// `generation == 0` is the thread-local test fixture, which is not the
+/// process cache and must not be reconciled by `refresh_hot`.
+fn live_delta_with_generation(
+    home: &Path,
+    user_home: &Path,
+    cutoff_unix_ns: u128,
+) -> Result<(u64, LiveDelta)> {
     #[cfg(test)]
     if let Some(delta) = TEST_LIVE_DELTA_CACHE.with(|fixture| {
         fixture
@@ -586,28 +607,37 @@ pub fn live_delta(home: &Path, user_home: &Path, cutoff_unix_ns: u128) -> Result
                     .then(|| delta.clone())
             })
     }) {
-        return Ok(delta);
+        return Ok((0, delta));
     }
-    if let Ok(guard) = LIVE_DELTA_CACHE.lock()
-        && let Some((stamp, cached_home, cached_user_home, cached_cutoff, delta)) = guard.as_ref()
-        && stamp.elapsed() < LIVE_DELTA_CACHE_TTL
-        && cached_home == home
-        && cached_user_home == user_home
-        && live_delta_cutoff_covers(*cached_cutoff, cutoff_unix_ns)
-    {
-        return Ok(delta.clone());
+    // The guard must end before the uncached scan. A let-chain temporary would
+    // still be held across that scan and deadlock on the store below.
+    let cached_hit = {
+        let guard = LIVE_DELTA_CACHE.lock().ok();
+        guard.as_ref().and_then(|guard| {
+            let cached = guard.as_ref()?;
+            (cached.stamp.elapsed() < LIVE_DELTA_CACHE_TTL
+                && cached.home == home
+                && cached.user_home == user_home
+                && live_delta_cutoff_covers(cached.cutoff, cutoff_unix_ns))
+            .then(|| (cached.generation, cached.delta.clone()))
+        })
+    };
+    if let Some(hit) = cached_hit {
+        return Ok(hit);
     }
     let delta = live_delta_uncached(home, user_home, cutoff_unix_ns)?;
+    let generation = LIVE_DELTA_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if let Ok(mut guard) = LIVE_DELTA_CACHE.lock() {
-        *guard = Some((
-            Instant::now(),
-            home.to_path_buf(),
-            user_home.to_path_buf(),
-            cutoff_unix_ns,
-            delta.clone(),
-        ));
+        *guard = Some(LiveDeltaCache {
+            stamp: Instant::now(),
+            home: home.to_path_buf(),
+            user_home: user_home.to_path_buf(),
+            cutoff: cutoff_unix_ns,
+            generation,
+            delta: delta.clone(),
+        });
     }
-    Ok(delta)
+    Ok((generation, delta))
 }
 
 /// Supply a thread-local delta so tests exercise the intents live window
@@ -808,7 +838,7 @@ pub fn refresh_hot(
     // a second memo. After a durable write the cached delta must not still
     // advertise those rows as unadmitted — the catalog now holds them — but
     // the scan itself stays valid for the rest of the TTL.
-    let delta = live_delta(home, user_home, cutoff_unix_ns)?;
+    let (generation, delta) = live_delta_with_generation(home, user_home, cutoff_unix_ns)?;
     let scanned_live_sessions = delta.live_sessions;
     let changed_sessions = delta.changed.len();
     let admitted_sessions = delta.unadmitted.len();
@@ -853,14 +883,15 @@ pub fn refresh_hot(
     }
     legacy_archive::atomic_write::atomic_write(&catalog_path, body.as_bytes())
         .with_context(|| format!("write hot-refreshed catalog {}", catalog_path.display()))?;
-    if let Ok(mut cache) = LIVE_DELTA_CACHE.lock()
-        && let Some((_, cached_home, cached_user_home, cached_cutoff, cached)) = cache.as_mut()
-        && cached_home == home
-        && cached_user_home == user_home
-        && *cached_cutoff == cutoff_unix_ns
+    if generation != 0
+        && let Ok(mut cache) = LIVE_DELTA_CACHE.lock()
+        && let Some(cached) = cache.as_mut()
+        && cached.generation == generation
+        && cached.home == home
+        && cached.user_home == user_home
     {
-        cached.unadmitted.clear();
-        cached.changed.clear();
+        cached.delta.unadmitted.clear();
+        cached.delta.changed.clear();
     }
 
     Ok(HotRefreshReport {
@@ -2542,6 +2573,52 @@ mod tests {
             "admitted session still reported unadmitted: {:?}",
             after.unadmitted
         );
+    }
+
+    #[test]
+    fn refresh_hot_reconciles_covering_cutoff_cache() {
+        let dir = test_root("covering-cutoff");
+        let home = dir.join(".aicx");
+        let user = dir.join("user");
+        fs::create_dir_all(sessions_path_for(&home).parent().unwrap()).unwrap();
+        fs::write(sessions_path_for(&home), b"").unwrap();
+        fs::create_dir_all(user.join(".claude").join("projects").join("proj")).unwrap();
+        let session = user
+            .join(".claude")
+            .join("projects")
+            .join("proj")
+            .join("cccccccc-dddd-eeee-ffff-000000000001.jsonl");
+        let mut file = File::create(&session).unwrap();
+        writeln!(
+            file,
+            r#"{{"type":"user","sessionId":"cccccccc-dddd-eeee-ffff-000000000001","message":{{"content":"covering cutoff"}}}}"#
+        )
+        .unwrap();
+
+        let early = live_delta(&home, &user, 0).unwrap();
+        assert_eq!(early.unadmitted.len(), 1);
+        let later = 60 * 1_000_000_000;
+        let report = refresh_hot(&home, &user, later).unwrap();
+        assert_eq!(report.admitted_sessions, 1);
+
+        {
+            let cached = LIVE_DELTA_CACHE.lock().unwrap();
+            let cached = cached.as_ref().expect("covering scan stays cached");
+            assert_eq!(cached.home, home);
+            assert_eq!(cached.cutoff, 0, "exact-cutoff replace would hide the bug");
+            assert!(
+                cached.delta.unadmitted.is_empty() && cached.delta.changed.is_empty(),
+                "covering hit left rows unadmitted: {:?}",
+                cached.delta.unadmitted
+            );
+        }
+        let again = live_delta(&home, &user, later).unwrap();
+        assert!(
+            again.unadmitted.is_empty(),
+            "next covered request rewrote admitted rows: {:?}",
+            again.unadmitted
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

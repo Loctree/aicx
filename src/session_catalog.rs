@@ -785,19 +785,14 @@ struct CandidatePath {
     fingerprint: SourceFingerprint,
 }
 
-/// Device and inode recorded when a directory was first seen. Descent opens
-/// that path with no-follow and continues only when the identity still matches,
-/// so a symlink swapped in after discovery cannot be enumerated.
+/// Device and inode recorded when a directory was first seen from its parent
+/// handle. Descent re-opens through the retained root handle, one component at
+/// a time and without following links, and continues only when this identity
+/// still matches.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct DirIdentity {
     dev: u64,
-    ino: u64,
-}
-
-struct OpenedCatalogDir {
-    file: std::fs::File,
-    #[cfg(not(unix))]
-    path: PathBuf,
+    ino: u128,
 }
 
 struct ListedChild {
@@ -812,59 +807,148 @@ enum ListedKind {
     Other,
 }
 
-fn open_catalog_dir(path: &Path) -> std::io::Result<OpenedCatalogDir> {
+fn open_absolute_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(path)?;
-        Ok(OpenedCatalogDir { file })
+        let mut current = open_unix_dir(libc::AT_FDCWD, std::ffi::OsStr::new("/"))?;
+        for component in path.components() {
+            match component {
+                Component::RootDir | Component::CurDir => {}
+                Component::Normal(name) => current = open_child_nofollow(&current, name)?,
+                _ => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "non-normal component in catalog root",
+                    ));
+                }
+            }
+        }
+        Ok(current)
     }
     #[cfg(not(unix))]
     {
-        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)?;
-        let meta = file.metadata()?;
-        if meta.file_type().is_symlink()
-            || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        {
+        let mut volume = PathBuf::new();
+        let mut names = Vec::new();
+        for component in path.components() {
+            match component {
+                Component::Prefix(_) | Component::RootDir => {
+                    volume.push(component.as_os_str());
+                }
+                Component::CurDir => {}
+                Component::Normal(name) => names.push(name.to_os_string()),
+                _ => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "non-normal component in catalog root",
+                    ));
+                }
+            }
+        }
+        if volume.as_os_str().is_empty() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "catalog directory is a reparse point",
+                "catalog root has no volume",
             ));
         }
-        Ok(OpenedCatalogDir {
-            file,
-            path: path.to_path_buf(),
-        })
+        let mut current = open_windows_noreparse(&volume)?;
+        for name in names {
+            current = open_child_nofollow(&current, &name)?;
+        }
+        Ok(current)
     }
 }
 
-fn dir_identity(dir: &OpenedCatalogDir) -> std::io::Result<DirIdentity> {
-    let meta = dir.file.metadata()?;
+fn open_relative_nofollow(root: &std::fs::File, relative: &Path) -> std::io::Result<std::fs::File> {
+    let mut current = root.try_clone()?;
+    for component in relative.components() {
+        match component {
+            Component::CurDir => {}
+            Component::Normal(name) => current = open_child_nofollow(&current, name)?,
+            _ => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "non-normal component under catalog root",
+                ));
+            }
+        }
+    }
+    Ok(current)
+}
+
+fn open_child_nofollow(
+    parent: &std::fs::File,
+    name: &std::ffi::OsStr,
+) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        open_unix_dir(parent.as_raw_fd(), name)
+    }
+    #[cfg(not(unix))]
+    {
+        open_windows_child(parent, name)
+    }
+}
+
+#[cfg(unix)]
+fn open_unix_dir(dirfd: libc::c_int, name: &std::ffi::OsStr) -> std::io::Result<std::fs::File> {
+    use std::os::fd::FromRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    let c_name = std::ffi::CString::new(name.as_bytes()).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "directory name contains an interior NUL",
+        )
+    })?;
+    // SAFETY: `dirfd` is `AT_FDCWD` or an open directory we own. `c_name` is a
+    // NUL-terminated name. `O_NOFOLLOW` applies to that one component, so an
+    // ancestor swap cannot be followed by opening the full path later.
+    let fd = unsafe {
+        libc::openat(
+            dirfd,
+            c_name.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        // SAFETY: `openat` returned a fresh fd. `File` closes it.
+        Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+    }
+}
+
+#[cfg(not(unix))]
+fn open_windows_noreparse(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    if windows_is_reparse(&file)? {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "catalog directory is a reparse point",
+        ));
+    }
+    Ok(file)
+}
+
+fn dir_identity(dir: &std::fs::File) -> std::io::Result<DirIdentity> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        let meta = dir.metadata()?;
         Ok(DirIdentity {
             dev: meta.dev(),
-            ino: meta.ino(),
+            ino: u128::from(meta.ino()),
         })
     }
     #[cfg(not(unix))]
     {
-        use std::os::windows::fs::MetadataExt;
-        Ok(DirIdentity {
-            dev: u64::from(meta.volume_serial_number().unwrap_or(0)),
-            ino: meta.file_index().unwrap_or(0),
-        })
+        windows_handle_identity(dir)
     }
 }
 
@@ -887,7 +971,7 @@ fn containment_open_failed(error: &std::io::Error) -> bool {
 
 /// Names inside an already-open directory. The descriptor was opened no-follow,
 /// so a symlink that replaced this path after discovery is not what we list.
-fn list_opened_dir(dir: &OpenedCatalogDir) -> std::io::Result<Vec<ListedChild>> {
+fn list_opened_dir(dir: &std::fs::File) -> std::io::Result<Vec<ListedChild>> {
     #[cfg(unix)]
     {
         list_opened_dir_unix(dir)
@@ -899,13 +983,13 @@ fn list_opened_dir(dir: &OpenedCatalogDir) -> std::io::Result<Vec<ListedChild>> 
 }
 
 #[cfg(unix)]
-fn list_opened_dir_unix(dir: &OpenedCatalogDir) -> std::io::Result<Vec<ListedChild>> {
+fn list_opened_dir_unix(dir: &std::fs::File) -> std::io::Result<Vec<ListedChild>> {
     use std::os::fd::AsRawFd;
     use std::os::unix::ffi::OsStrExt;
 
     // SAFETY: `dir.file` is an open directory descriptor. `F_DUPFD_CLOEXEC`
     // returns a new fd; `fdopendir` takes ownership of that duplicate only.
-    let fd = unsafe { libc::fcntl(dir.file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+    let fd = unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
     if fd < 0 {
         return Err(std::io::Error::last_os_error());
     }
@@ -942,13 +1026,17 @@ fn list_opened_dir_unix(dir: &OpenedCatalogDir) -> std::io::Result<Vec<ListedChi
             // `AT_SYMLINK_NOFOLLOW` stats the entry itself, not a link target.
             let rc = unsafe {
                 libc::fstatat(
-                    dir.file.as_raw_fd(),
+                    dir.as_raw_fd(),
                     name_c.as_ptr(),
                     &mut stat,
                     libc::AT_SYMLINK_NOFOLLOW,
                 )
             };
             if rc != 0 {
+                let error = std::io::Error::last_os_error();
+                if error.kind() == std::io::ErrorKind::PermissionDenied {
+                    return Err(error);
+                }
                 continue;
             }
             let (kind, identity) = match stat.st_mode & libc::S_IFMT {
@@ -956,7 +1044,7 @@ fn list_opened_dir_unix(dir: &OpenedCatalogDir) -> std::io::Result<Vec<ListedChi
                     ListedKind::Directory,
                     Some(DirIdentity {
                         dev: stat.st_dev as u64,
-                        ino: stat.st_ino as u64,
+                        ino: stat.st_ino as u128,
                     }),
                 ),
                 libc::S_IFREG => (ListedKind::File, None),
@@ -988,50 +1076,367 @@ fn clear_errno() {
 }
 
 #[cfg(not(unix))]
-fn list_opened_dir_windows(dir: &OpenedCatalogDir) -> std::io::Result<Vec<ListedChild>> {
-    use std::os::windows::fs::MetadataExt;
+fn list_opened_dir_windows(dir: &std::fs::File) -> std::io::Result<Vec<ListedChild>> {
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::ERROR_NO_MORE_FILES;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ID_BOTH_DIR_INFO, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo,
+        GetFileInformationByHandleEx,
+    };
+
+    let parent = windows_handle_identity(dir)?;
+    let mut storage = vec![0u64; 8 * 1024];
+    let mut restart = true;
     let mut children = Vec::new();
-    for entry in std::fs::read_dir(&dir.path)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if name == "." || name == ".." {
-            continue;
-        }
-        let meta = match std::fs::symlink_metadata(entry.path()) {
-            Ok(meta) => meta,
-            Err(_) => continue,
-        };
-        let file_type = meta.file_type();
-        let (kind, identity) = if file_type.is_symlink() {
-            (ListedKind::Other, None)
-        } else if file_type.is_dir() {
-            (
-                ListedKind::Directory,
-                Some(DirIdentity {
-                    dev: u64::from(meta.volume_serial_number().unwrap_or(0)),
-                    ino: meta.file_index().unwrap_or(0),
-                }),
-            )
-        } else if file_type.is_file() {
-            (ListedKind::File, None)
+    loop {
+        let class = if restart {
+            FileIdBothDirectoryRestartInfo
         } else {
-            (ListedKind::Other, None)
+            FileIdBothDirectoryInfo
         };
-        children.push(ListedChild {
-            name,
-            kind,
-            identity,
-        });
+        // SAFETY: `dir` is an open directory handle. `storage` is writable and
+        // its byte length is passed through. Entries are read only after a
+        // successful call.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                dir.as_raw_handle(),
+                class,
+                storage.as_mut_ptr().cast(),
+                (storage.len() * std::mem::size_of::<u64>()) as u32,
+            )
+        };
+        if ok == 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
+                break;
+            }
+            return Err(error);
+        }
+        restart = false;
+        let mut offset = 0usize;
+        loop {
+            if offset + std::mem::size_of::<FILE_ID_BOTH_DIR_INFO>() > storage.len() * 8 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "directory entry exceeded the enumeration buffer",
+                ));
+            }
+            // SAFETY: `offset` addresses a `FILE_ID_BOTH_DIR_INFO` written by
+            // the successful call above. `FileName` is read for `FileNameLength`
+            // bytes and stays inside that returned buffer.
+            let info = unsafe {
+                &*storage
+                    .as_ptr()
+                    .cast::<FILE_ID_BOTH_DIR_INFO>()
+                    .byte_add(offset)
+            };
+            let name_bytes = info.FileNameLength as usize;
+            if !name_bytes.is_multiple_of(2) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "directory entry name length is not UTF-16",
+                ));
+            }
+            let name = std::ffi::OsString::from_wide(unsafe {
+                std::slice::from_raw_parts(info.FileName.as_ptr(), name_bytes / 2)
+            });
+            if name != "." && name != ".." {
+                const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+                let (kind, identity) = if info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    (ListedKind::Other, None)
+                } else if info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+                    (
+                        ListedKind::Directory,
+                        Some(DirIdentity {
+                            dev: parent.dev,
+                            ino: info.FileId as u64 as u128,
+                        }),
+                    )
+                } else {
+                    (ListedKind::File, None)
+                };
+                children.push(ListedChild {
+                    name,
+                    kind,
+                    identity,
+                });
+            }
+            if info.NextEntryOffset == 0 {
+                break;
+            }
+            offset += info.NextEntryOffset as usize;
+        }
     }
     Ok(children)
 }
 
+#[cfg(not(unix))]
+fn windows_handle_identity(dir: &std::fs::File) -> std::io::Result<DirIdentity> {
+    use std::mem::MaybeUninit;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+
+    let mut info = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    // SAFETY: `dir` keeps the handle alive. The buffer has the C layout of
+    // `BY_HANDLE_FILE_INFORMATION` and is read only after a successful call.
+    let ok = unsafe { GetFileInformationByHandle(dir.as_raw_handle(), info.as_mut_ptr()) };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: the call returned success, so `info` is initialized.
+    let info = unsafe { info.assume_init() };
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "catalog directory is a reparse point",
+        ));
+    }
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    Ok(DirIdentity {
+        dev: u64::from(info.dwVolumeSerialNumber),
+        ino: u128::from(index),
+    })
+}
+
+#[cfg(not(unix))]
+fn windows_is_reparse(dir: &std::fs::File) -> std::io::Result<bool> {
+    match windows_handle_identity(dir) {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(not(unix))]
+fn open_windows_child(
+    parent: &std::fs::File,
+    name: &std::ffi::OsStr,
+) -> std::io::Result<std::fs::File> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+
+    let wide: Vec<u16> = name.encode_wide().collect();
+    if wide.is_empty() || wide.len() > (u16::MAX as usize) / 2 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "directory name is empty or too long",
+        ));
+    }
+    let mut wide = wide;
+    let name_str = UnicodeString {
+        length: (wide.len() * 2) as u16,
+        maximum_length: (wide.len() * 2) as u16,
+        buffer: wide.as_mut_ptr(),
+    };
+    let attributes = ObjectAttributes {
+        length: std::mem::size_of::<ObjectAttributes>() as u32,
+        root_directory: parent.as_raw_handle(),
+        object_name: &name_str,
+        attributes: 0x40, // OBJ_CASE_INSENSITIVE
+        security_descriptor: std::ptr::null_mut(),
+        security_quality_of_service: std::ptr::null_mut(),
+    };
+    let mut handle = std::ptr::null_mut();
+    let mut status_block = IoStatusBlock {
+        status: 0,
+        information: 0,
+    };
+    const FILE_LIST_DIRECTORY: u32 = 0x0001;
+    const FILE_READ_ATTRIBUTES: u32 = 0x0080;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const FILE_SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
+    const FILE_OPEN: u32 = 1;
+    const FILE_DIRECTORY_FILE: u32 = 0x1;
+    const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x20;
+    const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    // SAFETY: `parent` keeps the root handle alive. `name_str` points at
+    // `wide` for the duration of the call. `NtCreateFile` writes `handle`
+    // only on success.
+    let status = unsafe {
+        NtCreateFile(
+            &mut handle,
+            FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            &attributes,
+            &mut status_block,
+            std::ptr::null_mut(),
+            0,
+            FILE_SHARE_ALL,
+            FILE_OPEN,
+            FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if status < 0 {
+        return Err(nt_status_error(status));
+    }
+    // SAFETY: a non-negative status transfers ownership of `handle`.
+    let file = unsafe { std::fs::File::from_raw_handle(handle) };
+    if windows_is_reparse(&file)? {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "catalog directory is a reparse point",
+        ));
+    }
+    Ok(file)
+}
+
+#[cfg(not(unix))]
+fn nt_status_error(status: i32) -> std::io::Error {
+    const STATUS_ACCESS_DENIED: i32 = 0xC000_0022_u32 as i32;
+    const STATUS_OBJECT_NAME_NOT_FOUND: i32 = 0xC000_0034_u32 as i32;
+    const STATUS_OBJECT_PATH_NOT_FOUND: i32 = 0xC000_003A_u32 as i32;
+    const STATUS_STOPPED_ON_SYMLINK: i32 = 0x8000_002D_u32 as i32;
+    const STATUS_NOT_A_DIRECTORY: i32 = 0xC000_0103_u32 as i32;
+    match status {
+        STATUS_ACCESS_DENIED => std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "catalog directory is not searchable",
+        ),
+        STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND => {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "catalog directory is gone")
+        }
+        STATUS_STOPPED_ON_SYMLINK | STATUS_NOT_A_DIRECTORY => std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "catalog directory is a reparse point",
+        ),
+        other => std::io::Error::other(format!("NtCreateFile status {other:#x}")),
+    }
+}
+
+#[cfg(not(unix))]
+#[repr(C)]
+struct UnicodeString {
+    length: u16,
+    maximum_length: u16,
+    buffer: *mut u16,
+}
+
+#[cfg(not(unix))]
+#[repr(C)]
+struct ObjectAttributes {
+    length: u32,
+    root_directory: *mut core::ffi::c_void,
+    object_name: *const UnicodeString,
+    attributes: u32,
+    security_descriptor: *mut core::ffi::c_void,
+    security_quality_of_service: *mut core::ffi::c_void,
+}
+
+#[cfg(not(unix))]
+#[repr(C)]
+struct IoStatusBlock {
+    status: isize,
+    information: usize,
+}
+
+#[cfg(not(unix))]
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtCreateFile(
+        file_handle: *mut *mut core::ffi::c_void,
+        desired_access: u32,
+        object_attributes: *const ObjectAttributes,
+        io_status_block: *mut IoStatusBlock,
+        allocation_size: *mut i64,
+        file_attributes: u32,
+        share_access: u32,
+        create_disposition: u32,
+        create_options: u32,
+        ea_buffer: *mut core::ffi::c_void,
+        ea_length: u32,
+    ) -> i32;
+}
+
 #[cfg(all(test, unix))]
-static QUEUED_DIR_SWAP_TARGET: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+#[derive(Clone)]
+enum DescentSwap {
+    /// Replace the queued directory itself with a symlink to this outside tree.
+    Leaf(PathBuf),
+    /// Move the queued directory's parent outside the root and leave a symlink
+    /// behind, preserving the leaf inode.
+    Ancestor(PathBuf),
+}
+
+#[cfg(all(test, unix))]
+static DESCENT_SWAP: std::sync::Mutex<Option<DescentSwap>> = std::sync::Mutex::new(None);
+
+#[cfg(all(test, unix))]
+static STRIP_SEARCH_ON: std::sync::Mutex<Option<std::ffi::OsString>> = std::sync::Mutex::new(None);
 
 #[cfg(all(test, unix))]
 fn note_before_descent(path: &Path) {
-    let Some(outside) = QUEUED_DIR_SWAP_TARGET
+    let Some(swap) = DESCENT_SWAP.lock().ok().and_then(|guard| guard.clone()) else {
+        return;
+    };
+    match swap {
+        DescentSwap::Leaf(outside) => {
+            if path.file_name() != Some(std::ffi::OsStr::new("antigravity-cli")) {
+                return;
+            }
+            let parked = path.with_file_name("antigravity-cli.real");
+            if parked.exists() {
+                return;
+            }
+            if fs::rename(path, &parked).is_ok() {
+                let _ = std::os::unix::fs::symlink(&outside, path);
+            }
+        }
+        DescentSwap::Ancestor(outside) => {
+            if path.file_name() != Some(std::ffi::OsStr::new("antigravity-cli")) {
+                return;
+            }
+            let Some(ancestor) = path.parent() else {
+                return;
+            };
+            if ancestor.file_name() != Some(std::ffi::OsStr::new("ancestor")) {
+                return;
+            }
+            let parked = outside.join("ancestor");
+            if parked.exists() {
+                return;
+            }
+            if fs::rename(ancestor, &parked).is_ok() {
+                let _ = std::os::unix::fs::symlink(&parked, ancestor);
+            }
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+fn note_after_open(path: &Path) {
+    let Some(name) = STRIP_SEARCH_ON.lock().ok().and_then(|guard| guard.clone()) else {
+        return;
+    };
+    if path.file_name() != Some(name.as_os_str()) {
+        return;
+    }
+    let Ok(metadata) = fs::metadata(path) else {
+        return;
+    };
+    let mut permissions = metadata.permissions();
+    use std::os::unix::fs::PermissionsExt;
+    permissions.set_mode(0o644);
+    let _ = fs::set_permissions(path, permissions);
+}
+
+#[cfg(not(all(test, unix)))]
+fn note_before_descent(_path: &Path) {}
+
+#[cfg(all(test, windows))]
+static WINDOWS_POST_OPEN_SWAP: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Replaces the opened directory with a junction after the handle exists, so a
+/// path-based `read_dir` would enumerate the replacement and a handle-based
+/// listing would not.
+#[cfg(all(test, windows))]
+fn note_after_open(path: &Path) {
+    let Some(outside) = WINDOWS_POST_OPEN_SWAP
         .lock()
         .ok()
         .and_then(|guard| guard.clone())
@@ -1046,12 +1451,12 @@ fn note_before_descent(path: &Path) {
         return;
     }
     if fs::rename(path, &parked).is_ok() {
-        let _ = std::os::unix::fs::symlink(&outside, path);
+        let _ = std::os::windows::fs::symlink_dir(&outside, path);
     }
 }
 
-#[cfg(not(all(test, unix)))]
-fn note_before_descent(_path: &Path) {}
+#[cfg(not(any(all(test, unix), all(test, windows))))]
+fn note_after_open(_path: &Path) {}
 
 impl SessionCatalog {
     pub fn new(agent: AgentKind, root: impl AsRef<Path>) -> Result<Self, CatalogError> {
@@ -1283,23 +1688,29 @@ impl SessionCatalog {
         stats: &mut CatalogIoStats,
         on_progress: &mut dyn FnMut(&CatalogIoStats),
     ) -> Result<Vec<CandidatePath>, CatalogError> {
-        let root_dir = open_catalog_dir(&self.root)
+        let root_dir = open_absolute_nofollow(&self.root)
             .map_err(|error| catalog_io_error_from_io(self.root.clone(), error))?;
         let root_identity = dir_identity(&root_dir)
             .map_err(|error| catalog_io_error_from_io(self.root.clone(), error))?;
-        drop(root_dir);
-        let mut pending = vec![(self.root.clone(), 0usize, root_identity)];
+        let mut pending = vec![(PathBuf::new(), 0usize, root_identity)];
         let mut paths = BTreeSet::new();
 
-        while let Some((directory, depth, expected)) = pending.pop() {
+        while let Some((relative, depth, expected)) = pending.pop() {
             stats.directories_visited += 1;
-            // Runs only in tests, and only swaps a directory the walk already
-            // queued, so the no-follow open below can see that race.
+            let directory = if relative.as_os_str().is_empty() {
+                self.root.clone()
+            } else {
+                self.root.join(&relative)
+            };
+            // Runs only in tests. The leaf and ancestor swaps happen after the
+            // directory was queued and before this no-follow open.
             note_before_descent(&directory);
             let safe = self.path_under_validated_root(&directory)?;
-            let opened = match open_catalog_dir(&safe) {
+            let opened = match open_relative_nofollow(&root_dir, &relative) {
                 Ok(opened) => opened,
-                Err(error) if directory != self.root && containment_open_failed(&error) => {
+                Err(error)
+                    if !relative.as_os_str().is_empty() && containment_open_failed(&error) =>
+                {
                     stats.rejected_paths += 1;
                     continue;
                 }
@@ -1307,14 +1718,16 @@ impl SessionCatalog {
             };
             let actual = match dir_identity(&opened) {
                 Ok(actual) => actual,
-                Err(error) if directory != self.root && containment_open_failed(&error) => {
+                Err(error)
+                    if !relative.as_os_str().is_empty() && containment_open_failed(&error) =>
+                {
                     stats.rejected_paths += 1;
                     continue;
                 }
                 Err(error) => return Err(catalog_io_error_from_io(safe, error)),
             };
             if actual != expected {
-                if directory == self.root {
+                if relative.as_os_str().is_empty() {
                     return Err(catalog_io_error_from_io(
                         safe,
                         std::io::Error::new(
@@ -1326,6 +1739,7 @@ impl SessionCatalog {
                 stats.rejected_paths += 1;
                 continue;
             }
+            note_after_open(&directory);
             let children = match list_opened_dir(&opened) {
                 Ok(children) => children,
                 Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
@@ -1351,7 +1765,12 @@ impl SessionCatalog {
                         if depth < self.max_depth
                             && let Some(identity) = child.identity
                         {
-                            pending.push((path, depth + 1, identity));
+                            let child_relative = if relative.as_os_str().is_empty() {
+                                PathBuf::from(&child.name)
+                            } else {
+                                relative.join(&child.name)
+                            };
+                            pending.push((child_relative, depth + 1, identity));
                         }
                     }
                     ListedKind::File => {
@@ -2113,13 +2532,13 @@ mod copilot_tests {
         struct ClearSwap;
         impl Drop for ClearSwap {
             fn drop(&mut self) {
-                if let Ok(mut guard) = super::QUEUED_DIR_SWAP_TARGET.lock() {
+                if let Ok(mut guard) = super::DESCENT_SWAP.lock() {
                     *guard = None;
                 }
             }
         }
         let _clear = ClearSwap;
-        *super::QUEUED_DIR_SWAP_TARGET.lock().unwrap() = Some(outside.clone());
+        *super::DESCENT_SWAP.lock().unwrap() = Some(super::DescentSwap::Leaf(outside.clone()));
 
         let scan = SessionCatalog::new(AgentKind::Agy, &base)
             .unwrap()
@@ -2135,6 +2554,160 @@ mod copilot_tests {
                 .iter()
                 .all(|source| source.source_id != escaped_id && !source.path.starts_with(&outside)),
             "followed symlink admitted {sources:?}"
+        );
+        fs::remove_dir_all(&base).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
+    }
+
+    /// Moving a queued ancestor out of the root and leaving a symlink in its
+    /// place keeps the leaf inode. Opening the full path with `O_NOFOLLOW`
+    /// would follow that ancestor. Descent from the root handle must not.
+    #[cfg(unix)]
+    #[test]
+    fn ancestor_swapped_for_symlink_is_not_followed() {
+        let kept_id = "33333333-3333-4333-8333-333333333333";
+        let escaped_id = "44444444-4444-4444-8444-444444444444";
+        let nonce = std::process::id();
+        let base = std::env::temp_dir().join(format!("aicx-ancestor-catalog-{nonce}"));
+        let outside = std::env::temp_dir().join(format!("aicx-ancestor-outside-{nonce}"));
+        let _ = fs::remove_dir_all(&base);
+        let _ = fs::remove_dir_all(&outside);
+        fs::create_dir_all(&outside).unwrap();
+        let kept = base
+            .join("antigravity")
+            .join("conversations")
+            .join(format!("{kept_id}.db"));
+        let escaped = base
+            .join("ancestor")
+            .join("antigravity-cli")
+            .join("conversations")
+            .join(format!("{escaped_id}.db"));
+        fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        fs::create_dir_all(escaped.parent().unwrap()).unwrap();
+        fs::write(&kept, b"kept").unwrap();
+        fs::write(&escaped, b"escaped").unwrap();
+        struct ClearSwap;
+        impl Drop for ClearSwap {
+            fn drop(&mut self) {
+                if let Ok(mut guard) = super::DESCENT_SWAP.lock() {
+                    *guard = None;
+                }
+            }
+        }
+        let _clear = ClearSwap;
+        *super::DESCENT_SWAP.lock().unwrap() = Some(super::DescentSwap::Ancestor(outside.clone()));
+
+        let scan = SessionCatalog::new(AgentKind::Agy, &base)
+            .unwrap()
+            .scan_with_stats();
+        let sources = scan.result.expect("ancestor swap scan");
+        assert!(
+            sources.iter().any(|source| source.source_id == kept_id),
+            "sibling outside the swapped ancestor must stay: {sources:?}"
+        );
+        assert!(
+            sources
+                .iter()
+                .all(|source| source.source_id != escaped_id && !source.path.starts_with(&outside)),
+            "ancestor symlink admitted {sources:?}"
+        );
+        fs::remove_dir_all(&base).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
+    }
+
+    /// A directory fd can still be listed after search permission is removed.
+    /// Child `fstatat` then fails with `EACCES`. That must fail the scan.
+    #[cfg(unix)]
+    #[test]
+    fn unsearchable_directory_is_a_scan_error() {
+        let nonce = std::process::id();
+        let base = std::env::temp_dir().join(format!("aicx-unsearchable-{nonce}"));
+        let _ = fs::remove_dir_all(&base);
+        let locked = base.join("locked");
+        fs::create_dir_all(&locked).unwrap();
+        fs::write(locked.join("secret.jsonl"), "{}\n").unwrap();
+        fs::write(base.join("visible.jsonl"), "{}\n").unwrap();
+        struct Restore;
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                if let Ok(mut guard) = super::STRIP_SEARCH_ON.lock() {
+                    *guard = None;
+                }
+            }
+        }
+        let _restore = Restore;
+        *super::STRIP_SEARCH_ON.lock().unwrap() = Some(std::ffi::OsString::from("locked"));
+
+        let scan = SessionCatalog::new(AgentKind::Claude, &base)
+            .unwrap()
+            .scan_with_stats();
+        assert!(
+            scan.result
+                .as_ref()
+                .err()
+                .is_some_and(CatalogError::is_permission_denied),
+            "unsearchable directory was swallowed: {:?}",
+            scan.result
+        );
+        let mut permissions = fs::metadata(&locked).unwrap().permissions();
+        use std::os::unix::fs::PermissionsExt;
+        permissions.set_mode(0o755);
+        fs::set_permissions(&locked, permissions).unwrap();
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// The directory handle is already open when its path becomes a junction.
+    /// Enumerating that path would admit the outside database; enumerating the
+    /// handle must keep the original child.
+    #[cfg(windows)]
+    #[test]
+    fn opened_directory_replaced_by_junction_is_not_enumerated() {
+        let kept_id = "55555555-5555-4555-8555-555555555555";
+        let escaped_id = "66666666-6666-4666-8666-666666666666";
+        let nonce = std::process::id();
+        let base = std::env::temp_dir().join(format!("aicx-junction-catalog-{nonce}"));
+        let outside = std::env::temp_dir().join(format!("aicx-junction-outside-{nonce}"));
+        let _ = fs::remove_dir_all(&base);
+        let _ = fs::remove_dir_all(&outside);
+        let kept = base
+            .join("antigravity-cli")
+            .join("conversations")
+            .join(format!("{kept_id}.db"));
+        let escaped = outside
+            .join("conversations")
+            .join(format!("{escaped_id}.db"));
+        fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        fs::create_dir_all(escaped.parent().unwrap()).unwrap();
+        fs::write(&kept, b"kept").unwrap();
+        fs::write(&escaped, b"escaped").unwrap();
+        struct ClearSwap;
+        impl Drop for ClearSwap {
+            fn drop(&mut self) {
+                if let Ok(mut guard) = super::WINDOWS_POST_OPEN_SWAP.lock() {
+                    *guard = None;
+                }
+            }
+        }
+        let _clear = ClearSwap;
+        *super::WINDOWS_POST_OPEN_SWAP.lock().unwrap() = Some(outside.clone());
+
+        let scan = SessionCatalog::new(AgentKind::Agy, &base)
+            .unwrap()
+            .scan_with_stats();
+        let sources = scan.result.expect("junction scan");
+        assert!(
+            base.join("antigravity-cli.real").exists(),
+            "post-open replacement did not run"
+        );
+        assert!(
+            sources.iter().any(|source| source.source_id == kept_id),
+            "original child missing: {sources:?}"
+        );
+        assert!(
+            sources
+                .iter()
+                .all(|source| source.source_id != escaped_id && !source.path.starts_with(&outside)),
+            "junction replacement admitted {sources:?}"
         );
         fs::remove_dir_all(&base).unwrap();
         fs::remove_dir_all(&outside).unwrap();
