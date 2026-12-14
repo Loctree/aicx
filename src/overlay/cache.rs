@@ -86,6 +86,21 @@ struct ConversationCache {
     /// fallback rejects them rather than guessing which policy they served.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     provenance: Option<String>,
+    /// Length and file identity captured when these frames were read.
+    /// Busy fallback may reuse the slot only when the live file is still
+    /// that generation and at least this long. Absent on older slots:
+    /// an exact key hit still accepts them, and fallback rejects them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_generation: Option<SourceGeneration>,
+}
+
+/// Prefix evidence for one complete read. Identity is the part of the
+/// fingerprint that an append does not change: Unix device and inode, or
+/// Windows creation time.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct SourceGeneration {
+    len: u64,
+    identity: Vec<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -259,6 +274,7 @@ fn load_source_conversation_inner(
                 coverage: coverage.clone(),
                 scope_receipt: scope_receipt.clone(),
                 provenance: None,
+                source_generation: None,
             },
         )?;
         validate_reader_root(&root, &canonical_home, &root_identity)?;
@@ -374,9 +390,13 @@ pub(super) fn load_catalog_feed(
     let mut scope_receipts = Vec::new();
     let mut source_scope_validator = crate::source_index::ConversationScopeValidator::default();
     for row in &before.rows {
-        let SourceState::Ready { path, .. } = &row.state else {
+        let SourceState::Ready {
+            path, fingerprint, ..
+        } = &row.state
+        else {
             continue;
         };
+        let source_generation = SourceGeneration::capture(fingerprint);
         let key = digest(&(&before.policy, row))?;
         // Provenance binds the slot to this build's policy, catalog row, and
         // resolved path. A later busy read may reuse the slot only when this
@@ -428,14 +448,22 @@ pub(super) fn load_catalog_feed(
             if restated_ready_source(&row.state, &after, &row.entry.source_path)? {
                 // A live writer (Antigravity keeps its conversation database
                 // open for the whole session) must not fail every other
-                // session's claims. The source is still readable at the same
-                // approved path; only its fingerprint moved. Serve the last
-                // complete read when that slot was written for this policy,
-                // catalog row, and path — logs only grow, so it is an honest
-                // prefix — and keep the feed out of the cache so the next run
-                // reads the source fresh. Without such a slot, skip the
-                // source: its claims were never in the feed, so nothing is hidden.
+                // session's claims. The re-stat stayed on the same file and
+                // did not shrink it. Serve the last complete read when that
+                // slot shares this policy, catalog row, and path, and its
+                // recorded generation is still a prefix of the live file.
+                // Keep the feed out of the cache so the next run reads the
+                // source fresh. Without such a slot, skip the source.
                 cacheable = false;
+                let SourceState::Ready {
+                    fingerprint: live, ..
+                } = &after
+                else {
+                    bail!(
+                        "overlay source is no longer readable at its approved path: {}",
+                        row.entry.source_path
+                    );
+                };
                 let fallback = if rebuild {
                     None
                 } else {
@@ -443,6 +471,7 @@ pub(super) fn load_catalog_feed(
                         fallback_slot_matches(
                             saved,
                             &provenance,
+                            live,
                             &row.entry,
                             &mut source_scope_validator,
                         )
@@ -496,12 +525,14 @@ pub(super) fn load_catalog_feed(
                                         &coverage,
                                         &scope_receipt,
                                         Some(&provenance),
+                                        Some(&source_generation),
                                     )?,
                                     frames: frames.clone(),
                                     scope: scope.clone(),
                                     coverage: coverage.clone(),
                                     scope_receipt: scope_receipt.clone(),
                                     provenance: Some(provenance),
+                                    source_generation: Some(source_generation),
                                 },
                             )?;
                         } else {
@@ -781,16 +812,56 @@ fn frame_provenance(policy: &str, entry: &CatalogEntry, path: &Path) -> Result<S
     digest(&(policy, entry, path))
 }
 
+impl SourceGeneration {
+    fn capture(fingerprint: &SourceFingerprint) -> Self {
+        Self {
+            len: fingerprint.len,
+            identity: source_identity(fingerprint).to_vec(),
+        }
+    }
+
+    fn continues_into(&self, live: &SourceFingerprint) -> bool {
+        live.len >= self.len && self.identity == source_identity(live)
+    }
+}
+
+/// Device and inode on Unix, creation time on Windows. An append updates
+/// ctime or last-write time and must not look like a new file.
+fn source_identity(fingerprint: &SourceFingerprint) -> &[u64] {
+    let words = &fingerprint.platform_identity;
+    #[cfg(unix)]
+    let width = 2;
+    #[cfg(windows)]
+    let width = 1;
+    #[cfg(not(any(unix, windows)))]
+    let width = words.len();
+    &words[..width.min(words.len())]
+}
+
+fn fingerprint_continues(recorded: &SourceFingerprint, live: &SourceFingerprint) -> bool {
+    live.len >= recorded.len && source_identity(recorded) == source_identity(live)
+}
+
 fn conversation_cache_checksum(
     frames: &[TimelineEntry],
     scope: &ScopeReport,
     coverage: &ConversationCoverage,
     scope_receipt: &crate::source_index::ConversationScopeReceipt,
     provenance: Option<&str>,
+    generation: Option<&SourceGeneration>,
 ) -> Result<String> {
-    match provenance {
-        Some(provenance) => digest(&(frames, scope, coverage, scope_receipt, provenance)),
-        None => digest(&(frames, scope, coverage, scope_receipt)),
+    match (provenance, generation) {
+        (Some(provenance), Some(generation)) => digest(&(
+            frames,
+            scope,
+            coverage,
+            scope_receipt,
+            provenance,
+            generation,
+        )),
+        (Some(provenance), None) => digest(&(frames, scope, coverage, scope_receipt, provenance)),
+        (None, Some(generation)) => digest(&(frames, scope, coverage, scope_receipt, generation)),
+        (None, None) => digest(&(frames, scope, coverage, scope_receipt)),
     }
 }
 
@@ -801,36 +872,54 @@ fn cached_conversation_checksum(saved: &ConversationCache) -> Result<String> {
         &saved.coverage,
         &saved.scope_receipt,
         saved.provenance.as_deref(),
+        saved.source_generation.as_ref(),
     )
 }
 
 /// Common integrity checks for a source slot. The caller decides whether the
-/// slot's key or its provenance must match this build.
+/// slot's key or its provenance must match this build. Fallback also requires
+/// the slot's recorded generation to still be a prefix of `live`.
 fn fallback_slot_matches(
     saved: &ConversationCache,
     provenance: &str,
+    live: &SourceFingerprint,
     entry: &CatalogEntry,
     scope_validator: &mut crate::source_index::ConversationScopeValidator,
 ) -> Result<bool> {
     Ok(saved.schema == CACHE_SCHEMA
         && saved.coverage.cacheable()
         && saved.provenance.as_deref() == Some(provenance)
+        && saved
+            .source_generation
+            .as_ref()
+            .is_some_and(|generation| generation.continues_into(live))
         && saved.checksum == cached_conversation_checksum(saved)?
         && scope_validator.is_current(entry, &saved.scope_receipt))
 }
 
 /// Re-stat of a source that was readable at the start of the build.
 ///
-/// `Ok(true)` means the file is still readable at the same resolved path and
-/// only its fingerprint changed: a live append. `Ok(false)` means the re-stat
-/// matches the opening state. A missing file, a permission or allowlist
-/// failure, or a different resolved path is not an append.
+/// `Ok(true)` means the same file is still readable and only grew: a live
+/// append. `Ok(false)` means the re-stat matches the opening state. A shorter
+/// file or a new device/inode is a truncation or replacement. A missing file,
+/// a permission or allowlist failure, or a different resolved path is not an
+/// append either.
 fn restated_ready_source(before: &SourceState, after: &SourceState, source: &str) -> Result<bool> {
     match (before, after) {
+        (
+            SourceState::Ready {
+                path: was,
+                fingerprint: was_fp,
+            },
+            SourceState::Ready {
+                path: now,
+                fingerprint: now_fp,
+            },
+        ) if was == now && fingerprint_continues(was_fp, now_fp) => Ok(before != after),
         (SourceState::Ready { path: was, .. }, SourceState::Ready { path: now, .. })
             if was == now =>
         {
-            Ok(before != after)
+            bail!("overlay source was truncated or replaced during read: {source}");
         }
         (SourceState::Ready { .. }, SourceState::Ready { .. }) => {
             bail!("overlay source changed resolved path during read: {source}");
@@ -852,16 +941,15 @@ fn ensure_unchanged(before: &Snapshot, after: &Snapshot) -> Result<()> {
 }
 
 /// The closing check of a feed build. A live append may change a source
-/// fingerprint after its read: that read was re-stated, or a reused slot is
-/// an earlier complete read, and the next build sees a new key. Availability
-/// and the resolved path are not appends. A source that was readable must
-/// still be readable at the same path, or this build does not publish.
-/// Policy and catalog rows must still be identical, because no per-source
-/// check covers the selection itself.
+/// fingerprint after its read when the file is still the same generation and
+/// at least as long as the bytes already read. Availability, the resolved
+/// path, truncation, and replacement are not appends. Policy and catalog
+/// rows must still be identical, because no per-source check covers the
+/// selection itself.
 ///
-/// Comparing fingerprints here made a build over many live sessions fail
-/// without end: a full-history build takes minutes, and some active
-/// conversation always grows in that window.
+/// Comparing every fingerprint word here made a build over many live
+/// sessions fail without end: a full-history build takes minutes, and some
+/// active conversation always grows in that window.
 fn ensure_catalog_unchanged(before: &Snapshot, after: &Snapshot) -> Result<()> {
     let selection_unchanged = before.policy == after.policy
         && before.rows.len() == after.rows.len()
@@ -873,29 +961,49 @@ fn ensure_catalog_unchanged(before: &Snapshot, after: &Snapshot) -> Result<()> {
     if !selection_unchanged {
         bail!("overlay catalog or policy changed during build; retry after the catalog settles");
     }
-    let still_publishable = before
-        .rows
-        .iter()
-        .zip(&after.rows)
-        .all(|(was, now)| source_remains_publishable(&was.state, &now.state));
-    if !still_publishable {
-        bail!(
-            "overlay source became unreadable or changed resolved path during build; retry after it settles"
-        );
+    for (was, now) in before.rows.iter().zip(&after.rows) {
+        match source_publication(&was.state, &now.state) {
+            SourcePublication::Publish => {}
+            SourcePublication::Lost => bail!(
+                "overlay source became unreadable or changed resolved path during build; retry after it settles"
+            ),
+            SourcePublication::Replaced => bail!(
+                "overlay source was truncated or replaced during build; retry after it settles"
+            ),
+        }
     }
     Ok(())
 }
 
+enum SourcePublication {
+    Publish,
+    Lost,
+    Replaced,
+}
+
 /// Frames were taken from a source that was readable at `before`. Publishing
-/// them requires that source to still be readable at the same resolved path.
-/// The fingerprint may move. A source that was not readable contributed no
-/// frames, so a later state change does not rewrite the feed.
-fn source_remains_publishable(before: &SourceState, after: &SourceState) -> bool {
-    match before {
-        SourceState::Ready { path, .. } => {
-            matches!(after, SourceState::Ready { path: now, .. } if now == path)
+/// them requires that source to still be readable at the same resolved path,
+/// on the same device and inode (creation time on Windows), and at least as
+/// long as the read. A source that was not readable contributed no frames.
+fn source_publication(before: &SourceState, after: &SourceState) -> SourcePublication {
+    match (before, after) {
+        (SourceState::Missing | SourceState::Unavailable { .. }, _) => SourcePublication::Publish,
+        (
+            SourceState::Ready {
+                path: was,
+                fingerprint: was_fp,
+            },
+            SourceState::Ready {
+                path: now,
+                fingerprint: now_fp,
+            },
+        ) if was == now && fingerprint_continues(was_fp, now_fp) => SourcePublication::Publish,
+        (SourceState::Ready { path: was, .. }, SourceState::Ready { path: now, .. })
+            if was == now =>
+        {
+            SourcePublication::Replaced
         }
-        SourceState::Missing | SourceState::Unavailable { .. } => true,
+        (SourceState::Ready { .. }, _) => SourcePublication::Lost,
     }
 }
 
@@ -1397,10 +1505,145 @@ mod tests {
             &saved.coverage,
             &saved.scope_receipt,
             None,
+            None,
         )
         .unwrap();
         saved.provenance = None;
+        saved.source_generation = None;
         atomic_write_json(&path, &saved).unwrap();
+    }
+
+    fn truncate_in_place(path: &str) {
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_len(0).unwrap();
+    }
+
+    fn replace_at_same_path(path: &str) {
+        fs::remove_file(path).unwrap();
+        // Shorter than the fixture source, so a recycled inode still fails
+        // the length check. The identity check is locked by the unit test
+        // that grows the file and changes its device or inode word.
+        fs::write(path, "DECISION: replaced in src/x.rs\n").unwrap();
+    }
+
+    #[test]
+    fn truncation_during_read_is_not_a_live_append() {
+        let fixture = Fixture::new();
+        fixture.load(false);
+        append_line(&fixture.rows[0].source_path);
+        let path = fixture.rows[0].source_path.clone();
+        while_reading(move |entry| {
+            if entry.session_id == "session-0" {
+                truncate_in_place(&path);
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let message = format!(
+            "{:#}",
+            result.expect_err("truncation during a read is not an append")
+        );
+        assert!(message.contains("truncated or replaced"), "{message}");
+    }
+
+    #[test]
+    fn same_path_replacement_during_read_is_not_a_live_append() {
+        let fixture = Fixture::new();
+        fixture.load(false);
+        append_line(&fixture.rows[0].source_path);
+        let path = fixture.rows[0].source_path.clone();
+        while_reading(move |entry| {
+            if entry.session_id == "session-0" {
+                replace_at_same_path(&path);
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let message = format!(
+            "{:#}",
+            result.expect_err("replacing a source during its read is not an append")
+        );
+        assert!(message.contains("truncated or replaced"), "{message}");
+    }
+
+    #[test]
+    fn truncation_after_a_clean_read_is_not_published() {
+        let fixture = Fixture::new();
+        claim_cache_owner(&fixture.root, &fixture.home, "Loctree/aicx").unwrap();
+        let session_0 = fixture.rows[0].source_path.clone();
+        while_reading(move |entry| {
+            if entry.session_id == "session-1" {
+                truncate_in_place(&session_0);
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let message = format!(
+            "{:#}",
+            result.expect_err("a source truncated after its read must not be published")
+        );
+        assert!(
+            message.contains("truncated or replaced during build"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn same_path_replacement_after_a_clean_read_is_not_published() {
+        let fixture = Fixture::new();
+        claim_cache_owner(&fixture.root, &fixture.home, "Loctree/aicx").unwrap();
+        let session_0 = fixture.rows[0].source_path.clone();
+        while_reading(move |entry| {
+            if entry.session_id == "session-1" {
+                replace_at_same_path(&session_0);
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let message = format!(
+            "{:#}",
+            result.expect_err("a source replaced after its read must not be published")
+        );
+        assert!(
+            message.contains("truncated or replaced during build"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn truncated_source_does_not_reuse_its_longer_slot() {
+        let fixture = Fixture::new();
+        let (warm, _) = fixture.load(false);
+        assert!(warm.iter().any(|item| item.session_id == "session-0"));
+        truncate_in_place(&fixture.rows[0].source_path);
+        append_while_reading("session-0");
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let (items, stats) = result.expect("a stale longer slot is skipped, not fatal");
+        assert!(
+            items.iter().all(|item| item.session_id != "session-0"),
+            "frames from before the truncation must not be republished"
+        );
+        assert!(items.iter().any(|item| item.session_id == "session-1"));
+        assert!(!stats.feed_cache_hit);
+    }
+
+    #[test]
+    fn replaced_source_does_not_reuse_its_previous_generation() {
+        let fixture = Fixture::new();
+        let (warm, _) = fixture.load(false);
+        assert!(warm.iter().any(|item| item.session_id == "session-0"));
+        replace_at_same_path(&fixture.rows[0].source_path);
+        append_while_reading("session-0");
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let (items, stats) = result.expect("a previous generation is skipped, not fatal");
+        assert!(
+            items.iter().all(|item| item.session_id != "session-0"),
+            "frames from the replaced file must not be republished"
+        );
+        assert!(items.iter().any(|item| item.session_id == "session-1"));
+        assert!(!stats.feed_cache_hit);
     }
 
     struct Fixture {
@@ -2157,6 +2400,33 @@ mod tests {
         let mut policy = snapshot(&fixture.home, "Loctree/aicx").unwrap();
         policy.policy.push('x');
         assert!(ensure_catalog_unchanged(&before, &policy).is_err());
+
+        let mut truncated = snapshot(&fixture.home, "Loctree/aicx").unwrap();
+        match &mut truncated.rows[0].state {
+            SourceState::Ready { fingerprint, .. } => fingerprint.len = 0,
+            other => panic!("expected a readable source, got {other:?}"),
+        }
+        let truncated_error = ensure_catalog_unchanged(&before, &truncated)
+            .expect_err("a shorter file is not an append");
+        assert!(
+            format!("{truncated_error:#}").contains("truncated or replaced"),
+            "{truncated_error:#}"
+        );
+
+        let mut replaced = snapshot(&fixture.home, "Loctree/aicx").unwrap();
+        match &mut replaced.rows[0].state {
+            SourceState::Ready { fingerprint, .. } => {
+                fingerprint.len += 1;
+                fingerprint.platform_identity[0] = fingerprint.platform_identity[0].wrapping_add(1);
+            }
+            other => panic!("expected a readable source, got {other:?}"),
+        }
+        let replaced_error = ensure_catalog_unchanged(&before, &replaced)
+            .expect_err("a new file identity is not an append");
+        assert!(
+            format!("{replaced_error:#}").contains("truncated or replaced"),
+            "{replaced_error:#}"
+        );
     }
 
     #[test]
@@ -2178,6 +2448,17 @@ mod tests {
         let missing = restated_ready_source(&was, &SourceState::Missing, "session.log")
             .expect_err("a missing source is not an append");
         assert!(format!("{missing:#}").contains("no longer readable"));
+        let truncated = ready_state("/tmp/session.log", 9);
+        let truncated_error = restated_ready_source(&was, &truncated, "session.log")
+            .expect_err("a shorter file is not an append");
+        assert!(format!("{truncated_error:#}").contains("truncated or replaced"));
+        let mut replaced = ready_state("/tmp/session.log", 12);
+        if let SourceState::Ready { fingerprint, .. } = &mut replaced {
+            fingerprint.platform_identity[0] = 8;
+        }
+        let replaced_error = restated_ready_source(&was, &replaced, "session.log")
+            .expect_err("a new file identity is not an append");
+        assert!(format!("{replaced_error:#}").contains("truncated or replaced"));
     }
 
     fn ready_state(path: &str, len: u64) -> SourceState {
@@ -2187,7 +2468,7 @@ mod tests {
                 len,
                 modified_ns: 1,
                 created_ns: None,
-                platform_identity: vec![7],
+                platform_identity: vec![7, 9],
                 bundle_fingerprint: None,
             },
         }
