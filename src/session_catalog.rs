@@ -7,7 +7,7 @@
 //! root ids are aliases, while explicitly scoped child/subagent ids remain
 //! children and cannot replace the source identity.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io::{BufReader, Read};
@@ -231,29 +231,29 @@ pub struct SourceFingerprint {
 
 impl SourceFingerprint {
     fn from_path(path: &Path, metadata: &fs::Metadata) -> std::io::Result<Self> {
-        let _ = path;
-        let modified_unix_nanos = metadata
-            .modified()
-            .unwrap_or(SystemTime::UNIX_EPOCH)
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
         #[cfg(unix)]
-        let physical_identity = {
-            use std::os::unix::fs::MetadataExt;
-            vec![
-                metadata.dev(),
-                metadata.ino(),
-                metadata.ctime() as u64,
-                metadata.ctime_nsec() as u64,
-                metadata.mode() as u64,
-                metadata.uid() as u64,
-                metadata.gid() as u64,
-            ]
-        };
+        {
+            let _ = path;
+            Ok(Self::from_metadata(metadata))
+        }
         #[cfg(not(unix))]
-        let physical_identity = {
+        {
             let mut file = sanitize::open_file_validated(path).map_err(std::io::Error::other)?;
+            Self::from_open_file(&mut file, metadata)
+        }
+    }
+
+    /// Fingerprint an already-open file. The descriptor must be the no-follow
+    /// open of the catalog entry; callers must not substitute a path open,
+    /// which would follow a symlink or junction that replaced the directory.
+    fn from_open_file(file: &mut std::fs::File, metadata: &fs::Metadata) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        {
+            let _ = file;
+            Ok(Self::from_metadata(metadata))
+        }
+        #[cfg(not(unix))]
+        {
             let mut hasher = Sha256::new();
             let mut buffer = [0u8; 64 * 1024];
             loop {
@@ -263,19 +263,47 @@ impl SourceFingerprint {
                 }
                 hasher.update(&buffer[..count]);
             }
-            hasher
+            let physical_identity = hasher
                 .finalize()
                 .chunks_exact(8)
                 .map(|bytes| u64::from_le_bytes(bytes.try_into().expect("eight-byte digest chunk")))
-                .collect()
-        };
-        Ok(Self {
-            len: metadata.len(),
-            modified_unix_nanos,
-            physical_identity,
-            bundle_fingerprint: None,
-        })
+                .collect();
+            Ok(Self {
+                len: metadata.len(),
+                modified_unix_nanos: modified_unix_nanos(metadata),
+                physical_identity,
+                bundle_fingerprint: None,
+            })
+        }
     }
+
+    #[cfg(unix)]
+    fn from_metadata(metadata: &fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            len: metadata.len(),
+            modified_unix_nanos: modified_unix_nanos(metadata),
+            physical_identity: vec![
+                metadata.dev(),
+                metadata.ino(),
+                metadata.ctime() as u64,
+                metadata.ctime_nsec() as u64,
+                metadata.mode() as u64,
+                metadata.uid() as u64,
+                metadata.gid() as u64,
+            ],
+            bundle_fingerprint: None,
+        }
+    }
+}
+
+fn modified_unix_nanos(metadata: &fs::Metadata) -> u128 {
+    metadata
+        .modified()
+        .unwrap_or(SystemTime::UNIX_EPOCH)
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
 }
 
 /// GitHub Copilot CLI and SDK honor COPILOT_HOME for their configuration and
@@ -384,40 +412,47 @@ fn ancestor_name(path: &Path, nth: usize) -> Option<&str> {
 /// Metadata fingerprint of the finite source bundle. Copilot's optional
 /// workspace sidecar participates because an unchanged event stream can gain
 /// a repository association or title when that sidecar changes.
+#[cfg_attr(not(feature = "app"), allow(dead_code))]
 pub(crate) fn source_bundle_fingerprint(path: &Path) -> std::io::Result<SourceFingerprint> {
     let mut fingerprint = SourceFingerprint::from_path(path, &fs::metadata(path)?)?;
+    fingerprint_sidecars(path, None, &mut fingerprint)?;
+    Ok(fingerprint)
+}
+
+/// Fingerprint `name` through `dir`, which is the no-follow handle that listed
+/// it. A symlink or junction that replaced `dir`'s path is not followed.
+fn source_bundle_fingerprint_at(
+    dir: &std::fs::File,
+    name: &std::ffi::OsStr,
+    path: &Path,
+) -> std::io::Result<SourceFingerprint> {
+    let mut file = open_file_nofollow(dir, name)?;
+    let metadata = file.metadata()?;
+    let mut fingerprint = SourceFingerprint::from_open_file(&mut file, &metadata)?;
+    fingerprint_sidecars(path, Some(dir), &mut fingerprint)?;
+    Ok(fingerprint)
+}
+
+fn fingerprint_sidecars(
+    path: &Path,
+    dir: Option<&std::fs::File>,
+    fingerprint: &mut SourceFingerprint,
+) -> std::io::Result<()> {
     if is_copilot_source_file(path) {
         let mut bundle = Sha256::new();
         bundle.update(b"copilot-source-bundle.v1\0events.jsonl\0");
         bundle.update(fingerprint.len.to_le_bytes());
         bundle.update(fingerprint.modified_unix_nanos.to_le_bytes());
         bundle.update(b"workspace.yaml\0");
-        if let Some(sidecar) = path.parent().map(|parent| parent.join("workspace.yaml"))
-            && let Ok(metadata) = fs::symlink_metadata(&sidecar)
-            && metadata.is_file()
-        {
-            let companion = SourceFingerprint::from_path(&sidecar, &metadata)?;
+        if let Some(companion) = copilot_sidecar_fingerprint(path, dir)? {
             bundle.update(b"present\0");
-            bundle.update(companion.len.to_le_bytes());
-            bundle.update(companion.modified_unix_nanos.to_le_bytes());
-            // Native workspace metadata is small. Hash its bytes inside the
-            // same bounded metadata budget, catching preserved-mtime edits
-            // too; oversized sidecars still retain independent size+mtime.
-            if companion.len <= MAX_HEADER_BYTES as u64 {
-                let file =
-                    sanitize::open_file_validated(&sidecar).map_err(std::io::Error::other)?;
-                let mut bytes = Vec::new();
-                file.take(MAX_HEADER_BYTES as u64 + 1)
-                    .read_to_end(&mut bytes)?;
-                bundle.update(b"content\0");
-                bundle.update(Sha256::digest(&bytes));
-            } else {
-                bundle.update(b"oversized-metadata\0");
-            }
-            fingerprint.len = fingerprint.len.saturating_add(companion.len);
+            bundle.update(companion.0.len.to_le_bytes());
+            bundle.update(companion.0.modified_unix_nanos.to_le_bytes());
+            bundle.update(&companion.1);
+            fingerprint.len = fingerprint.len.saturating_add(companion.0.len);
             fingerprint.modified_unix_nanos = fingerprint
                 .modified_unix_nanos
-                .max(companion.modified_unix_nanos);
+                .max(companion.0.modified_unix_nanos);
         } else {
             bundle.update(b"absent\0");
         }
@@ -430,16 +465,8 @@ pub(crate) fn source_bundle_fingerprint(path: &Path) -> std::io::Result<SourceFi
         bundle.update(fingerprint.len.to_le_bytes());
         bundle.update(fingerprint.modified_unix_nanos.to_le_bytes());
         bundle.update(b"db-wal\0");
-        let wal = path.with_extension("db-wal");
-        if let Ok(metadata) = fs::symlink_metadata(&wal)
-            && metadata.is_file()
-        {
-            let modified = metadata
-                .modified()
-                .unwrap_or(SystemTime::UNIX_EPOCH)
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos();
+        if let Some(metadata) = agy_wal_metadata(path, dir) {
+            let modified = modified_unix_nanos(&metadata);
             bundle.update(b"present\0");
             bundle.update(metadata.len().to_le_bytes());
             bundle.update(modified.to_le_bytes());
@@ -449,7 +476,73 @@ pub(crate) fn source_bundle_fingerprint(path: &Path) -> std::io::Result<SourceFi
         }
         fingerprint.bundle_fingerprint = Some(hex::encode(bundle.finalize()));
     }
-    Ok(fingerprint)
+    Ok(())
+}
+
+/// `(fingerprint, bundle-suffix bytes)`. `None` means the sidecar is absent.
+/// A symlink sidecar is absent: the directory handle is not followed.
+fn copilot_sidecar_fingerprint(
+    path: &Path,
+    dir: Option<&std::fs::File>,
+) -> std::io::Result<Option<(SourceFingerprint, Vec<u8>)>> {
+    let companion = if let Some(dir) = dir {
+        let mut sidecar = match open_file_nofollow(dir, std::ffi::OsStr::new("workspace.yaml")) {
+            Ok(sidecar) => sidecar,
+            Err(_) => return Ok(None),
+        };
+        let metadata = sidecar.metadata()?;
+        if !metadata.is_file() {
+            return Ok(None);
+        }
+        SourceFingerprint::from_open_file(&mut sidecar, &metadata)?
+    } else {
+        let Some(sidecar) = path.parent().map(|parent| parent.join("workspace.yaml")) else {
+            return Ok(None);
+        };
+        let Ok(metadata) = fs::symlink_metadata(&sidecar) else {
+            return Ok(None);
+        };
+        if !metadata.is_file() {
+            return Ok(None);
+        }
+        SourceFingerprint::from_path(&sidecar, &metadata)?
+    };
+    // Native workspace metadata is small. Hash its bytes inside the same
+    // bounded metadata budget, catching preserved-mtime edits too; oversized
+    // sidecars still retain independent size+mtime.
+    let mut suffix = Vec::new();
+    if companion.len <= MAX_HEADER_BYTES as u64 {
+        let mut bytes = Vec::new();
+        let read = if let Some(dir) = dir {
+            let sidecar = open_file_nofollow(dir, std::ffi::OsStr::new("workspace.yaml"))?;
+            sidecar
+                .take(MAX_HEADER_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+        } else {
+            let sidecar = path.parent().unwrap().join("workspace.yaml");
+            let file = sanitize::open_file_validated(&sidecar).map_err(std::io::Error::other)?;
+            file.take(MAX_HEADER_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+        };
+        read?;
+        suffix.extend_from_slice(b"content\0");
+        suffix.extend_from_slice(&Sha256::digest(&bytes));
+    } else {
+        suffix.extend_from_slice(b"oversized-metadata\0");
+    }
+    Ok(Some((companion, suffix)))
+}
+
+fn agy_wal_metadata(path: &Path, dir: Option<&std::fs::File>) -> Option<fs::Metadata> {
+    let wal_name = path.with_extension("db-wal").file_name()?.to_os_string();
+    if let Some(dir) = dir {
+        let file = open_file_nofollow(dir, &wal_name).ok()?;
+        let metadata = file.metadata().ok()?;
+        metadata.is_file().then_some(metadata)
+    } else {
+        let metadata = fs::symlink_metadata(path.with_extension("db-wal")).ok()?;
+        metadata.is_file().then_some(metadata)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -903,6 +996,40 @@ fn open_child_nofollow(
     }
 }
 
+/// Open one directory entry without following a symlink or junction.
+fn open_file_nofollow(
+    parent: &std::fs::File,
+    name: &std::ffi::OsStr,
+) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        use std::os::unix::ffi::OsStrExt;
+        let c_name = std::ffi::CString::new(name.as_bytes()).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "file name contains an interior NUL",
+            )
+        })?;
+        let fd = unsafe {
+            libc::openat(
+                parent.as_raw_fd(),
+                c_name.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        open_windows_file(parent, name)
+    }
+}
+
 #[cfg(unix)]
 fn unix_dir_flags(readable: bool) -> libc::c_int {
     let access = if readable {
@@ -1064,10 +1191,12 @@ fn list_opened_dir_unix(dir: &std::fs::File) -> std::io::Result<Vec<ListedChild>
             };
             if rc != 0 {
                 let error = std::io::Error::last_os_error();
-                if error.kind() == std::io::ErrorKind::PermissionDenied {
-                    return Err(error);
+                // A name that vanished between `readdir` and `fstatat` is not
+                // an incomplete scan. `EIO` and `ESTALE` are.
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    continue;
                 }
-                continue;
+                return Err(error);
             }
             let (kind, identity) = match stat.st_mode & libc::S_IFMT {
                 libc::S_IFDIR => (
@@ -1247,6 +1376,23 @@ fn open_windows_child(
     parent: &std::fs::File,
     name: &std::ffi::OsStr,
 ) -> std::io::Result<std::fs::File> {
+    open_windows_relative(parent, name, true)
+}
+
+#[cfg(not(unix))]
+fn open_windows_file(
+    parent: &std::fs::File,
+    name: &std::ffi::OsStr,
+) -> std::io::Result<std::fs::File> {
+    open_windows_relative(parent, name, false)
+}
+
+#[cfg(not(unix))]
+fn open_windows_relative(
+    parent: &std::fs::File,
+    name: &std::ffi::OsStr,
+    directory: bool,
+) -> std::io::Result<std::fs::File> {
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::{AsRawHandle, FromRawHandle};
 
@@ -1276,28 +1422,35 @@ fn open_windows_child(
         status: 0,
         information: 0,
     };
-    const FILE_LIST_DIRECTORY: u32 = 0x0001;
+    const FILE_READ_DATA: u32 = 0x0001;
     const FILE_READ_ATTRIBUTES: u32 = 0x0080;
     const SYNCHRONIZE: u32 = 0x0010_0000;
     const FILE_SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
     const FILE_OPEN: u32 = 1;
     const FILE_DIRECTORY_FILE: u32 = 0x1;
+    const FILE_NON_DIRECTORY_FILE: u32 = 0x40;
     const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x20;
     const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let create_options = if directory {
+        FILE_DIRECTORY_FILE
+    } else {
+        FILE_NON_DIRECTORY_FILE
+    } | FILE_SYNCHRONOUS_IO_NONALERT
+        | FILE_OPEN_REPARSE_POINT;
     // SAFETY: `parent` keeps the root handle alive. `name_str` points at
     // `wide` for the duration of the call. `NtCreateFile` writes `handle`
     // only on success.
     let status = unsafe {
         NtCreateFile(
             &mut handle,
-            FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
             &attributes,
             &mut status_block,
             std::ptr::null_mut(),
             0,
             FILE_SHARE_ALL,
             FILE_OPEN,
-            FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
+            create_options,
             std::ptr::null_mut(),
             0,
         )
@@ -1406,6 +1559,8 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     static STRIP_SEARCH_ON: std::cell::RefCell<Option<PathBuf>> =
         const { std::cell::RefCell::new(None) };
+    static POST_OPEN_SWAP: std::cell::RefCell<Option<(PathBuf, PathBuf)>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(all(test, unix))]
@@ -1446,19 +1601,38 @@ fn note_before_descent(path: &Path) {
 
 #[cfg(all(test, unix))]
 fn note_after_open(path: &Path) {
-    let Some(expected) = STRIP_SEARCH_ON.with(|slot| slot.borrow().clone()) else {
+    if let Some(expected) = STRIP_SEARCH_ON.with(|slot| slot.borrow().clone())
+        && path == expected
+        && let Ok(metadata) = fs::metadata(path)
+    {
+        let mut permissions = metadata.permissions();
+        use std::os::unix::fs::PermissionsExt;
+        permissions.set_mode(0o644);
+        let _ = fs::set_permissions(path, permissions);
+    }
+    let Some((directory, outside)) = POST_OPEN_SWAP.with(|slot| slot.borrow().clone()) else {
         return;
     };
-    if path != expected {
+    if path != directory {
         return;
     }
-    let Ok(metadata) = fs::metadata(path) else {
+    POST_OPEN_SWAP.with(|slot| *slot.borrow_mut() = None);
+    let Some(parked) = parked_sibling(path) else {
         return;
     };
-    let mut permissions = metadata.permissions();
-    use std::os::unix::fs::PermissionsExt;
-    permissions.set_mode(0o644);
-    let _ = fs::set_permissions(path, permissions);
+    if parked.exists() {
+        return;
+    }
+    if fs::rename(path, &parked).is_ok() {
+        let _ = std::os::unix::fs::symlink(&outside, path);
+    }
+}
+
+#[cfg(test)]
+fn parked_sibling(path: &Path) -> Option<PathBuf> {
+    let mut name = path.file_name()?.to_os_string();
+    name.push(".real");
+    Some(path.with_file_name(name))
 }
 
 #[cfg(not(all(test, unix)))]
@@ -1489,13 +1663,106 @@ fn note_after_open(path: &Path) {
         return;
     }
     WINDOWS_POST_OPEN_SWAP.with(|slot| *slot.borrow_mut() = None);
-    let parked = path.with_file_name("antigravity-cli.real");
+    let Some(parked) = parked_sibling(path) else {
+        return;
+    };
     if parked.exists() {
         return;
     }
-    if fs::rename(path, &parked).is_ok() {
-        let _ = std::os::windows::fs::symlink_dir(&swap.outside, path);
+    if fs::rename(path, &parked).is_ok()
+        && std::os::windows::fs::symlink_dir(&swap.outside, path).is_err()
+    {
+        // Directory junctions do not need SeCreateSymbolicLinkPrivilege.
+        // `symlink_dir` does, and the hosted runner may not grant it.
+        let _ = create_directory_junction(path, &swap.outside);
     }
+}
+
+#[cfg(all(test, windows))]
+fn create_directory_junction(link: &Path, target: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    fs::create_dir(link)?;
+    let target = fs::canonicalize(target)?;
+    let mut substitute: Vec<u16> = std::ffi::OsStr::new(r"\??\").encode_wide().collect();
+    let mut target_wide: Vec<u16> = target.as_os_str().encode_wide().collect();
+    if target_wide.len() >= 4
+        && target_wide[0] == '\\' as u16
+        && target_wide[1] == '\\' as u16
+        && target_wide[2] == '?' as u16
+        && target_wide[3] == '\\' as u16
+    {
+        target_wide.drain(0..4);
+    }
+    substitute.extend(target_wide);
+    if substitute.last().copied() != Some('\\' as u16) {
+        substitute.push('\\' as u16);
+    }
+    let print: Vec<u16> = target.as_os_str().encode_wide().collect();
+    let sub_bytes = u16::try_from(substitute.len() * 2).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "junction target is too long",
+        )
+    })?;
+    let print_bytes = u16::try_from(print.len() * 2).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "junction target is too long",
+        )
+    })?;
+    let data_length = 8u16 + sub_bytes + print_bytes;
+    let mut buf = Vec::new();
+    buf.extend_from_slice(&0xA000_0003u32.to_le_bytes());
+    buf.extend_from_slice(&data_length.to_le_bytes());
+    buf.extend_from_slice(&0u16.to_le_bytes());
+    buf.extend_from_slice(&0u16.to_le_bytes());
+    buf.extend_from_slice(&sub_bytes.to_le_bytes());
+    buf.extend_from_slice(&sub_bytes.to_le_bytes());
+    buf.extend_from_slice(&print_bytes.to_le_bytes());
+    for unit in substitute.iter().chain(print.iter()) {
+        buf.extend_from_slice(&unit.to_le_bytes());
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(0x0200_0000 | 0x0020_0000)
+        .open(link)?;
+    let mut returned = 0u32;
+    let ok = unsafe {
+        DeviceIoControl(
+            file.as_raw_handle(),
+            0x0009_00A4,
+            buf.as_ptr().cast(),
+            buf.len() as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        let error = std::io::Error::last_os_error();
+        let _ = fs::remove_dir(link);
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn DeviceIoControl(
+        handle: *mut core::ffi::c_void,
+        code: u32,
+        in_buffer: *const core::ffi::c_void,
+        in_size: u32,
+        out_buffer: *mut core::ffi::c_void,
+        out_size: u32,
+        returned: *mut u32,
+        overlapped: *mut core::ffi::c_void,
+    ) -> i32;
 }
 
 #[cfg(not(any(all(test, unix), all(test, windows))))]
@@ -1736,7 +2003,7 @@ impl SessionCatalog {
         let root_identity = dir_identity(&root_dir)
             .map_err(|error| catalog_io_error_from_io(self.root.clone(), error))?;
         let mut pending = vec![(PathBuf::new(), 0usize, root_identity)];
-        let mut paths = BTreeSet::new();
+        let mut paths = BTreeMap::new();
 
         while let Some((relative, depth, expected)) = pending.pop() {
             stats.directories_visited += 1;
@@ -1818,7 +2085,29 @@ impl SessionCatalog {
                             .accepts_extension(path.extension().and_then(|ext| ext.to_str()))
                             && self.agent.is_primary_source_file(&path)
                         {
-                            paths.insert(path);
+                            // Stat through the directory handle. `path` may
+                            // already be a symlink or junction by the time the
+                            // name is known.
+                            let fingerprint =
+                                match source_bundle_fingerprint_at(&opened, &child.name, &path) {
+                                    Ok(fingerprint) => fingerprint,
+                                    Err(error)
+                                        if error.kind() == std::io::ErrorKind::PermissionDenied
+                                            || matches!(
+                                                self.agent,
+                                                AgentKind::Copilot
+                                                    | AgentKind::Omp
+                                                    | AgentKind::Agy
+                                            ) =>
+                                    {
+                                        return Err(catalog_io_error_from_io(path, error));
+                                    }
+                                    Err(_) => {
+                                        stats.rejected_paths += 1;
+                                        continue;
+                                    }
+                                };
+                            paths.insert(path, fingerprint);
                         }
                     }
                 }
@@ -1828,23 +2117,7 @@ impl SessionCatalog {
         }
 
         let mut candidates = Vec::with_capacity(paths.len());
-        for path in paths {
-            let fingerprint = match source_bundle_fingerprint(&path) {
-                Ok(fingerprint) => fingerprint,
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::PermissionDenied
-                        || matches!(
-                            self.agent,
-                            AgentKind::Copilot | AgentKind::Omp | AgentKind::Agy
-                        ) =>
-                {
-                    return Err(catalog_io_error_from_io(path, error));
-                }
-                Err(_) => {
-                    stats.rejected_paths += 1;
-                    continue;
-                }
-            };
+        for (path, fingerprint) in paths {
             let mut filename_aliases = if self.agent == AgentKind::Copilot {
                 // Every Copilot source is called events.jsonl; exposing that
                 // stem as an alias would make unrelated sessions ambiguous.
@@ -2575,16 +2848,15 @@ mod copilot_tests {
             }
         }
         let _clear = ClearSwap;
+        let catalog = SessionCatalog::new(AgentKind::Agy, &base).unwrap();
         super::DESCENT_SWAP.with(|slot| {
             *slot.borrow_mut() = Some(super::DescentSwap::Leaf {
-                directory: base.join("antigravity-cli"),
+                directory: catalog.root.join("antigravity-cli"),
                 outside: outside.clone(),
             });
         });
 
-        let scan = SessionCatalog::new(AgentKind::Agy, &base)
-            .unwrap()
-            .scan_with_stats();
+        let scan = catalog.scan_with_stats();
         let sources = scan.result.expect("swap scan");
         assert_eq!(scan.stats.canonicalize_calls, 0);
         assert!(
@@ -2635,16 +2907,15 @@ mod copilot_tests {
             }
         }
         let _clear = ClearSwap;
+        let catalog = SessionCatalog::new(AgentKind::Agy, &base).unwrap();
         super::DESCENT_SWAP.with(|slot| {
             *slot.borrow_mut() = Some(super::DescentSwap::Ancestor {
-                directory: base.join("ancestor").join("antigravity-cli"),
+                directory: catalog.root.join("ancestor").join("antigravity-cli"),
                 outside: outside.clone(),
             });
         });
 
-        let scan = SessionCatalog::new(AgentKind::Agy, &base)
-            .unwrap()
-            .scan_with_stats();
+        let scan = catalog.scan_with_stats();
         let sources = scan.result.expect("ancestor swap scan");
         assert!(
             sources.iter().any(|source| source.source_id == kept_id),
@@ -2679,11 +2950,12 @@ mod copilot_tests {
             }
         }
         let _restore = Restore;
-        super::STRIP_SEARCH_ON.with(|slot| *slot.borrow_mut() = Some(locked.clone()));
+        let catalog = SessionCatalog::new(AgentKind::Claude, &base).unwrap();
+        super::STRIP_SEARCH_ON.with(|slot| {
+            *slot.borrow_mut() = Some(catalog.root.join("locked"));
+        });
 
-        let scan = SessionCatalog::new(AgentKind::Claude, &base)
-            .unwrap()
-            .scan_with_stats();
+        let scan = catalog.scan_with_stats();
         assert!(
             scan.result
                 .as_ref()
@@ -2785,36 +3057,164 @@ mod copilot_tests {
             }
         }
         let _clear = ClearSwap;
+        let catalog = SessionCatalog::new(AgentKind::Agy, &base).unwrap();
+        let replaced = catalog.root.join("antigravity-cli");
         super::WINDOWS_POST_OPEN_SWAP.with(|slot| {
             *slot.borrow_mut() = Some(super::WindowsPostOpenSwap {
-                directory: base.join("antigravity-cli"),
+                directory: replaced.clone(),
                 outside: outside.clone(),
             });
         });
 
-        let scan = SessionCatalog::new(AgentKind::Agy, &base)
-            .unwrap()
-            .scan_with_stats();
+        let scan = catalog.scan_with_stats();
         let sources = scan.result.expect("junction scan");
+        let parked = catalog.root.join("antigravity-cli.real");
+        assert!(parked.exists(), "post-open replacement did not run");
+        if windows_path_is_reparse(&replaced) {
+            assert!(
+                sources.iter().all(|source| {
+                    source.source_id != kept_id
+                        && source.source_id != escaped_id
+                        && !source.path.starts_with(&outside)
+                }),
+                "replaced subtree was admitted: {sources:?}"
+            );
+        }
+        fs::remove_dir_all(&base).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
+    }
+
+    /// The opened `conversations` directory is replaced before its `.db`
+    /// children are fingerprinted. Listing the handle still sees the original
+    /// name; the fingerprint must describe that file, not the outside file
+    /// that now occupies the path.
+    #[cfg(unix)]
+    #[test]
+    fn opened_conversations_fingerprint_ignores_replacement_symlink() {
+        let kept_id = "77777777-7777-4777-8777-777777777777";
+        let escaped_id = "88888888-8888-4888-8888-888888888888";
+        let nonce = std::process::id();
+        let base = std::env::temp_dir().join(format!("aicx-fp-catalog-{nonce}"));
+        let outside = std::env::temp_dir().join(format!("aicx-fp-outside-{nonce}"));
+        let _ = fs::remove_dir_all(&base);
+        let _ = fs::remove_dir_all(&outside);
+        let conversations = base.join("antigravity-cli").join("conversations");
+        fs::create_dir_all(&conversations).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(conversations.join(format!("{kept_id}.db")), b"kept").unwrap();
+        fs::write(
+            outside.join(format!("{kept_id}.db")),
+            b"outside-database-body",
+        )
+        .unwrap();
+        fs::write(outside.join(format!("{escaped_id}.db")), b"escaped").unwrap();
+        struct ClearSwap;
+        impl Drop for ClearSwap {
+            fn drop(&mut self) {
+                super::POST_OPEN_SWAP.with(|slot| *slot.borrow_mut() = None);
+            }
+        }
+        let _clear = ClearSwap;
+        let catalog = SessionCatalog::new(AgentKind::Agy, &base).unwrap();
+        let replaced = catalog.root.join("antigravity-cli").join("conversations");
+        super::POST_OPEN_SWAP.with(|slot| {
+            *slot.borrow_mut() = Some((replaced.clone(), outside.clone()));
+        });
+        let scan = catalog.scan_with_stats();
+        let sources = scan.result.expect("fingerprint scan");
         assert!(
-            base.join("antigravity-cli.real").exists(),
+            replaced.with_file_name("conversations.real").exists(),
             "post-open replacement did not run"
         );
         assert!(
-            fs::symlink_metadata(base.join("antigravity-cli"))
+            fs::symlink_metadata(&replaced)
                 .expect("replacement path")
                 .file_type()
-                .is_symlink(),
-            "replacement is not a junction"
+                .is_symlink()
+        );
+        let kept = sources
+            .iter()
+            .find(|source| source.source_id == kept_id)
+            .unwrap_or_else(|| panic!("original db missing: {sources:?}"));
+        assert_eq!(
+            kept.fingerprint.len, 4,
+            "fingerprint followed the replacement: {kept:?}"
         );
         assert!(
             sources.iter().all(|source| {
-                source.source_id != kept_id
-                    && source.source_id != escaped_id
-                    && !source.path.starts_with(&outside)
+                source.source_id != escaped_id && !source.path.starts_with(&outside)
             }),
-            "replaced subtree was admitted: {sources:?}"
+            "outside db admitted: {sources:?}"
         );
+        fs::remove_dir_all(&base).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[cfg(windows)]
+    fn windows_path_is_reparse(path: &Path) -> bool {
+        use std::os::windows::fs::MetadataExt;
+        fs::symlink_metadata(path).is_ok_and(|meta| meta.file_attributes() & 0x400 != 0)
+    }
+
+    /// Same containment as the unix fingerprint test, using a junction when
+    /// the runner cannot create a symlink.
+    #[cfg(windows)]
+    #[test]
+    fn opened_conversations_fingerprint_ignores_replacement_junction() {
+        let kept_id = "77777777-7777-4777-8777-777777777777";
+        let escaped_id = "88888888-8888-4888-8888-888888888888";
+        let nonce = std::process::id();
+        let base = std::env::temp_dir().join(format!("aicx-fp-catalog-{nonce}"));
+        let outside = std::env::temp_dir().join(format!("aicx-fp-outside-{nonce}"));
+        let _ = fs::remove_dir_all(&base);
+        let _ = fs::remove_dir_all(&outside);
+        let conversations = base.join("antigravity-cli").join("conversations");
+        fs::create_dir_all(&conversations).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(conversations.join(format!("{kept_id}.db")), b"kept").unwrap();
+        fs::write(
+            outside.join(format!("{kept_id}.db")),
+            b"outside-database-body",
+        )
+        .unwrap();
+        fs::write(outside.join(format!("{escaped_id}.db")), b"escaped").unwrap();
+        struct ClearSwap;
+        impl Drop for ClearSwap {
+            fn drop(&mut self) {
+                super::WINDOWS_POST_OPEN_SWAP.with(|slot| *slot.borrow_mut() = None);
+            }
+        }
+        let _clear = ClearSwap;
+        let catalog = SessionCatalog::new(AgentKind::Agy, &base).unwrap();
+        let replaced = catalog.root.join("antigravity-cli").join("conversations");
+        super::WINDOWS_POST_OPEN_SWAP.with(|slot| {
+            *slot.borrow_mut() = Some(super::WindowsPostOpenSwap {
+                directory: replaced.clone(),
+                outside: outside.clone(),
+            });
+        });
+        let scan = catalog.scan_with_stats();
+        let sources = scan.result.expect("fingerprint scan");
+        assert!(
+            replaced.with_file_name("conversations.real").exists(),
+            "post-open replacement did not run"
+        );
+        if windows_path_is_reparse(&replaced) {
+            let kept = sources
+                .iter()
+                .find(|source| source.source_id == kept_id)
+                .unwrap_or_else(|| panic!("original db missing: {sources:?}"));
+            assert_eq!(
+                kept.fingerprint.len, 4,
+                "fingerprint followed the replacement: {kept:?}"
+            );
+            assert!(
+                sources.iter().all(|source| {
+                    source.source_id != escaped_id && !source.path.starts_with(&outside)
+                }),
+                "outside db admitted: {sources:?}"
+            );
+        }
         fs::remove_dir_all(&base).unwrap();
         fs::remove_dir_all(&outside).unwrap();
     }
