@@ -124,20 +124,21 @@ plist_secret_helper() {
   return 1
 }
 
-# Return 0 when migration must run. Return 1 only when plutil parsed the plist
-# and its EnvironmentVariables dict has no secret-named key. plutil decodes
-# XML character references, so &#79; inside a key is visible here. A missing
-# EnvironmentVariables dict is clean. Any other plutil failure returns 0:
-# treating an unreadable plist as clean would skip migration. python3 is
-# required only after this check says a secret key is present.
+# Return 0 when migration must run. Return 1 only when the plist was parsed
+# and its EnvironmentVariables dict has no secret-named key. A missing dict
+# is clean and does not need python3. When the dict exists, classification
+# is `scan` on the migration helper: the same SECRET_NAME predicate migrate
+# uses, applied to decoded keys. A JSON-text pattern misses a key whose
+# JSON encoding hides the suffix (TOKEN followed by a newline). A missing
+# helper or a failed scan returns 0 so the plist is not overwritten.
 plist_needs_secret_migration() {
   local file="$1"
-  local decoded="" status=0 err
+  local status=0 err helper
   if [ ! -f "$file" ]; then
     return 1
   fi
   err="$(mktemp "${TMPDIR:-/tmp}/aicx-plist-check.XXXXXX")"
-  decoded="$(plutil -extract EnvironmentVariables json -o - "$file" 2>"$err")" || status=$?
+  plutil -extract EnvironmentVariables json -o - "$file" >/dev/null 2>"$err" || status=$?
   if [ "$status" -ne 0 ]; then
     if grep -q "No value at that key path" "$err"; then
       rm -f "$err"
@@ -147,15 +148,15 @@ plist_needs_secret_migration() {
     return 0
   fi
   rm -f "$err"
-  # Same names the helper treats as secret, including a hyphen or a JSON
-  # escape before the final underscore (MY-APP_TOKEN, weird\"_TOKEN). A name
-  # the helper will only refuse must still reach it, or the template overwrite
-  # deletes the credential. Names that merely contain those letters
-  # (NOTATOKEN, TOKEN_FILE) stay on the native path.
-  if printf '%s\n' "$decoded" | grep -E -i -q '"((\\.|[^"\\])*_)?(API_KEY|TOKEN|SECRET|PASSWORD)"[[:space:]]*:'; then
+  if ! helper="$(plist_secret_helper)"; then
     return 0
   fi
-  return 1
+  status=0
+  python3 -I "$helper" scan "$file" || status=$?
+  if [ "$status" -eq 0 ]; then
+    return 1
+  fi
+  return 0
 }
 
 # Exit 3 means at least one secret key was kept. Callers must not overwrite

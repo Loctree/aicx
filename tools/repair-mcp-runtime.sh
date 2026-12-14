@@ -34,37 +34,21 @@ plist_secret_helper() {
   return 1
 }
 
-# Return 0 when migration must run. Return 1 only when the plist was parsed
-# and its EnvironmentVariables dict has no secret-named key. A checker crash
-# or an unreadable plist also returns 0: raw grep misses &#75; inside a key,
-# and treating a failed parse as "clean" would skip migration.
+# Return 0 when migration must run. Return 1 only when the helper's scan
+# parsed the plist and found no secret-named key. scan uses the same
+# SECRET_NAME predicate as migrate. A missing helper, a checker crash, or an
+# unreadable plist also returns 0: treating that as "clean" would skip
+# migration and drop the key.
 plist_needs_secret_migration() {
   local file="$1"
-  local status=0
+  local helper status=0
   if [ ! -f "$file" ]; then
     return 1
   fi
-  python3 -I - "$file" <<'PY' || status=$?
-import plistlib
-import re
-import sys
-
-secret_name = re.compile(r"^(?:.*_)?(?:API_KEY|TOKEN|SECRET|PASSWORD)$", re.IGNORECASE)
-try:
-    with open(sys.argv[1], "rb") as handle:
-        data = plistlib.loads(handle.read())
-except Exception:
-    raise SystemExit(3)
-if not isinstance(data, dict):
-    raise SystemExit(3)
-env = data.get("EnvironmentVariables")
-if not isinstance(env, dict):
-    raise SystemExit(0)
-for name in env:
-    if secret_name.match(str(name)):
-        raise SystemExit(3)
-raise SystemExit(0)
-PY
+  if ! helper="$(plist_secret_helper)"; then
+    return 0
+  fi
+  python3 -I "$helper" scan "$file" || status=$?
   if [ "$status" -eq 0 ]; then
     return 1
   fi

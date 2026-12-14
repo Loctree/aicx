@@ -9,14 +9,17 @@ Explicit AICX_HOME values are kept verbatim, including surrounding spaces.
 A relative value is opened from the job's working directory: the unit's
 WorkingDirectory, or / when launchd has none. Replacement builds a unit
 with no WorkingDirectory, so a relative shell home is opened from /.
-When the plist has no AICX_HOME and the shell does, that pointer is written
-into the plist so the restarted job can find secrets.env. When AICX_HOME
-is unset, the plist policy resolves bootstrap config from the unit's HOME,
-because the restarted job keeps that variable. The `replacement` policy
-ignores the old plist's AICX_HOME and HOME, stores the credential where
-the replacement job will look, and pins that absolute path in the plist so
-a rollback does not follow the old HOME. It does not edit that plist unless
-every secret-named key can move.
+The rollback copy still carries the old WorkingDirectory, so replacement
+always records the absolute destination, including when the shell value
+itself is relative. When the plist has no AICX_HOME and the shell does,
+the plist policy writes that pointer so the restarted job can find
+secrets.env. When AICX_HOME is unset, the plist policy resolves bootstrap
+config from the unit's HOME, because the restarted job keeps that variable.
+The `replacement` policy ignores the old plist's AICX_HOME and HOME and
+stores the credential where the replacement job will look. It does not
+edit that plist unless every secret-named key can move. `scan` answers
+with the same secret-name predicate as `migrate`. secrets.env lines are
+trimmed with Unicode White_Space, matching Rust `str::trim`.
 
 A key already present in secrets.env is removed only when the first
 loader-visible value equals the plist value. Records split on LF, matching
@@ -70,8 +73,36 @@ REASON_HOME = "home"
 REASON_WRITE = "write"
 
 
+def is_secret_env_name(name: object) -> bool:
+    """True when migrate() would treat this environment key as secret-named."""
+    return SECRET_NAME.match(str(name)) is not None
+
+
+def scan(path: Path) -> int:
+    """Exit 0 when the plist has no secret-named key. Exit 3 otherwise.
+
+    Callers treat every non-zero status as "not clean", including an
+    unreadable plist. This is the predicate the installers share; they do
+    not keep a second pattern.
+    """
+    try:
+        data = plistlib.loads(path.read_bytes())
+    except Exception:
+        return 3
+    if not isinstance(data, dict):
+        return 3
+    env = data.get("EnvironmentVariables")
+    if not isinstance(env, dict):
+        return 0
+    if any(is_secret_env_name(name) for name in env):
+        return 3
+    return 0
+
+
 def main(argv: list[str]) -> int:
     try:
+        if len(argv) >= 3 and argv[1] == "scan":
+            return scan(Path(argv[2]))
         if len(argv) < 3 or argv[1] != "migrate":
             print(
                 "  kept secret env keys in plist: migration helper was invoked incorrectly",
@@ -107,7 +138,7 @@ def migrate(path: Path, mode: str, home_policy: str = "plist") -> int:
     env = data.get("EnvironmentVariables")
     if not isinstance(env, dict):
         return 0
-    migratable_names = sorted(str(name) for name in env if SECRET_NAME.match(str(name)))
+    migratable_names = sorted(str(name) for name in env if is_secret_env_name(name))
     if not migratable_names:
         return 0
 
@@ -320,7 +351,13 @@ def resolve_aicx_home(
             return (rooted(plist_home, base), "keep", "")
     from_env = os.environ.get("AICX_HOME")
     if isinstance(from_env, str) and from_env != "":
-        return (rooted(from_env, base), "set", from_env)
+        home = rooted(from_env, base)
+        if home_policy == "replacement":
+            # The write used launchd_cwd, which is / for a replacement unit.
+            # Rollback restores the old WorkingDirectory, so a relative
+            # pointer would open somewhere else.
+            return (home, "set", str(home))
+        return (home, "set", from_env)
     if home_policy == "replacement":
         user_home = os_user_home()
     else:
@@ -574,6 +611,34 @@ def read_nofollow(path: Path, limit: int) -> bytes | str:
         os.close(fd)
 
 
+# Rust str::trim uses Unicode White_Space. Python str.strip also removes
+# U+001C–U+001F, so a record the loader skips would look like a real key here.
+_RUST_WHITE_SPACE = frozenset(
+    "\t\n\v\f\r \u0085\u00a0\u1680"
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000"
+)
+
+
+def rust_trim(value: str) -> str:
+    """Strip leading and trailing Unicode White_Space, matching Rust str::trim."""
+    start = 0
+    end = len(value)
+    while start < end and value[start] in _RUST_WHITE_SPACE:
+        start += 1
+    while end > start and value[end - 1] in _RUST_WHITE_SPACE:
+        end -= 1
+    return value[start:end]
+
+
+def rust_trim_start(value: str) -> str:
+    """Strip leading Unicode White_Space, matching Rust str::trim_start."""
+    start = 0
+    while start < len(value) and value[start] in _RUST_WHITE_SPACE:
+        start += 1
+    return value[start:]
+
+
 def loader_lines(raw: str) -> list[str]:
     """Match Rust str::lines: split on LF, drop one trailing LF, strip one CR."""
     if raw == "":
@@ -592,18 +657,18 @@ def loader_lines(raw: str) -> list[str]:
 def parse_present_values(raw: str) -> dict[str, str]:
     found: dict[str, str] = {}
     for line in loader_lines(raw):
-        stripped = line.strip()
+        stripped = rust_trim(line)
         if not stripped or stripped.startswith("#"):
             continue
         if stripped.startswith("export "):
-            stripped = stripped[len("export ") :].lstrip()
+            stripped = rust_trim_start(stripped[len("export ") :])
         key, separator, value = stripped.partition("=")
         if not separator:
             continue
-        key = key.strip()
+        key = rust_trim(key)
         if ENV_NAME.fullmatch(key) is None:
             continue
-        value = unquote(value.strip())
+        value = unquote(rust_trim(value))
         if "\0" in value:
             continue
         if key in found:
