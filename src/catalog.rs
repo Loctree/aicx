@@ -572,8 +572,18 @@ struct LiveDeltaCache {
     delta: LiveDelta,
 }
 
+#[cfg(not(test))]
 static LIVE_DELTA_CACHE: std::sync::Mutex<Option<LiveDeltaCache>> = std::sync::Mutex::new(None);
 static LIVE_DELTA_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+// Unit tests run in parallel and share the process cache. A thread-local slot
+// keeps one test's covering-cutoff assertion from observing another test's
+// refresh.
+#[cfg(test)]
+thread_local! {
+    static ISOLATED_LIVE_DELTA: std::cell::RefCell<Option<LiveDeltaCache>> =
+        const { std::cell::RefCell::new(None) };
+}
 
 // A synthetic test delta must survive cache invalidation by other tests and
 // must never fall through to the developer's real session roots.
@@ -611,33 +621,87 @@ fn live_delta_with_generation(
     }
     // The guard must end before the uncached scan. A let-chain temporary would
     // still be held across that scan and deadlock on the store below.
-    let cached_hit = {
-        let guard = LIVE_DELTA_CACHE.lock().ok();
-        guard.as_ref().and_then(|guard| {
-            let cached = guard.as_ref()?;
-            (cached.stamp.elapsed() < LIVE_DELTA_CACHE_TTL
-                && cached.home == home
-                && cached.user_home == user_home
-                && live_delta_cutoff_covers(cached.cutoff, cutoff_unix_ns))
-            .then(|| (cached.generation, cached.delta.clone()))
-        })
-    };
-    if let Some(hit) = cached_hit {
+    if let Some(hit) = load_live_delta(home, user_home, cutoff_unix_ns) {
         return Ok(hit);
     }
     let delta = live_delta_uncached(home, user_home, cutoff_unix_ns)?;
     let generation = LIVE_DELTA_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    if let Ok(mut guard) = LIVE_DELTA_CACHE.lock() {
-        *guard = Some(LiveDeltaCache {
-            stamp: Instant::now(),
-            home: home.to_path_buf(),
-            user_home: user_home.to_path_buf(),
-            cutoff: cutoff_unix_ns,
-            generation,
-            delta: delta.clone(),
-        });
-    }
+    store_live_delta(LiveDeltaCache {
+        stamp: Instant::now(),
+        home: home.to_path_buf(),
+        user_home: user_home.to_path_buf(),
+        cutoff: cutoff_unix_ns,
+        generation,
+        delta: delta.clone(),
+    });
     Ok((generation, delta))
+}
+
+fn live_delta_matches(
+    cached: &LiveDeltaCache,
+    home: &Path,
+    user_home: &Path,
+    cutoff_unix_ns: u128,
+) -> bool {
+    cached.stamp.elapsed() < LIVE_DELTA_CACHE_TTL
+        && cached.home == home
+        && cached.user_home == user_home
+        && live_delta_cutoff_covers(cached.cutoff, cutoff_unix_ns)
+}
+
+fn load_live_delta(
+    home: &Path,
+    user_home: &Path,
+    cutoff_unix_ns: u128,
+) -> Option<(u64, LiveDelta)> {
+    #[cfg(test)]
+    {
+        ISOLATED_LIVE_DELTA.with(|slot| {
+            let slot = slot.borrow();
+            let cached = slot.as_ref()?;
+            live_delta_matches(cached, home, user_home, cutoff_unix_ns)
+                .then(|| (cached.generation, cached.delta.clone()))
+        })
+    }
+    #[cfg(not(test))]
+    {
+        let guard = LIVE_DELTA_CACHE.lock().ok();
+        guard.as_ref().and_then(|guard| {
+            let cached = guard.as_ref()?;
+            live_delta_matches(cached, home, user_home, cutoff_unix_ns)
+                .then(|| (cached.generation, cached.delta.clone()))
+        })
+    }
+}
+
+fn store_live_delta(entry: LiveDeltaCache) {
+    #[cfg(test)]
+    ISOLATED_LIVE_DELTA.with(|slot| *slot.borrow_mut() = Some(entry));
+    #[cfg(not(test))]
+    if let Ok(mut guard) = LIVE_DELTA_CACHE.lock() {
+        *guard = Some(entry);
+    }
+}
+
+fn reconcile_live_delta(generation: u64, home: &Path, user_home: &Path) {
+    let clear = |cached: &mut LiveDeltaCache| {
+        if cached.generation == generation && cached.home == home && cached.user_home == user_home {
+            cached.delta.unadmitted.clear();
+            cached.delta.changed.clear();
+        }
+    };
+    #[cfg(test)]
+    ISOLATED_LIVE_DELTA.with(|slot| {
+        if let Some(cached) = slot.borrow_mut().as_mut() {
+            clear(cached);
+        }
+    });
+    #[cfg(not(test))]
+    if let Ok(mut cache) = LIVE_DELTA_CACHE.lock()
+        && let Some(cached) = cache.as_mut()
+    {
+        clear(cached);
+    }
 }
 
 /// Supply a thread-local delta so tests exercise the intents live window
@@ -833,11 +897,11 @@ pub fn refresh_hot(
         });
     }
 
-    // Fill the process cache so the extract that follows this refresh does not
-    // walk the same roots again. This is the existing `LIVE_DELTA_CACHE`, not
-    // a second memo. After a durable write the cached delta must not still
-    // advertise those rows as unadmitted — the catalog now holds them — but
-    // the scan itself stays valid for the rest of the TTL.
+    // Fill the live-delta cache so the extract that follows this refresh does
+    // not walk the same roots again. This is the existing cache, not a second
+    // memo. After a durable write the cached delta must not still advertise
+    // those rows as unadmitted — the catalog now holds them — but the scan
+    // itself stays valid for the rest of the TTL.
     let (generation, delta) = live_delta_with_generation(home, user_home, cutoff_unix_ns)?;
     let scanned_live_sessions = delta.live_sessions;
     let changed_sessions = delta.changed.len();
@@ -883,15 +947,8 @@ pub fn refresh_hot(
     }
     legacy_archive::atomic_write::atomic_write(&catalog_path, body.as_bytes())
         .with_context(|| format!("write hot-refreshed catalog {}", catalog_path.display()))?;
-    if generation != 0
-        && let Ok(mut cache) = LIVE_DELTA_CACHE.lock()
-        && let Some(cached) = cache.as_mut()
-        && cached.generation == generation
-        && cached.home == home
-        && cached.user_home == user_home
-    {
-        cached.delta.unadmitted.clear();
-        cached.delta.changed.clear();
+    if generation != 0 {
+        reconcile_live_delta(generation, home, user_home);
     }
 
     Ok(HotRefreshReport {
@@ -2595,14 +2652,15 @@ mod tests {
         )
         .unwrap();
 
+        ISOLATED_LIVE_DELTA.with(|slot| *slot.borrow_mut() = None);
         let early = live_delta(&home, &user, 0).unwrap();
         assert_eq!(early.unadmitted.len(), 1);
         let later = 60 * 1_000_000_000;
         let report = refresh_hot(&home, &user, later).unwrap();
         assert_eq!(report.admitted_sessions, 1);
 
-        {
-            let cached = LIVE_DELTA_CACHE.lock().unwrap();
+        ISOLATED_LIVE_DELTA.with(|slot| {
+            let cached = slot.borrow();
             let cached = cached.as_ref().expect("covering scan stays cached");
             assert_eq!(cached.home, home);
             assert_eq!(cached.cutoff, 0, "exact-cutoff replace would hide the bug");
@@ -2611,7 +2669,7 @@ mod tests {
                 "covering hit left rows unadmitted: {:?}",
                 cached.delta.unadmitted
             );
-        }
+        });
         let again = live_delta(&home, &user, later).unwrap();
         assert!(
             again.unadmitted.is_empty(),
