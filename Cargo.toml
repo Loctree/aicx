@@ -105,6 +105,9 @@ which = { version = "8.0.2", optional = true }
 
 toml = "0.8"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
 [dev-dependencies]
 filetime = "0.2"
 tower = { version = "0.5", features = ["util"] }
