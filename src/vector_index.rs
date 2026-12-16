@@ -1012,41 +1012,49 @@ pub(crate) fn publish_source_lexical_generation_checked(
     std::fs::create_dir_all(&generation_dir)
         .with_context(|| format!("create generation dir: {}", generation_dir.display()))?;
 
-    let started = Manifest::now_utc();
-    let mut lexical = TantivyAdapter::new(generation_dir.clone())?;
-    let commit = lexical.build(chunks)?;
-    let completed = Manifest::now_utc();
-    let mut manifest = Manifest {
-        schema_version: "2.0".to_string(),
-        generation_id: Manifest::fresh_generation_id(),
-        writer_version: env!("CARGO_PKG_VERSION").to_string(),
-        build_id: crate::BUILD_VERSION.to_string(),
-        source_chunk_count: chunks.len(),
-        semantic_input_contract: None,
-        source_policy_fingerprint: policy_fingerprint.map(str::to_string),
-        dense_payload_blake3: None,
-        dense_payload_identity: None,
-        source_hash_blake3: aicx_retrieve::source_hash_blake3(source_fingerprint),
-        embedder_model: "optional".to_string(),
-        embedder_url_hash: "not_built".to_string(),
-        embedder_dim: 0,
-        embedder_distance: "cosine".to_string(),
-        dense_count: 0,
-        dense_kind: "optional_not_built".to_string(),
-        lexical_commit_id: commit.0,
-        lexical_doc_count: lexical.doc_count(),
-        build_started_at: started,
-        build_completed_at: completed,
-        build_wall_seconds: completed
-            .signed_duration_since(started)
-            .num_seconds()
-            .max(0) as u64,
-        fusion_algorithm: "rrf".to_string(),
-        fusion_k: aicx_retrieve::RRF_K_DEFAULT,
-    };
-    carry_forward_dense_artifacts(&previous_dir, &generation_dir, &mut manifest);
-    manifest.write_to_path(&generation_dir.join("manifest.json"))?;
-    validate(&manifest)?;
+    let manifest = (|| -> Result<_> {
+        let started = Manifest::now_utc();
+        let mut lexical = TantivyAdapter::new(generation_dir.clone())?;
+        let commit = lexical.build(chunks)?;
+        let completed = Manifest::now_utc();
+        let mut manifest = Manifest {
+            schema_version: "2.0".to_string(),
+            generation_id: Manifest::fresh_generation_id(),
+            writer_version: env!("CARGO_PKG_VERSION").to_string(),
+            build_id: crate::BUILD_VERSION.to_string(),
+            source_chunk_count: chunks.len(),
+            semantic_input_contract: None,
+            source_policy_fingerprint: policy_fingerprint.map(str::to_string),
+            dense_payload_blake3: None,
+            dense_payload_identity: None,
+            source_hash_blake3: aicx_retrieve::source_hash_blake3(source_fingerprint),
+            embedder_model: "optional".to_string(),
+            embedder_url_hash: "not_built".to_string(),
+            embedder_dim: 0,
+            embedder_distance: "cosine".to_string(),
+            dense_count: 0,
+            dense_kind: "optional_not_built".to_string(),
+            lexical_commit_id: commit.0,
+            lexical_doc_count: lexical.doc_count(),
+            build_started_at: started,
+            build_completed_at: completed,
+            build_wall_seconds: completed
+                .signed_duration_since(started)
+                .num_seconds()
+                .max(0) as u64,
+            fusion_algorithm: "rrf".to_string(),
+            fusion_k: aicx_retrieve::RRF_K_DEFAULT,
+        };
+        carry_forward_dense_artifacts(&previous_dir, &generation_dir, &mut manifest);
+        manifest.write_to_path(&generation_dir.join("manifest.json"))?;
+        validate(&manifest)?;
+        Ok(manifest)
+    })();
+    let manifest = manifest.inspect_err(|_| {
+        if let Err(error) = std::fs::remove_dir_all(&generation_dir) {
+            eprintln!("[aicx][phase=index event=incomplete_generation_cleanup_failed err={error}]");
+        }
+    })?;
     publish_hybrid_generation(&hybrid_root, &generation_dir)?;
     Ok(manifest)
 }

@@ -35,17 +35,20 @@ pub use semantic::{
 };
 
 #[derive(Debug)]
-struct AdmissionSourceDrift(Vec<String>);
+enum CacheableSourceSkip {
+    Oversized(String),
+    FatalParse(String),
+}
 
-impl std::fmt::Display for AdmissionSourceDrift {
+impl std::fmt::Display for CacheableSourceSkip {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "sources changed before generation admission; CURRENT retained"
-        )
+        match self {
+            Self::Oversized(message) | Self::FatalParse(message) => f.write_str(message),
+        }
     }
 }
-impl std::error::Error for AdmissionSourceDrift {}
+
+impl std::error::Error for CacheableSourceSkip {}
 
 const MAX_MESSAGE_CHARS: usize = 256 * 1024;
 const MAX_EXTRACT_CHARS: usize = 4 * 1024 * 1024;
@@ -247,6 +250,29 @@ struct SourceParseState {
     #[serde(default)]
     repo_path_ignore_fingerprint: String,
     sessions: BTreeMap<String, SessionParseRecord>,
+    /// Unchanged sources that failed permanently (e.g. `Fatal completeness` or
+    /// exceeding `MAX_FULL_PARSE_BYTES`) so `maintain` skips them in O(1) by
+    /// `(path, len, mtime, physical_identity)` instead of re-parsing GBs on
+    /// every run.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    skipped: BTreeMap<String, SkippedSourceRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct SkippedSourceRecord {
+    source_path: String,
+    #[serde(default)]
+    source_len: u64,
+    #[serde(default)]
+    source_mtime_ns: u64,
+    #[serde(default)]
+    source_physical_identity: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_bundle_fingerprint: Option<String>,
+    #[serde(default)]
+    writer_version: String,
+    #[serde(default)]
+    reason: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -786,6 +812,7 @@ pub fn build_with_mode(
         signal_filter_version: SIGNAL_FILTER_VERSION.to_string(),
         repo_path_ignore_fingerprint: repo_path_ignore_fingerprint.clone(),
         sessions: BTreeMap::new(),
+        skipped: BTreeMap::new(),
     };
 
     let parse_phase = Phase::start(reporter.clone(), "index_parse", Some(selected.len() as u64));
@@ -888,6 +915,15 @@ pub fn build_with_mode(
                 continue;
             }
 
+            if let Some(skip_record) =
+                reusable_skip_record(entry, &prior_state, &session_key, observed)
+            {
+                sources_skipped += 1;
+                *skipped_by_agent.entry(entry.agent.clone()).or_default() += 1;
+                next_state.skipped.insert(session_key, skip_record.clone());
+                continue;
+            }
+
             // Resolve under approved roots before any parse/open.
             // Pass the catalog string through AsRef<Path> so Path::new lives only
             // inside the allowlist resolver (canonicalize + containment).
@@ -907,6 +943,10 @@ pub fn build_with_mode(
                 match parse_catalog_source_checked(entry, &source_path, &source_allow) {
                     Ok(parsed) => parsed,
                     Err(error) => {
+                        if source_observation(entry, &source_allow) != *observed {
+                            deferred.insert(session_key);
+                            continue;
+                        }
                         crate::diagnostics::log_describe(&format!(
                             "source_index_skip agent={} session_id={} path={} error={error:#}",
                             entry.agent,
@@ -915,6 +955,27 @@ pub fn build_with_mode(
                         ));
                         sources_skipped += 1;
                         *skipped_by_agent.entry(entry.agent.clone()).or_default() += 1;
+                        if is_cacheable_parse_skip_error(&error)
+                            && observed.0
+                            && (!observed.1.physical_identity.is_empty()
+                                || observed.1.modified_unix_nanos > 0)
+                        {
+                            next_state.skipped.insert(
+                                session_key,
+                                SkippedSourceRecord {
+                                    source_path: entry.source_path.clone(),
+                                    source_len: observed.1.len,
+                                    source_mtime_ns: observed.1.modified_unix_nanos as u64,
+                                    source_physical_identity: observed.1.physical_identity.clone(),
+                                    source_bundle_fingerprint: observed
+                                        .1
+                                        .bundle_fingerprint
+                                        .clone(),
+                                    writer_version: env!("CARGO_PKG_VERSION").to_string(),
+                                    reason: format!("{error:#}"),
+                                },
+                            );
+                        }
                         continue;
                     }
                 };
@@ -938,7 +999,13 @@ pub fn build_with_mode(
             extracts_written += usize::from(indexed.extract_written);
             distill_docs += usize::from(indexed.distilled);
             chunks.extend(indexed.chunk);
-            if let Some(record) = indexed.record {
+            if let Some(mut record) = indexed.record {
+                if observed.0 {
+                    record.source_len = observed.1.len;
+                    record.source_mtime_ns = observed.1.modified_unix_nanos as u64;
+                    record.source_physical_identity = observed.1.physical_identity.clone();
+                    record.source_bundle_fingerprint = observed.1.bundle_fingerprint.clone();
+                }
                 next_state.sessions.insert(session_key, record);
             }
         }
@@ -1034,127 +1101,98 @@ pub fn build_with_mode(
                 },
             ));
         }
-        // Each attempt builds a new immutable generation. If further sources
-        // change while it is being built, discard that candidate and retry
-        // with their sessions removed; never repeat parsing or embedding.
-        for attempt in 0..3 {
-            chunks.retain(|chunk| !deferred.contains(&chunk.id));
-            next_state.sessions.retain(|key, _| !deferred.contains(key));
-            anyhow::ensure!(
-                !chunks.is_empty(),
-                "all signal sources changed during indexing; CURRENT retained; retry index"
-            );
-            let published_fingerprint = if deferred.is_empty() {
-                source_fingerprint.clone()
-            } else {
-                // A partial generation must not match the live corpus digest.
-                format!("deferred:{}", source_fingerprint)
-            };
-            let validate_admission = |_: &aicx_retrieve::Manifest| -> Result<()> {
-                // Also exposes this final boundary to progress consumers.
-                let phase = Phase::start(reporter.clone(), "index_admission", None);
-                let checked = (|| -> Result<()> {
-                    let live_ignore =
-                        crate::legacy_archive::load_repo_path_ignore(aicx_home, &user_home)?;
-                    anyhow::ensure!(
-                        live_ignore.fingerprint() == repo_path_ignore_fingerprint,
-                        "privacy policy changed before generation admission; CURRENT retained; retry index"
-                    );
-                    anyhow::ensure!(
-                        crate::source_path::read_bytes_under_aicx_home(aicx_home, &catalog_path)?
-                            == catalog_snapshot,
-                        "source catalog changed before generation admission; CURRENT retained; retry index"
-                    );
-                    anyhow::ensure!(
-                        ScopeLayoutProbe::default().ledger_is_current(&next_state),
-                        "repository scope layout changed before generation admission; CURRENT retained; retry index"
-                    );
-                    let changed: Vec<_> = selected
-                        .iter()
-                        .zip(&source_snapshot)
-                        .filter_map(|(entry, observed)| {
-                            let key = session_state_key(&entry.agent, &entry.session_id);
-                            (!deferred.contains(&key)
-                                && source_observation(entry, &source_allow) != *observed)
-                                .then_some(key)
-                        })
-                        .collect();
-                    if !changed.is_empty() {
-                        return Err(AdmissionSourceDrift(changed).into());
-                    }
-                    Ok(())
-                })();
-                match &checked {
-                    Ok(()) => {
-                        phase.finish_ok("source snapshot validated");
-                    }
-                    Err(error) if error.downcast_ref::<AdmissionSourceDrift>().is_some() => {
-                        phase.finish_ok("source changes deferred; retrying admission");
-                    }
-                    Err(error) => {
-                        phase.finish_err(error, None);
-                    }
+        // Publish the consistent snapshot captured before generation build.
+        // Live writes to source files *during* Tantivy/dense construction do not
+        // corrupt this immutable generation or its snapshot ledger; those files
+        // simply show up as an incremental delta on the next run instead of
+        // discarding a multi-minute index build in an endless admission livelock.
+        chunks.retain(|chunk| !deferred.contains(&chunk.id));
+        next_state.sessions.retain(|key, _| !deferred.contains(key));
+        anyhow::ensure!(
+            !chunks.is_empty(),
+            "all signal sources changed during indexing; CURRENT retained; retry index"
+        );
+        let published_fingerprint = if deferred.is_empty() {
+            source_fingerprint.clone()
+        } else {
+            // A partial generation must not match the live corpus digest.
+            format!("deferred:{}", source_fingerprint)
+        };
+        let validate_admission = |_: &aicx_retrieve::Manifest| -> Result<()> {
+            // Also exposes this final boundary to progress consumers.
+            let phase = Phase::start(reporter.clone(), "index_admission", None);
+            let checked = (|| -> Result<()> {
+                let live_ignore =
+                    crate::legacy_archive::load_repo_path_ignore(aicx_home, &user_home)?;
+                anyhow::ensure!(
+                    live_ignore.fingerprint() == repo_path_ignore_fingerprint,
+                    "privacy policy changed before generation admission; CURRENT retained; retry index"
+                );
+                anyhow::ensure!(
+                    crate::source_path::read_bytes_under_aicx_home(aicx_home, &catalog_path)?
+                        == catalog_snapshot,
+                    "source catalog changed before generation admission; CURRENT retained; retry index"
+                );
+                anyhow::ensure!(
+                    ScopeLayoutProbe::default().ledger_is_current(&next_state),
+                    "repository scope layout changed before generation admission; CURRENT retained; retry index"
+                );
+                Ok(())
+            })();
+            match &checked {
+                Ok(()) => {
+                    phase.finish_ok("source snapshot validated");
                 }
-                checked
-            };
-            let candidate = if semantic {
-                let payload = semantic_payload
-                    .as_ref()
-                    .expect("semantic payload prepared");
-                crate::vector_index::publish_source_hybrid_generation_checked(
-                    &chunks,
-                    payload.dense_rows(&chunks)?,
-                    &published_fingerprint,
-                    &payload.fingerprint,
-                    Some(&payload.contract),
-                    Some(&repo_path_ignore_fingerprint),
-                    validate_admission,
-                )
-            } else {
-                crate::vector_index::publish_source_lexical_generation_checked(
-                    &chunks,
-                    &published_fingerprint,
-                    Some(&repo_path_ignore_fingerprint),
-                    validate_admission,
-                )
-            };
-            let manifest = match candidate {
-                Ok(manifest) => manifest,
                 Err(error) => {
-                    if let Some(changed) = error.downcast_ref::<AdmissionSourceDrift>() {
-                        deferred.extend(changed.0.iter().cloned());
-                        if attempt < 2 {
-                            continue;
-                        }
-                    }
-                    return Err(error);
+                    phase.finish_err(error, None);
                 }
-            };
-            // Compaction is an optimization. Only an admitted complete run
-            // can prove that omitted checkpoint rows are obsolete; a partial
-            // run retains both previous and newly appended embedding work.
-            if deferred.is_empty()
-                && let Some(payload) = semantic_payload.as_ref()
-                && let Err(error) = payload.compact(&chunks)
-            {
-                crate::diagnostics::log_describe(&format!(
-                    "source_index_checkpoint_compaction_failed error={error:#}"
-                ));
             }
-            // A ledger never leads CURRENT: failed candidates do not update it.
-            if project_filters.is_empty() {
-                write_parse_state(aicx_home, &next_state)?;
-            }
-            let path = crate::vector_index::hybrid_manifest_path(None)?
-                .display()
-                .to_string();
-            return Ok((
-                Some(path).filter(|_| manifest.lexical_doc_count == chunks.len()),
-                manifest.dense_count,
-                manifest.dense_kind,
+            checked
+        };
+        let manifest = if semantic {
+            let payload = semantic_payload
+                .as_ref()
+                .expect("semantic payload prepared");
+            crate::vector_index::publish_source_hybrid_generation_checked(
+                &chunks,
+                payload.dense_rows(&chunks)?,
+                &published_fingerprint,
+                &payload.fingerprint,
+                Some(&payload.contract),
+                Some(&repo_path_ignore_fingerprint),
+                validate_admission,
+            )?
+        } else {
+            crate::vector_index::publish_source_lexical_generation_checked(
+                &chunks,
+                &published_fingerprint,
+                Some(&repo_path_ignore_fingerprint),
+                validate_admission,
+            )?
+        };
+        // Compaction is an optimization. Only an admitted complete run
+        // can prove that omitted checkpoint rows are obsolete; a partial
+        // run retains both previous and newly appended embedding work.
+        if deferred.is_empty()
+            && let Some(payload) = semantic_payload.as_ref()
+            && let Err(error) = payload.compact(&chunks)
+        {
+            crate::diagnostics::log_describe(&format!(
+                "source_index_checkpoint_compaction_failed error={error:#}"
             ));
         }
-        unreachable!("the final admission attempt returns its result")
+        // A ledger never leads CURRENT: failed candidates do not update it.
+        if project_filters.is_empty() {
+            write_parse_state(aicx_home, &next_state)?;
+        }
+        let path = crate::vector_index::hybrid_manifest_path(None)?
+            .display()
+            .to_string();
+        Ok((
+            (manifest.lexical_doc_count == chunks.len()).then_some(path),
+            manifest.dense_count,
+            manifest.dense_kind,
+        ))
     })();
     publish_hb.stop();
     let (manifest_path, dense_docs, dense_kind) = match publication {
@@ -2058,11 +2096,11 @@ fn parse_catalog_source_checked(
         "agy" | "antigravity" | "antigravity-cli"
     );
     if !is_agy && source_bytes > MAX_FULL_PARSE_BYTES {
-        anyhow::bail!(
+        return Err(CacheableSourceSkip::Oversized(format!(
             "source is {} bytes (bounded full-parser limit is {} bytes)",
-            source_bytes,
-            MAX_FULL_PARSE_BYTES
-        );
+            source_bytes, MAX_FULL_PARSE_BYTES
+        ))
+        .into());
     }
 
     let agent = match entry.agent.as_str() {
@@ -2078,12 +2116,19 @@ fn parse_catalog_source_checked(
         "agy" | "antigravity" | "antigravity-cli" => aicx_parser::engine::AgentKind::Agy,
         other => anyhow::bail!("unsupported catalog agent `{other}`"),
     };
-    let parsed = crate::parser_dispatch::parse_file(
+    let handle = crate::parser_dispatch::source_handle_for_file(
         agent,
         &entry.session_id,
         entry.logical_session_id.clone(),
         &path,
     )?;
+    let parsed = match crate::parser_dispatch::parse_handle_detailed(&handle) {
+        Ok(session) => session,
+        Err(crate::parser_dispatch::ParseRefusal::Fatal { message, .. }) => {
+            return Err(CacheableSourceSkip::FatalParse(message).into());
+        }
+        Err(crate::parser_dispatch::ParseRefusal::Error(error)) => return Err(error),
+    };
     let coverage = model_conversation_coverage(parsed.model());
     let distillates = crate::extraction::distill::materialize::session_distillates(parsed.model());
     let distill = Some(crate::extraction::distill::materialize::index_metadata(
@@ -3194,6 +3239,59 @@ fn reusable_record<'a>(
         }
     }
     Some(record)
+}
+
+fn reusable_skip_record<'a>(
+    entry: &CatalogEntry,
+    prior: &'a SourceParseState,
+    session_key: &str,
+    observed: &(bool, crate::session_catalog::SourceFingerprint),
+) -> Option<&'a SkippedSourceRecord> {
+    if !observed.0 || prior.signal_filter_version != SIGNAL_FILTER_VERSION {
+        return None;
+    }
+    let record = prior.skipped.get(session_key)?;
+    if record.source_path != entry.source_path || record.writer_version != env!("CARGO_PKG_VERSION")
+    {
+        return None;
+    }
+    let fp = &observed.1;
+    if fp.physical_identity.is_empty() && fp.modified_unix_nanos == 0 {
+        return None;
+    }
+    if record.source_len != fp.len
+        || record.source_mtime_ns != fp.modified_unix_nanos as u64
+        || (!record.source_physical_identity.is_empty()
+            && record.source_physical_identity != fp.physical_identity)
+        || record.source_bundle_fingerprint != fp.bundle_fingerprint
+    {
+        return None;
+    }
+    Some(record)
+}
+
+fn is_cacheable_parse_skip_error(error: &anyhow::Error) -> bool {
+    if error.downcast_ref::<CacheableSourceSkip>().is_some() {
+        return true;
+    }
+    // Never turn transient OS/filesystem errors (EACCES, ENOENT, ENOSPC, EMFILE, ...)
+    // into a persistent skip entry; only deterministic content/budget refusals qualify.
+    let has_non_data_io_error = error.chain().any(|cause| {
+        cause.downcast_ref::<std::io::Error>().is_some_and(|io| {
+            !matches!(
+                io.kind(),
+                std::io::ErrorKind::InvalidData | std::io::ErrorKind::UnexpectedEof
+            )
+        })
+    });
+    if has_non_data_io_error {
+        return false;
+    }
+    let text = format!("{error:#}");
+    text.contains("Fatal completeness")
+        || text.contains("bounded full-parser limit")
+        || text.contains("payload exceeds")
+        || text.contains("step limit")
 }
 
 /// Can this ledger row date its chunk as a fresh parse would ([`chunk_date`])?
@@ -4526,6 +4624,7 @@ mod tests {
                     recency: None,
                 },
             )]),
+            skipped: BTreeMap::new(),
         };
         let allow = crate::source_path::SourceAllowlist::from_roots([root.clone()]);
         let reuse = |prior: &SourceParseState| {
@@ -4700,6 +4799,7 @@ mod tests {
             signal_filter_version: SIGNAL_FILTER_VERSION.to_string(),
             repo_path_ignore_fingerprint: "ignore-fingerprint".to_string(),
             sessions: BTreeMap::new(),
+            skipped: BTreeMap::new(),
         };
         prior.sessions.insert(
             session_state_key("claude", "session"),
@@ -5012,6 +5112,7 @@ mod tests {
                     recency: None,
                 },
             )]),
+            skipped: BTreeMap::new(),
         };
         write_parse_state(&root, &state).unwrap();
 
@@ -5751,6 +5852,7 @@ mod aicxignore_index_lane {
                 signal_filter_version: SIGNAL_FILTER_VERSION.to_string(),
                 repo_path_ignore_fingerprint: self.ignore.fingerprint(),
                 sessions: BTreeMap::from([(self.key(), record)]),
+                skipped: BTreeMap::new(),
             };
             let path = parse_state_path(&self.root);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -5918,5 +6020,83 @@ mod aicxignore_index_lane {
             chunk_date(true, None, Some("2026-07-03"), Some("2026-06-30")),
             "2026-07-03"
         );
+    }
+
+    #[test]
+    fn skip_cache_hits_only_when_source_identity_and_writer_match() {
+        let entry = CatalogEntry {
+            schema: "aicx.catalog.session.v1".to_string(),
+            session_id: "skip-1".to_string(),
+            agent: "claude".to_string(),
+            project: None,
+            date: None,
+            cwd: None,
+            source_path: "/tmp/skip-1.jsonl".to_string(),
+            source_len: Some(128),
+            source_mtime_ns: Some(9_000),
+            source_bundle_fingerprint: None,
+            title: None,
+            machine: None,
+            logical_session_id: None,
+            session_kind: None,
+        };
+        let key = session_state_key(&entry.agent, &entry.session_id);
+        let fp = crate::session_catalog::SourceFingerprint {
+            len: 128,
+            modified_unix_nanos: 9_000,
+            physical_identity: vec![1, 42],
+            bundle_fingerprint: None,
+        };
+        let state = SourceParseState {
+            schema: PARSE_STATE_SCHEMA.to_string(),
+            signal_filter_version: SIGNAL_FILTER_VERSION.to_string(),
+            repo_path_ignore_fingerprint: "ignore".to_string(),
+            sessions: BTreeMap::new(),
+            skipped: BTreeMap::from([(
+                key.clone(),
+                SkippedSourceRecord {
+                    source_path: entry.source_path.clone(),
+                    source_len: 128,
+                    source_mtime_ns: 9_000,
+                    source_physical_identity: vec![1, 42],
+                    source_bundle_fingerprint: None,
+                    writer_version: env!("CARGO_PKG_VERSION").to_string(),
+                    reason: "session parse failed with Fatal completeness".to_string(),
+                },
+            )]),
+        };
+
+        assert!(reusable_skip_record(&entry, &state, &key, &(true, fp.clone())).is_some());
+        assert!(reusable_skip_record(&entry, &state, &key, &(false, fp.clone())).is_none());
+
+        let mut moved_len = fp.clone();
+        moved_len.len = 256;
+        assert!(reusable_skip_record(&entry, &state, &key, &(true, moved_len)).is_none());
+
+        let mut moved_mtime = fp.clone();
+        moved_mtime.modified_unix_nanos = 9_001;
+        assert!(reusable_skip_record(&entry, &state, &key, &(true, moved_mtime)).is_none());
+
+        let mut replaced_inode = fp;
+        replaced_inode.physical_identity = vec![1, 99];
+        assert!(reusable_skip_record(&entry, &state, &key, &(true, replaced_inode)).is_none());
+    }
+
+    #[test]
+    fn skip_cache_classifies_deterministic_vs_transient_errors() {
+        let fatal: anyhow::Error =
+            CacheableSourceSkip::FatalParse("session parse failed with Fatal completeness".into())
+                .into();
+        let oversized: anyhow::Error =
+            CacheableSourceSkip::Oversized("source is 99 bytes".into()).into();
+        let io_denied: anyhow::Error =
+            std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied").into();
+        let io_full: anyhow::Error =
+            std::io::Error::new(std::io::ErrorKind::StorageFull, "enospc").into();
+
+        assert!(is_cacheable_parse_skip_error(&fatal));
+        assert!(is_cacheable_parse_skip_error(&oversized));
+        assert!(!is_cacheable_parse_skip_error(&io_denied));
+        assert!(!is_cacheable_parse_skip_error(&io_full));
     }
 }
