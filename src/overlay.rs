@@ -51,6 +51,22 @@ pub(crate) fn peek_cached_catalog_conversation_at(
     cache::peek_source_conversation(home, entry)
 }
 
+pub(crate) use cache::{OverlayCacheAudit, OverlayCachePruneReport};
+
+pub(crate) fn inspect_overlay_cache_at(
+    home: &Path,
+    entry_budget: Option<usize>,
+) -> Result<OverlayCacheAudit> {
+    cache::inspect_overlay_cache_at(home, entry_budget)
+}
+
+pub(crate) fn prune_overlay_cache_at(
+    home: &Path,
+    dry_run: bool,
+) -> Result<OverlayCachePruneReport> {
+    cache::prune_overlay_cache_at(home, dry_run)
+}
+
 pub const OVERLAY_SCHEMA: &str = "loctree.overlay.intent.v1";
 pub const OVERLAY_INDEX_SCHEMA: &str = "aicx.overlay.side_index.v1";
 pub const ATTRIBUTION_VERSION: &str = "path-symbol-resolver.v2";
@@ -370,6 +386,14 @@ pub fn build_overlay(options: &OverlayOptions) -> Result<(OverlayDocument, Overl
         && output.producer_version == env!("CARGO_PKG_VERSION")
         && cache::output_has_receipt(&index_root, &output)?
     {
+        let pruned_superseded =
+            cache::prune_superseded_outputs(&index_root, &aicx_home, &catalog.repo_id, &output)?;
+        tracing::debug!(
+            elapsed_ms = started.elapsed().as_millis(),
+            feed_source = feed_source.as_str(),
+            pruned_superseded,
+            "overlay cache hit"
+        );
         return Ok((
             output,
             OverlayBuildStats {
@@ -431,9 +455,12 @@ pub fn build_overlay(options: &OverlayOptions) -> Result<(OverlayDocument, Overl
     };
     atomic_write_json(&output_path, &output)?;
     cache::write_output_receipt(&index_root, &output)?;
+    let pruned_superseded =
+        cache::prune_superseded_outputs(&index_root, &aicx_home, &catalog.repo_id, &output)?;
     tracing::debug!(
         elapsed_ms = started.elapsed().as_millis(),
         feed_source = feed_source.as_str(),
+        pruned_superseded,
         ?stats,
         "overlay built"
     );

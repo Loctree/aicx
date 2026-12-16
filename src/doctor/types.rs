@@ -30,6 +30,7 @@ pub struct DoctorOptions {
     /// executes the planned index-key and store-directory renames.
     pub migrate_identities: bool,
     pub apply_migrate_identities: bool,
+    pub prune_overlay_cache: bool,
     pub check_dedup: bool,
     pub verbose: bool,
     pub smoke: bool,
@@ -130,6 +131,10 @@ pub struct DoctorReport {
     /// would-generate). Never exposes the token value. Not part of `overall`.
     #[serde(default)]
     pub http_auth_token: CheckResult,
+    /// Derived `overlay-index-v1` cache hygiene: flags unreferenced
+    /// `ov1:*.json` snapshots not matching their bucket's receipt.
+    #[serde(default)]
+    pub overlay_cache: CheckResult,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rebuild_sidecars_script: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -144,6 +149,7 @@ pub enum DoctorFixId {
     RebuildSteerIndex,
     QuarantineBuckets,
     QuarantineEmptyBodies,
+    PruneOverlayCache,
 }
 
 impl DoctorFixId {
@@ -152,6 +158,7 @@ impl DoctorFixId {
             Self::RebuildSteerIndex => "Rebuild steer index",
             Self::QuarantineBuckets => "Quarantine suspicious corpus buckets",
             Self::QuarantineEmptyBodies => "Quarantine empty-body chunks",
+            Self::PruneOverlayCache => "Prune stale overlay snapshots",
         }
     }
 }

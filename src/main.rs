@@ -98,6 +98,7 @@ fn doctor_needs_deep_pass(deep: bool, oracle: bool, opts: &aicx::doctor::DoctorO
         || opts.fix_buckets
         || opts.rebuild_sidecars
         || opts.prune_empty_bodies
+        || opts.prune_overlay_cache
         || opts.migrate_identities
         || opts.check_dedup
 }
@@ -1307,6 +1308,7 @@ fn run_command(command: Option<Commands>, project_fuzzy: bool) -> Result<()> {
             dry_run,
             rebuild_sidecars,
             prune_empty_bodies,
+            prune_overlay_cache,
             migrate_identities,
             apply,
             restore_quarantine,
@@ -1343,6 +1345,7 @@ fn run_command(command: Option<Commands>, project_fuzzy: bool) -> Result<()> {
                 || dry_run
                 || rebuild_sidecars
                 || prune_empty_bodies
+                || prune_overlay_cache
                 || migrate_identities
                 || apply
                 || check_dedup
@@ -1410,6 +1413,7 @@ fn run_command(command: Option<Commands>, project_fuzzy: bool) -> Result<()> {
                 apply_prune_empty_bodies: apply && prune_empty_bodies,
                 migrate_identities,
                 apply_migrate_identities: apply && migrate_identities,
+                prune_overlay_cache,
                 check_dedup,
                 verbose,
                 smoke,
@@ -1519,6 +1523,7 @@ fn run_command(command: Option<Commands>, project_fuzzy: bool) -> Result<()> {
                 apply_prune_empty_bodies: false,
                 migrate_identities: false,
                 apply_migrate_identities: false,
+                prune_overlay_cache: false,
                 check_dedup: false,
                 verbose: true,
                 smoke: false,

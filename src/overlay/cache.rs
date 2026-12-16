@@ -1510,6 +1510,440 @@ fn prune_obsolete_source_slots(root: &Path, snapshot: &Snapshot) -> Result<()> {
     Ok(())
 }
 
+/// Prune superseded `ov1:*.json` output snapshots after a new materialized
+/// document and its `materialized-output-v1.json` receipt are durably
+/// committed. Only immediate, regular, non-symlink `ov1:*.json` files other
+/// than `output.overlay_revision` are removed, and only when the cache owner
+/// marker and output receipt both verify.
+pub(super) fn prune_superseded_outputs(
+    root: &Path,
+    home: &Path,
+    repo_id: &str,
+    output: &super::OverlayDocument,
+) -> Result<usize> {
+    let root_meta = fs::symlink_metadata(root)
+        .with_context(|| format!("inspect overlay index root {}", root.display()))?;
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        bail!(
+            "overlay index root must be a regular non-symlink directory: {}",
+            root.display()
+        );
+    }
+    let expected_owner = expected_cache_owner(home, repo_id)?;
+    if !existing_cache_owner_matches(root, &expected_owner)? {
+        bail!(
+            "overlay cache under {} has no valid owner marker; refusing output cleanup",
+            root.display()
+        );
+    }
+    if !output_has_receipt(root, output)? {
+        bail!(
+            "overlay materialized output receipt missing or mismatched under {}; refusing output cleanup",
+            root.display()
+        );
+    }
+    let keep_name = format!("{}.json", output.overlay_revision);
+    if !is_overlay_output_filename(&keep_name) {
+        bail!(
+            "invalid overlay revision filename '{}'; refusing output cleanup",
+            keep_name
+        );
+    }
+    let keep_path = root.join(&keep_name);
+    validate_cache_path(root, &keep_path)?;
+    match fs::symlink_metadata(&keep_path) {
+        Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => {}
+        Ok(_) => bail!(
+            "kept overlay output {} must be a regular non-symlink file",
+            keep_path.display()
+        ),
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!(
+                    "kept overlay output {} missing before cleanup",
+                    keep_path.display()
+                )
+            });
+        }
+    }
+
+    let mut pruned = 0usize;
+    let mut errors = Vec::new();
+    for entry in super::read_dir_rebuilt_under_base(root, root)
+        .with_context(|| format!("scan overlay outputs under {}", root.display()))?
+    {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                errors.push(format!("read directory entry: {error}"));
+                continue;
+            }
+        };
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !is_overlay_output_filename(&name) || name == keep_name {
+            continue;
+        }
+        let path = entry.path();
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
+                match fs::remove_file(&path) {
+                    Ok(()) => pruned += 1,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => errors.push(format!("{}: {error}", path.display())),
+                }
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => errors.push(format!("{}: {error}", path.display())),
+        }
+    }
+    if !errors.is_empty() {
+        bail!(
+            "failed to prune {} superseded overlay output(s): {}",
+            errors.len(),
+            errors.join("; ")
+        );
+    }
+    Ok(pruned)
+}
+
+#[derive(Debug, Default, Clone)]
+pub(crate) struct OverlayCacheAudit {
+    pub(crate) buckets_scanned: usize,
+    pub(crate) stale_buckets: usize,
+    pub(crate) stale_files: usize,
+    pub(crate) stale_bytes: u64,
+    pub(crate) skipped_buckets: usize,
+    pub(crate) budget_exhausted: bool,
+}
+
+#[derive(Debug, Default, Clone)]
+pub(crate) struct OverlayCachePruneReport {
+    pub(crate) buckets_cleaned: usize,
+    pub(crate) removed_files: usize,
+    pub(crate) reclaimed_bytes: u64,
+    pub(crate) skipped_busy_buckets: usize,
+    pub(crate) skipped_unowned_buckets: usize,
+    pub(crate) errors: Vec<String>,
+}
+
+fn bucket_referenced_output_filename(bucket_dir: &Path) -> Result<Option<String>> {
+    let receipt_path = bucket_dir.join("materialized-output-v1.json");
+    let Some(receipt) = read_json::<OutputReceipt>(bucket_dir, &receipt_path)? else {
+        return Ok(None);
+    };
+    if receipt.schema != CACHE_SCHEMA {
+        return Ok(None);
+    }
+    let filename = format!("{}.json", receipt.revision);
+    if !is_overlay_output_filename(&filename) {
+        return Ok(None);
+    }
+    let target = bucket_dir.join(&filename);
+    validate_cache_path(bucket_dir, &target)?;
+    match fs::symlink_metadata(&target) {
+        Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => Ok(Some(filename)),
+        Ok(_) => Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(crate) fn inspect_overlay_cache_at(
+    home: &Path,
+    mut entry_budget: Option<usize>,
+) -> Result<OverlayCacheAudit> {
+    let mut audit = OverlayCacheAudit::default();
+    let overlay_root = home.join("overlay-index-v1");
+    match fs::symlink_metadata(&overlay_root) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+            bail!(
+                "overlay-index-v1 must be a regular non-symlink directory: {}",
+                overlay_root.display()
+            );
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(audit),
+        Err(error) => return Err(error.into()),
+    }
+
+    for bucket_entry in super::read_dir_rebuilt_under_base(&overlay_root, &overlay_root)
+        .with_context(|| format!("scan overlay buckets under {}", overlay_root.display()))?
+    {
+        if let Some(ref mut remaining) = entry_budget {
+            if *remaining == 0 {
+                audit.budget_exhausted = true;
+                return Ok(audit);
+            }
+            *remaining -= 1;
+        }
+        let Ok(bucket_entry) = bucket_entry else {
+            audit.skipped_buckets += 1;
+            continue;
+        };
+        let bucket_dir = bucket_entry.path();
+        let Ok(meta) = fs::symlink_metadata(&bucket_dir) else {
+            audit.skipped_buckets += 1;
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
+        audit.buckets_scanned += 1;
+        let Ok(keep_name) = bucket_referenced_output_filename(&bucket_dir) else {
+            audit.skipped_buckets += 1;
+            continue;
+        };
+        let Ok(entries) = super::read_dir_rebuilt_under_base(&overlay_root, &bucket_dir) else {
+            audit.skipped_buckets += 1;
+            continue;
+        };
+        let mut bucket_stale = 0usize;
+        for entry in entries {
+            if let Some(ref mut remaining) = entry_budget {
+                if *remaining == 0 {
+                    audit.budget_exhausted = true;
+                    if bucket_stale > 0 {
+                        audit.stale_buckets += 1;
+                    }
+                    return Ok(audit);
+                }
+                *remaining -= 1;
+            }
+            let Ok(entry) = entry else {
+                continue;
+            };
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if !is_overlay_output_filename(&name) || keep_name.as_deref() == Some(name.as_str()) {
+                continue;
+            }
+            let path = entry.path();
+            if let Ok(file_meta) = fs::symlink_metadata(&path)
+                && file_meta.is_file()
+                && !file_meta.file_type().is_symlink()
+            {
+                bucket_stale += 1;
+                audit.stale_files += 1;
+                audit.stale_bytes = audit.stale_bytes.saturating_add(file_meta.len());
+            }
+        }
+        if bucket_stale > 0 {
+            audit.stale_buckets += 1;
+        }
+    }
+    Ok(audit)
+}
+
+fn find_bucket_producer_lock(bucket_dir: &Path) -> Option<PathBuf> {
+    let entries = super::read_dir_rebuilt_under_base(bucket_dir, bucket_dir).ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.starts_with("producer-") && name.ends_with(".lock") {
+            let path = entry.path();
+            if validate_cache_path(bucket_dir, &path).is_ok() {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn prune_overlay_cache_at(
+    home: &Path,
+    dry_run: bool,
+) -> Result<OverlayCachePruneReport> {
+    let mut report = OverlayCachePruneReport::default();
+    let overlay_root = home.join("overlay-index-v1");
+    match fs::symlink_metadata(&overlay_root) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+            bail!(
+                "overlay-index-v1 must be a regular non-symlink directory: {}",
+                overlay_root.display()
+            );
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(report),
+        Err(error) => return Err(error.into()),
+    }
+    let canonical_home = home
+        .canonicalize()
+        .with_context(|| format!("canonicalize AICX home {}", home.display()))?;
+    let expected_home_digest = digest(&(
+        CACHE_OWNER_SCHEMA,
+        canonical_home.to_string_lossy().as_ref(),
+    ))?;
+
+    for bucket_entry in super::read_dir_rebuilt_under_base(&overlay_root, &overlay_root)
+        .with_context(|| format!("scan overlay buckets under {}", overlay_root.display()))?
+    {
+        let bucket_entry = match bucket_entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                report.errors.push(format!("read bucket entry: {error}"));
+                continue;
+            }
+        };
+        let bucket_dir = bucket_entry.path();
+        let Ok(meta) = fs::symlink_metadata(&bucket_dir) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
+
+        let owner_path = bucket_dir.join("catalog-cache-owner-v1.json");
+        let owner = match read_json_strict::<CacheOwner>(&bucket_dir, &owner_path, "cache-owner") {
+            Ok(Some(owner)) => {
+                if owner.schema != CACHE_OWNER_SCHEMA
+                    || owner.canonical_home_digest != expected_home_digest
+                {
+                    report.skipped_unowned_buckets += 1;
+                    report.errors.push(format!(
+                        "owner mismatch under {}; skipping",
+                        bucket_dir.display()
+                    ));
+                    continue;
+                }
+                Some(owner)
+            }
+            Ok(None) => {
+                if directory_has_source_slot_name(&bucket_dir).unwrap_or(true) {
+                    report.skipped_unowned_buckets += 1;
+                    continue;
+                }
+                None
+            }
+            Err(error) => {
+                report.skipped_unowned_buckets += 1;
+                report.errors.push(format!(
+                    "unreadable owner marker under {}: {error}",
+                    bucket_dir.display()
+                ));
+                continue;
+            }
+        };
+
+        let _producer_lock = if !dry_run {
+            let lock_path = owner
+                .as_ref()
+                .map(|o| {
+                    bucket_dir.join(format!("producer-{}.lock", super::short_hash(&o.repo_id)))
+                })
+                .or_else(|| find_bucket_producer_lock(&bucket_dir));
+            if let Some(lock_path) = lock_path {
+                if validate_cache_path(&bucket_dir, &lock_path).is_err() {
+                    report.skipped_unowned_buckets += 1;
+                    continue;
+                }
+                match crate::locks::acquire_exclusive_with_timeout(
+                    &lock_path,
+                    std::time::Duration::ZERO,
+                ) {
+                    Ok(guard) => Some(guard),
+                    Err(_) => {
+                        report.skipped_busy_buckets += 1;
+                        continue;
+                    }
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let keep_name = match bucket_referenced_output_filename(&bucket_dir) {
+            Ok(keep) => keep,
+            Err(error) => {
+                report.errors.push(format!(
+                    "invalid output receipt under {}: {error}",
+                    bucket_dir.display()
+                ));
+                continue;
+            }
+        };
+
+        let entries = match super::read_dir_rebuilt_under_base(&overlay_root, &bucket_dir) {
+            Ok(entries) => entries,
+            Err(error) => {
+                report.errors.push(format!(
+                    "scan overlay bucket {}: {error}",
+                    bucket_dir.display()
+                ));
+                continue;
+            }
+        };
+
+        let mut removed_in_bucket = 0usize;
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    report.errors.push(format!("read bucket entry: {error}"));
+                    continue;
+                }
+            };
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if !is_overlay_output_filename(&name) || keep_name.as_deref() == Some(name.as_str()) {
+                continue;
+            }
+            let path = entry.path();
+            match fs::symlink_metadata(&path) {
+                Ok(file_meta) if file_meta.is_file() && !file_meta.file_type().is_symlink() => {
+                    let bytes = file_meta.len();
+                    if dry_run {
+                        removed_in_bucket += 1;
+                        report.removed_files += 1;
+                        report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(bytes);
+                    } else {
+                        match fs::remove_file(&path) {
+                            Ok(()) => {
+                                removed_in_bucket += 1;
+                                report.removed_files += 1;
+                                report.reclaimed_bytes =
+                                    report.reclaimed_bytes.saturating_add(bytes);
+                            }
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                            Err(error) => {
+                                report.errors.push(format!("{}: {error}", path.display()))
+                            }
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => report.errors.push(format!("{}: {error}", path.display())),
+            }
+        }
+        if removed_in_bucket > 0 {
+            report.buckets_cleaned += 1;
+        }
+    }
+    Ok(report)
+}
+
+pub(super) fn is_overlay_output_filename(name: &str) -> bool {
+    name.strip_prefix("ov1:")
+        .and_then(|rest| rest.strip_suffix(".json"))
+        .is_some_and(|rev| {
+            !rev.is_empty()
+                && !rev.contains('/')
+                && !rev.contains('\\')
+                && !rev.contains('\0')
+                && rev != "."
+                && rev != ".."
+        })
+}
+
 fn source_slot_name(row: &SourceRow) -> Result<String> {
     Ok(format!(
         "catalog-source-v1-{}.json",
@@ -3846,5 +4280,140 @@ mod tests {
         std::os::unix::fs::symlink(&outside, fixture.root.join("catalog-feed-v1.json")).unwrap();
         assert!(load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false).is_err());
         assert_eq!(fs::read_to_string(outside).unwrap(), "private");
+    }
+
+    fn test_overlay_document(repo_id: &str, revision: &str) -> super::super::OverlayDocument {
+        super::super::OverlayDocument {
+            schema: super::super::OVERLAY_SCHEMA.to_owned(),
+            repo_id: repo_id.to_owned(),
+            snapshot_commit: "deadbeef".to_owned(),
+            anchor_catalog_revision: "acr1:test".to_owned(),
+            store_revision: "sr1:test".to_owned(),
+            overlay_revision: revision.to_owned(),
+            producer_version: env!("CARGO_PKG_VERSION").to_owned(),
+            entries: Vec::new(),
+            unresolved_attributions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn prune_superseded_outputs_removes_stale_revisions_and_preserves_siblings() {
+        let fixture = Fixture::new();
+        ensure_cache_owner(&fixture.root, &fixture.home, "Loctree/aicx").unwrap();
+
+        let rev_a = format!("ov1:{}", "a".repeat(64));
+        let rev_b = format!("ov1:{}", "b".repeat(64));
+        let doc_a = test_overlay_document("Loctree/aicx", &rev_a);
+        let doc_b = test_overlay_document("Loctree/aicx", &rev_b);
+
+        let path_a = fixture.root.join(format!("{rev_a}.json"));
+        let path_b = fixture.root.join(format!("{rev_b}.json"));
+        let side_index = fixture.root.join("side-index.json");
+        let feed_cache = fixture.root.join("catalog-feed-v1.json");
+        let source_slot = fixture
+            .root
+            .join(format!("catalog-source-v1-{}.json", "1".repeat(64)));
+        let lock_file = fixture.root.join("producer-deadbeef.lock");
+        let holder_file = fixture.root.join("producer-deadbeef.lock.holder");
+        let unrelated = fixture.root.join("ov1-existing.json");
+
+        atomic_write_json(&path_a, &doc_a).unwrap();
+        atomic_write_json(&path_b, &doc_b).unwrap();
+        write_output_receipt(&fixture.root, &doc_b).unwrap();
+        fs::write(&side_index, "{}").unwrap();
+        fs::write(&feed_cache, "{}").unwrap();
+        fs::write(&source_slot, "{}").unwrap();
+        fs::write(&lock_file, "").unwrap();
+        fs::write(&holder_file, "{}").unwrap();
+        fs::write(&unrelated, "keep").unwrap();
+
+        let pruned =
+            prune_superseded_outputs(&fixture.root, &fixture.home, "Loctree/aicx", &doc_b).unwrap();
+        assert_eq!(pruned, 1);
+        assert!(!path_a.exists(), "superseded ov1:<A>.json must be removed");
+        assert!(path_b.is_file(), "current ov1:<B>.json must be preserved");
+        assert!(fixture.root.join("materialized-output-v1.json").is_file());
+        assert!(fixture.root.join("catalog-cache-owner-v1.json").is_file());
+        assert!(side_index.is_file());
+        assert!(feed_cache.is_file());
+        assert!(source_slot.is_file());
+        assert!(lock_file.is_file());
+        assert!(holder_file.is_file());
+        assert_eq!(fs::read_to_string(&unrelated).unwrap(), "keep");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prune_superseded_outputs_never_unlinks_symlinks_or_directories() {
+        let fixture = Fixture::new();
+        ensure_cache_owner(&fixture.root, &fixture.home, "Loctree/aicx").unwrap();
+
+        let rev_b = format!("ov1:{}", "b".repeat(64));
+        let doc_b = test_overlay_document("Loctree/aicx", &rev_b);
+        atomic_write_json(&fixture.root.join(format!("{rev_b}.json")), &doc_b).unwrap();
+        write_output_receipt(&fixture.root, &doc_b).unwrap();
+
+        let outside = fixture.temp_root.join("outside-target.json");
+        fs::write(&outside, "must-survive").unwrap();
+        let symlink_ov1 = fixture.root.join("ov1:fake.json");
+        std::os::unix::fs::symlink(&outside, &symlink_ov1).unwrap();
+
+        let dir_ov1 = fixture.root.join("ov1:dir.json");
+        fs::create_dir_all(dir_ov1.join("nested")).unwrap();
+        fs::write(dir_ov1.join("nested/keep.txt"), "keep").unwrap();
+
+        let non_ov1 = fixture.root.join("notes.json");
+        fs::write(&non_ov1, "keep").unwrap();
+
+        let pruned =
+            prune_superseded_outputs(&fixture.root, &fixture.home, "Loctree/aicx", &doc_b).unwrap();
+        assert_eq!(pruned, 0);
+        assert!(fs::symlink_metadata(&symlink_ov1).is_ok());
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "must-survive");
+        assert!(dir_ov1.join("nested/keep.txt").is_file());
+        assert!(non_ov1.is_file());
+    }
+
+    #[test]
+    fn prune_superseded_outputs_refuses_unowned_or_mismatched_owner_roots() {
+        let fixture = Fixture::new();
+        let rev_a = format!("ov1:{}", "a".repeat(64));
+        let rev_b = format!("ov1:{}", "b".repeat(64));
+        let doc_a = test_overlay_document("Loctree/aicx", &rev_a);
+        let doc_b = test_overlay_document("Loctree/aicx", &rev_b);
+        let path_a = fixture.root.join(format!("{rev_a}.json"));
+        let path_b = fixture.root.join(format!("{rev_b}.json"));
+        atomic_write_json(&path_a, &doc_a).unwrap();
+        atomic_write_json(&path_b, &doc_b).unwrap();
+        write_output_receipt(&fixture.root, &doc_b).unwrap();
+
+        // 1. Unowned root (missing catalog-cache-owner-v1.json) fails closed.
+        let unowned_err =
+            prune_superseded_outputs(&fixture.root, &fixture.home, "Loctree/aicx", &doc_b)
+                .unwrap_err();
+        assert!(unowned_err.to_string().contains("no valid owner marker"));
+        assert!(path_a.is_file());
+
+        // 2. Mismatched repo owner fails closed.
+        ensure_cache_owner(&fixture.root, &fixture.home, "other/repo").unwrap();
+        let mismatch_err =
+            prune_superseded_outputs(&fixture.root, &fixture.home, "Loctree/aicx", &doc_b)
+                .unwrap_err();
+        assert!(mismatch_err.to_string().contains("owner mismatch"));
+        assert!(path_a.is_file());
+
+        // 3. Missing/mismatched receipt fails closed even with valid owner.
+        fs::remove_file(fixture.root.join("catalog-cache-owner-v1.json")).unwrap();
+        ensure_cache_owner(&fixture.root, &fixture.home, "Loctree/aicx").unwrap();
+        write_output_receipt(&fixture.root, &doc_a).unwrap();
+        let receipt_err =
+            prune_superseded_outputs(&fixture.root, &fixture.home, "Loctree/aicx", &doc_b)
+                .unwrap_err();
+        assert!(
+            receipt_err
+                .to_string()
+                .contains("receipt missing or mismatched")
+        );
+        assert!(path_a.is_file());
     }
 }

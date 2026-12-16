@@ -2289,6 +2289,13 @@ pub(crate) enum Commands {
         #[arg(long)]
         prune_empty_bodies: bool,
 
+        /// Prune unreferenced `ov1:*.json` overlay snapshots under
+        /// `$AICX_HOME/overlay-index-v1/` (any snapshot not matching its
+        /// bucket's valid `materialized-output-v1.json` receipt). Safe:
+        /// derived cache only; honors `--dry-run`.
+        #[arg(long)]
+        prune_overlay_cache: bool,
+
         /// Plan the one-time project-identity migration: persisted index.json
         /// key casing → GitHub nameWithOwner canon (lowercase, the
         /// fresh-derivation form), legacy `store/` directory normalization,
@@ -2327,6 +2334,7 @@ pub(crate) enum Commands {
                 "dry_run",
                 "rebuild_sidecars",
                 "prune_empty_bodies",
+                "prune_overlay_cache",
                 "migrate_identities",
                 "apply",
                 "restore_quarantine",

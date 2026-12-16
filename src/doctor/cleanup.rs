@@ -155,6 +155,7 @@ pub(crate) fn base_doctor_options(verbose: bool, smoke: bool) -> DoctorOptions {
         apply_prune_empty_bodies: false,
         migrate_identities: false,
         apply_migrate_identities: false,
+        prune_overlay_cache: false,
         check_dedup: false,
         verbose,
         smoke,
@@ -195,6 +196,17 @@ pub(crate) fn actionable_fixes(report: &DoctorReport) -> Vec<DoctorFixChoice> {
             id: DoctorFixId::QuarantineEmptyBodies,
             title: DoctorFixId::QuarantineEmptyBodies.title().to_string(),
             detail: "recoverable move to empty-body quarantine".to_string(),
+        });
+    }
+    if matches!(
+        report.overlay_cache.severity,
+        Severity::Critical | Severity::Warning
+    ) {
+        choices.push(DoctorFixChoice {
+            id: DoctorFixId::PruneOverlayCache,
+            title: DoctorFixId::PruneOverlayCache.title().to_string(),
+            detail: "derived ov1 overlay snapshots not referenced by materialized-output-v1.json"
+                .to_string(),
         });
     }
     choices
@@ -286,6 +298,10 @@ pub(crate) async fn apply_cleanup_action(
             apply_prune_empty_bodies: true,
             ..base_doctor_options(verbose, smoke)
         },
+        DoctorFixId::PruneOverlayCache => DoctorOptions {
+            prune_overlay_cache: true,
+            ..base_doctor_options(verbose, smoke)
+        },
     };
     let report = run_at(base, &opts).await?;
     Ok(if report.fixes_applied.is_empty() {
@@ -339,6 +355,17 @@ pub(crate) fn dry_run_preview(base: &Path, fix: DoctorFixId) -> Result<DoctorDry
                 summary.push(format!("frame_kind {kind}: {count}"));
             }
             summary
+        }
+        DoctorFixId::PruneOverlayCache => {
+            let preview = crate::overlay::prune_overlay_cache_at(base, true)?;
+            if preview.removed_files == 0 {
+                vec!["No unreferenced overlay ov1 snapshots found.".to_string()]
+            } else {
+                vec![format!(
+                    "Would remove {} unreferenced ov1 snapshot(s) across {} bucket(s) ({} bytes reclaimable).",
+                    preview.removed_files, preview.buckets_cleaned, preview.reclaimed_bytes
+                )]
+            }
         }
     };
     Ok(DoctorDryRunPreview {

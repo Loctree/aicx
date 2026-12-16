@@ -355,6 +355,7 @@ fn read_only_doctor_opts() -> aicx::doctor::DoctorOptions {
         apply_prune_empty_bodies: false,
         migrate_identities: false,
         apply_migrate_identities: false,
+        prune_overlay_cache: false,
         check_dedup: false,
         verbose: false,
         smoke: false,

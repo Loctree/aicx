@@ -212,8 +212,8 @@ async fn run_deep_impl(
     hb.stop();
     phase.finish_ok(format!("{}; {scope_summary}", canonical_store.detail));
 
-    // ---- doctor_index_scan: semantic index freshness + consistency ----
-    let phase = Phase::start(reporter.clone(), "doctor_index_scan", Some(2));
+    // ---- doctor_index_scan: semantic index freshness + consistency + overlay cache ----
+    let phase = Phase::start(reporter.clone(), "doctor_index_scan", Some(3));
     let hb = Heartbeat::spawn_with_backoff(
         phase.clone(),
         Duration::from_millis(500),
@@ -229,6 +229,11 @@ async fn run_deep_impl(
         check!(phase, hb, move || check_index_consistency(&base))
     };
     phase.tick(2);
+    let mut overlay_cache = {
+        let base = base.to_path_buf();
+        check!(phase, hb, move || check_overlay_cache(&base))
+    };
+    phase.tick(3);
     hb.stop();
     phase.finish_ok("index scans complete");
 
@@ -277,6 +282,7 @@ async fn run_deep_impl(
     let wants_fixes = opts.rebuild_steer_index
         || opts.fix_buckets
         || opts.migrate_identities
+        || opts.prune_overlay_cache
         || (opts.prune_empty_bodies && opts.apply_prune_empty_bodies);
     let mut fix_phase = if wants_fixes {
         let phase = Phase::start(reporter.clone(), "doctor_fix", None);
@@ -464,6 +470,49 @@ async fn run_deep_impl(
         }
     }
 
+    if opts.prune_overlay_cache {
+        let dry = opts.dry_run;
+        let prefix = if dry { "[dry-run] " } else { "" };
+        match crate::overlay::prune_overlay_cache_at(base, dry) {
+            Ok(report) => {
+                if report.removed_files == 0
+                    && report.skipped_busy_buckets == 0
+                    && report.skipped_unowned_buckets == 0
+                    && report.errors.is_empty()
+                {
+                    fixes_applied
+                        .push("no unreferenced overlay ov1 snapshots to prune".to_string());
+                } else {
+                    if report.removed_files > 0 {
+                        let verb = if dry { "would prune" } else { "pruned" };
+                        fixes_applied.push(format!(
+                            "{prefix}{verb} {} unreferenced ov1 snapshot(s) across {} bucket(s) ({})",
+                            report.removed_files,
+                            report.buckets_cleaned,
+                            format_bytes_human(report.reclaimed_bytes),
+                        ));
+                    }
+                    if report.skipped_busy_buckets > 0 {
+                        fixes_applied.push(format!(
+                            "{prefix}skipped {} busy overlay bucket(s) held by active producer",
+                            report.skipped_busy_buckets
+                        ));
+                    }
+                    if report.skipped_unowned_buckets > 0 {
+                        fixes_applied.push(format!(
+                            "{prefix}skipped {} unowned or mismatched-owner overlay bucket(s)",
+                            report.skipped_unowned_buckets
+                        ));
+                    }
+                    for error in report.errors.iter().take(5) {
+                        fixes_applied.push(format!("{prefix}overlay cache prune note: {error}"));
+                    }
+                }
+            }
+            Err(e) => fixes_applied.push(format!("{prefix}overlay cache prune skipped: {e}")),
+        }
+    }
+
     if let Some((phase, hb)) = fix_phase.take() {
         hb.stop();
         phase.finish_ok(format!("{} remediation line(s)", fixes_applied.len()));
@@ -471,10 +520,11 @@ async fn run_deep_impl(
 
     if opts.rebuild_steer_index
         || opts.fix_buckets
+        || opts.prune_overlay_cache
         || apply_empty_bodies
         || (opts.migrate_identities && opts.apply_migrate_identities)
     {
-        let phase = Phase::start(reporter.clone(), "doctor_recheck", Some(13));
+        let phase = Phase::start(reporter.clone(), "doctor_recheck", Some(14));
         let hb = Heartbeat::spawn_with_backoff(
             phase.clone(),
             Duration::from_millis(500),
@@ -553,6 +603,11 @@ async fn run_deep_impl(
             check!(phase, hb, move || check_context_corpus(&base))
         };
         phase.tick(13);
+        overlay_cache = {
+            let base = base.to_path_buf();
+            check!(phase, hb, move || check_overlay_cache(&base))
+        };
+        phase.tick(14);
         hb.stop();
         phase.finish_ok("post-fix recheck complete");
     }
@@ -579,6 +634,7 @@ async fn run_deep_impl(
         content_dedup.severity,
         context_corpus.severity,
         continuity_freshness.severity,
+        overlay_cache.severity,
     ]);
 
     Ok(Some(DoctorReport {
@@ -602,6 +658,7 @@ async fn run_deep_impl(
         aicx_home,
         binary_pair,
         http_auth_token,
+        overlay_cache,
         rebuild_sidecars_script,
         prune_empty_bodies_script,
         fixes_applied,
@@ -872,6 +929,118 @@ fn check_context_corpus_fast(base: &Path, budget: &mut FsBudget) -> CheckResult 
     unmeasured_in_fast("context_corpus", "context-corpus batch walk")
 }
 
+fn format_bytes_human(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = KIB * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+    let value = bytes as f64;
+    if value >= GIB {
+        format!("{:.2} GiB", value / GIB)
+    } else if value >= MIB {
+        format!("{:.2} MiB", value / MIB)
+    } else if value >= KIB {
+        format!("{:.1} KiB", value / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn format_overlay_cache_result(audit: crate::overlay::OverlayCacheAudit) -> CheckResult {
+    if audit.stale_files > 0 {
+        let partial = if audit.budget_exhausted {
+            " (partial fast scan)"
+        } else {
+            ""
+        };
+        return CheckResult {
+            name: "overlay_cache".to_string(),
+            severity: Severity::Warning,
+            detail: format!(
+                "overlay-index-v1: {} unreferenced ov1 snapshot(s) across {} bucket(s) ({} reclaimable){partial}",
+                audit.stale_files,
+                audit.stale_buckets,
+                format_bytes_human(audit.stale_bytes),
+            ),
+            recommendation: Some(
+                "Run `aicx doctor --prune-overlay-cache` (or `aicx doctor --yes`) to remove unreferenced ov1 snapshots"
+                    .to_string(),
+            ),
+        };
+    }
+    if audit.budget_exhausted {
+        return unmeasured_in_fast("overlay_cache", "overlay-index-v1 snapshot scan");
+    }
+    if audit.skipped_buckets > 0 {
+        return CheckResult {
+            name: "overlay_cache".to_string(),
+            severity: Severity::Warning,
+            detail: format!(
+                "overlay-index-v1: {} bucket(s) inspected, {} bucket(s) skipped due to unreadable metadata",
+                audit.buckets_scanned, audit.skipped_buckets
+            ),
+            recommendation: Some(
+                "Inspect permissions or symlinks under ~/.aicx/overlay-index-v1/".to_string(),
+            ),
+        };
+    }
+    CheckResult {
+        name: "overlay_cache".to_string(),
+        severity: Severity::Green,
+        detail: if audit.buckets_scanned == 0 {
+            "overlay-index-v1: empty (no overlay cache buckets)".to_string()
+        } else {
+            format!(
+                "overlay-index-v1: {} bucket(s) clean (0 unreferenced ov1 snapshots)",
+                audit.buckets_scanned
+            )
+        },
+        recommendation: None,
+    }
+}
+
+pub(crate) fn check_overlay_cache(base: &Path) -> CheckResult {
+    match crate::overlay::inspect_overlay_cache_at(base, None) {
+        Ok(audit) => format_overlay_cache_result(audit),
+        Err(error) => CheckResult {
+            name: "overlay_cache".to_string(),
+            severity: Severity::Warning,
+            detail: format!("overlay-index-v1 inspection failed: {error}"),
+            recommendation: Some(
+                "Inspect ~/.aicx/overlay-index-v1/ for symlinks or permission issues".to_string(),
+            ),
+        },
+    }
+}
+
+fn check_overlay_cache_fast(base: &Path, budget: &mut FsBudget) -> CheckResult {
+    if budget.exhausted() {
+        return unmeasured_in_fast("overlay_cache", "overlay-index-v1 snapshot scan");
+    }
+    let remaining = budget.limit.saturating_sub(budget.used).max(1);
+    match crate::overlay::inspect_overlay_cache_at(base, Some(remaining)) {
+        Ok(audit) => {
+            if audit.budget_exhausted {
+                budget.charge(remaining);
+            } else {
+                budget.charge(1 + audit.buckets_scanned);
+            }
+            format_overlay_cache_result(audit)
+        }
+        Err(error) => {
+            budget.charge(1);
+            CheckResult {
+                name: "overlay_cache".to_string(),
+                severity: Severity::Warning,
+                detail: format!("overlay-index-v1 inspection failed: {error}"),
+                recommendation: Some(
+                    "Inspect ~/.aicx/overlay-index-v1/ for symlinks or permission issues"
+                        .to_string(),
+                ),
+            }
+        }
+    }
+}
+
 /// The bounded fast health pass. Reads metadata, leases, manifests, lock
 /// state, and sampled invariants under `budget`; never a recursive payload
 /// scan. Exposed with an explicit budget for the instrumented tests.
@@ -907,6 +1076,7 @@ pub(crate) async fn run_fast_impl(
         }
     };
     let context_corpus = check_context_corpus_fast(base, budget);
+    let overlay_cache = check_overlay_cache_fast(base, budget);
     let continuity_freshness = check_continuity_freshness(base);
     let aicx_home = check_aicx_home(base);
     let binary_pair = check_binary_pair();
@@ -929,6 +1099,7 @@ pub(crate) async fn run_fast_impl(
         content_dedup.severity,
         context_corpus.severity,
         continuity_freshness.severity,
+        overlay_cache.severity,
     ]);
 
     DoctorReport {
@@ -952,6 +1123,7 @@ pub(crate) async fn run_fast_impl(
         aicx_home,
         binary_pair,
         http_auth_token,
+        overlay_cache,
         rebuild_sidecars_script: None,
         prune_empty_bodies_script: None,
         fixes_applied: Vec::new(),
@@ -2669,6 +2841,7 @@ mod fast_health_budget_tests {
             apply_prune_empty_bodies: false,
             migrate_identities: false,
             apply_migrate_identities: false,
+            prune_overlay_cache: false,
             check_dedup: false,
             verbose: false,
             smoke: false,

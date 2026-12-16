@@ -62,7 +62,12 @@ owns these files; isolated calls never fall back to the operator's global home.
 `materialized-output-v1.json` binds an emitted document to its revision and
 checksum. Older output documents without that receipt are rematerialized once,
 reusing surviving side-index identities and embeddings rather than trusting a
-potentially stale pre-fix document.
+potentially stale pre-fix document. Once a new `ov1:<revision>.json` document
+and its `materialized-output-v1.json` receipt are atomically committed (or
+verified on a warm cache hit while holding the exclusive producer lock),
+superseded regular `ov1:*.json` snapshots in that cache directory are pruned
+automatically; symlinks, directories, `side-index.json`, receipts, feeds,
+source slots, and locks are never touched.
 
 On Unix, overlay JSON files are created owner-only (`0600`) at the temporary
 file's creation, before payload bytes are written. Atomic replacement keeps
@@ -184,11 +189,14 @@ absent.
 After a complete cacheable feed is published, AICX removes only immediate,
 regular, non-symlink `catalog-source-v1-<64 lowercase hex>.json` slots that no
 longer correspond to a current readable catalog source. This covers a removed
-catalog row, a stable missing source, and a replaced source path. Cleanup never
-targets source files, revisioned `ov1:` documents, the side index, locks,
-directories, symlinks, or unrelated names. Unavailable sources, parser errors,
-and uncacheable partial reads suppress cleanup; a later successful run retries
-an orphan left by a crash or removal error.
+catalog row, a stable missing source, and a replaced source path. Source-slot
+cleanup never targets source files, revisioned `ov1:` documents, the side
+index, locks, directories, symlinks, or unrelated names (superseded `ov1:*.json`
+rotation runs separately only after the new output document and
+`materialized-output-v1.json` receipt are committed under the producer lock and
+validated cache ownership). Unavailable sources, parser errors, and uncacheable
+partial reads suppress cleanup; a later successful run retries an orphan left
+by a crash or removal error.
 
 The producer uses AICX's existing OS advisory locks, not an age-only lock file.
 The same repo and resolved index root share one producer across worktrees.

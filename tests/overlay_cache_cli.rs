@@ -595,3 +595,81 @@ fn live_advisory_owner_blocks_producer_even_when_lock_file_is_old() {
     let (_, stats) = successful_output(child.wait_with_output().unwrap());
     assert_eq!(parsed(&stats), 2);
 }
+
+fn overlay_output_names(root: &Path) -> Vec<String> {
+    let mut names = fs::read_dir(root)
+        .unwrap()
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let name = entry.file_name().to_str()?.to_owned();
+            (name.starts_with("ov1:") && name.ends_with(".json")).then_some(name)
+        })
+        .collect::<Vec<_>>();
+    names.sort();
+    names
+}
+
+#[test]
+fn overlay_publish_prunes_superseded_ov1_snapshots_and_preserves_siblings() {
+    let fixture = Fixture::new("rotate-ov1");
+    let cache_root = fixture.cache_root();
+
+    let (first, _) = fixture.run(false);
+    let rev_a = first["overlay_revision"].as_str().unwrap().to_owned();
+    assert_eq!(
+        overlay_output_names(&cache_root),
+        vec![format!("{rev_a}.json")]
+    );
+    assert!(cache_root.join("side-index.json").is_file());
+    assert!(cache_root.join("materialized-output-v1.json").is_file());
+
+    // Advance the source stream so the overlay revision rolls to rev_b.
+    fixture.write_source(0, "preserve historical evidence and rotate stale snapshots");
+    let (second, _) = fixture.run(false);
+    let rev_b = second["overlay_revision"].as_str().unwrap().to_owned();
+    assert_ne!(rev_a, rev_b);
+    assert_eq!(
+        overlay_output_names(&cache_root),
+        vec![format!("{rev_b}.json")]
+    );
+    assert!(
+        !cache_root.join(format!("{rev_a}.json")).exists(),
+        "superseded ov1:<A>.json must be pruned after rev B and its receipt commit"
+    );
+    assert!(cache_root.join("side-index.json").is_file());
+    assert!(cache_root.join("materialized-output-v1.json").is_file());
+}
+
+#[test]
+fn warm_overlay_cache_hit_prunes_stale_ov1_and_skips_symlinks() {
+    let fixture = Fixture::new("warm-prune-ov1");
+    let cache_root = fixture.cache_root();
+
+    let (doc, _) = fixture.run(false);
+    let rev = doc["overlay_revision"].as_str().unwrap().to_owned();
+    let current_file = format!("{rev}.json");
+
+    // Plant a stale regular snapshot, a symlink named ov1:fake.json, and a non-ov1 file.
+    let stale = cache_root.join("ov1:stale-prior-snapshot.json");
+    fs::write(&stale, "{}").unwrap();
+    let outside = fixture.root.join("outside-target.json");
+    fs::write(&outside, "must-not-unlink").unwrap();
+    let fake_link = cache_root.join("ov1:fake.json");
+    symlink(&outside, &fake_link).unwrap();
+    let unrelated = cache_root.join("notes.json");
+    fs::write(&unrelated, "keep").unwrap();
+
+    let (warm_doc, warm_stats) = fixture.run(false);
+    assert_eq!(warm_doc["overlay_revision"], doc["overlay_revision"]);
+    assert_eq!(stat(&warm_stats, "feed_cache_hit"), "true");
+    assert!(
+        !stale.exists(),
+        "warm cache hit must prune stale regular ov1 files"
+    );
+    assert!(cache_root.join(&current_file).is_file());
+    assert!(fs::symlink_metadata(&fake_link).is_ok());
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "must-not-unlink");
+    assert_eq!(fs::read_to_string(&unrelated).unwrap(), "keep");
+    assert!(cache_root.join("side-index.json").is_file());
+    assert!(cache_root.join("materialized-output-v1.json").is_file());
+}

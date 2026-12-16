@@ -2718,6 +2718,7 @@ fn doctor_deep_routing_covers_fix_scan_and_oracle_requests() {
         apply_prune_empty_bodies: false,
         migrate_identities: false,
         apply_migrate_identities: false,
+        prune_overlay_cache: false,
         check_dedup: false,
         verbose: false,
         smoke: false,
@@ -2753,6 +2754,10 @@ fn doctor_deep_routing_covers_fix_scan_and_oracle_requests() {
         },
         aicx::doctor::DoctorOptions {
             migrate_identities: true,
+            ..base.clone()
+        },
+        aicx::doctor::DoctorOptions {
+            prune_overlay_cache: true,
             ..base.clone()
         },
         aicx::doctor::DoctorOptions {

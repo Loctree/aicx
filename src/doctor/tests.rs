@@ -101,6 +101,7 @@ fn test_check_embedder_warmth_without_smoke_returns_skipped() {
         apply_prune_empty_bodies: false,
         migrate_identities: false,
         apply_migrate_identities: false,
+        prune_overlay_cache: false,
         check_dedup: false,
         verbose: false,
         smoke: false,
@@ -226,6 +227,7 @@ fn oracle_readiness_is_ready_when_semantic_and_freshness_are_green() {
         aicx_home: CheckResult::default(),
         binary_pair: CheckResult::default(),
         http_auth_token: CheckResult::default(),
+        overlay_cache: CheckResult::default(),
         rebuild_sidecars_script: None,
         prune_empty_bodies_script: None,
         fixes_applied: Vec::new(),
@@ -638,6 +640,7 @@ fn apply_prune_empty_bodies_moves_chunks_to_quarantine_and_rechecks() {
         apply_prune_empty_bodies: true,
         migrate_identities: false,
         apply_migrate_identities: false,
+        prune_overlay_cache: false,
         check_dedup: false,
         verbose: false,
         smoke: false,
@@ -718,6 +721,7 @@ fn test_doctor_sidecars_and_coverage_share_check_result() {
         apply_prune_empty_bodies: false,
         migrate_identities: false,
         apply_migrate_identities: false,
+        prune_overlay_cache: false,
         check_dedup: false,
         verbose: false,
         smoke: false,
@@ -1251,4 +1255,102 @@ fn unique_test_dir(label: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
     tmp
+}
+
+#[test]
+fn doctor_detects_and_prunes_unreferenced_overlay_snapshots() {
+    use sha2::{Digest, Sha256};
+
+    let tmp = unique_test_dir("overlay-cache-prune");
+    let bucket = tmp.join("overlay-index-v1").join("abcdef0123456789");
+    std::fs::create_dir_all(&bucket).unwrap();
+
+    let canonical_home = tmp.canonicalize().unwrap();
+    let home_digest = format!(
+        "{:x}",
+        Sha256::digest(
+            serde_json::to_vec(&(
+                "aicx.overlay.catalog-cache-owner.v1",
+                canonical_home.to_string_lossy().as_ref()
+            ))
+            .unwrap()
+        )
+    );
+    std::fs::write(
+        bucket.join("catalog-cache-owner-v1.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "aicx.overlay.catalog-cache-owner.v1",
+            "repo_id": "Loctree/aicx",
+            "canonical_home_digest": home_digest,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let keep_rev = format!("ov1:{}", "a".repeat(64));
+    let stale_rev = format!("ov1:{}", "b".repeat(64));
+    let keep_path = bucket.join(format!("{keep_rev}.json"));
+    let stale_path = bucket.join(format!("{stale_rev}.json"));
+    let side_index = bucket.join("side-index.json");
+    std::fs::write(&keep_path, "{\"keep\":true}").unwrap();
+    std::fs::write(&stale_path, "{\"stale\":true}").unwrap();
+    std::fs::write(&side_index, "{}").unwrap();
+    std::fs::write(
+        bucket.join("materialized-output-v1.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "aicx.overlay.catalog-feed.v4",
+            "revision": keep_rev,
+            "checksum": "deadbeef",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    #[cfg(unix)]
+    let outside = {
+        let outside = tmp.join("outside.json");
+        std::fs::write(&outside, "keep-outside").unwrap();
+        std::os::unix::fs::symlink(&outside, bucket.join("ov1:fake.json")).unwrap();
+        outside
+    };
+
+    let detected = check_overlay_cache(&tmp);
+    assert_eq!(detected.severity, Severity::Warning);
+    assert!(detected.detail.contains("1 unreferenced ov1 snapshot(s)"));
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+
+    // Dry-run must leave stale snapshot untouched.
+    let dry_opts = DoctorOptions {
+        prune_overlay_cache: true,
+        dry_run: true,
+        ..crate::doctor::cleanup::base_doctor_options(false, false)
+    };
+    let dry_report = rt.block_on(run_at(&tmp, &dry_opts)).unwrap();
+    assert!(stale_path.is_file());
+    assert!(
+        dry_report
+            .fixes_applied
+            .iter()
+            .any(|line| line.contains("[dry-run] would prune 1 unreferenced ov1 snapshot(s)"))
+    );
+
+    // Real prune removes only stale_path and preserves keep_path, side-index, and symlink.
+    let prune_opts = DoctorOptions {
+        prune_overlay_cache: true,
+        ..crate::doctor::cleanup::base_doctor_options(false, false)
+    };
+    let report = rt.block_on(run_at(&tmp, &prune_opts)).unwrap();
+    assert_eq!(report.overlay_cache.severity, Severity::Green);
+    assert!(!stale_path.exists());
+    assert!(keep_path.is_file());
+    assert!(side_index.is_file());
+    assert!(bucket.join("materialized-output-v1.json").is_file());
+    #[cfg(unix)]
+    {
+        assert!(std::fs::symlink_metadata(bucket.join("ov1:fake.json")).is_ok());
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep-outside");
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp);
 }

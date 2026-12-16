@@ -46,6 +46,7 @@ pub fn format_report_text(report: &DoctorReport, verbose: bool) -> String {
         &report.aicx_home,
         &report.binary_pair,
         &report.http_auth_token,
+        &report.overlay_cache,
     ];
     for check in checks {
         out.push_str(&format!(
