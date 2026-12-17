@@ -5,10 +5,45 @@
 //!
 //! 𝚅𝚒𝚋𝚎𝚌𝚛𝚊𝚏𝚝𝚎𝚍. with AI Agents by Vetcoders (c)2024-2026 LibraxisAI
 
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 const MAX_SECRETS_ENV_BYTES: u64 = 128 * 1024;
+
+static LOADED_ENV_NAMES: OnceLock<Mutex<HashMap<PathBuf, HashSet<String>>>> = OnceLock::new();
+
+fn normalize_env_file_path(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Record that `env_name` was populated into the process environment from
+/// `path` during startup loading (names only, never values).
+pub fn record_loaded_env_name(path: &Path, env_name: &str) {
+    let canonical = normalize_env_file_path(path);
+    let registry = LOADED_ENV_NAMES.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = registry
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard
+        .entry(canonical)
+        .or_default()
+        .insert(env_name.to_string());
+}
+
+fn was_loaded_from_env_file(path: &Path, env_name: &str) -> bool {
+    let Some(registry) = LOADED_ENV_NAMES.get() else {
+        return false;
+    };
+    let canonical = normalize_env_file_path(path);
+    let guard = registry
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard
+        .get(&canonical)
+        .is_some_and(|names| names.contains(env_name))
+}
 
 /// Where a configured env-var name resolves. The enum never carries a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,12 +91,17 @@ pub fn for_each_accepted_entry(path: &Path, mut apply: impl FnMut(&str, &str)) {
 /// is a symlink or not mode `0600` does not count. The returned status has
 /// no value in it.
 pub fn env_var_source(home: &Path, env_name: &str) -> EnvVarSource {
+    let path = crate::aicx_home::secrets_env_path(home);
     match std::env::var(env_name) {
-        Ok(value) if !value.trim().is_empty() => return EnvVarSource::ProcessEnv,
+        Ok(value) if !value.trim().is_empty() => {
+            if was_loaded_from_env_file(&path, env_name) {
+                return EnvVarSource::SecretsFile;
+            }
+            return EnvVarSource::ProcessEnv;
+        }
         Ok(_) => return EnvVarSource::EmptyInProcess,
         Err(_) => {}
     }
-    let path = crate::aicx_home::secrets_env_path(home);
     match load_env_file_body(&path, false) {
         EnvFileBody::Accepted(entries)
             if entries

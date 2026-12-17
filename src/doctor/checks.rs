@@ -1439,12 +1439,12 @@ pub(crate) fn check_semantic_health(opts: &DoctorOptions, home: &Path, deep: boo
 }
 
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
-fn semantic_inventory_suffix(cfg: &crate::embedder::EmbeddingConfig, home: &Path) -> String {
-    let dense = if crate::vector_index::dense_payload_built_at(home) {
-        "built"
-    } else {
-        "not_built"
-    };
+fn semantic_inventory_suffix(
+    cfg: &crate::embedder::EmbeddingConfig,
+    home: &Path,
+    full_validation: bool,
+) -> String {
+    let dense = crate::vector_index::dense_payload_inventory_at(home, full_validation);
     format!("; backend={} current_dense={dense}", cfg.backend.as_str())
 }
 
@@ -1517,7 +1517,7 @@ fn semantic_health_with(
     deep: bool,
     engine_ping: impl FnOnce() -> std::result::Result<String, String>,
 ) -> CheckResult {
-    let inventory = semantic_inventory_suffix(cfg, home);
+    let inventory = semantic_inventory_suffix(cfg, home, deep || opts.smoke);
     match cfg.backend {
         crate::embedder::BackendPreference::Cloud => {
             let Some(cloud) = cfg.cloud.as_ref() else {
@@ -3007,6 +3007,92 @@ mod fast_health_budget_tests {
             Some(value) => unsafe { std::env::set_var(env_name, value) },
             None => unsafe { std::env::remove_var(env_name) },
         }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
+    #[test]
+    fn fast_semantic_inventory_uses_bounded_header_and_identity_without_whole_payload_hash() {
+        use aicx_retrieve::{
+            ChunkRef, DenseChunkRef, DenseIndex, Distance, MMAP_DENSE_KIND,
+            MMAP_DENSE_PAYLOAD_FILE_NAME, Manifest, MmapDenseAdapter, source_hash_bytes,
+        };
+        use chrono::Utc;
+
+        let (base, cfg) =
+            present_gguf_model("dense-bounded", crate::embedder::BackendPreference::Gguf);
+        let hybrid_root = base.join("indexed/_all/hybrid");
+        let gen_id = "g-bounded-test";
+        let gen_dir = hybrid_root.join("generations").join(gen_id);
+        std::fs::create_dir_all(&gen_dir).unwrap();
+        std::fs::write(hybrid_root.join("CURRENT"), format!("{gen_id}\n")).unwrap();
+
+        let source_hash = "deadbeef";
+        let payload_path = gen_dir.join(MMAP_DENSE_PAYLOAD_FILE_NAME);
+        let mut adapter = MmapDenseAdapter::create(
+            &payload_path,
+            2,
+            Distance::Cosine,
+            source_hash_bytes(source_hash),
+        );
+        adapter
+            .build(&[DenseChunkRef {
+                chunk: ChunkRef {
+                    id: "c1".to_string(),
+                    source_path: "s1".to_string(),
+                    text: "bounded inventory fixture".to_string(),
+                    metadata: serde_json::json!({}),
+                },
+                embedding: vec![1.0, 0.0],
+            }])
+            .unwrap();
+
+        let now = Utc::now();
+        let mut manifest = Manifest {
+            schema_version: "2.0".to_string(),
+            generation_id: gen_id.to_string(),
+            writer_version: "0.17.2".to_string(),
+            build_id: "0.17.2".to_string(),
+            source_chunk_count: 1,
+            source_hash_blake3: hex::encode(source_hash_bytes(source_hash)),
+            semantic_input_contract: None,
+            source_policy_fingerprint: None,
+            dense_payload_blake3: None,
+            dense_payload_identity: None,
+            embedder_model: "fixture".to_string(),
+            embedder_url_hash: "local".to_string(),
+            embedder_dim: 2,
+            embedder_distance: "cosine".to_string(),
+            dense_count: 1,
+            dense_kind: MMAP_DENSE_KIND.to_string(),
+            lexical_commit_id: "tantivy_lexical_v3_folded_dictation".to_string(),
+            lexical_doc_count: 1,
+            build_started_at: now,
+            build_completed_at: now,
+            build_wall_seconds: 0,
+            fusion_algorithm: "rrf".to_string(),
+            fusion_k: 60,
+        };
+        manifest.seal_dense_payload(&gen_dir).unwrap();
+        manifest
+            .write_to_path(&gen_dir.join("manifest.json"))
+            .unwrap();
+
+        // Sealed payload with matching identity + header reports built on fast path.
+        let fast_built = semantic_health_with(&cfg, &opts(), &base, false, || Ok("ok".into()));
+        assert!(fast_built.detail.contains("current_dense=built"));
+
+        // Missing identity receipt avoids whole-payload hashing on fast path -> unknown,
+        // while deep validation opens and verifies the payload -> built.
+        manifest.dense_payload_identity = None;
+        manifest
+            .write_to_path(&gen_dir.join("manifest.json"))
+            .unwrap();
+        let fast_unknown = semantic_health_with(&cfg, &opts(), &base, false, || Ok("ok".into()));
+        assert!(fast_unknown.detail.contains("current_dense=unknown"));
+        let deep_built = semantic_health_with(&cfg, &opts(), &base, true, || Ok("ok".into()));
+        assert!(deep_built.detail.contains("current_dense=built"));
+
         let _ = std::fs::remove_dir_all(&base);
     }
 }

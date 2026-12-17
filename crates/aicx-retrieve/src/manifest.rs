@@ -132,7 +132,63 @@ pub struct Manifest {
     pub fusion_k: u32,
 }
 
+/// Result of a bounded `O(1)` dense payload inventory probe (no metadata scan,
+/// no whole-file BLAKE3 hashing).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DensePayloadProbe {
+    Built,
+    NotBuilt,
+    Unknown,
+}
+
 impl Manifest {
+    /// Bounded `O(1)` fast-path inventory check using only manifest fields,
+    /// the 128-byte mmap header, and the `dense_payload_identity` stat receipt.
+    pub fn probe_dense_payload_fast(&self, generation_dir: &Path) -> DensePayloadProbe {
+        use crate::{Distance, MMAP_DENSE_KIND, MmapDenseAdapter};
+        if self.dense_kind == "optional_not_built" || self.dense_count == 0 {
+            return DensePayloadProbe::NotBuilt;
+        }
+        if self.dense_kind != MMAP_DENSE_KIND
+            || self.embedder_dim == 0
+            || self.validate_against(self).is_err()
+        {
+            return DensePayloadProbe::Unknown;
+        }
+        let distance = match self.embedder_distance.as_str() {
+            "cosine" => Distance::Cosine,
+            "dot" => Distance::Dot,
+            "euclidean" => Distance::Euclidean,
+            _ => return DensePayloadProbe::Unknown,
+        };
+        let Ok(source_hash) = decode_source_hash_blake3(&self.source_hash_blake3) else {
+            return DensePayloadProbe::Unknown;
+        };
+        let payload = generation_dir.join(MMAP_DENSE_PAYLOAD_FILE_NAME);
+        match fs::symlink_metadata(&payload) {
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return DensePayloadProbe::NotBuilt;
+            }
+            Err(_) => return DensePayloadProbe::Unknown,
+        }
+        if MmapDenseAdapter::probe_header_bounded(
+            &payload,
+            self.embedder_dim,
+            distance,
+            self.dense_count,
+            Some(source_hash),
+        )
+        .is_err()
+        {
+            return DensePayloadProbe::Unknown;
+        }
+        match self.matches_dense_payload_identity(generation_dir) {
+            Ok(true) => DensePayloadProbe::Built,
+            Ok(false) | Err(_) => DensePayloadProbe::Unknown,
+        }
+    }
+
     /// Open the actual dense payload bound to this manifest, rather than
     /// interpreting a nonzero count or a file name as a valid generation.
     pub fn open_dense_payload(&self, generation_dir: &Path) -> Result<crate::MmapDenseAdapter> {
