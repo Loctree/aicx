@@ -8162,6 +8162,7 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
         SortOrder::Score => "score",
     });
     let results = telemetry.finalize(
+        &search_query,
         results,
         kind_filter.map(|kind| kind.dir_name()),
         sort_label,

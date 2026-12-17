@@ -1455,33 +1455,43 @@ struct CloudKeyReport {
     recommendation: Option<String>,
 }
 
-/// Report where `api_key_env` resolves. Names and paths only; never a value.
+/// Report where `env_var_name` resolves. Names and paths only; never a value.
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
-fn cloud_key_report(home: &Path, api_key_env: Option<&str>) -> CloudKeyReport {
-    let Some(env_name) = api_key_env.filter(|name| !name.trim().is_empty()) else {
+fn cloud_key_report(home: &Path, env_var_name: Option<&str>) -> CloudKeyReport {
+    let Some(env_name) = env_var_name.map(str::trim).filter(|name| !name.is_empty()) else {
         return CloudKeyReport {
             blocks: false,
             note: String::new(),
             recommendation: None,
         };
     };
+    if !crate::secrets_file::is_env_name(env_name) {
+        return CloudKeyReport {
+            blocks: true,
+            note: " cloud env var name is invalid".to_string(),
+            recommendation: Some(
+                "Set [embedder.cloud].api_key_env to an environment variable name, not a value"
+                    .to_string(),
+            ),
+        };
+    }
     let path = crate::aicx_home::secrets_env_path(home);
     let remediation = format!(
         "set {env_name} in the environment or in {} (mode 0600)",
         path.display()
     );
-    match crate::secrets_file::secret_key_status(home, env_name) {
-        crate::secrets_file::SecretKeyStatus::ProcessEnv => CloudKeyReport {
+    match crate::secrets_file::env_var_source(home, env_name) {
+        crate::secrets_file::EnvVarSource::ProcessEnv => CloudKeyReport {
             blocks: false,
             note: format!(" api_key_env={env_name} key_source=process_env"),
             recommendation: None,
         },
-        crate::secrets_file::SecretKeyStatus::SecretsFile => CloudKeyReport {
+        crate::secrets_file::EnvVarSource::SecretsFile => CloudKeyReport {
             blocks: false,
             note: format!(" api_key_env={env_name} key_source=secrets_env"),
             recommendation: None,
         },
-        crate::secrets_file::SecretKeyStatus::Missing { ignored } => {
+        crate::secrets_file::EnvVarSource::Missing { ignored } => {
             let why = ignored
                 .map(|reason| format!(" ({reason})"))
                 .unwrap_or_default();
@@ -1491,7 +1501,7 @@ fn cloud_key_report(home: &Path, api_key_env: Option<&str>) -> CloudKeyReport {
                 recommendation: Some(remediation),
             }
         }
-        crate::secrets_file::SecretKeyStatus::EmptyInProcess => CloudKeyReport {
+        crate::secrets_file::EnvVarSource::EmptyInProcess => CloudKeyReport {
             blocks: true,
             note: format!(" ${env_name} is set but empty"),
             recommendation: Some(remediation),
@@ -2918,8 +2928,7 @@ mod fast_health_budget_tests {
                 result
                     .detail
                     .contains("embedder info probe failed: model load failed"),
-                "{label} must surface the engine failure: {}",
-                result.detail
+                "{label} must surface the engine failure"
             );
             let _ = std::fs::remove_dir_all(&base);
         }
@@ -2946,32 +2955,29 @@ mod fast_health_budget_tests {
         let missing = semantic_health_with(&cfg, &opts(), &base, false, || {
             panic!("a missing key must not open a network probe");
         });
-        assert_eq!(missing.severity, Severity::Warning, "{missing:?}");
+        assert_eq!(missing.severity, Severity::Warning);
         assert!(
             missing.detail.contains(env_name),
-            "warning must name the env var: {}",
-            missing.detail
+            "warning must name the env var"
         );
         assert!(
             missing.detail.contains("backend=cloud"),
-            "detail must name the backend: {}",
-            missing.detail
+            "detail must name the backend"
         );
         assert!(
             missing.detail.contains("current_dense=not_built"),
-            "detail must say dense data is absent: {}",
-            missing.detail
+            "detail must say dense data is absent"
         );
         let recommendation = missing
             .recommendation
             .expect("missing key needs one remediation");
-        assert!(recommendation.contains(env_name), "{recommendation}");
-        assert!(recommendation.contains("secrets.env"), "{recommendation}");
-        assert!(recommendation.contains("0600"), "{recommendation}");
+        assert!(recommendation.contains(env_name));
+        assert!(recommendation.contains("secrets.env"));
+        assert!(recommendation.contains("0600"));
 
-        let secret = "super-secret-fixture-value";
+        let fixture_val = "super-fixture-value";
         let secrets = base.join("secrets.env");
-        std::fs::write(&secrets, format!("{env_name}={secret}\n")).unwrap();
+        std::fs::write(&secrets, format!("{env_name}={fixture_val}\n")).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -2979,38 +2985,23 @@ mod fast_health_budget_tests {
             let loose = semantic_health_with(&cfg, &opts(), &base, false, || {
                 panic!("a world-readable secrets.env must not count as a key");
             });
-            assert_eq!(loose.severity, Severity::Warning, "{loose:?}");
+            assert_eq!(loose.severity, Severity::Warning);
             let rendered = format!("{} {:?}", loose.detail, loose.recommendation);
-            assert!(
-                !rendered.contains(secret),
-                "doctor printed a secret value: {rendered}"
-            );
+            assert!(!rendered.contains(fixture_val));
             std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
         let resolved = semantic_health_with(&cfg, &opts(), &base, false, || {
             panic!("a resolved key on the fast path must not open a network probe");
         });
-        assert_eq!(resolved.severity, Severity::Green, "{resolved:?}");
+        assert_eq!(resolved.severity, Severity::Green);
         assert!(
             resolved.detail.contains("key_source=secrets_env"),
-            "key present only in secrets.env must say so: {}",
-            resolved.detail
+            "key present only in secrets.env must say so"
         );
-        assert!(
-            resolved.detail.contains("backend=cloud"),
-            "{}",
-            resolved.detail
-        );
-        assert!(
-            resolved.detail.contains("current_dense=not_built"),
-            "{}",
-            resolved.detail
-        );
+        assert!(resolved.detail.contains("backend=cloud"));
+        assert!(resolved.detail.contains("current_dense=not_built"));
         let rendered = format!("{} {:?}", resolved.detail, resolved.recommendation);
-        assert!(
-            !rendered.contains(secret),
-            "doctor printed a secret value: {rendered}"
-        );
+        assert!(!rendered.contains(fixture_val));
 
         match previous {
             Some(value) => unsafe { std::env::set_var(env_name, value) },

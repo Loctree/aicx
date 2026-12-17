@@ -95,22 +95,96 @@ resolve_native_aicx_bin() {
   printf '%s' "$bin"
 }
 
-# A previous plist is only worth restoring on rollback when it is clean: no
-# secret-named EnvironmentVariables key and no interpreter/script loop. Key
-# NAMES are reported, never values.
-plist_secret_keys() {
-  grep -Eio '<key>[^<]*(API_KEY|TOKEN|SECRET|PASSWORD)</key>' "$1" 2>/dev/null \
-    | sed -e 's/<key>//' -e 's/<\/key>//' || true
-}
+# A previous plist is only worth restoring on rollback when it is not an
+# interpreter/script loop. Secret-named keys are migrated before that check.
+# Key NAMES are reported, never values.
 plist_is_restorable() {
   local file="$1"
-  if [ -n "$(plist_secret_keys "$file")" ]; then
-    return 1
-  fi
   if grep -Eiq 'python|\.py</string>' "$file" 2>/dev/null; then
     return 1
   fi
   return 0
+}
+
+# AICX_PLIST_SECRET_HELPER is the embedded path used by `bash -s` (no $0 sibling).
+plist_secret_helper() {
+  if [ -n "${AICX_PLIST_SECRET_HELPER:-}" ] && [ -f "$AICX_PLIST_SECRET_HELPER" ]; then
+    printf '%s\n' "$AICX_PLIST_SECRET_HELPER"
+    return 0
+  fi
+  local source_path="${BASH_SOURCE[0]:-}"
+  if [ -n "$source_path" ] && [ -f "$source_path" ]; then
+    local beside
+    beside="$(cd "$(dirname "$source_path")" && pwd)/plist_secret_migrate.py"
+    if [ -f "$beside" ]; then
+      printf '%s\n' "$beside"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+# Return 0 when migration must run. Return 1 only when the plist was parsed
+# and its EnvironmentVariables dict has no secret-named key. A missing dict
+# is clean and does not need python3. macOS plutil writes that missing-key
+# error to stdout when -o - is set, not to stderr. When the dict exists,
+# classification is `scan` on the migration helper: the same SECRET_NAME
+# predicate migrate uses, applied to decoded keys. A missing helper or a
+# failed scan returns 0 so the plist is not overwritten.
+plist_needs_secret_migration() {
+  local file="$1"
+  local status=0 err helper
+  if [ ! -f "$file" ]; then
+    return 1
+  fi
+  err="$(mktemp "${TMPDIR:-/tmp}/aicx-plist-check.XXXXXX")"
+  plutil -extract EnvironmentVariables json -o - "$file" >"$err" 2>&1 || status=$?
+  if [ "$status" -ne 0 ]; then
+    if grep -q "No value at that key path" "$err"; then
+      rm -f "$err"
+      return 1
+    fi
+    rm -f "$err"
+    return 0
+  fi
+  rm -f "$err"
+  if ! helper="$(plist_secret_helper)"; then
+    return 0
+  fi
+  status=0
+  python3 -I "$helper" scan "$file" || status=$?
+  if [ "$status" -eq 0 ]; then
+    return 1
+  fi
+  return 0
+}
+
+# Exit 3 means at least one secret key was kept. Callers must not overwrite
+# the plist after that, or the kept value would be deleted anyway.
+migrate_plist_secrets() {
+  local plist="$1"
+  local mode="${2:-report}"
+  local home_policy="${3:-plist}"
+  local helper
+  if [ ! -f "$plist" ]; then
+    return 0
+  fi
+  if ! plist_needs_secret_migration "$plist"; then
+    return 0
+  fi
+  if ! helper="$(plist_secret_helper)"; then
+    printf '  kept secret env keys in plist: migration helper is missing\n'
+    return 3
+  fi
+  # Status 3 keeps a key on purpose. Any other failure is a helper crash.
+  # Return 3 so the caller does not replace the plist and drop the key.
+  local status=0
+  python3 -I "$helper" migrate "$plist" "$mode" "$home_policy" || status=$?
+  if [ "$status" -eq 0 ] || [ "$status" -eq 3 ]; then
+    return "$status"
+  fi
+  printf '  kept secret env keys in plist: migration helper failed\n'
+  return 3
 }
 
 if [ "$(uname -s)" != "Darwin" ]; then
@@ -204,15 +278,50 @@ mkdir -p "$HOME/Library/LaunchAgents" "$LOG_DIR"
 
 CANONICAL_BACKUP="$(mktemp "${TMPDIR:-/tmp}/aicx-reindex-canonical.XXXXXX")"
 LEGACY_BACKUP="$(mktemp "${TMPDIR:-/tmp}/aicx-reindex-legacy.XXXXXX")"
+CANONICAL_ORIGINAL=""
+LEGACY_ORIGINAL=""
 CANONICAL_EXISTED=0
 LEGACY_EXISTED=0
+# Snapshot both units before either migration commits. A legacy refusal used
+# to exit after the canonical plist had already been retargeted, and the
+# rollback trap was not installed yet.
+if [ -f "$PLIST" ]; then
+  CANONICAL_ORIGINAL="$(mktemp "${TMPDIR:-/tmp}/aicx-reindex-canonical-orig.XXXXXX")"
+  cp "$PLIST" "$CANONICAL_ORIGINAL"
+fi
+if [ -f "$LEGACY_PLIST" ]; then
+  LEGACY_ORIGINAL="$(mktemp "${TMPDIR:-/tmp}/aicx-reindex-legacy-orig.XXXXXX")"
+  cp "$LEGACY_PLIST" "$LEGACY_ORIGINAL"
+fi
+migration_failed=0
+if [ -f "$PLIST" ]; then
+  if ! migrate_plist_secrets "$PLIST" report replacement; then
+    migration_failed=1
+  fi
+fi
+if [ -f "$LEGACY_PLIST" ]; then
+  if ! migrate_plist_secrets "$LEGACY_PLIST" report replacement; then
+    migration_failed=1
+  fi
+fi
+if [ "$migration_failed" -ne 0 ]; then
+  if [ -n "$CANONICAL_ORIGINAL" ]; then
+    cp "$CANONICAL_ORIGINAL" "$PLIST"
+  fi
+  if [ -n "$LEGACY_ORIGINAL" ]; then
+    cp "$LEGACY_ORIGINAL" "$LEGACY_PLIST"
+  fi
+  rm -f "$CANONICAL_BACKUP" "$LEGACY_BACKUP" "$CANONICAL_ORIGINAL" "$LEGACY_ORIGINAL"
+  echo "Error: reindex schedule kept secret env keys; the plist was not replaced" >&2
+  exit 1
+fi
+rm -f "$CANONICAL_ORIGINAL" "$LEGACY_ORIGINAL"
 if [ -f "$PLIST" ]; then
   if plist_is_restorable "$PLIST"; then
     CANONICAL_EXISTED=1
     cp "$PLIST" "$CANONICAL_BACKUP"
   else
-    note "reindex schedule: existing $LABEL plist is secret-bearing or an interpreter loop; rollback will not restore it"
-    plist_secret_keys "$PLIST" | sed 's/^/  dropped secret env key: /'
+    note "reindex schedule: existing $LABEL plist is an interpreter loop; rollback will not restore it"
   fi
 fi
 if [ -f "$LEGACY_PLIST" ]; then
@@ -220,8 +329,7 @@ if [ -f "$LEGACY_PLIST" ]; then
     LEGACY_EXISTED=1
     cp "$LEGACY_PLIST" "$LEGACY_BACKUP"
   else
-    note "reindex schedule: existing $LEGACY_LABEL plist is secret-bearing or an interpreter loop; rollback will not restore it"
-    plist_secret_keys "$LEGACY_PLIST" | sed 's/^/  dropped secret env key: /'
+    note "reindex schedule: existing $LEGACY_LABEL plist is an interpreter loop; rollback will not restore it"
   fi
 fi
 CANONICAL_WAS_LOADED=0

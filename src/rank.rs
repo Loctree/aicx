@@ -275,6 +275,14 @@ pub struct FuzzyResult {
     pub matched_lines: Vec<String>,
     pub session_id: Option<String>,
     pub cwd: Option<String>,
+    /// Project tier carried from lexical retrieval. A six-line preview and a
+    /// hybrid label both drop the body evidence this tier was computed from.
+    #[serde(skip)]
+    pub retrieved_project_tier: Option<u8>,
+    /// The session mentions the query only as a search-command echo, including
+    /// when that command sits past the indexed preview.
+    #[serde(skip)]
+    pub lexical_echo_only: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -611,6 +619,8 @@ fn metadata_only_result(
         matched_lines,
         session_id: Some(stored_file.session_id),
         cwd: None,
+        retrieved_project_tier: None,
+        lexical_echo_only: false,
     }
 }
 
@@ -947,6 +957,8 @@ fn fuzzy_search_store_one(
             matched_lines,
             session_id,
             cwd,
+            retrieved_project_tier: None,
+            lexical_echo_only: false,
         });
     }
 
@@ -1702,6 +1714,8 @@ Some boilerplate text.
             matched_lines: Vec::new(),
             session_id: None,
             cwd: None,
+            retrieved_project_tier: None,
+            lexical_echo_only: false,
         };
         let mut result_b = result_a.clone();
         result_b.path = "/tmp/b/chunk.md".to_string();
@@ -1883,6 +1897,8 @@ Some boilerplate text.
                 ],
                 session_id: Some("sess-123".to_string()),
                 cwd: Some("/repo".to_string()),
+                retrieved_project_tier: None,
+                lexical_echo_only: false,
             }],
             127,
         )
@@ -1963,6 +1979,8 @@ Some boilerplate text.
                 ],
                 session_id: Some("sess-456".to_string()),
                 cwd: None,
+                retrieved_project_tier: None,
+                lexical_echo_only: false,
             }],
             1,
         )
