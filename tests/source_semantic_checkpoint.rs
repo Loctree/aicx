@@ -1112,18 +1112,22 @@ fn source_drift_during_embedding_defers_changed_session_and_retries_it() {
     )
     .unwrap();
     assert_eq!(partial.sources_deferred, 1);
-    assert_eq!((partial.lexical_docs, partial.dense_docs), (2, 2));
+    assert_eq!(partial.sources_carried_forward, 1);
+    assert_eq!((partial.lexical_docs, partial.dense_docs), (3, 3));
     assert_ne!(std::fs::read(pointer).unwrap(), before);
     let partial_chunks = aicx::vector_index::current_lexical_chunks().unwrap();
-    assert_eq!(partial_chunks.len(), 2);
-    assert!(
-        partial_chunks
-            .iter()
-            .all(|chunk| !chunk.id.ends_with("000000000001"))
-    );
+    assert_eq!(partial_chunks.len(), 3);
+    let carried = partial_chunks
+        .iter()
+        .find(|chunk| chunk.id.ends_with("000000000001"))
+        .expect("deferred session keeps its last complete extract");
+    assert!(carried.text.contains("Query for session 1"));
+    assert!(!carried.text.contains("Changed while provider was running"));
+    assert_eq!(carried.metadata.get("carried_forward"), Some(&json!(true)));
     let resumed = aicx::source_index::build(root, &[], false, false, true).unwrap();
     assert!(!resumed.unchanged);
     assert_eq!(resumed.sources_deferred, 0);
+    assert_eq!(resumed.sources_carried_forward, 0);
     assert_eq!((resumed.lexical_docs, resumed.dense_docs), (3, 3));
     assert_eq!((resumed.dense_reused, resumed.dense_embedded), (2, 1));
     assert!(
@@ -1336,7 +1340,8 @@ fn deferred_session_keeps_cached_passages_across_runs_and_append() {
     )
     .unwrap();
     assert_eq!(partial.sources_deferred, 1);
-    assert_eq!(partial.lexical_docs, 1);
+    assert_eq!(partial.sources_carried_forward, 1);
+    assert_eq!(partial.lexical_docs, 2);
     let resumed = aicx::source_index::build(root, &[], false, false, true).unwrap();
     assert_eq!(resumed.dense_docs, first.dense_docs);
     assert_eq!(resumed.dense_reused, first.dense_docs);
