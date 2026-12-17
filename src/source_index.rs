@@ -894,19 +894,7 @@ pub fn build_with_mode(
                 });
             if let Some((record, mut chunk)) = reused {
                 let mut record = record.clone();
-                if record.source_physical_identity.is_empty() {
-                    // Pre-physical-identity extracts remain useful, but normal
-                    // maintenance may never upgrade yesterday's body with today's
-                    // proof. Keep the receipt explicitly unknown until full-rescan.
-                    record.coverage = None;
-                    if let Some(metadata) = chunk
-                        .as_mut()
-                        .and_then(|chunk| chunk.metadata.as_object_mut())
-                    {
-                        metadata
-                            .insert("conversation_coverage".to_string(), serde_json::Value::Null);
-                    }
-                }
+                normalize_legacy_coverage(&mut record, chunk.as_mut());
                 raw_frames += record.raw_frames;
                 signal_frames += record.signal_frames;
                 filtered_frames += record.filtered_frames;
@@ -3355,6 +3343,21 @@ fn mark_carried_forward(chunk: &mut aicx_retrieve::ChunkRef) {
     }
 }
 
+fn normalize_legacy_coverage(
+    record: &mut SessionParseRecord,
+    chunk: Option<&mut aicx_retrieve::ChunkRef>,
+) {
+    if record.source_physical_identity.is_empty() {
+        // Pre-physical-identity extracts remain useful, but normal
+        // maintenance may never upgrade yesterday's body with today's
+        // proof. Keep the receipt explicitly unknown until full-rescan.
+        record.coverage = None;
+        if let Some(metadata) = chunk.and_then(|chunk| chunk.metadata.as_object_mut()) {
+            metadata.insert("conversation_coverage".to_string(), serde_json::Value::Null);
+        }
+    }
+}
+
 fn carry_forward_prior(
     aicx_home: &Path,
     entry: &CatalogEntry,
@@ -3373,9 +3376,11 @@ fn carry_forward_prior(
     if record.withheld {
         return None;
     }
-    let mut chunk = cached_chunk(aicx_home, entry, record)?;
+    let mut record = record.clone();
+    let mut chunk = cached_chunk(aicx_home, entry, &record)?;
+    normalize_legacy_coverage(&mut record, Some(&mut chunk));
     mark_carried_forward(&mut chunk);
-    Some((record.clone(), chunk))
+    Some((record, chunk))
 }
 
 /// Publish the previous extract for sessions whose live bytes moved during
@@ -5332,6 +5337,155 @@ mod tests {
             .is_none(),
             "normal maintenance must parse a modern source whose physical identity moved"
         );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn deferred_carry_forward_clears_legacy_complete_coverage() {
+        let root = std::env::temp_dir().join(format!(
+            "aicx-source-index-deferred-legacy-coverage-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let source = root.join("sources/session.jsonl");
+        let extract = root.join("extracts/codex/session_conversation.md");
+        let workspace = root.join("workspaces/aicx");
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::create_dir_all(extract.parent().unwrap()).unwrap();
+        fs::create_dir_all(workspace.join(".git")).unwrap();
+        fs::write(&source, "source bytes\n").unwrap();
+        let body = "# AICX session extract\n\n## 2026-10-06T00:00:00.000Z · user\n\nDecision: retain legacy evidence\n";
+        fs::write(&extract, body).unwrap();
+        let fingerprint = crate::catalog::live_source_bundle_fingerprint(&source).unwrap();
+        let entry = CatalogEntry {
+            schema: crate::catalog::CATALOG_SCHEMA.to_string(),
+            session_id: "session".to_string(),
+            agent: "codex".to_string(),
+            project: Some("vetcoders/aicx".to_string()),
+            date: Some("2026-10-06".to_string()),
+            cwd: Some(workspace.to_string_lossy().into_owned()),
+            source_path: source.display().to_string(),
+            source_len: Some(fingerprint.len),
+            source_mtime_ns: Some(fingerprint.modified_unix_nanos as u64),
+            source_bundle_fingerprint: fingerprint.bundle_fingerprint.clone(),
+            title: None,
+            machine: None,
+            logical_session_id: None,
+            session_kind: None,
+        };
+        let user_home = crate::os_user_home().unwrap_or_else(|| root.clone());
+        let ignore = crate::legacy_archive::load_repo_path_ignore(&root, &user_home).unwrap();
+        let ignore_fingerprint = ignore.fingerprint();
+        let key = session_state_key(&entry.agent, &entry.session_id);
+        let mut layout = ScopeLayoutProbe::default();
+        let legacy_ledger = SourceParseState {
+            schema: PARSE_STATE_SCHEMA.to_string(),
+            signal_filter_version: SIGNAL_FILTER_VERSION.to_string(),
+            repo_path_ignore_fingerprint: ignore_fingerprint.clone(),
+            sessions: BTreeMap::from([(
+                key.clone(),
+                SessionParseRecord {
+                    source_path: entry.source_path.clone(),
+                    source_len: fingerprint.len,
+                    source_mtime_ns: fingerprint.modified_unix_nanos as u64,
+                    source_physical_identity: Vec::new(),
+                    source_bundle_fingerprint: fingerprint.bundle_fingerprint.clone(),
+                    extract_relpath: "extracts/codex/session_conversation.md".to_string(),
+                    extract_sha256: sha256_hex(body.as_bytes()),
+                    raw_frames: 1,
+                    signal_frames: 1,
+                    filtered_frames: 0,
+                    project: entry.project.clone(),
+                    date: entry.date.clone(),
+                    cwd: entry.cwd.clone(),
+                    scope_conflict: false,
+                    scope_unattributed: false,
+                    session_kind: None,
+                    scope_environment: layout.fingerprint(entry.cwd.as_deref(), &[]),
+                    scope_paths: Vec::new(),
+                    coverage: Some(ConversationCoverage::CompleteVisible),
+                    scope: None,
+                    withheld: false,
+                    recency: None,
+                },
+            )]),
+        };
+
+        let deferred = BTreeSet::from([key.clone()]);
+        let mut carried = BTreeSet::new();
+        let mut chunks = Vec::new();
+        let mut next_state = SourceParseState::default();
+        restore_deferred_priors(
+            &root,
+            std::slice::from_ref(&entry),
+            &deferred,
+            &mut carried,
+            &legacy_ledger,
+            &ignore_fingerprint,
+            &mut layout,
+            &mut chunks,
+            &mut next_state,
+            true,
+        );
+
+        assert!(carried.contains(&key));
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(
+            chunks[0].metadata.get("carried_forward"),
+            Some(&serde_json::json!(true))
+        );
+        assert_eq!(
+            chunks[0].metadata.get("conversation_coverage"),
+            Some(&serde_json::Value::Null),
+            "deferred carry-forward of a legacy row must clear CompleteVisible in chunk metadata"
+        );
+        assert_eq!(
+            next_state
+                .sessions
+                .get(&key)
+                .and_then(|r| r.coverage.as_ref()),
+            None,
+            "deferred carry-forward of a legacy row must clear CompleteVisible in the ledger"
+        );
+
+        // Modern rows with physical identity keep their CompleteVisible receipt on carry-forward.
+        let mut modern_ledger = legacy_ledger;
+        modern_ledger
+            .sessions
+            .get_mut(&key)
+            .unwrap()
+            .source_physical_identity = fingerprint.physical_identity;
+        let mut modern_carried = BTreeSet::new();
+        let mut modern_chunks = Vec::new();
+        let mut modern_next_state = SourceParseState::default();
+        restore_deferred_priors(
+            &root,
+            std::slice::from_ref(&entry),
+            &deferred,
+            &mut modern_carried,
+            &modern_ledger,
+            &ignore_fingerprint,
+            &mut layout,
+            &mut modern_chunks,
+            &mut modern_next_state,
+            true,
+        );
+        assert_eq!(
+            modern_chunks[0].metadata.get("conversation_coverage"),
+            Some(&serde_json::json!(ConversationCoverage::CompleteVisible))
+        );
+        assert_eq!(
+            modern_next_state
+                .sessions
+                .get(&key)
+                .and_then(|r| r.coverage.as_ref()),
+            Some(&ConversationCoverage::CompleteVisible)
+        );
+
         let _ = fs::remove_dir_all(root);
     }
 
