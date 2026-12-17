@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
+### Fixed
+
+- Share one in-flight source freshness probe per `(AICX_HOME, generation, policy)`
+  and reuse a finished observation for `AICX_FRESHNESS_CACHE_TTL_MS` (default
+  60s). Concurrent searches wait for that probe instead of starting another,
+  and a caller that already timed out still leaves the result cached.
+
 ## [0.17.2] - 2026-12-09
 
 ### Added
