@@ -13,7 +13,7 @@ use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::fs::{self, File};
-use std::io::{BufWriter, Seek, SeekFrom, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::mem::size_of;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
@@ -186,6 +186,58 @@ impl MmapDenseAdapter {
             data,
             last_query_stats: Mutex::new(MmapQueryStats::default()),
         })
+    }
+
+    /// Validate only the fixed-size binary header against `file.metadata().len()`
+    /// and the manifest expectations, without mapping vectors, reading
+    /// metadata references, or hashing the corpus.
+    pub(crate) fn probe_header_bounded(
+        path: &Path,
+        expected_dim: usize,
+        expected_distance: Distance,
+        expected_count: usize,
+        expected_source_hash: Option<[u8; 32]>,
+    ) -> Result<()> {
+        let path = validate_index_path(path)?;
+        let mut file =
+            File::open(path).with_context(|| format!("open mmap dense file {}", path.display()))?;
+        let actual_len = usize::try_from(
+            file.metadata()
+                .with_context(|| format!("stat mmap dense file {}", path.display()))?
+                .len(),
+        )
+        .context("mmap dense file length overflows usize")?;
+        let mut header_buf = [0u8; MMAP_DENSE_HEADER_LEN];
+        file.read_exact(&mut header_buf)
+            .with_context(|| format!("read mmap dense header {}", path.display()))?;
+        let header = parse_header_bytes(&header_buf, actual_len, path)?;
+        if header.dim != expected_dim {
+            bail!(
+                "mmap dense dimension mismatch in {}: header={}, expected={expected_dim}",
+                path.display(),
+                header.dim
+            );
+        }
+        if header.distance != expected_distance {
+            bail!(
+                "mmap dense distance mismatch in {}: header={:?}, expected={expected_distance:?}",
+                path.display(),
+                header.distance
+            );
+        }
+        if header.count != expected_count {
+            return Err(crate::RetrieveError::DenseCountMismatch {
+                expected: expected_count,
+                actual: header.count,
+            }
+            .into());
+        }
+        if let Some(expected) = expected_source_hash
+            && header.source_hash != expected
+        {
+            bail!("mmap dense source hash mismatch in {}", path.display());
+        }
+        Ok(())
     }
 
     pub fn source_hash(&self) -> [u8; 32] {
@@ -784,6 +836,16 @@ fn parse_header(data: &[u8], path: &Path) -> Result<Header> {
             path.display()
         );
     }
+    parse_header_bytes(&data[..MMAP_DENSE_HEADER_LEN], data.len(), path)
+}
+
+fn parse_header_bytes(data: &[u8], actual_file_len: usize, path: &Path) -> Result<Header> {
+    if data.len() < MMAP_DENSE_HEADER_LEN {
+        bail!(
+            "mmap dense file {} is truncated before the {MMAP_DENSE_HEADER_LEN}-byte header",
+            path.display()
+        );
+    }
     if data[..8] != MMAP_DENSE_MAGIC {
         bail!("mmap dense magic mismatch in {}", path.display());
     }
@@ -837,7 +899,7 @@ fn parse_header(data: &[u8], path: &Path) -> Result<Header> {
         || vectors_len != expected_vectors_len
         || metadata_offset != vectors_end
         || metadata_end != file_len
-        || file_len != data.len()
+        || file_len != actual_file_len
     {
         bail!(
             "mmap dense structural offsets are corrupt in {}",
