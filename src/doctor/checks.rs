@@ -170,7 +170,8 @@ async fn run_deep_impl(
     phase.tick(4);
     let mut semantic_health = {
         let opts = opts.clone();
-        check!(phase, hb, move || check_semantic_health(&opts, true))
+        let home = base.to_path_buf();
+        check!(phase, hb, move || check_semantic_health(&opts, &home, true))
     };
     phase.tick(5);
     let mut embedder_warmth = {
@@ -519,7 +520,8 @@ async fn run_deep_impl(
         phase.tick(7);
         semantic_health = {
             let opts = opts.clone();
-            check!(phase, hb, move || check_semantic_health(&opts, true))
+            let home = base.to_path_buf();
+            check!(phase, hb, move || check_semantic_health(&opts, &home, true))
         };
         phase.tick(8);
         index_freshness = {
@@ -890,7 +892,7 @@ pub(crate) async fn run_fast_impl(
     let sidecars = check_sidecars_fast(&walk, budget);
     let corpus_buckets = check_corpus_buckets(base);
     let noise_health = unmeasured_in_fast("noise_health", "sidecar noise aggregation");
-    let semantic_health = check_semantic_health(opts, false);
+    let semantic_health = check_semantic_health(opts, base, false);
     let index_freshness = unmeasured_in_fast("index_freshness", "recursive store mtime scan");
     let index_consistency =
         unmeasured_in_fast("index_consistency", "index.json vs store reconciliation");
@@ -1431,42 +1433,115 @@ pub(crate) fn check_context_corpus(base: &Path) -> CheckResult {
 /// native GGUF engine (model mmap + Metal warm-up) is paid only under
 /// `--smoke` or `--deep`; the cloud HTTP probe only under `--smoke`.
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
-pub(crate) fn check_semantic_health(opts: &DoctorOptions, deep: bool) -> CheckResult {
+pub(crate) fn check_semantic_health(opts: &DoctorOptions, home: &Path, deep: bool) -> CheckResult {
     let cfg = crate::embedder::EmbeddingConfig::from_env();
-    semantic_health_with(&cfg, opts, deep, native_embedder_ping)
+    semantic_health_with(&cfg, opts, home, deep, native_embedder_ping)
+}
+
+#[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
+fn semantic_inventory_suffix(
+    cfg: &crate::embedder::EmbeddingConfig,
+    home: &Path,
+    full_validation: bool,
+) -> String {
+    let dense = crate::vector_index::dense_payload_inventory_at(home, full_validation);
+    format!("; backend={} current_dense={dense}", cfg.backend.as_str())
+}
+
+#[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
+struct CloudKeyReport {
+    blocks: bool,
+    note: String,
+    recommendation: Option<String>,
+}
+
+/// Report where `env_var_name` resolves. Names and paths only; never a value.
+#[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
+fn cloud_key_report(home: &Path, env_var_name: Option<&str>) -> CloudKeyReport {
+    let Some(env_name) = env_var_name.map(str::trim).filter(|name| !name.is_empty()) else {
+        return CloudKeyReport {
+            blocks: false,
+            note: String::new(),
+            recommendation: None,
+        };
+    };
+    if !crate::secrets_file::is_env_name(env_name) {
+        return CloudKeyReport {
+            blocks: true,
+            note: " cloud env var name is invalid".to_string(),
+            recommendation: Some(
+                "Set [embedder.cloud].api_key_env to an environment variable name, not a value"
+                    .to_string(),
+            ),
+        };
+    }
+    let path = crate::aicx_home::secrets_env_path(home);
+    let remediation = format!(
+        "set {env_name} in the environment or in {} (mode 0600)",
+        path.display()
+    );
+    match crate::secrets_file::env_var_source(home, env_name) {
+        crate::secrets_file::EnvVarSource::ProcessEnv => CloudKeyReport {
+            blocks: false,
+            note: format!(" api_key_env={env_name} key_source=process_env"),
+            recommendation: None,
+        },
+        crate::secrets_file::EnvVarSource::SecretsFile => CloudKeyReport {
+            blocks: false,
+            note: format!(" api_key_env={env_name} key_source=secrets_env"),
+            recommendation: None,
+        },
+        crate::secrets_file::EnvVarSource::Missing { ignored } => {
+            let why = ignored
+                .map(|reason| format!(" ({reason})"))
+                .unwrap_or_default();
+            CloudKeyReport {
+                blocks: true,
+                note: format!(" ${env_name} is unset{why}"),
+                recommendation: Some(remediation),
+            }
+        }
+        crate::secrets_file::EnvVarSource::EmptyInProcess => CloudKeyReport {
+            blocks: true,
+            note: format!(" ${env_name} is set but empty"),
+            recommendation: Some(remediation),
+        },
+    }
 }
 
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
 fn semantic_health_with(
     cfg: &crate::embedder::EmbeddingConfig,
     opts: &DoctorOptions,
+    home: &Path,
     deep: bool,
     engine_ping: impl FnOnce() -> std::result::Result<String, String>,
 ) -> CheckResult {
+    let inventory = semantic_inventory_suffix(cfg, home, deep || opts.smoke);
     match cfg.backend {
         crate::embedder::BackendPreference::Cloud => {
             let Some(cloud) = cfg.cloud.as_ref() else {
                 return CheckResult {
                     name: "semantic_health".to_string(),
                     severity: Severity::NotConfigured,
-                    detail: "cloud backend selected but [embedder.cloud] is not configured"
-                        .to_string(),
+                    detail: format!(
+                        "cloud backend selected but [embedder.cloud] is not configured{inventory}"
+                    ),
                     recommendation: Some(
                         "Run `aicx config init` and set provider details".to_string(),
                     ),
                 };
             };
-            if let Some(env_name) = cloud.api_key_env.as_deref()
-                && std::env::var(env_name).is_err()
-            {
+            let key = cloud_key_report(home, cloud.api_key_env.as_deref());
+            if key.blocks {
                 return CheckResult {
                     name: "semantic_health".to_string(),
                     severity: Severity::Warning,
                     detail: format!(
-                        "cloud backend configured for {}, but ${env_name} is unset",
-                        cloud.url
+                        "cloud backend configured for {}, but{}{inventory}",
+                        cloud.url, key.note
                     ),
-                    recommendation: Some(format!("export {env_name}=<provider-api-key>")),
+                    recommendation: key.recommendation,
                 };
             }
             if !opts.smoke {
@@ -1474,8 +1549,8 @@ fn semantic_health_with(
                     name: "semantic_health".to_string(),
                     severity: Severity::Green,
                     detail: format!(
-                        "cloud backend configured for {} (pass --smoke for real HTTP probe)",
-                        cloud.url
+                        "cloud backend configured for {} (pass --smoke for real HTTP probe){}{inventory}",
+                        cloud.url, key.note
                     ),
                     recommendation: None,
                 };
@@ -1485,8 +1560,8 @@ fn semantic_health_with(
                     name: "semantic_health".to_string(),
                     severity: Severity::Green,
                     detail: format!(
-                        "cloud backend reachable: {} ({}) - {detail}",
-                        cloud.url, cloud.model
+                        "cloud backend reachable: {} ({}) - {detail}{}{inventory}",
+                        cloud.url, cloud.model, key.note
                     ),
                     recommendation: None,
                 },
@@ -1494,8 +1569,8 @@ fn semantic_health_with(
                     name: "semantic_health".to_string(),
                     severity: Severity::Critical,
                     detail: format!(
-                        "cloud backend URL probe failed for {}: {}",
-                        cloud.url, failure
+                        "cloud backend URL probe failed for {}: {}{}{inventory}",
+                        cloud.url, failure, key.note
                     ),
                     recommendation: Some(
                         "Start the embedder service or correct [embedder.cloud].url".to_string(),
@@ -1519,7 +1594,7 @@ fn semantic_health_with(
                         name: "semantic_health".to_string(),
                         severity: Severity::Green,
                         detail: format!(
-                            "native model available at {} (pass --smoke for engine probe)",
+                            "native model available at {} (pass --smoke for engine probe){inventory}",
                             path.display()
                         ),
                         recommendation: None,
@@ -1529,14 +1604,17 @@ fn semantic_health_with(
                     Ok(detail) => CheckResult {
                         name: "semantic_health".to_string(),
                         severity: Severity::Green,
-                        detail: format!("native model available at {}; {detail}", path.display()),
+                        detail: format!(
+                            "native model available at {}; {detail}{inventory}",
+                            path.display()
+                        ),
                         recommendation: None,
                     },
                     Err(err) => CheckResult {
                         name: "semantic_health".to_string(),
                         severity: Severity::Warning,
                         detail: format!(
-                            "native model available at {}, but embedder info probe failed: {err}",
+                            "native model available at {}, but embedder info probe failed: {err}{inventory}",
                             path.display()
                         ),
                         recommendation: Some(
@@ -1549,7 +1627,7 @@ fn semantic_health_with(
                     name: "semantic_health".to_string(),
                     severity: Severity::Warning,
                     detail: format!(
-                        "native semantic model not found (optional capability): {}/{}",
+                        "native semantic model not found (optional capability): {}/{}{inventory}",
                         resolved.repo, resolved.filename
                     ),
                     recommendation: Some(
@@ -1562,7 +1640,7 @@ fn semantic_health_with(
         crate::embedder::BackendPreference::Candle => CheckResult {
             name: "semantic_health".to_string(),
             severity: Severity::Critical,
-            detail: "legacy candle backend is not supported by this build".to_string(),
+            detail: format!("legacy candle backend is not supported by this build{inventory}"),
             recommendation: Some("Use backend = \"cloud\" or backend = \"gguf\"".to_string()),
         },
     }
@@ -1593,7 +1671,11 @@ pub(crate) fn native_embedder_ping() -> std::result::Result<String, String> {
 }
 
 #[cfg(not(any(feature = "native-embedder", feature = "cloud-embedder")))]
-pub(crate) fn check_semantic_health(_opts: &DoctorOptions, _deep: bool) -> CheckResult {
+pub(crate) fn check_semantic_health(
+    _opts: &DoctorOptions,
+    _home: &Path,
+    _deep: bool,
+) -> CheckResult {
     CheckResult {
         name: "semantic_health".to_string(),
         severity: Severity::Critical,
@@ -2802,7 +2884,7 @@ mod fast_health_budget_tests {
         ] {
             let (base, cfg) = present_gguf_model("semantic-fast", backend);
             let pings = std::cell::Cell::new(0usize);
-            let result = semantic_health_with(&cfg, &opts(), false, || {
+            let result = semantic_health_with(&cfg, &opts(), &base, false, || {
                 pings.set(pings.get() + 1);
                 Ok("engine loaded".to_string())
             });
@@ -2816,8 +2898,9 @@ mod fast_health_budget_tests {
             assert_eq!(
                 result.detail,
                 format!(
-                    "native model available at {} (pass --smoke for engine probe)",
-                    cfg.model_path.as_ref().unwrap().display()
+                    "native model available at {} (pass --smoke for engine probe); backend={} current_dense=not_built",
+                    cfg.model_path.as_ref().unwrap().display(),
+                    backend.as_str()
                 )
             );
             let _ = std::fs::remove_dir_all(&base);
@@ -2834,7 +2917,7 @@ mod fast_health_budget_tests {
         for (label, run_opts, deep) in [("smoke", smoke, false), ("deep", opts(), true)] {
             let (base, cfg) = present_gguf_model(label, crate::embedder::BackendPreference::Gguf);
             let pings = std::cell::Cell::new(0usize);
-            let result = semantic_health_with(&cfg, &run_opts, deep, || {
+            let result = semantic_health_with(&cfg, &run_opts, &base, deep, || {
                 pings.set(pings.get() + 1);
                 Err("model load failed".to_string())
             });
@@ -2845,10 +2928,171 @@ mod fast_health_budget_tests {
                 result
                     .detail
                     .contains("embedder info probe failed: model load failed"),
-                "{label} must surface the engine failure: {}",
-                result.detail
+                "{label} must surface the engine failure"
             );
             let _ = std::fs::remove_dir_all(&base);
         }
+    }
+
+    #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
+    #[test]
+    fn cloud_semantic_health_warns_when_the_api_key_is_missing_and_never_prints_it() {
+        let env_name = "AICX_DOCTOR_FIXTURE_EMBED_KEY";
+        let previous = std::env::var_os(env_name);
+        unsafe { std::env::remove_var(env_name) };
+        let base = fixture("cloud-missing-key", 0, 0);
+        std::fs::create_dir_all(&base).unwrap();
+        let cfg = crate::embedder::EmbeddingConfig {
+            backend: crate::embedder::BackendPreference::Cloud,
+            cloud: Some(crate::embedder::CloudEmbeddingConfig {
+                url: "http://127.0.0.1:9/v1/embeddings".to_string(),
+                model: "fixture-model".to_string(),
+                api_key_env: Some(env_name.to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let missing = semantic_health_with(&cfg, &opts(), &base, false, || {
+            panic!("a missing key must not open a network probe");
+        });
+        assert_eq!(missing.severity, Severity::Warning);
+        assert!(
+            missing.detail.contains(env_name),
+            "warning must name the env var"
+        );
+        assert!(
+            missing.detail.contains("backend=cloud"),
+            "detail must name the backend"
+        );
+        assert!(
+            missing.detail.contains("current_dense=not_built"),
+            "detail must say dense data is absent"
+        );
+        let recommendation = missing
+            .recommendation
+            .expect("missing key needs one remediation");
+        assert!(recommendation.contains(env_name));
+        assert!(recommendation.contains("secrets.env"));
+        assert!(recommendation.contains("0600"));
+
+        let fixture_val = "super-fixture-value";
+        let secrets = base.join("secrets.env");
+        std::fs::write(&secrets, format!("{env_name}={fixture_val}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let loose = semantic_health_with(&cfg, &opts(), &base, false, || {
+                panic!("a world-readable secrets.env must not count as a key");
+            });
+            assert_eq!(loose.severity, Severity::Warning);
+            let rendered = format!("{} {:?}", loose.detail, loose.recommendation);
+            assert!(!rendered.contains(fixture_val));
+            std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let resolved = semantic_health_with(&cfg, &opts(), &base, false, || {
+            panic!("a resolved key on the fast path must not open a network probe");
+        });
+        assert_eq!(resolved.severity, Severity::Green);
+        assert!(
+            resolved.detail.contains("key_source=secrets_env"),
+            "key present only in secrets.env must say so"
+        );
+        assert!(resolved.detail.contains("backend=cloud"));
+        assert!(resolved.detail.contains("current_dense=not_built"));
+        let rendered = format!("{} {:?}", resolved.detail, resolved.recommendation);
+        assert!(!rendered.contains(fixture_val));
+
+        match previous {
+            Some(value) => unsafe { std::env::set_var(env_name, value) },
+            None => unsafe { std::env::remove_var(env_name) },
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
+    #[test]
+    fn fast_semantic_inventory_uses_bounded_header_and_identity_without_whole_payload_hash() {
+        use aicx_retrieve::{
+            ChunkRef, DenseChunkRef, DenseIndex, Distance, MMAP_DENSE_KIND,
+            MMAP_DENSE_PAYLOAD_FILE_NAME, Manifest, MmapDenseAdapter, source_hash_bytes,
+        };
+        use chrono::Utc;
+
+        let (base, cfg) =
+            present_gguf_model("dense-bounded", crate::embedder::BackendPreference::Gguf);
+        let hybrid_root = base.join("indexed/_all/hybrid");
+        let gen_id = "g-bounded-test";
+        let gen_dir = hybrid_root.join("generations").join(gen_id);
+        std::fs::create_dir_all(&gen_dir).unwrap();
+        std::fs::write(hybrid_root.join("CURRENT"), format!("{gen_id}\n")).unwrap();
+
+        let source_hash = "deadbeef";
+        let payload_path = gen_dir.join(MMAP_DENSE_PAYLOAD_FILE_NAME);
+        let mut adapter = MmapDenseAdapter::create(
+            &payload_path,
+            2,
+            Distance::Cosine,
+            source_hash_bytes(source_hash),
+        );
+        adapter
+            .build(&[DenseChunkRef {
+                chunk: ChunkRef {
+                    id: "c1".to_string(),
+                    source_path: "s1".to_string(),
+                    text: "bounded inventory fixture".to_string(),
+                    metadata: serde_json::json!({}),
+                },
+                embedding: vec![1.0, 0.0],
+            }])
+            .unwrap();
+
+        let now = Utc::now();
+        let mut manifest = Manifest {
+            schema_version: "2.0".to_string(),
+            generation_id: gen_id.to_string(),
+            writer_version: "0.17.2".to_string(),
+            build_id: "0.17.2".to_string(),
+            source_chunk_count: 1,
+            source_hash_blake3: hex::encode(source_hash_bytes(source_hash)),
+            semantic_input_contract: None,
+            source_policy_fingerprint: None,
+            dense_payload_blake3: None,
+            dense_payload_identity: None,
+            embedder_model: "fixture".to_string(),
+            embedder_url_hash: "local".to_string(),
+            embedder_dim: 2,
+            embedder_distance: "cosine".to_string(),
+            dense_count: 1,
+            dense_kind: MMAP_DENSE_KIND.to_string(),
+            lexical_commit_id: "tantivy_lexical_v3_folded_dictation".to_string(),
+            lexical_doc_count: 1,
+            build_started_at: now,
+            build_completed_at: now,
+            build_wall_seconds: 0,
+            fusion_algorithm: "rrf".to_string(),
+            fusion_k: 60,
+        };
+        manifest.seal_dense_payload(&gen_dir).unwrap();
+        manifest
+            .write_to_path(&gen_dir.join("manifest.json"))
+            .unwrap();
+
+        // Sealed payload with matching identity + header reports built on fast path.
+        let fast_built = semantic_health_with(&cfg, &opts(), &base, false, || Ok("ok".into()));
+        assert!(fast_built.detail.contains("current_dense=built"));
+
+        // Missing identity receipt avoids whole-payload hashing on fast path -> unknown,
+        // while deep validation opens and verifies the payload -> built.
+        manifest.dense_payload_identity = None;
+        manifest
+            .write_to_path(&gen_dir.join("manifest.json"))
+            .unwrap();
+        let fast_unknown = semantic_health_with(&cfg, &opts(), &base, false, || Ok("ok".into()));
+        assert!(fast_unknown.detail.contains("current_dense=unknown"));
+        let deep_built = semantic_health_with(&cfg, &opts(), &base, true, || Ok("ok".into()));
+        assert!(deep_built.detail.contains("current_dense=built"));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

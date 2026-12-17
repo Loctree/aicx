@@ -1205,21 +1205,68 @@ pub(crate) fn publish_source_hybrid_generation_checked<
 
 /// True when CURRENT has no dense payload valid for its manifest.
 pub fn current_dense_not_built() -> Result<bool> {
-    let path = hybrid_manifest_path(None)?;
-    if !path.is_file() {
-        return Ok(true);
+    Ok(manifest_dense_missing(&hybrid_manifest_path(None)?))
+}
+
+/// True when the published CURRENT generation under `base` has a readable dense payload.
+///
+/// `base` is an explicit AICX home. A missing or unreadable manifest, `optional_not_built`,
+/// a zero dense count, or a payload that will not open all count as not built.
+pub(crate) fn dense_payload_built_at(base: &Path) -> bool {
+    let Ok(hybrid_root) = hybrid_root_dir_at(base, None) else {
+        return false;
+    };
+    let generation_dir = resolve_hybrid_generation_dir(&hybrid_root);
+    !manifest_dense_missing(&generation_dir.join("manifest.json"))
+}
+
+/// Inventory label (`built` / `not_built` / `unknown`) for doctor checks.
+///
+/// Fast mode (`full_validation == false`) uses only `O(1)` manifest, 128-byte
+/// header, and file-identity checks, reporting `unknown` whenever full
+/// metadata/checksum validation would be required. Deep/smoke checks perform
+/// full payload validation.
+pub(crate) fn dense_payload_inventory_at(base: &Path, full_validation: bool) -> &'static str {
+    if full_validation {
+        return if dense_payload_built_at(base) {
+            "built"
+        } else {
+            "not_built"
+        };
     }
-    let manifest = match aicx_retrieve::Manifest::read_from_path(&path) {
-        Ok(m) => m,
-        Err(_) => return Ok(true),
+    let Ok(hybrid_root) = hybrid_root_dir_at(base, None) else {
+        return "not_built";
+    };
+    let generation_dir = resolve_hybrid_generation_dir(&hybrid_root);
+    let manifest_path = generation_dir.join("manifest.json");
+    if !manifest_path.is_file() {
+        return "not_built";
+    }
+    let Ok(manifest) = aicx_retrieve::Manifest::read_from_path(&manifest_path) else {
+        return "unknown";
+    };
+    match manifest.probe_dense_payload_fast(&generation_dir) {
+        aicx_retrieve::DensePayloadProbe::Built => "built",
+        aicx_retrieve::DensePayloadProbe::NotBuilt => "not_built",
+        aicx_retrieve::DensePayloadProbe::Unknown => "unknown",
+    }
+}
+
+fn manifest_dense_missing(path: &Path) -> bool {
+    if !path.is_file() {
+        return true;
+    }
+    let manifest = match aicx_retrieve::Manifest::read_from_path(path) {
+        Ok(manifest) => manifest,
+        Err(_) => return true,
     };
     if manifest.dense_kind == "optional_not_built" || manifest.dense_count == 0 {
-        return Ok(true);
+        return true;
     }
     let Some(generation_dir) = path.parent() else {
-        return Ok(true);
+        return true;
     };
-    Ok(manifest.open_dense_payload(generation_dir).is_err())
+    manifest.open_dense_payload(generation_dir).is_err()
 }
 
 pub fn hybrid_manifest_path(project: Option<&str>) -> Result<PathBuf> {

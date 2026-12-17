@@ -811,3 +811,33 @@ fn explicit_legacy_dense_recovers_without_published_lexical_index() {
     assert_eq!(result["items"].as_array().unwrap().len(), 1);
     assert!(!bucket.join("hybrid/CURRENT").exists());
 }
+
+#[test]
+fn deep_search_against_lexical_only_current_preserves_semantic_not_built_on_cli_and_mcp() {
+    let fixture = RetrievalQualityFixture::new();
+    for mcp in [false, true] {
+        let payload = fixture.search_with(mcp, Some(false), Some(false), Some(true));
+        let surface = if mcp { "MCP" } else { "CLI" };
+        assert_eq!(
+            payload["oracle_status"]["retrieval"]["executed_path"], "lexical_only",
+            "{surface}: {payload}"
+        );
+        assert_eq!(
+            payload["oracle_status"]["retrieval"]["requested_mode"], "hybrid",
+            "{surface}: {payload}"
+        );
+        let fallback = payload["oracle_status"]["retrieval"]["fallback_reason"]
+            .as_str()
+            .unwrap_or("");
+        assert!(
+            fallback.starts_with("semantic_not_built"),
+            "{surface} lost semantic_not_built fallback_reason: {payload}"
+        );
+        assert!(
+            payload["semantic_index_hint"]
+                .as_str()
+                .is_some_and(|hint| !hint.is_empty()),
+            "{surface} lost semantic_index_hint: {payload}"
+        );
+    }
+}

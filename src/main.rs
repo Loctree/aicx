@@ -7879,6 +7879,11 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
         index_filters.deep = false;
         index_filters.legacy_dense = false;
     }
+    let semantic_request = aicx::search_engine::SemanticRetrievalRequest {
+        explicit_lexical: no_semantic,
+        embedder_wants_semantic: (!no_semantic && (deep || legacy_dense))
+            || aicx::search_engine::configured_embedder_wants_semantic(),
+    };
     let quality = aicx::retrieval_quality::QualityConfig::load(
         &root,
         rerank.then_some(true),
@@ -8009,12 +8014,13 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
         let retrieval = {
             let base = match semantic_status.as_ref() {
                 Some((backend_label, _, semantic_scanned, retrieval_status)) => {
-                    aicx::search_engine::semantic_retrieval_outcome(
+                    aicx::search_engine::semantic_retrieval_outcome_for(
                         backend_label,
                         retrieval_status.as_ref(),
                         *semantic_scanned,
                         report.results,
                         !source_paths_verified,
+                        semantic_request,
                     )
                 }
                 None => aicx::search_engine::lexical_retrieval_outcome(
@@ -8033,6 +8039,9 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
                 base
             }
         };
+        if let Some(hint) = aicx::search_engine::semantic_index_hint(&retrieval) {
+            eprintln!("{hint}");
+        }
         let hybrid_status = semantic_status
             .as_ref()
             .and_then(|(_, _, _, retrieval_status)| retrieval_status.as_ref());
@@ -8051,6 +8060,7 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
                 pushdown_diagnostic.as_ref(),
             )?;
             payload = aicx::search_engine::attach_index_snapshot(payload, hybrid_status)?;
+            payload = aicx::search_engine::attach_semantic_index_hint(payload, &retrieval)?;
             if let Some(ref fallback) = semantic_fallback {
                 let mut value: serde_json::Value = serde_json::from_str(&payload)?;
                 if let Some(obj) = value.as_object_mut() {
@@ -8156,12 +8166,13 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
     let retrieval = {
         let base = match semantic_status.as_ref() {
             Some((backend_label, _, semantic_scanned, retrieval_status)) => {
-                aicx::search_engine::semantic_retrieval_outcome(
+                aicx::search_engine::semantic_retrieval_outcome_for(
                     backend_label,
                     retrieval_status.as_ref(),
                     *semantic_scanned,
                     results.len(),
                     !source_paths_verified,
+                    semantic_request,
                 )
             }
             None => aicx::search_engine::lexical_retrieval_outcome(
@@ -8180,6 +8191,9 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
             base
         }
     };
+    if let Some(hint) = aicx::search_engine::semantic_index_hint(&retrieval) {
+        eprintln!("{hint}");
+    }
     let hybrid_status = semantic_status
         .as_ref()
         .and_then(|(_, _, _, retrieval_status)| retrieval_status.as_ref());
@@ -8199,6 +8213,7 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
             pushdown_diagnostic.as_ref(),
         )?;
         payload = aicx::search_engine::attach_index_snapshot(payload, hybrid_status)?;
+        payload = aicx::search_engine::attach_semantic_index_hint(payload, &retrieval)?;
         if let Some(ref fallback) = semantic_fallback {
             let mut value: serde_json::Value = serde_json::from_str(&payload)?;
             if let Some(obj) = value.as_object_mut() {
