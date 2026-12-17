@@ -37,5 +37,71 @@ fn load_secrets_env_from(path: &Path) {
         // `[A-Za-z_][A-Za-z0-9_]*` and a value without NUL, the only inputs
         // `set_var` rejects by panicking.
         unsafe { std::env::set_var(key, value) };
+        aicx::secrets_file::record_loaded_env_name(path, key);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn load_secrets_env_preserves_file_provenance_and_inherited_env_authority() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let file_var = "AICX_SECRETS_ENV_LOADED_ONLY_TEST";
+        let inherited_var = "AICX_SECRETS_ENV_INHERITED_TEST";
+        let prev_file = std::env::var_os(file_var);
+        let prev_inherited = std::env::var_os(inherited_var);
+        unsafe {
+            std::env::remove_var(file_var);
+            std::env::set_var(inherited_var, "inherited-from-shell");
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "aicx-secrets-env-provenance-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("secrets.env");
+        std::fs::write(
+            &file,
+            format!("{file_var}=from-file\n{inherited_var}=from-file-ignored\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        load_secrets_env_from(&file);
+
+        assert_eq!(std::env::var(file_var).as_deref(), Ok("from-file"));
+        assert_eq!(
+            std::env::var(inherited_var).as_deref(),
+            Ok("inherited-from-shell")
+        );
+        assert_eq!(
+            aicx::secrets_file::env_var_source(&dir, file_var),
+            aicx::secrets_file::EnvVarSource::SecretsFile
+        );
+        assert_eq!(
+            aicx::secrets_file::env_var_source(&dir, inherited_var),
+            aicx::secrets_file::EnvVarSource::ProcessEnv
+        );
+
+        unsafe {
+            match prev_file {
+                Some(v) => std::env::set_var(file_var, v),
+                None => std::env::remove_var(file_var),
+            }
+            match prev_inherited {
+                Some(v) => std::env::set_var(inherited_var, v),
+                None => std::env::remove_var(inherited_var),
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

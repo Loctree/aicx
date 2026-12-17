@@ -1330,7 +1330,8 @@ impl AicxMcpServer {
         let score = validate_score_filter(params.score)?;
         let semantic_request = crate::search_engine::SemanticRetrievalRequest {
             explicit_lexical: params.deep == Some(false),
-            embedder_wants_semantic: crate::search_engine::configured_embedder_wants_semantic(),
+            embedder_wants_semantic: (params.deep == Some(true))
+                || crate::search_engine::configured_embedder_wants_semantic(),
         };
         let filter_build = build_mcp_semantic_filters(&params, score, chrono::Utc::now());
         let frame_kind = params.frame_kind;

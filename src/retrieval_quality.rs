@@ -415,6 +415,13 @@ impl SearchTelemetry {
         let Some(kind) = self.dense_failure else {
             return base;
         };
+        if base
+            .fallback_reason
+            .as_deref()
+            .is_some_and(|reason| reason.starts_with("semantic_not_built"))
+        {
+            return base;
+        }
         RetrievalOutcome::from_evidence(
             RequestedMode::Hybrid,
             RetrievalEvidence {
@@ -590,5 +597,36 @@ mod tests {
         };
         let hits = telemetry.finalize(query, vec![generic, expected], None, None, 2);
         assert_eq!(hits[0].project, "loctree/aicx");
+    }
+
+    #[test]
+    fn telemetry_retrieval_preserves_semantic_not_built_when_deep_dense_fails() {
+        let config = QualityConfig {
+            reranker: Setting::Disabled,
+            decision: Setting::Disabled,
+            rerank_requested: false,
+            decision_requested: false,
+        };
+        let mut telemetry = SearchTelemetry::new(&config, "missing dense");
+        telemetry.dense_failure = Some("dense_index_missing");
+        let base = RetrievalOutcome::from_evidence(
+            RequestedMode::Hybrid,
+            RetrievalEvidence {
+                executed_path: Some(aicx_retrieve::ExecutedPath::LexicalOnly),
+                examined_count: Some(12),
+                matched_count: 3,
+                stale_evidence: false,
+                fallback_reason: Some(crate::search_engine::SEMANTIC_NOT_BUILT_REASON.to_string()),
+            },
+        );
+        let merged = telemetry.retrieval(base);
+        assert_eq!(
+            merged.fallback_reason.as_deref(),
+            Some(crate::search_engine::SEMANTIC_NOT_BUILT_REASON)
+        );
+        assert_eq!(
+            crate::search_engine::semantic_index_hint(&merged),
+            Some(crate::search_engine::SEMANTIC_INDEX_HINT)
+        );
     }
 }

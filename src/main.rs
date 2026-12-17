@@ -7901,7 +7901,8 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
     }
     let semantic_request = aicx::search_engine::SemanticRetrievalRequest {
         explicit_lexical: no_semantic,
-        embedder_wants_semantic: aicx::search_engine::configured_embedder_wants_semantic(),
+        embedder_wants_semantic: (!no_semantic && (deep || legacy_dense))
+            || aicx::search_engine::configured_embedder_wants_semantic(),
     };
     let quality = aicx::retrieval_quality::QualityConfig::load(
         &root,

@@ -205,7 +205,7 @@ const BACKEND_SEMANTIC_DENSE_ONLY_GLOBAL_SCOPED: &str = "semantic_dense_only_glo
 const BACKEND_SEMANTIC_LEGACY_DENSE: &str = "semantic_legacy_dense";
 const BACKEND_SEMANTIC_LEGACY_DENSE_GLOBAL_SCOPED: &str = "semantic_legacy_dense_global_scoped";
 /// First token is the greppable oracle label `fallback=semantic_not_built`.
-const SEMANTIC_NOT_BUILT_REASON: &str =
+pub(crate) const SEMANTIC_NOT_BUILT_REASON: &str =
     "semantic_not_built: configured embedder has no dense data in CURRENT";
 /// One sentence, once per search, when semantic search was configured but never built.
 pub const SEMANTIC_INDEX_HINT: &str = "semantic index not built: run 'aicx index --semantic' once; scheduled maintain keeps it current afterwards";
