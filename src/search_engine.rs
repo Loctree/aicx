@@ -714,7 +714,8 @@ impl FreshnessProbeTest {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Duration::from_secs(60));
         *FRESHNESS_HOME_OVERRIDE
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Some(PathBuf::from("/tmp/aicx-freshness-home-a"));
         let hook = Arc::new(FreshnessProbeHook::new(block, result));
         *FRESHNESS_PROBE_HOOK
             .lock()
