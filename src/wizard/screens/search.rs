@@ -474,8 +474,13 @@ impl SearchScreen {
             post_filters,
         ) {
             Ok((results, scanned)) => {
-                let finalized =
-                    search_engine::finalize_fuzzy_results(results, None, Some("score"), limit);
+                let finalized = search_engine::finalize_fuzzy_results(
+                    query,
+                    results,
+                    None,
+                    Some("score"),
+                    limit,
+                );
                 self.scanned = scanned;
                 self.hits = finalized.into_iter().map(SearchHit::from_fuzzy).collect();
                 self.backend_kind = SearchBackendKind::FilesystemFallback;

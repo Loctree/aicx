@@ -27,7 +27,7 @@ pub fn load_secrets_env() {
 }
 
 fn load_secrets_env_from(path: &Path) {
-    aicx::secrets_file::for_each_accepted_secret(path, |key, value| {
+    aicx::secrets_file::for_each_accepted_entry(path, |key, value| {
         if std::env::var_os(key).is_some() {
             return;
         }

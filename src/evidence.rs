@@ -895,6 +895,8 @@ mod tests {
             matched_lines: matched_lines.into_iter().map(str::to_string).collect(),
             session_id: Some("sess".to_string()),
             cwd: Some("/repo".to_string()),
+            retrieved_project_tier: None,
+            lexical_echo_only: false,
         }
     }
 

@@ -10,27 +10,27 @@ use std::path::Path;
 
 const MAX_SECRETS_ENV_BYTES: u64 = 128 * 1024;
 
-/// Where a configured API-key name resolves. The enum never carries a value.
+/// Where a configured env-var name resolves. The enum never carries a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SecretKeyStatus {
+pub enum EnvVarSource {
     /// Non-empty value already in the process environment.
     ProcessEnv,
-    /// Absent from the process environment and present in an accepted secrets file.
+    /// Absent from the process environment and present in an accepted env file.
     SecretsFile,
-    /// Not usable. `ignored` is a static reason when a secrets file was refused.
+    /// Not usable. `ignored` is a static reason when the env file was refused.
     Missing { ignored: Option<&'static str> },
     /// The process environment has the name set to an empty value.
     /// The file cannot override it, matching the startup loader.
     EmptyInProcess,
 }
 
-enum SecretsBody {
+enum EnvFileBody {
     Absent,
     Rejected(&'static str),
     Accepted(Vec<(String, String)>),
 }
 
-enum ReadSecrets {
+enum ReadEnvFile {
     Absent,
     Rejected(&'static str),
     Text(String),
@@ -42,8 +42,8 @@ enum ReadSecrets {
 /// `chmod 600` when the mode is wrong, and never a value. The library does
 /// not call `set_var`; the binary loader does, and only while it is still
 /// single-threaded.
-pub fn for_each_accepted_secret(path: &Path, mut apply: impl FnMut(&str, &str)) {
-    if let SecretsBody::Accepted(entries) = load_secrets_body(path, true) {
+pub fn for_each_accepted_entry(path: &Path, mut apply: impl FnMut(&str, &str)) {
+    if let EnvFileBody::Accepted(entries) = load_env_file_body(path, true) {
         for (key, value) in entries {
             apply(&key, &value);
         }
@@ -55,47 +55,45 @@ pub fn for_each_accepted_secret(path: &Path, mut apply: impl FnMut(&str, &str)) 
 /// A non-empty process value wins, matching the loader. A secrets file that
 /// is a symlink or not mode `0600` does not count. The returned status has
 /// no value in it.
-pub fn secret_key_status(home: &Path, env_name: &str) -> SecretKeyStatus {
+pub fn env_var_source(home: &Path, env_name: &str) -> EnvVarSource {
     match std::env::var(env_name) {
-        Ok(value) if !value.trim().is_empty() => return SecretKeyStatus::ProcessEnv,
-        Ok(_) => return SecretKeyStatus::EmptyInProcess,
+        Ok(value) if !value.trim().is_empty() => return EnvVarSource::ProcessEnv,
+        Ok(_) => return EnvVarSource::EmptyInProcess,
         Err(_) => {}
     }
     let path = crate::aicx_home::secrets_env_path(home);
-    match load_secrets_body(&path, false) {
-        SecretsBody::Accepted(entries)
+    match load_env_file_body(&path, false) {
+        EnvFileBody::Accepted(entries)
             if entries
                 .iter()
                 .any(|(key, value)| key == env_name && !value.trim().is_empty()) =>
         {
-            SecretKeyStatus::SecretsFile
+            EnvVarSource::SecretsFile
         }
-        SecretsBody::Rejected(reason) => SecretKeyStatus::Missing {
+        EnvFileBody::Rejected(reason) => EnvVarSource::Missing {
             ignored: Some(reason),
         },
-        SecretsBody::Accepted(_) | SecretsBody::Absent => {
-            SecretKeyStatus::Missing { ignored: None }
-        }
+        EnvFileBody::Accepted(_) | EnvFileBody::Absent => EnvVarSource::Missing { ignored: None },
     }
 }
 
-fn load_secrets_body(path: &Path, warn: bool) -> SecretsBody {
+fn load_env_file_body(path: &Path, warn: bool) -> EnvFileBody {
     match read_secrets_env_text(path, warn) {
-        ReadSecrets::Absent => SecretsBody::Absent,
-        ReadSecrets::Rejected(reason) => SecretsBody::Rejected(reason),
-        ReadSecrets::Text(raw) => SecretsBody::Accepted(parse_secrets_env(&raw)),
+        ReadEnvFile::Absent => EnvFileBody::Absent,
+        ReadEnvFile::Rejected(reason) => EnvFileBody::Rejected(reason),
+        ReadEnvFile::Text(raw) => EnvFileBody::Accepted(parse_secrets_env(&raw)),
     }
 }
 
-fn read_secrets_env_text(path: &Path, warn: bool) -> ReadSecrets {
+fn read_secrets_env_text(path: &Path, warn: bool) -> ReadEnvFile {
     let link_meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return ReadSecrets::Absent,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return ReadEnvFile::Absent,
         Err(error) => {
             if warn {
                 eprintln!("aicx: cannot stat {}: {error}", path.display());
             }
-            return ReadSecrets::Rejected("unreadable");
+            return ReadEnvFile::Rejected("unreadable");
         }
     };
     if link_meta.file_type().is_symlink() {
@@ -105,10 +103,10 @@ fn read_secrets_env_text(path: &Path, warn: bool) -> ReadSecrets {
                 path.display()
             );
         }
-        return ReadSecrets::Rejected("symlink");
+        return ReadEnvFile::Rejected("symlink");
     }
     if !link_meta.is_file() {
-        return ReadSecrets::Absent;
+        return ReadEnvFile::Absent;
     }
     let mut open_opts = std::fs::OpenOptions::new();
     open_opts.read(true);
@@ -123,7 +121,7 @@ fn read_secrets_env_text(path: &Path, warn: bool) -> ReadSecrets {
             if warn {
                 eprintln!("aicx: cannot open {}: {error}", path.display());
             }
-            return ReadSecrets::Rejected("unreadable");
+            return ReadEnvFile::Rejected("unreadable");
         }
     };
     let metadata = match file.metadata() {
@@ -132,11 +130,11 @@ fn read_secrets_env_text(path: &Path, warn: bool) -> ReadSecrets {
             if warn {
                 eprintln!("aicx: cannot inspect {}: {error}", path.display());
             }
-            return ReadSecrets::Rejected("unreadable");
+            return ReadEnvFile::Rejected("unreadable");
         }
     };
     if !metadata.is_file() {
-        return ReadSecrets::Absent;
+        return ReadEnvFile::Absent;
     }
     #[cfg(unix)]
     {
@@ -149,7 +147,7 @@ fn read_secrets_env_text(path: &Path, warn: bool) -> ReadSecrets {
                     path.display()
                 );
             }
-            return ReadSecrets::Rejected("not mode 0600");
+            return ReadEnvFile::Rejected("not mode 0600");
         }
     }
     let mut buf = Vec::new();
@@ -157,7 +155,7 @@ fn read_secrets_env_text(path: &Path, warn: bool) -> ReadSecrets {
         if warn {
             eprintln!("aicx: cannot read {}: {error}", path.display());
         }
-        return ReadSecrets::Rejected("unreadable");
+        return ReadEnvFile::Rejected("unreadable");
     }
     if buf.len() as u64 > MAX_SECRETS_ENV_BYTES {
         if warn {
@@ -167,10 +165,10 @@ fn read_secrets_env_text(path: &Path, warn: bool) -> ReadSecrets {
                 MAX_SECRETS_ENV_BYTES
             );
         }
-        return ReadSecrets::Rejected("too large");
+        return ReadEnvFile::Rejected("too large");
     }
     match String::from_utf8(buf) {
-        Ok(raw) => ReadSecrets::Text(raw),
+        Ok(raw) => ReadEnvFile::Text(raw),
         Err(_) => {
             if warn {
                 eprintln!(
@@ -178,7 +176,7 @@ fn read_secrets_env_text(path: &Path, warn: bool) -> ReadSecrets {
                     path.display()
                 );
             }
-            ReadSecrets::Rejected("not utf-8")
+            ReadEnvFile::Rejected("not utf-8")
         }
     }
 }
@@ -205,7 +203,7 @@ fn parse_secrets_env(raw: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-fn is_env_name(name: &str) -> bool {
+pub fn is_env_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars
         .next()
@@ -241,9 +239,26 @@ mod tests {
         );
     }
 
+    #[test]
+    fn parse_secrets_env_does_not_treat_file_separator_as_whitespace() {
+        // U+001C is not Unicode White_Space. Python str.strip removes it;
+        // str::trim must leave the line unread so a later valid TOKEN wins.
+        let parsed = parse_secrets_env("\u{001c}TOKEN=old\nTOKEN=visible\n");
+        assert_eq!(parsed, vec![("TOKEN".to_string(), "visible".to_string())]);
+
+        let spaced = parse_secrets_env(" \u{00a0}TOKEN=old\n");
+        assert_eq!(spaced, vec![("TOKEN".to_string(), "old".to_string())]);
+
+        let value = parse_secrets_env("TOKEN=\u{001c}old\n");
+        assert_eq!(
+            value,
+            vec![("TOKEN".to_string(), "\u{001c}old".to_string())]
+        );
+    }
+
     #[cfg(unix)]
     #[test]
-    fn secret_key_status_requires_0600_and_never_returns_the_value() {
+    fn env_var_source_requires_0600_and_never_returns_the_value() {
         use std::os::unix::fs::PermissionsExt;
 
         let env_name = "AICX_SECRETS_FILE_FIXTURE_KEY";
@@ -259,34 +274,29 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("secrets.env");
-        let secret = "super-secret-fixture-value";
-        std::fs::write(&file, format!("{env_name}={secret}\n")).unwrap();
+        let fixture_val = "super-fixture-value";
+        std::fs::write(&file, format!("{env_name}={fixture_val}\n")).unwrap();
 
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let loose = secret_key_status(&dir, env_name);
+        let loose = env_var_source(&dir, env_name);
         assert_eq!(
             loose,
-            SecretKeyStatus::Missing {
+            EnvVarSource::Missing {
                 ignored: Some("not mode 0600")
             }
         );
-        assert!(
-            !format!("{loose:?}").contains(secret),
-            "status leaked the fixture value: {loose:?}"
-        );
+        let loose_debug = format!("{loose:?}");
+        assert!(!loose_debug.contains(fixture_val));
 
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(
-            secret_key_status(&dir, env_name),
-            SecretKeyStatus::SecretsFile
-        );
+        assert_eq!(env_var_source(&dir, env_name), EnvVarSource::SecretsFile);
 
         let link_home = dir.join("linked-home");
         std::fs::create_dir_all(&link_home).unwrap();
         std::os::unix::fs::symlink(&file, link_home.join("secrets.env")).unwrap();
         assert_eq!(
-            secret_key_status(&link_home, env_name),
-            SecretKeyStatus::Missing {
+            env_var_source(&link_home, env_name),
+            EnvVarSource::Missing {
                 ignored: Some("symlink")
             }
         );

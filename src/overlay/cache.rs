@@ -31,13 +31,24 @@ struct SourceFingerprint {
     /// A native session can depend on an unchanged event stream and a changed
     /// workspace sidecar. Both overlay and ordinary readers share this key.
     bundle_fingerprint: Option<String>,
+    /// Copilot `workspace.yaml` content digest, or `"absent"` when that
+    /// sidecar is missing. `None` for sources that are not Copilot events.
+    /// Omitted when `None` so ordinary-log cache keys stay valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace_sidecar: Option<String>,
+    /// Antigravity `.db-wal` identity and length, including a recorded
+    /// absence. `None` for sources that are not Antigravity databases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wal_sidecar: Option<WalSidecar>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 enum SourceState {
     Ready {
         path: PathBuf,
-        fingerprint: SourceFingerprint,
+        // The fingerprint is the large variant. Keep it off the enum so a
+        // missing or unavailable source does not carry those bytes.
+        fingerprint: Box<SourceFingerprint>,
     },
     Missing,
     Unavailable {
@@ -79,7 +90,100 @@ struct ConversationCache {
     scope: ScopeReport,
     coverage: ConversationCoverage,
     scope_receipt: crate::source_index::ConversationScopeReceipt,
+    /// Policy, catalog row, and resolved path that produced these frames.
+    /// The source fingerprint is not part of it, so a live append can reuse
+    /// the slot. Slots written before this field existed deserialize as
+    /// `None`: an exact key hit still accepts them, and a busy-writer
+    /// fallback rejects them rather than guessing which policy they served.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provenance: Option<String>,
+    /// Length, file identity, and companion sidecars captured when these
+    /// frames were read. Busy fallback may reuse the slot only when the
+    /// event file is still that generation and at least this long, and the
+    /// workspace and WAL evidence still match. Absent on older slots: an
+    /// exact key hit still accepts them, and fallback rejects them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_generation: Option<SourceGeneration>,
 }
+
+/// Prefix evidence for one complete read.
+///
+/// The event file's identity is the part an append does not change: Unix
+/// device and inode, or Windows creation time. Its length may grow. When the
+/// length does not grow, mtime and the full platform identity (ctime included)
+/// must match too: a same-length edit keeps the inode. Older slots omit that
+/// metadata and deserialize as `None`, so a same-length live file is not
+/// proven unchanged and fallback refuses it. A longer file is still an append.
+///
+/// Residual: a rewrite of an earlier prefix followed by a further append still
+/// looks like growth. The prefix is not hashed. A same-length rewrite that
+/// lands in the same timestamp tick as the previous write is also invisible
+/// to mtime and ctime. WAL rewrites are outside that residual; their
+/// frame-header digest is compared exactly.
+///
+/// Copilot `workspace.yaml` is not an event stream, so its digest must match
+/// exactly, including a recorded absence. An Antigravity `.db-wal` frame can
+/// supersede pages already read, so that sidecar's identity, length, header,
+/// and frame-header digest must all match. A longer WAL is not a prefix.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct SourceGeneration {
+    len: u64,
+    identity: Vec<u64>,
+    /// `None` when the source is not a Copilot events file. Older slots omit
+    /// this and deserialize as `None`, so fallback refuses them once the live
+    /// source carries workspace evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace: Option<String>,
+    /// `None` when the source is not an Antigravity database. Same fallback
+    /// rule as `workspace` for slots written before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wal: Option<WalSidecar>,
+    /// mtime of the bytes that were read. Compared only when `len` did not grow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    modified_ns: Option<u128>,
+    /// Birth time, when the filesystem has one. Compared only at equal length.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    created_ns: Option<u128>,
+    /// Full platform identity, including ctime. Compared only at equal length:
+    /// an append may move ctime, a same-length edit may not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    platform_identity: Option<Vec<u64>>,
+}
+
+/// Identity, length, and header of an Antigravity `.db-wal`. `present: false`
+/// is a recorded absence, distinct from a source that has no WAL contract.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct WalSidecar {
+    present: bool,
+    len: u64,
+    identity: Vec<u64>,
+    /// First 32 bytes of the WAL header, hex-encoded: magic, version, page
+    /// size, checkpoint sequence, and the two salt words. Older slots omit
+    /// it and deserialize as `None`, so fallback refuses them once the live
+    /// WAL has a header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    header: Option<String>,
+    /// sha256 of every 24-byte frame header. A second commit after
+    /// `wal_checkpoint(RESTART)` can rewrite a page inside the retained
+    /// allocation without moving the inode, the length, or the 32-byte
+    /// header. Older slots omit this and fallback refuses them once the live
+    /// WAL has frame evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    frames: Option<String>,
+}
+
+/// SQLite's WAL header is 32 bytes. The checkpoint sequence and salt live here
+/// and change when `wal_checkpoint(RESTART)` resets the log. The next commit
+/// can then rewrite a frame without touching those 32 bytes.
+const WAL_HEADER_BYTES: u64 = 32;
+/// Each WAL frame starts with a 24-byte header (page number, db size, salt,
+/// checksum) followed by one page. The checksum covers the page, so a rewrite
+/// inside the retained allocation moves this header and not the file header.
+const WAL_FRAME_HEADER_BYTES: usize = 24;
+/// A writer can append between the two identity samples. Retry that race a
+/// few times, then accept the latest sample when every change was a longer
+/// file of the same identity with the same sidecars.
+const IDENTITY_CHECK_ATTEMPTS: usize = 4;
 
 #[derive(Serialize, Deserialize)]
 struct OutputReceipt {
@@ -251,6 +355,8 @@ fn load_source_conversation_inner(
                 scope: scope.clone(),
                 coverage: coverage.clone(),
                 scope_receipt: scope_receipt.clone(),
+                provenance: None,
+                source_generation: None,
             },
         )?;
         validate_reader_root(&root, &canonical_home, &root_identity)?;
@@ -366,10 +472,19 @@ pub(super) fn load_catalog_feed(
     let mut scope_receipts = Vec::new();
     let mut source_scope_validator = crate::source_index::ConversationScopeValidator::default();
     for row in &before.rows {
-        let SourceState::Ready { path, .. } = &row.state else {
+        let SourceState::Ready {
+            path, fingerprint, ..
+        } = &row.state
+        else {
             continue;
         };
+        let source_generation = SourceGeneration::capture(fingerprint);
         let key = digest(&(&before.policy, row))?;
+        // Provenance binds the slot to this build's policy, catalog row, and
+        // resolved path. A later busy read may reuse the slot only when this
+        // matches, so a fingerprint change cannot smuggle in frames from an
+        // older ignore policy or a different path.
+        let provenance = frame_provenance(&before.policy, &row.entry, path)?;
         // One replaceable slot per catalog source identity, not one permanent
         // file for each append. A changed row cannot reuse the previous key.
         let slot = digest(&(
@@ -386,14 +501,12 @@ pub(super) fn load_catalog_feed(
         let (frames, scope, coverage, scope_receipt) = if let Some(saved) = saved
             && saved.schema == CACHE_SCHEMA
             && saved.key == key
+            && saved
+                .provenance
+                .as_ref()
+                .is_none_or(|saved_provenance| saved_provenance == &provenance)
             && saved.coverage.cacheable()
-            && saved.checksum
-                == digest(&(
-                    &saved.frames,
-                    &saved.scope,
-                    &saved.coverage,
-                    &saved.scope_receipt,
-                ))?
+            && saved.checksum == cached_conversation_checksum(&saved)?
             && source_scope_validator.is_current(&row.entry, &saved.scope_receipt)
         {
             stats.source_sessions_reused += 1;
@@ -408,55 +521,116 @@ pub(super) fn load_catalog_feed(
             let read = crate::source_index::read_catalog_conversation_checked_with_scope_receipt_at(
                 home, &row.entry,
             );
+            #[cfg(test)]
+            tests::after_source_read(&row.entry);
             // Even a parser failure must not hide a source changing underneath
             // us. Re-stat after the read before using or persisting its frames.
             let allow = source_allowlist(home);
-            if source_state(&allow, &row.entry.source_path) != row.state {
-                bail!(
-                    "overlay source changed during read: {}; retry after the writer settles",
-                    row.entry.source_path
-                );
-            }
-            match read {
-                Ok((read_path, frames, scope, coverage, scope_receipt)) => {
-                    if read_path != *path {
-                        bail!("overlay source changed resolved path during read");
-                    }
-                    if !crate::source_index::conversation_scope_receipt_is_current(
-                        &row.entry,
-                        &scope_receipt,
-                    ) {
-                        bail!("overlay repository layout changed during its source read");
-                    }
-                    // Scope is the session's checkout report. Coverage is the
-                    // parser's, and a partial or time-inferred read must not
-                    // become a trusted warm slot.
-                    if coverage.cacheable() {
-                        atomic_write_json(
-                            &source_cache,
-                            &ConversationCache {
-                                schema: CACHE_SCHEMA.to_owned(),
-                                key,
-                                checksum: digest(&(&frames, &scope, &coverage, &scope_receipt))?,
-                                frames: frames.clone(),
-                                scope: scope.clone(),
-                                coverage: coverage.clone(),
-                                scope_receipt: scope_receipt.clone(),
-                            },
-                        )?;
-                    } else {
-                        cacheable = false;
-                        report_skip(
+            let after = source_state(&allow, &row.entry.source_path);
+            if restated_ready_source(&row.state, &after, &row.entry.source_path)? {
+                // A live event-log append must not fail every other session's
+                // claims. The re-stat stayed on the same file, did not shrink
+                // it, and left workspace and WAL evidence unchanged. Serve the
+                // last complete read when that slot shares this policy,
+                // catalog row, and path, and its recorded generation is still
+                // a prefix of the live file with the same sidecars. Keep the
+                // feed out of the cache so the next run reads the source
+                // fresh. Without such a slot, skip the source.
+                cacheable = false;
+                let SourceState::Ready {
+                    fingerprint: live, ..
+                } = &after
+                else {
+                    bail!(
+                        "overlay source is no longer readable at its approved path: {}",
+                        row.entry.source_path
+                    );
+                };
+                let fallback = if rebuild {
+                    None
+                } else {
+                    read_json::<ConversationCache>(root, &source_cache)?.filter(|saved| {
+                        fallback_slot_matches(
+                            saved,
+                            &provenance,
+                            live,
                             &row.entry,
-                            "partial parser coverage; current claims are not cached",
-                        );
+                            &mut source_scope_validator,
+                        )
+                        .unwrap_or(false)
+                    })
+                };
+                let note = format!(
+                    "busy_source source_ref={} writer still active; {}; feed not cached",
+                    diagnostic_source_ref(&row.entry),
+                    if fallback.is_some() {
+                        "served its last complete read"
+                    } else {
+                        "no usable complete read, skipped"
                     }
-                    (frames, scope, coverage, scope_receipt)
-                }
-                Err(error) => {
-                    cacheable = false;
-                    report_skip(&row.entry, &format!("{error:#}"));
+                );
+                eprintln!("overlay: {note}");
+                coverage_notes.push(note);
+                let Some(saved) = fallback else {
                     continue;
+                };
+                (
+                    saved.frames,
+                    saved.scope,
+                    saved.coverage,
+                    saved.scope_receipt,
+                )
+            } else {
+                match read {
+                    Ok((read_path, frames, scope, coverage, scope_receipt)) => {
+                        if read_path != *path {
+                            bail!("overlay source changed resolved path during read");
+                        }
+                        if !crate::source_index::conversation_scope_receipt_is_current(
+                            &row.entry,
+                            &scope_receipt,
+                        ) {
+                            bail!("overlay repository layout changed during its source read");
+                        }
+                        // Scope is the session's checkout report. Coverage is the
+                        // parser's, and a partial or time-inferred read must not
+                        // become a trusted warm slot.
+                        if coverage.cacheable() {
+                            atomic_write_json(
+                                &source_cache,
+                                &ConversationCache {
+                                    schema: CACHE_SCHEMA.to_owned(),
+                                    key,
+                                    checksum: conversation_cache_checksum(
+                                        &frames,
+                                        &scope,
+                                        &coverage,
+                                        &scope_receipt,
+                                        Some(&provenance),
+                                        Some(&source_generation),
+                                    )?,
+                                    frames: frames.clone(),
+                                    scope: scope.clone(),
+                                    coverage: coverage.clone(),
+                                    scope_receipt: scope_receipt.clone(),
+                                    provenance: Some(provenance),
+                                    source_generation: Some(source_generation),
+                                },
+                            )?;
+                        } else {
+                            cacheable = false;
+                            report_skip(
+                                &row.entry,
+                                "partial parser coverage; current claims are not cached",
+                            );
+                        }
+                        (frames, scope, coverage, scope_receipt)
+                    }
+                    Err(error) => {
+                        cacheable = false;
+                        report_skip(&row.entry, &format!("{error:#}"));
+                        continue;
+                    }
                 }
             }
         };
@@ -474,7 +648,7 @@ pub(super) fn load_catalog_feed(
     let records =
         crate::intents::extract_overlay_intents_from_conversations(repo_id, &conversations)?;
     let items = deduplicated_catalog_feed(records, repo_id);
-    ensure_unchanged(&before, &snapshot(home, repo_id)?)?;
+    ensure_catalog_unchanged(&before, &snapshot(home, repo_id)?)?;
     let mut final_scope_validator = crate::source_index::ConversationScopeValidator::default();
     if conversations
         .iter()
@@ -583,7 +757,10 @@ fn source_allowlist(home: &Path) -> SourceAllowlist {
 
 fn source_state(allow: &SourceAllowlist, source: &str) -> SourceState {
     match ready_source(allow, Path::new(source)) {
-        Ok((path, fingerprint)) => SourceState::Ready { path, fingerprint },
+        Ok((path, fingerprint)) => SourceState::Ready {
+            path,
+            fingerprint: Box::new(fingerprint),
+        },
         Err(_) if missing_allowed_source(allow, Path::new(source)) => SourceState::Missing,
         Err(error) => SourceState::Unavailable {
             reason: format!("{error:#}"),
@@ -592,13 +769,39 @@ fn source_state(allow: &SourceAllowlist, source: &str) -> SourceState {
 }
 
 fn ready_source(allow: &SourceAllowlist, source: &Path) -> Result<(PathBuf, SourceFingerprint)> {
+    let mut append = None;
+    for attempt in 0..IDENTITY_CHECK_ATTEMPTS {
+        match observe_ready_source(allow, source)? {
+            ReadySample::Stable(found) => return Ok(found),
+            ReadySample::Append(found) => {
+                append = Some(found);
+                if attempt + 1 == IDENTITY_CHECK_ATTEMPTS {
+                    return Ok(append.expect("append sample"));
+                }
+            }
+        }
+    }
+    append.context("overlay source changed while checking its identity")
+}
+
+enum ReadySample {
+    /// Both identity samples matched.
+    Stable((PathBuf, SourceFingerprint)),
+    /// The second sample is a longer file of the same identity, with the
+    /// same workspace and WAL evidence. A live append, not an access failure.
+    Append((PathBuf, SourceFingerprint)),
+}
+
+fn observe_ready_source(allow: &SourceAllowlist, source: &Path) -> Result<ReadySample> {
     let path = allow.resolve_file(source)?;
     // Opening without reading proves current readability; stat alone cannot
     // detect ACL/permission failures and must not authorize stale claims.
     let file = allow.open_file(source)?;
     let metadata = file.metadata()?;
-    let fingerprint = fingerprint(&metadata)?;
+    let opened = fingerprint(&metadata)?;
     let bundle = crate::session_catalog::source_bundle_fingerprint(&path)?.bundle_fingerprint;
+    let workspace_sidecar = workspace_sidecar_evidence(&path);
+    let wal_sidecar = wal_sidecar_evidence(&path);
     // Non-Unix metadata APIs do not expose the same cheap inode/ctime
     // guarantee. Be conservative: hash bytes with bounded memory rather than
     // trusting a same-size edit whose mtime was restored. Still no reparse.
@@ -617,27 +820,205 @@ fn ready_source(allow: &SourceAllowlist, source: &Path) -> Result<(PathBuf, Sour
         }
         hasher.finalize()
     };
+    #[cfg(test)]
+    tests::during_identity_check(&path);
     let live_path = allow.resolve_file(source)?;
-    if path != live_path
-        || fingerprint != self::fingerprint(&fs::metadata(&live_path)?)?
-        || bundle
-            != crate::session_catalog::source_bundle_fingerprint(&live_path)?.bundle_fingerprint
+    if path != live_path {
+        bail!("overlay source changed while checking its identity");
+    }
+    let live_metadata = fs::metadata(&live_path)?;
+    let live_fingerprint = fingerprint(&live_metadata)?;
+    let live_bundle =
+        crate::session_catalog::source_bundle_fingerprint(&live_path)?.bundle_fingerprint;
+    let live_workspace = workspace_sidecar_evidence(&live_path);
+    let live_wal = wal_sidecar_evidence(&live_path);
+    let mut first = opened;
+    first.workspace_sidecar = workspace_sidecar.clone();
+    first.wal_sidecar = wal_sidecar.clone();
+    let mut live = live_fingerprint;
+    live.bundle_fingerprint = live_bundle.clone();
+    live.workspace_sidecar = live_workspace;
+    live.wal_sidecar = live_wal;
+    if first.workspace_sidecar == live.workspace_sidecar
+        && first.wal_sidecar == live.wal_sidecar
+        && live.len > first.len
+        && source_identity(&first) == source_identity(&live)
+    {
+        // The mixed bundle digest also covers the event file's length, so an
+        // append changes it. Sidecar equality is the companion check.
+        return Ok(ReadySample::Append((path, live)));
+    }
+    if fingerprint_metadata_changed(&first, &live)
+        || bundle != live_bundle
+        || first.workspace_sidecar != live.workspace_sidecar
+        || first.wal_sidecar != live.wal_sidecar
     {
         bail!("overlay source changed while checking its identity");
     }
     #[cfg(not(unix))]
-    let fingerprint = {
-        let mut fingerprint = fingerprint;
+    let first = {
+        let mut first = first;
         for bytes in content_digest.chunks_exact(8) {
-            fingerprint
+            first
                 .platform_identity
                 .push(u64::from_le_bytes(bytes.try_into()?));
         }
-        fingerprint
+        first
     };
-    let mut fingerprint = fingerprint;
+    let mut fingerprint = first;
     fingerprint.bundle_fingerprint = bundle;
-    Ok((path, fingerprint))
+    fingerprint.workspace_sidecar = workspace_sidecar;
+    fingerprint.wal_sidecar = wal_sidecar;
+    Ok(ReadySample::Stable((path, fingerprint)))
+}
+
+/// Metadata words only. Sidecars are compared separately, and `len` growth is
+/// an append rather than a new identity.
+fn fingerprint_metadata_changed(first: &SourceFingerprint, live: &SourceFingerprint) -> bool {
+    first.len != live.len
+        || first.modified_ns != live.modified_ns
+        || first.created_ns != live.created_ns
+        || first.platform_identity != live.platform_identity
+}
+
+/// Content digest of Copilot `workspace.yaml`, independent of the event
+/// file's length. `None` means this path is not a Copilot events file.
+/// `"absent"` is a recorded missing sidecar, so removal is not continuity.
+fn workspace_sidecar_evidence(path: &Path) -> Option<String> {
+    if !crate::session_catalog::is_copilot_source_file(path) {
+        return None;
+    }
+    let Some(sidecar) = path.parent().map(|parent| parent.join("workspace.yaml")) else {
+        return Some("absent".to_owned());
+    };
+    let Ok(metadata) = fs::symlink_metadata(&sidecar) else {
+        return Some("absent".to_owned());
+    };
+    if !metadata.is_file() {
+        return Some("absent".to_owned());
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(b"copilot-workspace.yaml\0");
+    hasher.update(metadata.len().to_le_bytes());
+    let limit = crate::session_catalog::MAX_HEADER_BYTES as u64;
+    if metadata.len() > limit {
+        hasher.update(b"oversized\0");
+        for word in file_identity(&metadata) {
+            hasher.update(word.to_le_bytes());
+        }
+    } else {
+        match read_bounded_regular(&sidecar, limit) {
+            Ok(bytes) => {
+                hasher.update(b"content\0");
+                hasher.update(&bytes);
+            }
+            Err(_) => hasher.update(b"unreadable\0"),
+        }
+    }
+    Some(hex::encode(hasher.finalize()))
+}
+
+/// Antigravity `.db-wal` identity, length, header, and frame-header digest.
+/// `None` means this path is not an Antigravity database. A missing WAL is
+/// `present: false`, so appearance and removal both break continuity. The
+/// header catches a `wal_checkpoint(RESTART)` that overwrites the file in
+/// place. The frame digest catches the next commit, which can rewrite a page
+/// inside that same allocation.
+fn wal_sidecar_evidence(path: &Path) -> Option<WalSidecar> {
+    if !crate::session_catalog::is_agy_source_file(path) {
+        return None;
+    }
+    let wal = path.with_extension("db-wal");
+    match fs::symlink_metadata(&wal) {
+        Ok(metadata) if metadata.is_file() => Some(WalSidecar {
+            present: true,
+            len: metadata.len(),
+            identity: file_identity(&metadata),
+            header: Some(wal_header_evidence(&wal)),
+            frames: Some(wal_frame_header_digest(&wal)),
+        }),
+        _ => Some(WalSidecar {
+            present: false,
+            len: 0,
+            identity: Vec::new(),
+            header: None,
+            frames: None,
+        }),
+    }
+}
+
+fn wal_header_evidence(wal: &Path) -> String {
+    match read_bounded_regular(wal, WAL_HEADER_BYTES) {
+        Ok(bytes) if bytes.is_empty() => "empty".to_owned(),
+        Ok(bytes) => hex::encode(bytes),
+        Err(_) => "unreadable".to_owned(),
+    }
+}
+
+/// Hash of every 24-byte WAL frame header, in order. Page bodies are skipped.
+/// A truncated trailing frame is marked so it cannot match a later complete
+/// read. An unreadable or short file, or a page size SQLite would reject, is
+/// its own digest and cannot match a later good read.
+fn wal_frame_header_digest(wal: &Path) -> String {
+    use std::io::{BufReader, Read};
+    let Ok(file) = crate::sanitize::open_file_validated(wal) else {
+        return "unreadable".to_owned();
+    };
+    let mut reader = BufReader::new(file);
+    let mut header = [0u8; WAL_HEADER_BYTES as usize];
+    if reader.read_exact(&mut header).is_err() {
+        return "short".to_owned();
+    }
+    let mut page_size = u32::from_be_bytes([header[8], header[9], header[10], header[11]]) as u64;
+    if page_size == 1 {
+        page_size = 65536;
+    }
+    if !(512..=65536).contains(&page_size) || !page_size.is_power_of_two() {
+        return "invalid-page".to_owned();
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(b"wal-frame-headers.v1\0");
+    let mut frame_header = [0u8; WAL_FRAME_HEADER_BYTES];
+    let mut page = vec![0u8; page_size as usize];
+    loop {
+        if reader.read_exact(&mut frame_header).is_err() {
+            break;
+        }
+        hasher.update(frame_header);
+        if reader.read_exact(&mut page).is_err() {
+            hasher.update(b"truncated\0");
+            break;
+        }
+    }
+    hex::encode(hasher.finalize())
+}
+
+fn read_bounded_regular(path: &Path, limit: u64) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let file = crate::sanitize::open_file_validated(path)?;
+    let mut bytes = Vec::new();
+    file.take(limit).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Device and inode on Unix, creation time on Windows. ctime and mtime move
+/// on append and must not be part of sidecar identity.
+fn file_identity(metadata: &fs::Metadata) -> Vec<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        vec![metadata.dev(), metadata.ino()]
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        vec![metadata.creation_time()]
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = metadata;
+        Vec::new()
+    }
 }
 
 fn fingerprint(metadata: &fs::Metadata) -> Result<SourceFingerprint> {
@@ -678,6 +1059,8 @@ fn fingerprint(metadata: &fs::Metadata) -> Result<SourceFingerprint> {
             .map(|time| time.as_nanos()),
         platform_identity,
         bundle_fingerprint: None,
+        workspace_sidecar: None,
+        wal_sidecar: None,
     })
 }
 
@@ -716,6 +1099,200 @@ fn missing_allowed_source(allow: &SourceAllowlist, path: &Path) -> bool {
     false
 }
 
+fn frame_provenance(policy: &str, entry: &CatalogEntry, path: &Path) -> Result<String> {
+    digest(&(policy, entry, path))
+}
+
+impl SourceGeneration {
+    fn capture(fingerprint: &SourceFingerprint) -> Self {
+        Self {
+            len: fingerprint.len,
+            identity: source_identity(fingerprint).to_vec(),
+            workspace: fingerprint.workspace_sidecar.clone(),
+            wal: fingerprint.wal_sidecar.clone(),
+            modified_ns: Some(fingerprint.modified_ns),
+            created_ns: fingerprint.created_ns,
+            platform_identity: Some(fingerprint.platform_identity.clone()),
+        }
+    }
+
+    fn continues_into(&self, live: &SourceFingerprint) -> bool {
+        self.file_continues(live)
+            && self.workspace == live.workspace_sidecar
+            && self.wal == live.wal_sidecar
+    }
+
+    /// Growth keeps the inode. An equal length is the same bytes only when
+    /// mtime, birth time, and the full platform identity still match. A slot
+    /// that never recorded that metadata fails the equal-length case.
+    fn file_continues(&self, live: &SourceFingerprint) -> bool {
+        live.len >= self.len
+            && self.identity == source_identity(live)
+            && (live.len > self.len || self.same_length_unchanged(live))
+    }
+
+    fn same_length_unchanged(&self, live: &SourceFingerprint) -> bool {
+        self.modified_ns == Some(live.modified_ns)
+            && self.created_ns == live.created_ns
+            && self.platform_identity.as_deref() == Some(live.platform_identity.as_slice())
+    }
+}
+
+/// Device and inode on Unix, creation time on Windows. An append updates
+/// ctime or last-write time and must not look like a new file.
+fn source_identity(fingerprint: &SourceFingerprint) -> &[u64] {
+    let words = &fingerprint.platform_identity;
+    #[cfg(unix)]
+    let width = 2;
+    #[cfg(windows)]
+    let width = 1;
+    #[cfg(not(any(unix, windows)))]
+    let width = words.len();
+    &words[..width.min(words.len())]
+}
+
+/// A longer file of the same identity is an append. A same-length file is the
+/// same bytes only when mtime, birth time, and the full platform identity
+/// (ctime included) are unchanged.
+///
+/// Residual: a rewrite of an earlier prefix followed by a further append still
+/// looks like growth. The prefix is not hashed. A same-length rewrite in the
+/// same timestamp tick as the previous write does not move mtime or ctime.
+fn file_prefix_continues(recorded: &SourceFingerprint, live: &SourceFingerprint) -> bool {
+    live.len >= recorded.len
+        && source_identity(recorded) == source_identity(live)
+        && (live.len > recorded.len || same_length_unchanged(recorded, live))
+}
+
+fn same_length_unchanged(recorded: &SourceFingerprint, live: &SourceFingerprint) -> bool {
+    recorded.modified_ns == live.modified_ns
+        && recorded.created_ns == live.created_ns
+        && recorded.platform_identity == live.platform_identity
+}
+
+/// Event-log growth is continuous. A same-length edit is not. A Copilot
+/// workspace edit or removal is not, and neither is any change to an
+/// Antigravity `.db-wal`: a WAL frame can rewrite pages without touching the
+/// main database, including a second commit that keeps the 32-byte header.
+fn fingerprint_continues(recorded: &SourceFingerprint, live: &SourceFingerprint) -> bool {
+    file_prefix_continues(recorded, live)
+        && recorded.workspace_sidecar == live.workspace_sidecar
+        && recorded.wal_sidecar == live.wal_sidecar
+}
+
+fn sidecar_changed(recorded: &SourceFingerprint, live: &SourceFingerprint) -> bool {
+    file_prefix_continues(recorded, live)
+        && (recorded.workspace_sidecar != live.workspace_sidecar
+            || recorded.wal_sidecar != live.wal_sidecar)
+}
+
+fn conversation_cache_checksum(
+    frames: &[TimelineEntry],
+    scope: &ScopeReport,
+    coverage: &ConversationCoverage,
+    scope_receipt: &crate::source_index::ConversationScopeReceipt,
+    provenance: Option<&str>,
+    generation: Option<&SourceGeneration>,
+) -> Result<String> {
+    match (provenance, generation) {
+        (Some(provenance), Some(generation)) => digest(&(
+            frames,
+            scope,
+            coverage,
+            scope_receipt,
+            provenance,
+            generation,
+        )),
+        (Some(provenance), None) => digest(&(frames, scope, coverage, scope_receipt, provenance)),
+        (None, Some(generation)) => digest(&(frames, scope, coverage, scope_receipt, generation)),
+        (None, None) => digest(&(frames, scope, coverage, scope_receipt)),
+    }
+}
+
+fn cached_conversation_checksum(saved: &ConversationCache) -> Result<String> {
+    conversation_cache_checksum(
+        &saved.frames,
+        &saved.scope,
+        &saved.coverage,
+        &saved.scope_receipt,
+        saved.provenance.as_deref(),
+        saved.source_generation.as_ref(),
+    )
+}
+
+/// Common integrity checks for a source slot. The caller decides whether the
+/// slot's key or its provenance must match this build. Fallback also requires
+/// the slot's recorded generation to still be a prefix of `live`, and a
+/// parser-confirmed closed scope window. `None` (a slot from before that
+/// proof existed) is not proof, so those slots are not reused.
+fn fallback_slot_matches(
+    saved: &ConversationCache,
+    provenance: &str,
+    live: &SourceFingerprint,
+    entry: &CatalogEntry,
+    scope_validator: &mut crate::source_index::ConversationScopeValidator,
+) -> Result<bool> {
+    Ok(saved.schema == CACHE_SCHEMA
+        && saved.coverage.cacheable()
+        && saved.provenance.as_deref() == Some(provenance)
+        && saved
+            .source_generation
+            .as_ref()
+            .is_some_and(|generation| generation.continues_into(live))
+        && saved.scope_receipt.scope_windows_closed == Some(true)
+        && saved.checksum == cached_conversation_checksum(saved)?
+        && scope_validator.is_current(entry, &saved.scope_receipt))
+}
+
+/// Re-stat of a source that was readable at the start of the build.
+///
+/// `Ok(true)` means the same file is still readable and only grew: a live
+/// append of the event stream, with workspace and WAL evidence unchanged.
+/// `Ok(false)` means the re-stat matches the opening state. A shorter file,
+/// a new device/inode, or a same-length edit (mtime or ctime moved) is a
+/// truncation or replacement. A workspace edit or removal, or any `.db-wal`
+/// identity, length, header, or frame-header change, is a sidecar change.
+/// A missing file, a permission or allowlist failure, or a different
+/// resolved path is not an append either.
+fn restated_ready_source(before: &SourceState, after: &SourceState, source: &str) -> Result<bool> {
+    match (before, after) {
+        (
+            SourceState::Ready {
+                path: was,
+                fingerprint: was_fp,
+            },
+            SourceState::Ready {
+                path: now,
+                fingerprint: now_fp,
+            },
+        ) if was == now && fingerprint_continues(was_fp, now_fp) => Ok(before != after),
+        (
+            SourceState::Ready {
+                path: was,
+                fingerprint: was_fp,
+            },
+            SourceState::Ready {
+                path: now,
+                fingerprint: now_fp,
+            },
+        ) if was == now && sidecar_changed(was_fp, now_fp) => {
+            bail!("overlay source sidecar changed during read: {source}");
+        }
+        (SourceState::Ready { path: was, .. }, SourceState::Ready { path: now, .. })
+            if was == now =>
+        {
+            bail!("overlay source was truncated or replaced during read: {source}");
+        }
+        (SourceState::Ready { .. }, SourceState::Ready { .. }) => {
+            bail!("overlay source changed resolved path during read: {source}");
+        }
+        (SourceState::Ready { .. }, _) => {
+            bail!("overlay source is no longer readable at its approved path: {source}");
+        }
+        _ => Ok(false),
+    }
+}
+
 fn ensure_unchanged(before: &Snapshot, after: &Snapshot) -> Result<()> {
     if before.key != after.key {
         bail!(
@@ -723,6 +1300,90 @@ fn ensure_unchanged(before: &Snapshot, after: &Snapshot) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// The closing check of a feed build. A live append may change a source
+/// fingerprint after its read when the event file is still the same
+/// generation and at least as long as the bytes already read, and its
+/// workspace and WAL evidence are unchanged. Availability, the resolved
+/// path, truncation, replacement, a workspace edit or removal, and any
+/// `.db-wal` change are not appends. Policy and catalog rows must still be
+/// identical, because no per-source check covers the selection itself.
+///
+/// Comparing every fingerprint word here made a build over many live
+/// sessions fail without end: a full-history build takes minutes, and some
+/// active conversation always grows in that window.
+fn ensure_catalog_unchanged(before: &Snapshot, after: &Snapshot) -> Result<()> {
+    let selection_unchanged = before.policy == after.policy
+        && before.rows.len() == after.rows.len()
+        && before
+            .rows
+            .iter()
+            .zip(&after.rows)
+            .all(|(was, now)| was.entry == now.entry);
+    if !selection_unchanged {
+        bail!("overlay catalog or policy changed during build; retry after the catalog settles");
+    }
+    for (was, now) in before.rows.iter().zip(&after.rows) {
+        match source_publication(&was.state, &now.state) {
+            SourcePublication::Publish => {}
+            SourcePublication::Lost => bail!(
+                "overlay source became unreadable or changed resolved path during build; retry after it settles"
+            ),
+            SourcePublication::Replaced => bail!(
+                "overlay source was truncated or replaced during build; retry after it settles"
+            ),
+            SourcePublication::SidecarChanged => {
+                bail!("overlay source sidecar changed during build; retry after it settles")
+            }
+        }
+    }
+    Ok(())
+}
+
+enum SourcePublication {
+    Publish,
+    Lost,
+    Replaced,
+    SidecarChanged,
+}
+
+/// Frames were taken from a source that was readable at `before`. Publishing
+/// them requires that source to still be readable at the same resolved path,
+/// on the same device and inode (creation time on Windows), and at least as
+/// long as the read, with the same workspace digest and the same `.db-wal`
+/// identity, length, and header. A source that was not readable contributed
+/// no frames.
+fn source_publication(before: &SourceState, after: &SourceState) -> SourcePublication {
+    match (before, after) {
+        (SourceState::Missing | SourceState::Unavailable { .. }, _) => SourcePublication::Publish,
+        (
+            SourceState::Ready {
+                path: was,
+                fingerprint: was_fp,
+            },
+            SourceState::Ready {
+                path: now,
+                fingerprint: now_fp,
+            },
+        ) if was == now && fingerprint_continues(was_fp, now_fp) => SourcePublication::Publish,
+        (
+            SourceState::Ready {
+                path: was,
+                fingerprint: was_fp,
+            },
+            SourceState::Ready {
+                path: now,
+                fingerprint: now_fp,
+            },
+        ) if was == now && sidecar_changed(was_fp, now_fp) => SourcePublication::SidecarChanged,
+        (SourceState::Ready { path: was, .. }, SourceState::Ready { path: now, .. })
+            if was == now =>
+        {
+            SourcePublication::Replaced
+        }
+        (SourceState::Ready { .. }, _) => SourcePublication::Lost,
+    }
 }
 
 pub(super) fn claim_cache_owner(root: &Path, home: &Path, repo_id: &str) -> Result<()> {
@@ -986,6 +1647,1008 @@ mod tests {
     use crate::intents::{IntentsConfig, extract_intents_from_root_at_with_stats};
     use crate::timeline::FrameKind;
 
+    type SourceReadHook = Box<dyn FnMut(&CatalogEntry)>;
+
+    type IdentityCheckHook = Box<dyn FnMut(&Path)>;
+
+    thread_local! {
+        /// Runs between a source read and its re-stat, so a test can play a
+        /// writer that appends while overlay is reading.
+        static AFTER_SOURCE_READ: std::cell::RefCell<Option<SourceReadHook>> =
+            const { std::cell::RefCell::new(None) };
+        /// Runs between the two identity samples inside `ready_source`.
+        static DURING_IDENTITY_CHECK: std::cell::RefCell<Option<IdentityCheckHook>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn after_source_read(entry: &CatalogEntry) {
+        AFTER_SOURCE_READ.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().as_mut() {
+                hook(entry);
+            }
+        });
+    }
+
+    fn while_reading(hook: impl FnMut(&CatalogEntry) + 'static) {
+        AFTER_SOURCE_READ.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(super) fn during_identity_check(path: &Path) {
+        DURING_IDENTITY_CHECK.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().as_mut() {
+                hook(path);
+            }
+        });
+    }
+
+    fn while_checking_identity(hook: impl FnMut(&Path) + 'static) {
+        DURING_IDENTITY_CHECK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    fn writer_settles() {
+        AFTER_SOURCE_READ.with(|slot| *slot.borrow_mut() = None);
+        DURING_IDENTITY_CHECK.with(|slot| *slot.borrow_mut() = None);
+    }
+
+    fn append_line(path: &str) {
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+        writeln!(file, "DECISION: a live writer appended while overlay read").unwrap();
+    }
+
+    fn append_while_reading(session: &'static str) {
+        while_reading(move |entry| {
+            if entry.session_id == session {
+                append_line(&entry.source_path);
+            }
+        });
+    }
+
+    fn write_catalog_rows(home: &Path, rows: &[CatalogEntry]) {
+        let path = crate::catalog::sessions_path_for(home);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let text = rows
+            .iter()
+            .map(|entry| serde_json::to_string(entry).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn busy_writer_serves_last_complete_read_and_keeps_the_feed_uncached() {
+        let fixture = Fixture::new();
+        let (warm, _) = fixture.load(false);
+        assert!(warm.iter().any(|item| item.session_id == "session-0"));
+        // The writer appended since the warm build, so session-0 is re-read,
+        // and it keeps appending while that read is in flight.
+        append_line(&fixture.rows[0].source_path);
+        append_while_reading("session-0");
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let (busy, stats) = result.expect("one live writer must not fail the overlay");
+        assert!(!stats.feed_cache_hit);
+        assert!(
+            busy.iter().any(|item| item.session_id == "session-0"),
+            "the last complete read keeps session-0 claims visible"
+        );
+        assert!(busy.iter().any(|item| item.session_id == "session-1"));
+        // Nothing from the busy build was cached: the next quiet build reads
+        // session-0 fresh, and only the build after that hits the feed cache.
+        let (_, quiet) = fixture.load(false);
+        assert!(!quiet.feed_cache_hit);
+        assert_eq!(quiet.source_sessions_parsed, 1);
+        assert!(fixture.load(false).1.feed_cache_hit);
+    }
+
+    #[test]
+    fn busy_writer_without_a_complete_read_is_skipped_not_fatal() {
+        let fixture = Fixture::new();
+        claim_cache_owner(&fixture.root, &fixture.home, "Loctree/aicx").unwrap();
+        append_while_reading("session-0");
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let (items, stats) = result.expect("one live writer must not fail the overlay");
+        assert!(!stats.feed_cache_hit);
+        assert!(items.iter().all(|item| item.session_id != "session-0"));
+        assert!(items.iter().any(|item| item.session_id == "session-1"));
+        assert!(!fixture.root.join("catalog-feed-v1.json").exists());
+    }
+
+    #[test]
+    fn writer_appending_after_a_clean_read_does_not_fail_the_build() {
+        let fixture = Fixture::new();
+        claim_cache_owner(&fixture.root, &fixture.home, "Loctree/aicx").unwrap();
+        // session-0 is read cleanly first; its writer appends while session-1
+        // is being read, i.e. after session-0's read was verified.
+        let session_0 = fixture.rows[0].source_path.clone();
+        while_reading(move |entry| {
+            if entry.session_id == "session-1" {
+                append_line(&session_0);
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let (items, _) = result.expect("a later append must not fail a consistent build");
+        assert!(items.iter().any(|item| item.session_id == "session-0"));
+        assert!(items.iter().any(|item| item.session_id == "session-1"));
+        // The appended source no longer matches the cached key: the next build
+        // re-reads only session-0.
+        let (_, next) = fixture.load(false);
+        assert!(!next.feed_cache_hit);
+        assert_eq!(next.source_sessions_parsed, 1);
+        assert_eq!(next.source_sessions_reused, 1);
+    }
+
+    #[test]
+    fn busy_writer_does_not_excuse_other_changes_during_the_build() {
+        let fixture = Fixture::new();
+        claim_cache_owner(&fixture.root, &fixture.home, "Loctree/aicx").unwrap();
+        let home = fixture.home.clone();
+        let mut renamed = fixture.rows.clone();
+        renamed[1].title = Some("renamed while overlay was building".to_owned());
+        while_reading(move |entry| {
+            if entry.session_id == "session-0" {
+                append_line(&entry.source_path);
+                write_catalog_rows(&home, &renamed);
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        assert!(result.is_err(), "a catalog change is not a busy writer");
+    }
+
+    #[test]
+    fn source_removed_during_its_read_does_not_serve_cached_frames() {
+        let fixture = Fixture::new();
+        fixture.load(false);
+        // The warm slot must miss, or the build never re-reads and the removal
+        // happens after publication.
+        append_line(&fixture.rows[0].source_path);
+        let path = fixture.rows[0].source_path.clone();
+        while_reading(move |entry| {
+            if entry.session_id == "session-0" {
+                fs::remove_file(&path).unwrap();
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let error = result.expect_err("a source that disappears is not a live append");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("no longer readable"),
+            "cached frames must not stand in for a source that failed its access check: {message}"
+        );
+    }
+
+    #[test]
+    fn busy_fallback_does_not_republish_frames_from_an_older_ignore_policy() {
+        let fixture = Fixture::new();
+        fixture.load(false);
+        fs::write(fixture.home.join(".aicxignore"), "/repo/aicx-0\n").unwrap();
+        append_line(&fixture.rows[0].source_path);
+        append_while_reading("session-0");
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let (items, stats) = result.expect("one busy source must not fail the overlay");
+        assert!(
+            items.iter().all(|item| item.session_id != "session-0"),
+            "frames cached under the previous ignore policy must not be republished"
+        );
+        assert!(items.iter().any(|item| item.session_id == "session-1"));
+        assert!(!stats.feed_cache_hit);
+    }
+
+    #[test]
+    fn busy_fallback_rejects_a_slot_that_has_no_policy_provenance() {
+        let fixture = Fixture::new();
+        fixture.load(false);
+        rewrite_slot_without_provenance(&fixture, &fixture.rows[0]);
+        append_line(&fixture.rows[0].source_path);
+        append_while_reading("session-0");
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let (items, stats) = result.expect("a slot without provenance is skipped, not fatal");
+        assert!(
+            items.iter().all(|item| item.session_id != "session-0"),
+            "a pre-provenance slot does not prove which policy produced its frames"
+        );
+        assert!(items.iter().any(|item| item.session_id == "session-1"));
+        assert!(!stats.feed_cache_hit);
+    }
+
+    #[test]
+    fn exact_source_hit_still_accepts_a_slot_written_before_provenance() {
+        let fixture = Fixture::new();
+        fixture.load(false);
+        fs::remove_file(fixture.root.join("catalog-feed-v1.json")).unwrap();
+        rewrite_slot_without_provenance(&fixture, &fixture.rows[0]);
+        let (items, stats) = fixture.load(false);
+        assert_eq!(stats.source_sessions_parsed, 0);
+        assert_eq!(stats.source_sessions_reused, 2);
+        assert!(items.iter().any(|item| item.session_id == "session-0"));
+    }
+
+    #[test]
+    fn reused_source_that_disappears_before_publish_is_not_served() {
+        let fixture = Fixture::new();
+        fixture.load(false);
+        // session-1 must be parsed so the build stays open after session-0's
+        // slot was reused with no per-read re-stat.
+        append_line(&fixture.rows[1].source_path);
+        let session_0 = fixture.rows[0].source_path.clone();
+        while_reading(move |entry| {
+            if entry.session_id == "session-1" {
+                fs::remove_file(&session_0).unwrap();
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let error = result.expect_err("a reused slot is not published after its source disappears");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("became unreadable or changed resolved path"),
+            "{message}"
+        );
+    }
+
+    fn rewrite_slot_without_provenance(fixture: &Fixture, row: &CatalogEntry) {
+        let slot = digest(&(&row.agent, &row.session_id, &row.source_path)).unwrap();
+        let path = fixture.root.join(format!("catalog-source-v1-{slot}.json"));
+        let mut saved: ConversationCache = read_json(&fixture.root, &path).unwrap().unwrap();
+        saved.checksum = conversation_cache_checksum(
+            &saved.frames,
+            &saved.scope,
+            &saved.coverage,
+            &saved.scope_receipt,
+            None,
+            None,
+        )
+        .unwrap();
+        saved.provenance = None;
+        saved.source_generation = None;
+        atomic_write_json(&path, &saved).unwrap();
+    }
+
+    fn truncate_in_place(path: &str) {
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_len(0).unwrap();
+    }
+
+    fn replace_at_same_path(path: &str) {
+        fs::remove_file(path).unwrap();
+        // Shorter than the fixture source, so a recycled inode still fails
+        // the length check. The identity check is locked by the unit test
+        // that grows the file and changes its device or inode word.
+        fs::write(path, "DECISION: replaced in src/x.rs\n").unwrap();
+    }
+
+    #[test]
+    fn truncation_during_read_is_not_a_live_append() {
+        let fixture = Fixture::new();
+        fixture.load(false);
+        append_line(&fixture.rows[0].source_path);
+        let path = fixture.rows[0].source_path.clone();
+        while_reading(move |entry| {
+            if entry.session_id == "session-0" {
+                truncate_in_place(&path);
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let message = format!(
+            "{:#}",
+            result.expect_err("truncation during a read is not an append")
+        );
+        assert!(message.contains("truncated or replaced"), "{message}");
+    }
+
+    #[test]
+    fn same_path_replacement_during_read_is_not_a_live_append() {
+        let fixture = Fixture::new();
+        fixture.load(false);
+        append_line(&fixture.rows[0].source_path);
+        let path = fixture.rows[0].source_path.clone();
+        while_reading(move |entry| {
+            if entry.session_id == "session-0" {
+                replace_at_same_path(&path);
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let message = format!(
+            "{:#}",
+            result.expect_err("replacing a source during its read is not an append")
+        );
+        assert!(message.contains("truncated or replaced"), "{message}");
+    }
+
+    #[test]
+    fn truncation_after_a_clean_read_is_not_published() {
+        let fixture = Fixture::new();
+        claim_cache_owner(&fixture.root, &fixture.home, "Loctree/aicx").unwrap();
+        let session_0 = fixture.rows[0].source_path.clone();
+        while_reading(move |entry| {
+            if entry.session_id == "session-1" {
+                truncate_in_place(&session_0);
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let message = format!(
+            "{:#}",
+            result.expect_err("a source truncated after its read must not be published")
+        );
+        assert!(
+            message.contains("truncated or replaced during build"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn same_path_replacement_after_a_clean_read_is_not_published() {
+        let fixture = Fixture::new();
+        claim_cache_owner(&fixture.root, &fixture.home, "Loctree/aicx").unwrap();
+        let session_0 = fixture.rows[0].source_path.clone();
+        while_reading(move |entry| {
+            if entry.session_id == "session-1" {
+                replace_at_same_path(&session_0);
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let message = format!(
+            "{:#}",
+            result.expect_err("a source replaced after its read must not be published")
+        );
+        assert!(
+            message.contains("truncated or replaced during build"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn truncated_source_does_not_reuse_its_longer_slot() {
+        let fixture = Fixture::new();
+        let (warm, _) = fixture.load(false);
+        assert!(warm.iter().any(|item| item.session_id == "session-0"));
+        truncate_in_place(&fixture.rows[0].source_path);
+        append_while_reading("session-0");
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let (items, stats) = result.expect("a stale longer slot is skipped, not fatal");
+        assert!(
+            items.iter().all(|item| item.session_id != "session-0"),
+            "frames from before the truncation must not be republished"
+        );
+        assert!(items.iter().any(|item| item.session_id == "session-1"));
+        assert!(!stats.feed_cache_hit);
+    }
+
+    #[test]
+    fn replaced_source_does_not_reuse_its_previous_generation() {
+        let fixture = Fixture::new();
+        let (warm, _) = fixture.load(false);
+        assert!(warm.iter().any(|item| item.session_id == "session-0"));
+        replace_at_same_path(&fixture.rows[0].source_path);
+        append_while_reading("session-0");
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let (items, stats) = result.expect("a previous generation is skipped, not fatal");
+        assert!(
+            items.iter().all(|item| item.session_id != "session-0"),
+            "frames from the replaced file must not be republished"
+        );
+        assert!(items.iter().any(|item| item.session_id == "session-1"));
+        assert!(!stats.feed_cache_hit);
+    }
+
+    fn retarget_session_0_to_copilot(fixture: &mut Fixture) -> (PathBuf, PathBuf) {
+        let session = fixture
+            .home
+            .join(".copilot/session-state/00000000-0000-0000-0000-000000000042");
+        fs::create_dir_all(&session).unwrap();
+        let source = session.join("events.jsonl");
+        fs::write(
+            &source,
+            "DECISION: preserve source 0 in src/source-0.rs\nWHY: keep every original evidence reference.\n",
+        )
+        .unwrap();
+        let workspace = session.join("workspace.yaml");
+        fs::write(&workspace, "cwd: /repo/aicx-0\nrepository: Loctree/aicx\n").unwrap();
+        fixture.rows[0].source_path = source.to_string_lossy().into_owned();
+        fixture.write_catalog();
+        (source, workspace)
+    }
+
+    fn retarget_session_0_to_agy(fixture: &mut Fixture) -> (PathBuf, PathBuf) {
+        let dir = fixture.home.join(".gemini/antigravity-cli/conversations");
+        fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("11111111-1111-4111-8111-111111111111.db");
+        fs::write(
+            &source,
+            "DECISION: preserve source 0 in src/source-0.rs\nWHY: keep every original evidence reference.\n",
+        )
+        .unwrap();
+        let wal = source.with_extension("db-wal");
+        fs::write(&wal, b"wal-frame-0").unwrap();
+        fixture.rows[0].source_path = source.to_string_lossy().into_owned();
+        fixture.write_catalog();
+        (source, wal)
+    }
+
+    fn grow_wal(path: &Path) {
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        file.write_all(b"wal-update-or-delete").unwrap();
+    }
+
+    #[test]
+    fn copilot_event_append_with_a_stable_workspace_still_serves_last_read() {
+        let mut fixture = Fixture::new();
+        let (source, _) = retarget_session_0_to_copilot(&mut fixture);
+        let (warm, _) = fixture.load(false);
+        assert!(warm.iter().any(|item| item.session_id == "session-0"));
+        append_line(&source.to_string_lossy());
+        append_while_reading("session-0");
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let (busy, _) =
+            result.expect("an event append must not fail when workspace.yaml is stable");
+        assert!(
+            busy.iter().any(|item| item.session_id == "session-0"),
+            "a stable workspace still allows the last complete read"
+        );
+    }
+
+    #[test]
+    fn workspace_edit_after_a_clean_read_is_not_published() {
+        let mut fixture = Fixture::new();
+        let (_, workspace) = retarget_session_0_to_copilot(&mut fixture);
+        claim_cache_owner(&fixture.root, &fixture.home, "Loctree/aicx").unwrap();
+        while_reading(move |entry| {
+            if entry.session_id == "session-1" {
+                fs::write(&workspace, "cwd: /repo/other\nrepository: Other/repo\n").unwrap();
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let message = format!(
+            "{:#}",
+            result.expect_err("a workspace.yaml edit after a clean read must not be published")
+        );
+        assert!(
+            message.contains("sidecar changed during build"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn workspace_removal_after_a_clean_read_is_not_published() {
+        let mut fixture = Fixture::new();
+        let (_, workspace) = retarget_session_0_to_copilot(&mut fixture);
+        claim_cache_owner(&fixture.root, &fixture.home, "Loctree/aicx").unwrap();
+        while_reading(move |entry| {
+            if entry.session_id == "session-1" {
+                fs::remove_file(&workspace).unwrap();
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let message = format!(
+            "{:#}",
+            result.expect_err("removing workspace.yaml after a clean read must not be published")
+        );
+        assert!(
+            message.contains("sidecar changed during build"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn workspace_edit_does_not_reuse_its_previous_generation() {
+        let mut fixture = Fixture::new();
+        let (source, workspace) = retarget_session_0_to_copilot(&mut fixture);
+        let (warm, _) = fixture.load(false);
+        assert!(warm.iter().any(|item| item.session_id == "session-0"));
+        fs::write(&workspace, "cwd: /repo/other\nrepository: Other/repo\n").unwrap();
+        append_line(&source.to_string_lossy());
+        append_while_reading("session-0");
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let (items, stats) = result.expect("a stale workspace slot is skipped, not fatal");
+        assert!(
+            items.iter().all(|item| item.session_id != "session-0"),
+            "frames attributed to the previous workspace.yaml must not be republished"
+        );
+        assert!(items.iter().any(|item| item.session_id == "session-1"));
+        assert!(!stats.feed_cache_hit);
+    }
+
+    #[test]
+    fn workspace_removal_does_not_reuse_its_previous_generation() {
+        let mut fixture = Fixture::new();
+        let (source, workspace) = retarget_session_0_to_copilot(&mut fixture);
+        let (warm, _) = fixture.load(false);
+        assert!(warm.iter().any(|item| item.session_id == "session-0"));
+        fs::remove_file(&workspace).unwrap();
+        append_line(&source.to_string_lossy());
+        append_while_reading("session-0");
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let (items, stats) = result.expect("a removed workspace slot is skipped, not fatal");
+        assert!(
+            items.iter().all(|item| item.session_id != "session-0"),
+            "frames attributed to a removed workspace.yaml must not be republished"
+        );
+        assert!(items.iter().any(|item| item.session_id == "session-1"));
+        assert!(!stats.feed_cache_hit);
+    }
+
+    #[test]
+    fn wal_growth_after_a_clean_read_is_not_published() {
+        let mut fixture = Fixture::new();
+        let (_, wal) = retarget_session_0_to_agy(&mut fixture);
+        claim_cache_owner(&fixture.root, &fixture.home, "Loctree/aicx").unwrap();
+        while_reading(move |entry| {
+            if entry.session_id == "session-1" {
+                grow_wal(&wal);
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let message = format!(
+            "{:#}",
+            result.expect_err("a .db-wal change after a clean read must not be published")
+        );
+        assert!(
+            message.contains("sidecar changed during build"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn wal_growth_does_not_reuse_its_previous_generation() {
+        let mut fixture = Fixture::new();
+        let (source, wal) = retarget_session_0_to_agy(&mut fixture);
+        let (warm, _) = fixture.load(false);
+        assert!(warm.iter().any(|item| item.session_id == "session-0"));
+        grow_wal(&wal);
+        append_line(&source.to_string_lossy());
+        append_while_reading("session-0");
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let (items, stats) = result.expect("a stale wal slot is skipped, not fatal");
+        assert!(
+            items.iter().all(|item| item.session_id != "session-0"),
+            "frames from before a .db-wal update must not be republished"
+        );
+        assert!(items.iter().any(|item| item.session_id == "session-1"));
+        assert!(!stats.feed_cache_hit);
+    }
+
+    #[test]
+    fn wal_removal_after_a_clean_read_is_not_published() {
+        let mut fixture = Fixture::new();
+        let (_, wal) = retarget_session_0_to_agy(&mut fixture);
+        claim_cache_owner(&fixture.root, &fixture.home, "Loctree/aicx").unwrap();
+        while_reading(move |entry| {
+            if entry.session_id == "session-1" {
+                fs::remove_file(&wal).unwrap();
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let message = format!(
+            "{:#}",
+            result.expect_err("removing .db-wal after a clean read must not be published")
+        );
+        assert!(
+            message.contains("sidecar changed during build"),
+            "{message}"
+        );
+    }
+
+    fn arm_after_session_1(flag: &std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        let flag = flag.clone();
+        while_reading(move |entry| {
+            if entry.session_id == "session-1" {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+    }
+
+    #[test]
+    fn append_during_closing_identity_check_is_a_live_writer() {
+        let fixture = Fixture::new();
+        claim_cache_owner(&fixture.root, &fixture.home, "Loctree/aicx").unwrap();
+        let session_0 = PathBuf::from(&fixture.rows[0].source_path)
+            .canonicalize()
+            .unwrap();
+        let armed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        arm_after_session_1(&armed);
+        let target = session_0.clone();
+        while_checking_identity(move |checked| {
+            if armed.load(std::sync::atomic::Ordering::SeqCst) && checked == target {
+                armed.store(false, std::sync::atomic::Ordering::SeqCst);
+                append_line(&target.to_string_lossy());
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let (items, _) = result.expect("an append during the closing re-stat is a live writer");
+        assert!(items.iter().any(|item| item.session_id == "session-0"));
+        assert!(items.iter().any(|item| item.session_id == "session-1"));
+    }
+
+    #[test]
+    fn removal_during_closing_identity_check_is_still_lost() {
+        let fixture = Fixture::new();
+        claim_cache_owner(&fixture.root, &fixture.home, "Loctree/aicx").unwrap();
+        let session_0 = PathBuf::from(&fixture.rows[0].source_path)
+            .canonicalize()
+            .unwrap();
+        let armed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        arm_after_session_1(&armed);
+        let target = session_0.clone();
+        while_checking_identity(move |checked| {
+            if armed.load(std::sync::atomic::Ordering::SeqCst) && checked == target {
+                armed.store(false, std::sync::atomic::Ordering::SeqCst);
+                fs::remove_file(&target).unwrap();
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let message = format!(
+            "{:#}",
+            result.expect_err("a source removed during the closing re-stat is not an append")
+        );
+        assert!(
+            message.contains("unreadable or changed resolved path"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn same_length_wal_header_rewrite_does_not_reuse_its_previous_generation() {
+        let mut fixture = Fixture::new();
+        let (source, wal) = retarget_session_0_to_agy(&mut fixture);
+        let (warm, _) = fixture.load(false);
+        assert!(warm.iter().any(|item| item.session_id == "session-0"));
+        let mut bytes = fs::read(&wal).unwrap();
+        assert!(!bytes.is_empty());
+        bytes[0] ^= 0xff;
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new().write(true).open(&wal).unwrap();
+        file.write_all(&bytes).unwrap();
+        append_line(&source.to_string_lossy());
+        append_while_reading("session-0");
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let (items, stats) = result.expect("a rewritten wal header is skipped, not fatal");
+        assert!(
+            items.iter().all(|item| item.session_id != "session-0"),
+            "frames from before a same-length wal rewrite must not be republished"
+        );
+        assert!(items.iter().any(|item| item.session_id == "session-1"));
+        assert!(!stats.feed_cache_hit);
+    }
+
+    /// The WAL file is removed when the last connection closes, so the
+    /// returned connection has to stay open until the evidence is read.
+    fn open_restarted_agy_db(path: &Path) -> rusqlite::Connection {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, body TEXT)", [])
+            .unwrap();
+        conn.execute("INSERT INTO t (body) VALUES (?1)", ["old claim"])
+            .unwrap();
+        conn.query_row("PRAGMA wal_checkpoint(RESTART)", [], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })
+        .unwrap();
+        conn
+    }
+
+    fn rewrite_wal_transaction(conn: &rusqlite::Connection) {
+        rewrite_wal_body(conn, "new claim");
+    }
+
+    fn rewrite_wal_body(conn: &rusqlite::Connection, body: &str) {
+        conn.execute("UPDATE t SET body = ?1 WHERE id = 1", [body])
+            .unwrap();
+    }
+
+    fn agy_db(home: &Path) -> PathBuf {
+        home.join(".gemini/antigravity-cli/conversations/11111111-1111-4111-8111-111111111111.db")
+    }
+
+    #[test]
+    fn wal_checkpoint_restart_rewrites_the_header_at_the_same_length() {
+        let fixture = Fixture::new();
+        let db = agy_db(&fixture.home);
+        let conn = open_restarted_agy_db(&db);
+        let allow = source_allowlist(&fixture.home);
+        let before = ready_source(&allow, &db).unwrap();
+        rewrite_wal_transaction(&conn);
+        let after = ready_source(&allow, &db).unwrap();
+        let was = before.1.wal_sidecar.clone().unwrap();
+        let now = after.1.wal_sidecar.clone().unwrap();
+        assert!(was.present && now.present);
+        assert_eq!(was.len, now.len, "restart reuse keeps the wal length");
+        assert_eq!(
+            was.identity, now.identity,
+            "restart reuse keeps the wal inode"
+        );
+        assert_ne!(was.header, now.header);
+        assert_eq!(before.1.len, after.1.len);
+        assert_eq!(source_identity(&before.1), source_identity(&after.1));
+        assert!(!fingerprint_continues(&before.1, &after.1));
+        assert!(!SourceGeneration::capture(&before.1).continues_into(&after.1));
+    }
+
+    #[test]
+    fn wal_checkpoint_rewrite_after_a_clean_read_is_not_published() {
+        let mut fixture = Fixture::new();
+        let db = agy_db(&fixture.home);
+        let conn = std::sync::Arc::new(std::sync::Mutex::new(open_restarted_agy_db(&db)));
+        fixture.rows[0].source_path = db.to_string_lossy().into_owned();
+        fixture.write_catalog();
+        claim_cache_owner(&fixture.root, &fixture.home, "Loctree/aicx").unwrap();
+        let during_build = conn.clone();
+        while_reading(move |entry| {
+            if entry.session_id == "session-1" {
+                rewrite_wal_transaction(&during_build.lock().expect("wal connection"));
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        drop(conn);
+        let message = format!(
+            "{:#}",
+            result.expect_err("a wal checkpoint rewrite after a clean read must not be published")
+        );
+        assert!(
+            message.contains("sidecar changed during build"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn second_commit_after_restart_keeps_the_header_and_changes_frames() {
+        let fixture = Fixture::new();
+        let db = agy_db(&fixture.home);
+        let conn = open_restarted_agy_db(&db);
+        rewrite_wal_body(&conn, "new claim");
+        let allow = source_allowlist(&fixture.home);
+        let before = ready_source(&allow, &db).unwrap();
+        rewrite_wal_body(&conn, "newer claim");
+        let after = ready_source(&allow, &db).unwrap();
+        let was = before.1.wal_sidecar.clone().unwrap();
+        let now = after.1.wal_sidecar.clone().unwrap();
+        assert!(was.present && now.present);
+        assert_eq!(was.len, now.len, "the retained allocation keeps its length");
+        assert_eq!(
+            was.identity, now.identity,
+            "the retained allocation keeps its inode"
+        );
+        assert_eq!(
+            was.header, now.header,
+            "the 32-byte header stays put on the second commit"
+        );
+        assert_ne!(
+            was.frames, now.frames,
+            "frame headers record the page rewrite"
+        );
+        assert_eq!(before.1.len, after.1.len);
+        assert_eq!(source_identity(&before.1), source_identity(&after.1));
+        assert!(!fingerprint_continues(&before.1, &after.1));
+        assert!(!SourceGeneration::capture(&before.1).continues_into(&after.1));
+    }
+
+    #[test]
+    fn second_wal_commit_after_a_clean_read_is_not_published() {
+        let mut fixture = Fixture::new();
+        let db = agy_db(&fixture.home);
+        let conn = std::sync::Arc::new(std::sync::Mutex::new(open_restarted_agy_db(&db)));
+        rewrite_wal_body(&conn.lock().expect("wal connection"), "new claim");
+        fixture.rows[0].source_path = db.to_string_lossy().into_owned();
+        fixture.write_catalog();
+        claim_cache_owner(&fixture.root, &fixture.home, "Loctree/aicx").unwrap();
+        let during_build = conn.clone();
+        while_reading(move |entry| {
+            if entry.session_id == "session-1" {
+                rewrite_wal_body(&during_build.lock().expect("wal connection"), "newer claim");
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        drop(conn);
+        let message = format!(
+            "{:#}",
+            result.expect_err("a second wal commit after a clean read must not be published")
+        );
+        assert!(
+            message.contains("sidecar changed during build")
+                || message.contains("truncated or replaced during build"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn same_length_inplace_edit_after_a_clean_read_is_not_published() {
+        let fixture = Fixture::new();
+        let source = fixture.rows[0].source_path.clone();
+        claim_cache_owner(&fixture.root, &fixture.home, "Loctree/aicx").unwrap();
+        while_reading(move |entry| {
+            if entry.session_id == "session-1" {
+                rewrite_same_length(&source);
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let message = format!(
+            "{:#}",
+            result.expect_err("a same-length edit after a clean read must not be published")
+        );
+        assert!(
+            message.contains("truncated or replaced during build"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn same_length_inplace_edit_is_not_a_live_append() {
+        let fixture = Fixture::new();
+        fixture.load(false);
+        let source = fixture.rows[0].source_path.clone();
+        // The opening snapshot has to miss the warm key, or the build never
+        // re-reads and the during-read edit does not run. The edit itself
+        // then keeps that longer length and moves mtime and ctime.
+        append_line(&source);
+        while_reading(move |entry| {
+            if entry.session_id == "session-0" {
+                rewrite_same_length(&source);
+            }
+        });
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let message = format!(
+            "{:#}",
+            result.expect_err(
+                "a same-length edit during the read must not fall back to stale frames"
+            )
+        );
+        assert!(message.contains("truncated or replaced"), "{message}");
+    }
+
+    fn rewrite_same_length(path: &str) {
+        use std::io::Write;
+        // A same-length write in the same timestamp tick does not move mtime
+        // or ctime. Step past that tick so the edit is visible to the check.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let bytes = fs::read(path).unwrap();
+        let mut edited = bytes;
+        let pos = edited.iter().position(|byte| *byte == b'D').unwrap();
+        edited[pos] = b'X';
+        let mut file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.write_all(&edited).unwrap();
+    }
+
+    fn retarget_session_0_to_codex(fixture: &mut Fixture, closed: bool) -> (PathBuf, PathBuf) {
+        let fleet = fixture.home.join("fleet-checkout");
+        fs::create_dir_all(fleet.join(".git")).unwrap();
+        let fleet = fs::canonicalize(&fleet).unwrap();
+        fs::write(
+            fixture.home.join(".aicxignore"),
+            format!("{}\n", fleet.display()),
+        )
+        .unwrap();
+        let source = fixture.home.join("session-0.jsonl");
+        let mut body = String::from(
+            r#"{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"s0","cwd":"/sessions/olive"}}
+{"timestamp":"2026-01-01T00:01:00Z","type":"turn_context","payload":{"cwd":"/sessions/olive"}}
+{"timestamp":"2026-01-01T00:01:10Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"DECISION: preserve the olive claim in src/olive.rs\nWHY: keep every original evidence reference."}]}}
+"#,
+        );
+        if closed {
+            body.push_str(
+                "{\"timestamp\":\"2026-01-01T00:01:20Z\",\"type\":\"turn_context\",\"payload\":{\"cwd\":\"/sessions/olive\"}}\n",
+            );
+        }
+        fs::write(&source, body).unwrap();
+        fixture.rows[0].agent = "codex".to_owned();
+        fixture.rows[0].cwd = Some("/sessions/olive".to_owned());
+        fixture.rows[0].source_path = source.to_string_lossy().into_owned();
+        fixture.write_catalog();
+        (source, fleet)
+    }
+
+    fn append_fleet_tool_call(source: &Path, fleet: &Path) {
+        use std::io::Write;
+        let input = format!(
+            "const r = await tools.exec_command({{cmd:\"npm test\",\"workdir\":\"{}\"}});",
+            fleet.display()
+        );
+        let line = serde_json::json!({
+            "timestamp": "2026-01-01T00:02:10Z",
+            "type": "response_item",
+            "payload": {
+                "type": "custom_tool_call",
+                "name": "exec",
+                "call_id": "c1",
+                "input": input,
+            }
+        });
+        let mut file = fs::OpenOptions::new().append(true).open(source).unwrap();
+        writeln!(file, "{line}").unwrap();
+    }
+
+    #[test]
+    fn open_codex_window_append_does_not_republish_an_ignored_workdir() {
+        let mut fixture = Fixture::new();
+        let (source, fleet) = retarget_session_0_to_codex(&mut fixture, false);
+        let (warm, _) = fixture.load(false);
+        assert!(
+            warm.iter().any(|item| item.session_id == "session-0"),
+            "the open window is visible before the ignored workdir arrives"
+        );
+        append_fleet_tool_call(&source, &fleet);
+        let (_, frames, _, _, receipt) =
+            crate::source_index::read_catalog_conversation_checked_with_scope_receipt_at(
+                &fixture.home,
+                &fixture.rows[0],
+            )
+            .expect("fresh parse of the appended tool call");
+        assert!(
+            frames
+                .iter()
+                .all(|frame| !frame.message.contains("olive claim")),
+            "a fresh parse drops the window once its workdir is ignored: {frames:?}"
+        );
+        assert_eq!(receipt.scope_windows_closed, Some(false));
+        append_while_reading("session-0");
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let (items, stats) = result.expect("an open window is skipped, not fatal");
+        assert!(
+            items.iter().all(|item| item.session_id != "session-0"),
+            "frames from before the ignored workdir must not be republished"
+        );
+        assert!(items.iter().any(|item| item.session_id == "session-1"));
+        assert!(!stats.feed_cache_hit);
+    }
+
+    #[test]
+    fn closed_codex_window_still_serves_its_last_complete_read() {
+        let mut fixture = Fixture::new();
+        let (source, fleet) = retarget_session_0_to_codex(&mut fixture, true);
+        let (warm, _) = fixture.load(false);
+        assert!(
+            warm.iter().any(|item| item.session_id == "session-0"),
+            "a closed window is cacheable"
+        );
+        append_fleet_tool_call(&source, &fleet);
+        append_while_reading("session-0");
+        let result = load_catalog_feed(&fixture.home, "Loctree/aicx", &fixture.root, false);
+        writer_settles();
+        let (items, _) = result.expect("a closed window may fall back while a writer appends");
+        assert!(
+            items.iter().any(|item| item.session_id == "session-0"),
+            "a later tool call does not rescope a window the parser already closed"
+        );
+        assert!(items.iter().any(|item| item.session_id == "session-1"));
+    }
+
     struct Fixture {
         temp_root: PathBuf,
         home: PathBuf,
@@ -1041,15 +2704,7 @@ mod tests {
         }
 
         fn write_catalog(&self) {
-            let path = crate::catalog::sessions_path_for(&self.home);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            let text = self
-                .rows
-                .iter()
-                .map(|entry| serde_json::to_string(entry).unwrap())
-                .collect::<Vec<_>>()
-                .join("\n");
-            fs::write(path, text).unwrap();
+            write_catalog_rows(&self.home, &self.rows);
         }
 
         fn load(&self, rebuild: bool) -> (Vec<OverlayFeedItem>, OverlayBuildStats) {
@@ -1705,6 +3360,228 @@ mod tests {
         fs::write(&fixture.rows[0].source_path, "new source body").unwrap();
         let after = snapshot(&fixture.home, "Loctree/aicx").unwrap();
         assert!(ensure_unchanged(&before, &after).is_err());
+    }
+
+    #[test]
+    fn closing_check_allows_a_fingerprint_change_and_rejects_a_lost_source() {
+        let fixture = Fixture::new();
+        let before = snapshot(&fixture.home, "Loctree/aicx").unwrap();
+        let mut appended = snapshot(&fixture.home, "Loctree/aicx").unwrap();
+        match &mut appended.rows[0].state {
+            SourceState::Ready { fingerprint, .. } => fingerprint.len += 1,
+            other => panic!("expected a readable source, got {other:?}"),
+        }
+        ensure_catalog_unchanged(&before, &appended)
+            .expect("a fingerprint change is a live append, not a failed access check");
+
+        let mut lost = snapshot(&fixture.home, "Loctree/aicx").unwrap();
+        lost.rows[0].state = SourceState::Missing;
+        assert!(
+            ensure_catalog_unchanged(&before, &lost).is_err(),
+            "a source that disappears before publication must not keep its claims"
+        );
+
+        let mut denied = snapshot(&fixture.home, "Loctree/aicx").unwrap();
+        denied.rows[0].state = SourceState::Unavailable {
+            reason: "left the allowlist".to_owned(),
+        };
+        assert!(ensure_catalog_unchanged(&before, &denied).is_err());
+
+        let mut moved = snapshot(&fixture.home, "Loctree/aicx").unwrap();
+        match &mut moved.rows[0].state {
+            SourceState::Ready { path, .. } => {
+                let relocated = path.with_file_name("relocated.log");
+                *path = relocated;
+            }
+            other => panic!("expected a readable source, got {other:?}"),
+        }
+        assert!(
+            ensure_catalog_unchanged(&before, &moved).is_err(),
+            "a resolved-path change is not a live append"
+        );
+
+        let mut policy = snapshot(&fixture.home, "Loctree/aicx").unwrap();
+        policy.policy.push('x');
+        assert!(ensure_catalog_unchanged(&before, &policy).is_err());
+
+        let mut truncated = snapshot(&fixture.home, "Loctree/aicx").unwrap();
+        match &mut truncated.rows[0].state {
+            SourceState::Ready { fingerprint, .. } => fingerprint.len = 0,
+            other => panic!("expected a readable source, got {other:?}"),
+        }
+        let truncated_error = ensure_catalog_unchanged(&before, &truncated)
+            .expect_err("a shorter file is not an append");
+        assert!(
+            format!("{truncated_error:#}").contains("truncated or replaced"),
+            "{truncated_error:#}"
+        );
+
+        let mut replaced = snapshot(&fixture.home, "Loctree/aicx").unwrap();
+        match &mut replaced.rows[0].state {
+            SourceState::Ready { fingerprint, .. } => {
+                fingerprint.len += 1;
+                fingerprint.platform_identity[0] = fingerprint.platform_identity[0].wrapping_add(1);
+            }
+            other => panic!("expected a readable source, got {other:?}"),
+        }
+        let replaced_error = ensure_catalog_unchanged(&before, &replaced)
+            .expect_err("a new file identity is not an append");
+        assert!(
+            format!("{replaced_error:#}").contains("truncated or replaced"),
+            "{replaced_error:#}"
+        );
+
+        let mut workspace = snapshot(&fixture.home, "Loctree/aicx").unwrap();
+        match &mut workspace.rows[0].state {
+            SourceState::Ready { fingerprint, .. } => {
+                fingerprint.workspace_sidecar = Some("absent".to_owned());
+            }
+            other => panic!("expected a readable source, got {other:?}"),
+        }
+        let workspace_error = ensure_catalog_unchanged(&before, &workspace)
+            .expect_err("a workspace sidecar change is not an append");
+        assert!(
+            format!("{workspace_error:#}").contains("sidecar changed"),
+            "{workspace_error:#}"
+        );
+
+        let mut wal = snapshot(&fixture.home, "Loctree/aicx").unwrap();
+        match &mut wal.rows[0].state {
+            SourceState::Ready { fingerprint, .. } => {
+                fingerprint.wal_sidecar = Some(WalSidecar {
+                    present: true,
+                    len: 32,
+                    identity: vec![7, 9],
+                    header: None,
+                    frames: None,
+                });
+            }
+            other => panic!("expected a readable source, got {other:?}"),
+        }
+        let wal_error = ensure_catalog_unchanged(&before, &wal)
+            .expect_err("a wal sidecar change is not an append");
+        assert!(
+            format!("{wal_error:#}").contains("sidecar changed"),
+            "{wal_error:#}"
+        );
+    }
+
+    #[test]
+    fn restated_source_is_an_append_only_at_the_same_path() {
+        let was = ready_state("/tmp/session.log", 10);
+        let appended = ready_state("/tmp/session.log", 11);
+        assert!(
+            restated_ready_source(&was, &appended, "session.log").expect("same path"),
+            "a fingerprint change at the same path is a live append"
+        );
+        assert!(
+            !restated_ready_source(&was, &was, "session.log").expect("unchanged"),
+            "an unchanged re-stat is not a busy writer"
+        );
+        let moved = ready_state("/tmp/other.log", 10);
+        let moved_error = restated_ready_source(&was, &moved, "session.log")
+            .expect_err("a new resolved path is not an append");
+        assert!(format!("{moved_error:#}").contains("resolved path"));
+        let missing = restated_ready_source(&was, &SourceState::Missing, "session.log")
+            .expect_err("a missing source is not an append");
+        assert!(format!("{missing:#}").contains("no longer readable"));
+        let truncated = ready_state("/tmp/session.log", 9);
+        let truncated_error = restated_ready_source(&was, &truncated, "session.log")
+            .expect_err("a shorter file is not an append");
+        assert!(format!("{truncated_error:#}").contains("truncated or replaced"));
+        let mut replaced = ready_state("/tmp/session.log", 12);
+        if let SourceState::Ready { fingerprint, .. } = &mut replaced {
+            fingerprint.platform_identity[0] = 8;
+        }
+        let replaced_error = restated_ready_source(&was, &replaced, "session.log")
+            .expect_err("a new file identity is not an append");
+        assert!(format!("{replaced_error:#}").contains("truncated or replaced"));
+
+        let mut workspace = ready_state("/tmp/session.log", 12);
+        if let SourceState::Ready { fingerprint, .. } = &mut workspace {
+            fingerprint.workspace_sidecar = Some("other-cwd".to_owned());
+        }
+        let workspace_error = restated_ready_source(&was, &workspace, "session.log")
+            .expect_err("a workspace edit is not an append");
+        assert!(format!("{workspace_error:#}").contains("sidecar changed"));
+
+        let mut wal = ready_state("/tmp/session.log", 12);
+        if let SourceState::Ready { fingerprint, .. } = &mut wal {
+            fingerprint.wal_sidecar = Some(WalSidecar {
+                present: true,
+                len: 8,
+                identity: vec![7, 9],
+                header: None,
+                frames: None,
+            });
+        }
+        let wal_error = restated_ready_source(&was, &wal, "session.log")
+            .expect_err("a longer wal is not an append");
+        assert!(format!("{wal_error:#}").contains("sidecar changed"));
+
+        let header = WalSidecar {
+            present: true,
+            len: 32,
+            identity: vec![1, 2],
+            header: Some("aa".to_owned()),
+            frames: Some("frame-a".to_owned()),
+        };
+        let mut was_header = ready_state("/tmp/session.log", 10);
+        let mut rewritten = ready_state("/tmp/session.log", 10);
+        if let SourceState::Ready { fingerprint, .. } = &mut was_header {
+            fingerprint.wal_sidecar = Some(header.clone());
+        }
+        if let SourceState::Ready { fingerprint, .. } = &mut rewritten {
+            let mut header = header;
+            header.header = Some("bb".to_owned());
+            fingerprint.wal_sidecar = Some(header);
+        }
+        let header_error = restated_ready_source(&was_header, &rewritten, "session.log")
+            .expect_err("a same-length wal header rewrite is not an append");
+        assert!(format!("{header_error:#}").contains("sidecar changed"));
+
+        let mut frame_rewrite = rewritten;
+        if let SourceState::Ready { fingerprint, .. } = &mut frame_rewrite
+            && let Some(wal) = fingerprint.wal_sidecar.as_mut()
+        {
+            wal.header = Some("aa".to_owned());
+            wal.frames = Some("frame-b".to_owned());
+        }
+        let frame_error = restated_ready_source(&was_header, &frame_rewrite, "session.log")
+            .expect_err("a wal frame rewrite at the same header is not an append");
+        assert!(format!("{frame_error:#}").contains("sidecar changed"));
+
+        let mut edited = ready_state("/tmp/session.log", 10);
+        if let SourceState::Ready { fingerprint, .. } = &mut edited {
+            fingerprint.modified_ns = 2;
+        }
+        let edited_error = restated_ready_source(&was, &edited, "session.log")
+            .expect_err("a same-length edit is not an append");
+        assert!(format!("{edited_error:#}").contains("truncated or replaced"));
+        let mut grown = ready_state("/tmp/session.log", 11);
+        if let SourceState::Ready { fingerprint, .. } = &mut grown {
+            fingerprint.modified_ns = 2;
+            fingerprint.platform_identity.extend([3, 4]);
+        }
+        assert!(
+            restated_ready_source(&was, &grown, "session.log").expect("a longer file"),
+            "an append may move mtime and ctime"
+        );
+    }
+
+    fn ready_state(path: &str, len: u64) -> SourceState {
+        SourceState::Ready {
+            path: PathBuf::from(path),
+            fingerprint: Box::new(SourceFingerprint {
+                len,
+                modified_ns: 1,
+                created_ns: None,
+                platform_identity: vec![7, 9],
+                bundle_fingerprint: None,
+                workspace_sidecar: None,
+                wal_sidecar: None,
+            }),
+        }
     }
 
     #[test]

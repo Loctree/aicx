@@ -7,11 +7,11 @@
 //! root ids are aliases, while explicitly scoped child/subagent ids remain
 //! children and cannot replace the source identity.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io::{BufReader, Read};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aicx_parser::sanitize;
@@ -231,29 +231,29 @@ pub struct SourceFingerprint {
 
 impl SourceFingerprint {
     fn from_path(path: &Path, metadata: &fs::Metadata) -> std::io::Result<Self> {
-        let _ = path;
-        let modified_unix_nanos = metadata
-            .modified()
-            .unwrap_or(SystemTime::UNIX_EPOCH)
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
         #[cfg(unix)]
-        let physical_identity = {
-            use std::os::unix::fs::MetadataExt;
-            vec![
-                metadata.dev(),
-                metadata.ino(),
-                metadata.ctime() as u64,
-                metadata.ctime_nsec() as u64,
-                metadata.mode() as u64,
-                metadata.uid() as u64,
-                metadata.gid() as u64,
-            ]
-        };
+        {
+            let _ = path;
+            Ok(Self::from_metadata(metadata))
+        }
         #[cfg(not(unix))]
-        let physical_identity = {
+        {
             let mut file = sanitize::open_file_validated(path).map_err(std::io::Error::other)?;
+            Self::from_open_file(&mut file, metadata)
+        }
+    }
+
+    /// Fingerprint an already-open file. The descriptor must be the no-follow
+    /// open of the catalog entry; callers must not substitute a path open,
+    /// which would follow a symlink or junction that replaced the directory.
+    fn from_open_file(file: &mut std::fs::File, metadata: &fs::Metadata) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        {
+            let _ = file;
+            Ok(Self::from_metadata(metadata))
+        }
+        #[cfg(not(unix))]
+        {
             let mut hasher = Sha256::new();
             let mut buffer = [0u8; 64 * 1024];
             loop {
@@ -263,19 +263,47 @@ impl SourceFingerprint {
                 }
                 hasher.update(&buffer[..count]);
             }
-            hasher
+            let physical_identity = hasher
                 .finalize()
                 .chunks_exact(8)
                 .map(|bytes| u64::from_le_bytes(bytes.try_into().expect("eight-byte digest chunk")))
-                .collect()
-        };
-        Ok(Self {
-            len: metadata.len(),
-            modified_unix_nanos,
-            physical_identity,
-            bundle_fingerprint: None,
-        })
+                .collect();
+            Ok(Self {
+                len: metadata.len(),
+                modified_unix_nanos: modified_unix_nanos(metadata),
+                physical_identity,
+                bundle_fingerprint: None,
+            })
+        }
     }
+
+    #[cfg(unix)]
+    fn from_metadata(metadata: &fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            len: metadata.len(),
+            modified_unix_nanos: modified_unix_nanos(metadata),
+            physical_identity: vec![
+                metadata.dev(),
+                metadata.ino(),
+                metadata.ctime() as u64,
+                metadata.ctime_nsec() as u64,
+                metadata.mode() as u64,
+                metadata.uid() as u64,
+                metadata.gid() as u64,
+            ],
+            bundle_fingerprint: None,
+        }
+    }
+}
+
+fn modified_unix_nanos(metadata: &fs::Metadata) -> u128 {
+    metadata
+        .modified()
+        .unwrap_or(SystemTime::UNIX_EPOCH)
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
 }
 
 /// GitHub Copilot CLI and SDK honor COPILOT_HOME for their configuration and
@@ -384,40 +412,47 @@ fn ancestor_name(path: &Path, nth: usize) -> Option<&str> {
 /// Metadata fingerprint of the finite source bundle. Copilot's optional
 /// workspace sidecar participates because an unchanged event stream can gain
 /// a repository association or title when that sidecar changes.
+#[cfg_attr(not(feature = "app"), allow(dead_code))]
 pub(crate) fn source_bundle_fingerprint(path: &Path) -> std::io::Result<SourceFingerprint> {
     let mut fingerprint = SourceFingerprint::from_path(path, &fs::metadata(path)?)?;
+    fingerprint_sidecars(path, None, &mut fingerprint)?;
+    Ok(fingerprint)
+}
+
+/// Fingerprint `name` through `dir`, which is the no-follow handle that listed
+/// it. A symlink or junction that replaced `dir`'s path is not followed.
+fn source_bundle_fingerprint_at(
+    dir: &std::fs::File,
+    name: &std::ffi::OsStr,
+    path: &Path,
+) -> std::io::Result<SourceFingerprint> {
+    let mut file = open_file_nofollow(dir, name)?;
+    let metadata = file.metadata()?;
+    let mut fingerprint = SourceFingerprint::from_open_file(&mut file, &metadata)?;
+    fingerprint_sidecars(path, Some(dir), &mut fingerprint)?;
+    Ok(fingerprint)
+}
+
+fn fingerprint_sidecars(
+    path: &Path,
+    dir: Option<&std::fs::File>,
+    fingerprint: &mut SourceFingerprint,
+) -> std::io::Result<()> {
     if is_copilot_source_file(path) {
         let mut bundle = Sha256::new();
         bundle.update(b"copilot-source-bundle.v1\0events.jsonl\0");
         bundle.update(fingerprint.len.to_le_bytes());
         bundle.update(fingerprint.modified_unix_nanos.to_le_bytes());
         bundle.update(b"workspace.yaml\0");
-        if let Some(sidecar) = path.parent().map(|parent| parent.join("workspace.yaml"))
-            && let Ok(metadata) = fs::symlink_metadata(&sidecar)
-            && metadata.is_file()
-        {
-            let companion = SourceFingerprint::from_path(&sidecar, &metadata)?;
+        if let Some(companion) = copilot_sidecar_fingerprint(path, dir)? {
             bundle.update(b"present\0");
-            bundle.update(companion.len.to_le_bytes());
-            bundle.update(companion.modified_unix_nanos.to_le_bytes());
-            // Native workspace metadata is small. Hash its bytes inside the
-            // same bounded metadata budget, catching preserved-mtime edits
-            // too; oversized sidecars still retain independent size+mtime.
-            if companion.len <= MAX_HEADER_BYTES as u64 {
-                let file =
-                    sanitize::open_file_validated(&sidecar).map_err(std::io::Error::other)?;
-                let mut bytes = Vec::new();
-                file.take(MAX_HEADER_BYTES as u64 + 1)
-                    .read_to_end(&mut bytes)?;
-                bundle.update(b"content\0");
-                bundle.update(Sha256::digest(&bytes));
-            } else {
-                bundle.update(b"oversized-metadata\0");
-            }
-            fingerprint.len = fingerprint.len.saturating_add(companion.len);
+            bundle.update(companion.0.len.to_le_bytes());
+            bundle.update(companion.0.modified_unix_nanos.to_le_bytes());
+            bundle.update(&companion.1);
+            fingerprint.len = fingerprint.len.saturating_add(companion.0.len);
             fingerprint.modified_unix_nanos = fingerprint
                 .modified_unix_nanos
-                .max(companion.modified_unix_nanos);
+                .max(companion.0.modified_unix_nanos);
         } else {
             bundle.update(b"absent\0");
         }
@@ -430,16 +465,8 @@ pub(crate) fn source_bundle_fingerprint(path: &Path) -> std::io::Result<SourceFi
         bundle.update(fingerprint.len.to_le_bytes());
         bundle.update(fingerprint.modified_unix_nanos.to_le_bytes());
         bundle.update(b"db-wal\0");
-        let wal = path.with_extension("db-wal");
-        if let Ok(metadata) = fs::symlink_metadata(&wal)
-            && metadata.is_file()
-        {
-            let modified = metadata
-                .modified()
-                .unwrap_or(SystemTime::UNIX_EPOCH)
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos();
+        if let Some(metadata) = agy_wal_metadata(path, dir) {
+            let modified = modified_unix_nanos(&metadata);
             bundle.update(b"present\0");
             bundle.update(metadata.len().to_le_bytes());
             bundle.update(modified.to_le_bytes());
@@ -449,7 +476,73 @@ pub(crate) fn source_bundle_fingerprint(path: &Path) -> std::io::Result<SourceFi
         }
         fingerprint.bundle_fingerprint = Some(hex::encode(bundle.finalize()));
     }
-    Ok(fingerprint)
+    Ok(())
+}
+
+/// `(fingerprint, bundle-suffix bytes)`. `None` means the sidecar is absent.
+/// A symlink sidecar is absent: the directory handle is not followed.
+fn copilot_sidecar_fingerprint(
+    path: &Path,
+    dir: Option<&std::fs::File>,
+) -> std::io::Result<Option<(SourceFingerprint, Vec<u8>)>> {
+    let companion = if let Some(dir) = dir {
+        let mut sidecar = match open_file_nofollow(dir, std::ffi::OsStr::new("workspace.yaml")) {
+            Ok(sidecar) => sidecar,
+            Err(_) => return Ok(None),
+        };
+        let metadata = sidecar.metadata()?;
+        if !metadata.is_file() {
+            return Ok(None);
+        }
+        SourceFingerprint::from_open_file(&mut sidecar, &metadata)?
+    } else {
+        let Some(sidecar) = path.parent().map(|parent| parent.join("workspace.yaml")) else {
+            return Ok(None);
+        };
+        let Ok(metadata) = fs::symlink_metadata(&sidecar) else {
+            return Ok(None);
+        };
+        if !metadata.is_file() {
+            return Ok(None);
+        }
+        SourceFingerprint::from_path(&sidecar, &metadata)?
+    };
+    // Native workspace metadata is small. Hash its bytes inside the same
+    // bounded metadata budget, catching preserved-mtime edits too; oversized
+    // sidecars still retain independent size+mtime.
+    let mut suffix = Vec::new();
+    if companion.len <= MAX_HEADER_BYTES as u64 {
+        let mut bytes = Vec::new();
+        let read = if let Some(dir) = dir {
+            let sidecar = open_file_nofollow(dir, std::ffi::OsStr::new("workspace.yaml"))?;
+            sidecar
+                .take(MAX_HEADER_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+        } else {
+            let sidecar = path.parent().unwrap().join("workspace.yaml");
+            let file = sanitize::open_file_validated(&sidecar).map_err(std::io::Error::other)?;
+            file.take(MAX_HEADER_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+        };
+        read?;
+        suffix.extend_from_slice(b"content\0");
+        suffix.extend_from_slice(&Sha256::digest(&bytes));
+    } else {
+        suffix.extend_from_slice(b"oversized-metadata\0");
+    }
+    Ok(Some((companion, suffix)))
+}
+
+fn agy_wal_metadata(path: &Path, dir: Option<&std::fs::File>) -> Option<fs::Metadata> {
+    let wal_name = path.with_extension("db-wal").file_name()?.to_os_string();
+    if let Some(dir) = dir {
+        let file = open_file_nofollow(dir, &wal_name).ok()?;
+        let metadata = file.metadata().ok()?;
+        metadata.is_file().then_some(metadata)
+    } else {
+        let metadata = fs::symlink_metadata(path.with_extension("db-wal")).ok()?;
+        metadata.is_file().then_some(metadata)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -752,6 +845,10 @@ pub struct CatalogIoStats {
     /// Kept explicit so tests and callers can prove locate-before-parse.
     pub body_reads: usize,
     pub rejected_paths: usize,
+    /// `realpath` calls made while listing directories. The hot walk of an
+    /// already-validated catalog root must stay at zero: one canonicalize per
+    /// directory was half of `aicx catalog refresh`.
+    pub canonicalize_calls: usize,
 }
 
 #[derive(Debug)]
@@ -780,6 +877,896 @@ struct CandidatePath {
     filename_uuid: Option<String>,
     fingerprint: SourceFingerprint,
 }
+
+/// Device and inode recorded when a directory was first seen from its parent
+/// handle. Descent re-opens through the retained root handle, one component at
+/// a time and without following links, and continues only when this identity
+/// still matches.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DirIdentity {
+    dev: u64,
+    ino: u128,
+}
+
+struct ListedChild {
+    name: std::ffi::OsString,
+    kind: ListedKind,
+    identity: Option<DirIdentity>,
+}
+
+enum ListedKind {
+    Directory,
+    File,
+    Other,
+}
+
+fn open_absolute_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        let mut names = Vec::new();
+        for component in path.components() {
+            match component {
+                Component::RootDir | Component::CurDir => {}
+                Component::Normal(name) => names.push(name.to_os_string()),
+                _ => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "non-normal component in catalog root",
+                    ));
+                }
+            }
+        }
+        // Ancestors only need search permission. `O_PATH` (Linux) opens them
+        // without read. The catalog root itself is enumerated, so it is opened
+        // read-only.
+        let mut current =
+            open_unix_dir(libc::AT_FDCWD, std::ffi::OsStr::new("/"), names.is_empty())?;
+        if names.is_empty() {
+            return Ok(current);
+        }
+        let leaf = names.pop().expect("names is non-empty");
+        for name in &names {
+            current = open_unix_dir(current.as_raw_fd(), name, false)?;
+        }
+        open_unix_dir(current.as_raw_fd(), &leaf, true)
+    }
+    #[cfg(not(unix))]
+    {
+        let mut volume = PathBuf::new();
+        let mut names = Vec::new();
+        for component in path.components() {
+            match component {
+                Component::Prefix(_) | Component::RootDir => {
+                    volume.push(component.as_os_str());
+                }
+                Component::CurDir => {}
+                Component::Normal(name) => names.push(name.to_os_string()),
+                _ => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "non-normal component in catalog root",
+                    ));
+                }
+            }
+        }
+        if volume.as_os_str().is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "catalog root has no volume",
+            ));
+        }
+        let mut current = open_windows_noreparse(&volume)?;
+        for name in names {
+            current = open_child_nofollow(&current, &name)?;
+        }
+        Ok(current)
+    }
+}
+
+fn open_relative_nofollow(root: &std::fs::File, relative: &Path) -> std::io::Result<std::fs::File> {
+    let mut current = root.try_clone()?;
+    for component in relative.components() {
+        match component {
+            Component::CurDir => {}
+            Component::Normal(name) => current = open_child_nofollow(&current, name)?,
+            _ => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "non-normal component under catalog root",
+                ));
+            }
+        }
+    }
+    Ok(current)
+}
+
+fn open_child_nofollow(
+    parent: &std::fs::File,
+    name: &std::ffi::OsStr,
+) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        open_unix_dir(parent.as_raw_fd(), name, true)
+    }
+    #[cfg(not(unix))]
+    {
+        open_windows_child(parent, name)
+    }
+}
+
+/// Open one directory entry without following a symlink or junction.
+fn open_file_nofollow(
+    parent: &std::fs::File,
+    name: &std::ffi::OsStr,
+) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        use std::os::unix::ffi::OsStrExt;
+        let c_name = std::ffi::CString::new(name.as_bytes()).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "file name contains an interior NUL",
+            )
+        })?;
+        let fd = unsafe {
+            libc::openat(
+                parent.as_raw_fd(),
+                c_name.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        open_windows_file(parent, name)
+    }
+}
+
+#[cfg(unix)]
+fn unix_dir_flags(readable: bool) -> libc::c_int {
+    let access = if readable {
+        libc::O_RDONLY
+    } else {
+        // Search-only. Linux `O_PATH` does not require read permission.
+        // Platforms without it still open read-only.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            libc::O_PATH
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            libc::O_RDONLY
+        }
+    };
+    access | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC
+}
+
+#[cfg(unix)]
+fn open_unix_dir(
+    dirfd: libc::c_int,
+    name: &std::ffi::OsStr,
+    readable: bool,
+) -> std::io::Result<std::fs::File> {
+    use std::os::fd::FromRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    let c_name = std::ffi::CString::new(name.as_bytes()).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "directory name contains an interior NUL",
+        )
+    })?;
+    // SAFETY: `dirfd` is `AT_FDCWD` or an open directory we own. `c_name` is a
+    // NUL-terminated name. `O_NOFOLLOW` applies to that one component, so an
+    // ancestor swap cannot be followed by opening the full path later.
+    let fd = unsafe { libc::openat(dirfd, c_name.as_ptr(), unix_dir_flags(readable)) };
+    if fd < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        // SAFETY: `openat` returned a fresh fd. `File` closes it.
+        Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+    }
+}
+
+#[cfg(not(unix))]
+fn open_windows_noreparse(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    if windows_is_reparse(&file)? {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "catalog directory is a reparse point",
+        ));
+    }
+    Ok(file)
+}
+
+fn dir_identity(dir: &std::fs::File) -> std::io::Result<DirIdentity> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = dir.metadata()?;
+        Ok(DirIdentity {
+            dev: meta.dev(),
+            ino: u128::from(meta.ino()),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        windows_handle_identity(dir)
+    }
+}
+
+fn containment_open_failed(error: &std::io::Error) -> bool {
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::InvalidInput | std::io::ErrorKind::NotFound
+    ) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR))
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+/// Names inside an already-open directory. The descriptor was opened no-follow,
+/// so a symlink that replaced this path after discovery is not what we list.
+fn list_opened_dir(dir: &std::fs::File) -> std::io::Result<Vec<ListedChild>> {
+    #[cfg(unix)]
+    {
+        list_opened_dir_unix(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        list_opened_dir_windows(dir)
+    }
+}
+
+#[cfg(unix)]
+fn list_opened_dir_unix(dir: &std::fs::File) -> std::io::Result<Vec<ListedChild>> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+
+    // SAFETY: `dir.file` is an open directory descriptor. `F_DUPFD_CLOEXEC`
+    // returns a new fd; `fdopendir` takes ownership of that duplicate only.
+    let fd = unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is a live directory fd. A null return means `fdopendir`
+    // failed and did not take ownership, so the duplicate is closed below.
+    let dirp = unsafe { libc::fdopendir(fd) };
+    if dirp.is_null() {
+        unsafe { libc::close(fd) };
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut children = Vec::new();
+    let read = (|| {
+        loop {
+            clear_errno();
+            // SAFETY: `dirp` is a live `DIR*`. `d_name` is only read before the
+            // next `readdir` or `closedir`.
+            let ent = unsafe { libc::readdir(dirp) };
+            if ent.is_null() {
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error().unwrap_or(0) != 0 {
+                    return Err(error);
+                }
+                return Ok(());
+            }
+            let name_c = unsafe { std::ffi::CStr::from_ptr((*ent).d_name.as_ptr()) };
+            let bytes = name_c.to_bytes();
+            if bytes.is_empty() || bytes == b"." || bytes == b".." {
+                continue;
+            }
+            // SAFETY: `libc::stat` is a plain C struct. `fstatat` writes every
+            // field the classifier reads before those fields are used.
+            let mut stat = unsafe { std::mem::zeroed::<libc::stat>() };
+            // SAFETY: `name_c` is a NUL-terminated directory entry name.
+            // `AT_SYMLINK_NOFOLLOW` stats the entry itself, not a link target.
+            let rc = unsafe {
+                libc::fstatat(
+                    dir.as_raw_fd(),
+                    name_c.as_ptr(),
+                    &mut stat,
+                    libc::AT_SYMLINK_NOFOLLOW,
+                )
+            };
+            if rc != 0 {
+                let error = std::io::Error::last_os_error();
+                // A name that vanished between `readdir` and `fstatat` is not
+                // an incomplete scan. `EIO` and `ESTALE` are.
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    continue;
+                }
+                return Err(error);
+            }
+            let (kind, identity) = match stat.st_mode & libc::S_IFMT {
+                libc::S_IFDIR => (
+                    ListedKind::Directory,
+                    Some(DirIdentity {
+                        dev: stat.st_dev as u64,
+                        ino: stat.st_ino as u128,
+                    }),
+                ),
+                libc::S_IFREG => (ListedKind::File, None),
+                _ => (ListedKind::Other, None),
+            };
+            children.push(ListedChild {
+                name: std::ffi::OsStr::from_bytes(bytes).to_os_string(),
+                kind,
+                identity,
+            });
+        }
+    })();
+    // SAFETY: `dirp` came from `fdopendir` and has not been closed yet.
+    unsafe { libc::closedir(dirp) };
+    read?;
+    Ok(children)
+}
+
+#[cfg(unix)]
+fn clear_errno() {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        *libc::__errno_location() = 0;
+    }
+    #[cfg(not(target_os = "linux"))]
+    unsafe {
+        *libc::__error() = 0;
+    }
+}
+
+#[cfg(not(unix))]
+fn list_opened_dir_windows(dir: &std::fs::File) -> std::io::Result<Vec<ListedChild>> {
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::ERROR_NO_MORE_FILES;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ID_BOTH_DIR_INFO, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo,
+        GetFileInformationByHandleEx,
+    };
+
+    let parent = windows_handle_identity(dir)?;
+    let mut storage = vec![0u64; 8 * 1024];
+    let mut restart = true;
+    let mut children = Vec::new();
+    loop {
+        let class = if restart {
+            FileIdBothDirectoryRestartInfo
+        } else {
+            FileIdBothDirectoryInfo
+        };
+        // SAFETY: `dir` is an open directory handle. `storage` is writable and
+        // its byte length is passed through. Entries are read only after a
+        // successful call.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                dir.as_raw_handle(),
+                class,
+                storage.as_mut_ptr().cast(),
+                (storage.len() * std::mem::size_of::<u64>()) as u32,
+            )
+        };
+        if ok == 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
+                break;
+            }
+            return Err(error);
+        }
+        restart = false;
+        let mut offset = 0usize;
+        loop {
+            if offset + std::mem::size_of::<FILE_ID_BOTH_DIR_INFO>() > storage.len() * 8 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "directory entry exceeded the enumeration buffer",
+                ));
+            }
+            // SAFETY: `offset` addresses a `FILE_ID_BOTH_DIR_INFO` written by
+            // the successful call above. `FileName` is read for `FileNameLength`
+            // bytes and stays inside that returned buffer.
+            let info = unsafe {
+                &*storage
+                    .as_ptr()
+                    .cast::<FILE_ID_BOTH_DIR_INFO>()
+                    .byte_add(offset)
+            };
+            let name_bytes = info.FileNameLength as usize;
+            if !name_bytes.is_multiple_of(2) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "directory entry name length is not UTF-16",
+                ));
+            }
+            let name = std::ffi::OsString::from_wide(unsafe {
+                std::slice::from_raw_parts(info.FileName.as_ptr(), name_bytes / 2)
+            });
+            if name != "." && name != ".." {
+                const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+                let (kind, identity) = if info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    (ListedKind::Other, None)
+                } else if info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+                    (
+                        ListedKind::Directory,
+                        Some(DirIdentity {
+                            dev: parent.dev,
+                            ino: info.FileId as u64 as u128,
+                        }),
+                    )
+                } else {
+                    (ListedKind::File, None)
+                };
+                children.push(ListedChild {
+                    name,
+                    kind,
+                    identity,
+                });
+            }
+            if info.NextEntryOffset == 0 {
+                break;
+            }
+            offset += info.NextEntryOffset as usize;
+        }
+    }
+    Ok(children)
+}
+
+#[cfg(not(unix))]
+fn windows_handle_identity(dir: &std::fs::File) -> std::io::Result<DirIdentity> {
+    use std::mem::MaybeUninit;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+
+    let mut info = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    // SAFETY: `dir` keeps the handle alive. The buffer has the C layout of
+    // `BY_HANDLE_FILE_INFORMATION` and is read only after a successful call.
+    let ok = unsafe { GetFileInformationByHandle(dir.as_raw_handle(), info.as_mut_ptr()) };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: the call returned success, so `info` is initialized.
+    let info = unsafe { info.assume_init() };
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "catalog directory is a reparse point",
+        ));
+    }
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    Ok(DirIdentity {
+        dev: u64::from(info.dwVolumeSerialNumber),
+        ino: u128::from(index),
+    })
+}
+
+#[cfg(not(unix))]
+fn windows_is_reparse(dir: &std::fs::File) -> std::io::Result<bool> {
+    match windows_handle_identity(dir) {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(not(unix))]
+fn open_windows_child(
+    parent: &std::fs::File,
+    name: &std::ffi::OsStr,
+) -> std::io::Result<std::fs::File> {
+    open_windows_relative(parent, name, true)
+}
+
+#[cfg(not(unix))]
+fn open_windows_file(
+    parent: &std::fs::File,
+    name: &std::ffi::OsStr,
+) -> std::io::Result<std::fs::File> {
+    open_windows_relative(parent, name, false)
+}
+
+#[cfg(not(unix))]
+fn open_windows_relative(
+    parent: &std::fs::File,
+    name: &std::ffi::OsStr,
+    directory: bool,
+) -> std::io::Result<std::fs::File> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+
+    let wide: Vec<u16> = name.encode_wide().collect();
+    if wide.is_empty() || wide.len() > (u16::MAX as usize) / 2 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "directory name is empty or too long",
+        ));
+    }
+    let mut wide = wide;
+    let name_str = UnicodeString {
+        length: (wide.len() * 2) as u16,
+        maximum_length: (wide.len() * 2) as u16,
+        buffer: wide.as_mut_ptr(),
+    };
+    let attributes = ObjectAttributes {
+        length: std::mem::size_of::<ObjectAttributes>() as u32,
+        root_directory: parent.as_raw_handle(),
+        object_name: &name_str,
+        attributes: 0x40, // OBJ_CASE_INSENSITIVE
+        security_descriptor: std::ptr::null_mut(),
+        security_quality_of_service: std::ptr::null_mut(),
+    };
+    let mut handle = std::ptr::null_mut();
+    let mut status_block = IoStatusBlock {
+        status: 0,
+        information: 0,
+    };
+    const FILE_READ_DATA: u32 = 0x0001;
+    const FILE_READ_ATTRIBUTES: u32 = 0x0080;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const FILE_SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
+    const FILE_OPEN: u32 = 1;
+    const FILE_DIRECTORY_FILE: u32 = 0x1;
+    const FILE_NON_DIRECTORY_FILE: u32 = 0x40;
+    const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x20;
+    const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let create_options = if directory {
+        FILE_DIRECTORY_FILE
+    } else {
+        FILE_NON_DIRECTORY_FILE
+    } | FILE_SYNCHRONOUS_IO_NONALERT
+        | FILE_OPEN_REPARSE_POINT;
+    // SAFETY: `parent` keeps the root handle alive. `name_str` points at
+    // `wide` for the duration of the call. `NtCreateFile` writes `handle`
+    // only on success.
+    let status = unsafe {
+        NtCreateFile(
+            &mut handle,
+            FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            &attributes,
+            &mut status_block,
+            std::ptr::null_mut(),
+            0,
+            FILE_SHARE_ALL,
+            FILE_OPEN,
+            create_options,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if status < 0 {
+        return Err(nt_status_error(status));
+    }
+    // SAFETY: a non-negative status transfers ownership of `handle`.
+    let file = unsafe { std::fs::File::from_raw_handle(handle) };
+    if windows_is_reparse(&file)? {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "catalog directory is a reparse point",
+        ));
+    }
+    Ok(file)
+}
+
+#[cfg(not(unix))]
+fn nt_status_error(status: i32) -> std::io::Error {
+    const STATUS_ACCESS_DENIED: i32 = 0xC000_0022_u32 as i32;
+    const STATUS_OBJECT_NAME_NOT_FOUND: i32 = 0xC000_0034_u32 as i32;
+    const STATUS_OBJECT_PATH_NOT_FOUND: i32 = 0xC000_003A_u32 as i32;
+    const STATUS_STOPPED_ON_SYMLINK: i32 = 0x8000_002D_u32 as i32;
+    const STATUS_NOT_A_DIRECTORY: i32 = 0xC000_0103_u32 as i32;
+    match status {
+        STATUS_ACCESS_DENIED => std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "catalog directory is not searchable",
+        ),
+        STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND => {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "catalog directory is gone")
+        }
+        STATUS_STOPPED_ON_SYMLINK | STATUS_NOT_A_DIRECTORY => std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "catalog directory is a reparse point",
+        ),
+        other => std::io::Error::other(format!("NtCreateFile status {other:#x}")),
+    }
+}
+
+#[cfg(not(unix))]
+#[repr(C)]
+struct UnicodeString {
+    length: u16,
+    maximum_length: u16,
+    buffer: *mut u16,
+}
+
+#[cfg(not(unix))]
+#[repr(C)]
+struct ObjectAttributes {
+    length: u32,
+    root_directory: *mut core::ffi::c_void,
+    object_name: *const UnicodeString,
+    attributes: u32,
+    security_descriptor: *mut core::ffi::c_void,
+    security_quality_of_service: *mut core::ffi::c_void,
+}
+
+#[cfg(not(unix))]
+#[repr(C)]
+struct IoStatusBlock {
+    status: isize,
+    information: usize,
+}
+
+#[cfg(not(unix))]
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtCreateFile(
+        file_handle: *mut *mut core::ffi::c_void,
+        desired_access: u32,
+        object_attributes: *const ObjectAttributes,
+        io_status_block: *mut IoStatusBlock,
+        allocation_size: *mut i64,
+        file_attributes: u32,
+        share_access: u32,
+        create_disposition: u32,
+        create_options: u32,
+        ea_buffer: *mut core::ffi::c_void,
+        ea_length: u32,
+    ) -> i32;
+}
+
+#[cfg(all(test, unix))]
+#[derive(Clone)]
+enum DescentSwap {
+    /// Replace this exact directory with a symlink to `outside`.
+    Leaf {
+        directory: PathBuf,
+        outside: PathBuf,
+    },
+    /// Move this directory's parent outside the root and leave a symlink
+    /// behind, preserving the leaf inode.
+    Ancestor {
+        directory: PathBuf,
+        outside: PathBuf,
+    },
+}
+
+// Per-thread so parallel catalog tests cannot overwrite each other's fixture.
+#[cfg(all(test, unix))]
+thread_local! {
+    static DESCENT_SWAP: std::cell::RefCell<Option<DescentSwap>> =
+        const { std::cell::RefCell::new(None) };
+    static STRIP_SEARCH_ON: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+    static POST_OPEN_SWAP: std::cell::RefCell<Option<(PathBuf, PathBuf)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(all(test, unix))]
+fn note_before_descent(path: &Path) {
+    let swap = DESCENT_SWAP.with(|slot| slot.borrow().clone());
+    let Some(swap) = swap else {
+        return;
+    };
+    let (directory, outside, ancestor) = match &swap {
+        DescentSwap::Leaf { directory, outside } => (directory, outside, false),
+        DescentSwap::Ancestor { directory, outside } => (directory, outside, true),
+    };
+    if path != directory {
+        return;
+    }
+    DESCENT_SWAP.with(|slot| *slot.borrow_mut() = None);
+    if ancestor {
+        let Some(parent) = path.parent() else {
+            return;
+        };
+        let parked = outside.join("ancestor");
+        if parked.exists() {
+            return;
+        }
+        if fs::rename(parent, &parked).is_ok() {
+            let _ = std::os::unix::fs::symlink(&parked, parent);
+        }
+        return;
+    }
+    let parked = path.with_file_name("antigravity-cli.real");
+    if parked.exists() {
+        return;
+    }
+    if fs::rename(path, &parked).is_ok() {
+        let _ = std::os::unix::fs::symlink(outside, path);
+    }
+}
+
+#[cfg(all(test, unix))]
+fn note_after_open(path: &Path) {
+    if let Some(expected) = STRIP_SEARCH_ON.with(|slot| slot.borrow().clone())
+        && path == expected
+        && let Ok(metadata) = fs::metadata(path)
+    {
+        let mut permissions = metadata.permissions();
+        use std::os::unix::fs::PermissionsExt;
+        permissions.set_mode(0o644);
+        let _ = fs::set_permissions(path, permissions);
+    }
+    let Some((directory, outside)) = POST_OPEN_SWAP.with(|slot| slot.borrow().clone()) else {
+        return;
+    };
+    if path != directory {
+        return;
+    }
+    POST_OPEN_SWAP.with(|slot| *slot.borrow_mut() = None);
+    let Some(parked) = parked_sibling(path) else {
+        return;
+    };
+    if parked.exists() {
+        return;
+    }
+    if fs::rename(path, &parked).is_ok() {
+        let _ = std::os::unix::fs::symlink(&outside, path);
+    }
+}
+
+#[cfg(test)]
+fn parked_sibling(path: &Path) -> Option<PathBuf> {
+    let mut name = path.file_name()?.to_os_string();
+    name.push(".real");
+    Some(path.with_file_name(name))
+}
+
+#[cfg(not(all(test, unix)))]
+fn note_before_descent(_path: &Path) {}
+
+#[cfg(all(test, windows))]
+#[derive(Clone)]
+struct WindowsPostOpenSwap {
+    directory: PathBuf,
+    outside: PathBuf,
+}
+
+#[cfg(all(test, windows))]
+thread_local! {
+    static WINDOWS_POST_OPEN_SWAP: std::cell::RefCell<Option<WindowsPostOpenSwap>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Replaces the opened directory with a junction after the handle exists, so a
+/// path-based `read_dir` would enumerate the replacement and a handle-based
+/// listing would not.
+#[cfg(all(test, windows))]
+fn note_after_open(path: &Path) {
+    let Some(swap) = WINDOWS_POST_OPEN_SWAP.with(|slot| slot.borrow().clone()) else {
+        return;
+    };
+    if path != swap.directory {
+        return;
+    }
+    WINDOWS_POST_OPEN_SWAP.with(|slot| *slot.borrow_mut() = None);
+    let Some(parked) = parked_sibling(path) else {
+        return;
+    };
+    if parked.exists() {
+        return;
+    }
+    if fs::rename(path, &parked).is_ok()
+        && std::os::windows::fs::symlink_dir(&swap.outside, path).is_err()
+    {
+        // Directory junctions do not need SeCreateSymbolicLinkPrivilege.
+        // `symlink_dir` does, and the hosted runner may not grant it.
+        let _ = create_directory_junction(path, &swap.outside);
+    }
+}
+
+#[cfg(all(test, windows))]
+fn create_directory_junction(link: &Path, target: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    fs::create_dir(link)?;
+    let target = fs::canonicalize(target)?;
+    let mut substitute: Vec<u16> = std::ffi::OsStr::new(r"\??\").encode_wide().collect();
+    let mut target_wide: Vec<u16> = target.as_os_str().encode_wide().collect();
+    if target_wide.len() >= 4
+        && target_wide[0] == '\\' as u16
+        && target_wide[1] == '\\' as u16
+        && target_wide[2] == '?' as u16
+        && target_wide[3] == '\\' as u16
+    {
+        target_wide.drain(0..4);
+    }
+    substitute.extend(target_wide);
+    if substitute.last().copied() != Some('\\' as u16) {
+        substitute.push('\\' as u16);
+    }
+    let print: Vec<u16> = target.as_os_str().encode_wide().collect();
+    let sub_bytes = u16::try_from(substitute.len() * 2).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "junction target is too long",
+        )
+    })?;
+    let print_bytes = u16::try_from(print.len() * 2).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "junction target is too long",
+        )
+    })?;
+    let data_length = 8u16 + sub_bytes + print_bytes;
+    let mut buf = Vec::new();
+    buf.extend_from_slice(&0xA000_0003u32.to_le_bytes());
+    buf.extend_from_slice(&data_length.to_le_bytes());
+    buf.extend_from_slice(&0u16.to_le_bytes());
+    buf.extend_from_slice(&0u16.to_le_bytes());
+    buf.extend_from_slice(&sub_bytes.to_le_bytes());
+    buf.extend_from_slice(&sub_bytes.to_le_bytes());
+    buf.extend_from_slice(&print_bytes.to_le_bytes());
+    for unit in substitute.iter().chain(print.iter()) {
+        buf.extend_from_slice(&unit.to_le_bytes());
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(0x0200_0000 | 0x0020_0000)
+        .open(link)?;
+    let mut returned = 0u32;
+    let ok = unsafe {
+        DeviceIoControl(
+            file.as_raw_handle(),
+            0x0009_00A4,
+            buf.as_ptr().cast(),
+            buf.len() as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        let error = std::io::Error::last_os_error();
+        let _ = fs::remove_dir(link);
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn DeviceIoControl(
+        handle: *mut core::ffi::c_void,
+        code: u32,
+        in_buffer: *const core::ffi::c_void,
+        in_size: u32,
+        out_buffer: *mut core::ffi::c_void,
+        out_size: u32,
+        returned: *mut u32,
+        overlapped: *mut core::ffi::c_void,
+    ) -> i32;
+}
+
+#[cfg(not(any(all(test, unix), all(test, windows))))]
+fn note_after_open(_path: &Path) {}
 
 impl SessionCatalog {
     pub fn new(agent: AgentKind, root: impl AsRef<Path>) -> Result<Self, CatalogError> {
@@ -973,73 +1960,164 @@ impl SessionCatalog {
         self.collect_candidate_paths_with_progress(stats, &mut |_| {})
     }
 
+    /// Rebuild `directory` from the validated root plus normal path components.
+    ///
+    /// `canonicalize_calls` increments only immediately before
+    /// `read_dir_validated`. This walk does not call it.
+    fn path_under_validated_root(&self, directory: &Path) -> Result<PathBuf, CatalogError> {
+        let relative = directory.strip_prefix(&self.root).map_err(|_| {
+            catalog_io_error_from_io(
+                directory.to_path_buf(),
+                std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "catalog walk escaped the validated root",
+                ),
+            )
+        })?;
+        let mut safe = self.root.clone();
+        for component in relative.components() {
+            match component {
+                Component::Normal(segment) => safe.push(segment),
+                Component::CurDir => {}
+                _ => {
+                    return Err(catalog_io_error_from_io(
+                        directory.to_path_buf(),
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            "non-normal path component under catalog root",
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(safe)
+    }
+
     fn collect_candidate_paths_with_progress(
         &self,
         stats: &mut CatalogIoStats,
         on_progress: &mut dyn FnMut(&CatalogIoStats),
     ) -> Result<Vec<CandidatePath>, CatalogError> {
-        let mut pending = vec![(self.root.clone(), 0usize)];
-        let mut paths = BTreeSet::new();
+        let root_dir = open_absolute_nofollow(&self.root)
+            .map_err(|error| catalog_io_error_from_io(self.root.clone(), error))?;
+        let root_identity = dir_identity(&root_dir)
+            .map_err(|error| catalog_io_error_from_io(self.root.clone(), error))?;
+        let mut pending = vec![(PathBuf::new(), 0usize, root_identity)];
+        let mut paths = BTreeMap::new();
 
-        while let Some((directory, depth)) = pending.pop() {
+        while let Some((relative, depth, expected)) = pending.pop() {
             stats.directories_visited += 1;
-            let entries = sanitize::read_dir_validated(&directory)
-                .map_err(|error| catalog_io_error(directory.clone(), error))?;
-            for entry in entries {
-                let entry = match entry {
-                    Ok(entry) => entry,
-                    Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-                        return Err(catalog_io_error_from_io(directory.clone(), error));
-                    }
-                    Err(_) => continue,
-                };
-                let Ok(file_type) = entry.file_type() else {
-                    stats.rejected_paths += 1;
-                    continue;
-                };
-                let path = entry.path();
-                if file_type.is_symlink() {
-                    stats.rejected_paths += 1;
-                    continue;
-                }
-                if file_type.is_dir() {
-                    if depth < self.max_depth {
-                        pending.push((path, depth + 1));
-                    }
-                    continue;
-                }
-                if !file_type.is_file()
-                    || !self
-                        .agent
-                        .accepts_extension(path.extension().and_then(|ext| ext.to_str()))
-                    || !self.agent.is_primary_source_file(&path)
+            let directory = if relative.as_os_str().is_empty() {
+                self.root.clone()
+            } else {
+                self.root.join(&relative)
+            };
+            // Runs only in tests. The leaf and ancestor swaps happen after the
+            // directory was queued and before this no-follow open.
+            note_before_descent(&directory);
+            let safe = self.path_under_validated_root(&directory)?;
+            let opened = match open_relative_nofollow(&root_dir, &relative) {
+                Ok(opened) => opened,
+                Err(error)
+                    if !relative.as_os_str().is_empty() && containment_open_failed(&error) =>
                 {
+                    stats.rejected_paths += 1;
                     continue;
                 }
-                paths.insert(path);
+                Err(error) => return Err(catalog_io_error_from_io(safe, error)),
+            };
+            let actual = match dir_identity(&opened) {
+                Ok(actual) => actual,
+                Err(error)
+                    if !relative.as_os_str().is_empty() && containment_open_failed(&error) =>
+                {
+                    stats.rejected_paths += 1;
+                    continue;
+                }
+                Err(error) => return Err(catalog_io_error_from_io(safe, error)),
+            };
+            if actual != expected {
+                if relative.as_os_str().is_empty() {
+                    return Err(catalog_io_error_from_io(
+                        safe,
+                        std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            "catalog root changed between validation and descent",
+                        ),
+                    ));
+                }
+                stats.rejected_paths += 1;
+                continue;
+            }
+            note_after_open(&directory);
+            let children = match list_opened_dir(&opened) {
+                Ok(children) => children,
+                // `EIO` and permission errors are incomplete scans, not
+                // containment rejections. Swallowing them would report success
+                // with a missing subtree.
+                Err(error) => return Err(catalog_io_error_from_io(safe, error)),
+            };
+            for child in children {
+                if child.name == "." || child.name == ".." {
+                    stats.rejected_paths += 1;
+                    continue;
+                }
+                let path = safe.join(&child.name);
+                match child.kind {
+                    ListedKind::Other => {
+                        stats.rejected_paths += 1;
+                    }
+                    ListedKind::Directory => {
+                        if depth < self.max_depth
+                            && let Some(identity) = child.identity
+                        {
+                            let child_relative = if relative.as_os_str().is_empty() {
+                                PathBuf::from(&child.name)
+                            } else {
+                                relative.join(&child.name)
+                            };
+                            pending.push((child_relative, depth + 1, identity));
+                        }
+                    }
+                    ListedKind::File => {
+                        if self
+                            .agent
+                            .accepts_extension(path.extension().and_then(|ext| ext.to_str()))
+                            && self.agent.is_primary_source_file(&path)
+                        {
+                            // Stat through the directory handle. `path` may
+                            // already be a symlink or junction by the time the
+                            // name is known.
+                            let fingerprint =
+                                match source_bundle_fingerprint_at(&opened, &child.name, &path) {
+                                    Ok(fingerprint) => fingerprint,
+                                    Err(error)
+                                        if error.kind() == std::io::ErrorKind::PermissionDenied
+                                            || matches!(
+                                                self.agent,
+                                                AgentKind::Copilot
+                                                    | AgentKind::Omp
+                                                    | AgentKind::Agy
+                                            ) =>
+                                    {
+                                        return Err(catalog_io_error_from_io(path, error));
+                                    }
+                                    Err(_) => {
+                                        stats.rejected_paths += 1;
+                                        continue;
+                                    }
+                                };
+                            paths.insert(path, fingerprint);
+                        }
+                    }
+                }
             }
             stats.metadata_candidates = paths.len();
             on_progress(stats);
         }
 
         let mut candidates = Vec::with_capacity(paths.len());
-        for path in paths {
-            let fingerprint = match source_bundle_fingerprint(&path) {
-                Ok(fingerprint) => fingerprint,
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::PermissionDenied
-                        || matches!(
-                            self.agent,
-                            AgentKind::Copilot | AgentKind::Omp | AgentKind::Agy
-                        ) =>
-                {
-                    return Err(catalog_io_error_from_io(path, error));
-                }
-                Err(_) => {
-                    stats.rejected_paths += 1;
-                    continue;
-                }
-            };
+        for (path, fingerprint) in paths {
             let mut filename_aliases = if self.agent == AgentKind::Copilot {
                 // Every Copilot source is called events.jsonl; exposing that
                 // stem as an alias would make unrelated sessions ambiguous.
@@ -1695,6 +2773,452 @@ mod copilot_tests {
         root
     }
 
+    #[test]
+    fn wide_tree_walk_does_not_canonicalize_or_follow_symlink_dirs() {
+        static WIDE_N: AtomicU64 = AtomicU64::new(0);
+        let base = std::env::temp_dir().join(format!(
+            "aicx-wide-catalog-{}-{}",
+            std::process::id(),
+            WIDE_N.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&base).unwrap();
+        for index in 0..200 {
+            fs::create_dir_all(base.join(format!("bucket-{index:03}")).join("nested")).unwrap();
+        }
+        let outside = std::env::temp_dir().join(format!(
+            "aicx-wide-outside-{}-{}",
+            std::process::id(),
+            WIDE_N.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.jsonl"), "{}\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, base.join("escape")).unwrap();
+
+        let scan = SessionCatalog::new(AgentKind::Claude, &base)
+            .unwrap()
+            .scan_with_stats();
+        let sources = scan.result.expect("wide tree scan");
+        assert_eq!(scan.stats.canonicalize_calls, 0);
+        assert!(
+            scan.stats.directories_visited >= 401,
+            "visited {}",
+            scan.stats.directories_visited
+        );
+        #[cfg(unix)]
+        assert!(scan.stats.rejected_paths >= 1);
+        assert!(
+            sources
+                .iter()
+                .all(|source| !source.path.starts_with(&outside))
+        );
+        fs::remove_dir_all(&base).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
+    }
+
+    /// Discovery records a real directory, then that path is replaced with a
+    /// symlink before descent. The outside `.db` must not be admitted: agy
+    /// would otherwise catalog it from metadata without a validated open.
+    #[cfg(unix)]
+    #[test]
+    fn queued_directory_swapped_for_symlink_is_not_followed() {
+        let kept_id = "11111111-1111-4111-8111-111111111111";
+        let escaped_id = "22222222-2222-4222-8222-222222222222";
+        let nonce = std::process::id();
+        let base = std::env::temp_dir().join(format!("aicx-swap-catalog-{nonce}"));
+        let outside = std::env::temp_dir().join(format!("aicx-swap-outside-{nonce}"));
+        let _ = fs::remove_dir_all(&base);
+        let _ = fs::remove_dir_all(&outside);
+        let kept = base
+            .join("antigravity")
+            .join("conversations")
+            .join(format!("{kept_id}.db"));
+        let escaped = outside
+            .join("conversations")
+            .join(format!("{escaped_id}.db"));
+        fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        fs::create_dir_all(escaped.parent().unwrap()).unwrap();
+        fs::write(&kept, b"kept").unwrap();
+        fs::write(&escaped, b"escaped").unwrap();
+        fs::create_dir_all(base.join("antigravity-cli").join("conversations")).unwrap();
+        struct ClearSwap;
+        impl Drop for ClearSwap {
+            fn drop(&mut self) {
+                super::DESCENT_SWAP.with(|slot| *slot.borrow_mut() = None);
+            }
+        }
+        let _clear = ClearSwap;
+        let catalog = SessionCatalog::new(AgentKind::Agy, &base).unwrap();
+        super::DESCENT_SWAP.with(|slot| {
+            *slot.borrow_mut() = Some(super::DescentSwap::Leaf {
+                directory: catalog.root.join("antigravity-cli"),
+                outside: outside.clone(),
+            });
+        });
+
+        let scan = catalog.scan_with_stats();
+        let sources = scan.result.expect("swap scan");
+        assert_eq!(scan.stats.canonicalize_calls, 0);
+        assert!(
+            sources.iter().any(|source| source.source_id == kept_id),
+            "real sibling must still be cataloged: {sources:?}"
+        );
+        assert!(
+            sources
+                .iter()
+                .all(|source| source.source_id != escaped_id && !source.path.starts_with(&outside)),
+            "followed symlink admitted {sources:?}"
+        );
+        fs::remove_dir_all(&base).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
+    }
+
+    /// Moving a queued ancestor out of the root and leaving a symlink in its
+    /// place keeps the leaf inode. Opening the full path with `O_NOFOLLOW`
+    /// would follow that ancestor. Descent from the root handle must not.
+    #[cfg(unix)]
+    #[test]
+    fn ancestor_swapped_for_symlink_is_not_followed() {
+        let kept_id = "33333333-3333-4333-8333-333333333333";
+        let escaped_id = "44444444-4444-4444-8444-444444444444";
+        let nonce = std::process::id();
+        let base = std::env::temp_dir().join(format!("aicx-ancestor-catalog-{nonce}"));
+        let outside = std::env::temp_dir().join(format!("aicx-ancestor-outside-{nonce}"));
+        let _ = fs::remove_dir_all(&base);
+        let _ = fs::remove_dir_all(&outside);
+        fs::create_dir_all(&outside).unwrap();
+        let kept = base
+            .join("antigravity")
+            .join("conversations")
+            .join(format!("{kept_id}.db"));
+        let escaped = base
+            .join("ancestor")
+            .join("antigravity-cli")
+            .join("conversations")
+            .join(format!("{escaped_id}.db"));
+        fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        fs::create_dir_all(escaped.parent().unwrap()).unwrap();
+        fs::write(&kept, b"kept").unwrap();
+        fs::write(&escaped, b"escaped").unwrap();
+        struct ClearSwap;
+        impl Drop for ClearSwap {
+            fn drop(&mut self) {
+                super::DESCENT_SWAP.with(|slot| *slot.borrow_mut() = None);
+            }
+        }
+        let _clear = ClearSwap;
+        let catalog = SessionCatalog::new(AgentKind::Agy, &base).unwrap();
+        super::DESCENT_SWAP.with(|slot| {
+            *slot.borrow_mut() = Some(super::DescentSwap::Ancestor {
+                directory: catalog.root.join("ancestor").join("antigravity-cli"),
+                outside: outside.clone(),
+            });
+        });
+
+        let scan = catalog.scan_with_stats();
+        let sources = scan.result.expect("ancestor swap scan");
+        assert!(
+            sources.iter().any(|source| source.source_id == kept_id),
+            "sibling outside the swapped ancestor must stay: {sources:?}"
+        );
+        assert!(
+            sources
+                .iter()
+                .all(|source| source.source_id != escaped_id && !source.path.starts_with(&outside)),
+            "ancestor symlink admitted {sources:?}"
+        );
+        fs::remove_dir_all(&base).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
+    }
+
+    /// A directory fd can still be listed after search permission is removed.
+    /// Child `fstatat` then fails with `EACCES`. That must fail the scan.
+    #[cfg(unix)]
+    #[test]
+    fn unsearchable_directory_is_a_scan_error() {
+        let nonce = std::process::id();
+        let base = std::env::temp_dir().join(format!("aicx-unsearchable-{nonce}"));
+        let _ = fs::remove_dir_all(&base);
+        let locked = base.join("locked");
+        fs::create_dir_all(&locked).unwrap();
+        fs::write(locked.join("secret.jsonl"), "{}\n").unwrap();
+        fs::write(base.join("visible.jsonl"), "{}\n").unwrap();
+        struct Restore;
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                super::STRIP_SEARCH_ON.with(|slot| *slot.borrow_mut() = None);
+            }
+        }
+        let _restore = Restore;
+        let catalog = SessionCatalog::new(AgentKind::Claude, &base).unwrap();
+        super::STRIP_SEARCH_ON.with(|slot| {
+            *slot.borrow_mut() = Some(catalog.root.join("locked"));
+        });
+
+        let scan = catalog.scan_with_stats();
+        assert!(
+            scan.result
+                .as_ref()
+                .err()
+                .is_some_and(CatalogError::is_permission_denied),
+            "unsearchable directory was swallowed: {:?}",
+            scan.result
+        );
+        let mut permissions = fs::metadata(&locked).unwrap().permissions();
+        use std::os::unix::fs::PermissionsExt;
+        permissions.set_mode(0o755);
+        fs::set_permissions(&locked, permissions).unwrap();
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Ancestors are opened search-only. Enumerated directories stay readable.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ancestor_components_open_with_o_path() {
+        let search = super::unix_dir_flags(false);
+        let readable = super::unix_dir_flags(true);
+        assert_ne!(search & libc::O_PATH, 0);
+        assert_eq!(readable & libc::O_PATH, 0);
+        assert_ne!(search & libc::O_DIRECTORY, 0);
+        assert_ne!(search & libc::O_NOFOLLOW, 0);
+        assert_ne!(readable & libc::O_DIRECTORY, 0);
+        assert_ne!(readable & libc::O_NOFOLLOW, 0);
+    }
+
+    /// An ancestor that is searchable but not readable must still open. The
+    /// walk uses `O_PATH` for those components and `O_RDONLY` only for
+    /// directories it enumerates.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn execute_only_ancestor_still_scans() {
+        let nonce = std::process::id();
+        let base = std::env::temp_dir().join(format!("aicx-opath-{nonce}"));
+        let _ = fs::remove_dir_all(&base);
+        let gate = base.join("gate");
+        let leaf = gate.join("leaf");
+        fs::create_dir_all(&leaf).unwrap();
+        fs::write(leaf.join("note.jsonl"), "{}\n").unwrap();
+        struct Restore(PathBuf);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                if let Ok(metadata) = fs::metadata(&self.0) {
+                    let mut permissions = metadata.permissions();
+                    use std::os::unix::fs::PermissionsExt;
+                    permissions.set_mode(0o755);
+                    let _ = fs::set_permissions(&self.0, permissions);
+                }
+                if let Some(parent) = self.0.parent() {
+                    let _ = fs::remove_dir_all(parent);
+                }
+            }
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = fs::metadata(&gate).unwrap().permissions();
+        permissions.set_mode(0o111);
+        fs::set_permissions(&gate, permissions).unwrap();
+        let _restore = Restore(gate);
+
+        let scan = SessionCatalog::new(AgentKind::Claude, &leaf)
+            .unwrap()
+            .scan_with_stats();
+        let sources = scan.result.expect("execute-only ancestor scan");
+        assert_eq!(sources.len(), 1, "{sources:?}");
+    }
+
+    /// The directory handle is already open when its path becomes a junction.
+    /// The next descent reopens `antigravity-cli/conversations` from the root
+    /// and rejects that junction, so the original child is omitted. The
+    /// outside database must not be admitted either.
+    #[cfg(windows)]
+    #[test]
+    fn opened_directory_replaced_by_junction_is_not_enumerated() {
+        let kept_id = "55555555-5555-4555-8555-555555555555";
+        let escaped_id = "66666666-6666-4666-8666-666666666666";
+        let nonce = std::process::id();
+        let base = std::env::temp_dir().join(format!("aicx-junction-catalog-{nonce}"));
+        let outside = std::env::temp_dir().join(format!("aicx-junction-outside-{nonce}"));
+        let _ = fs::remove_dir_all(&base);
+        let _ = fs::remove_dir_all(&outside);
+        let kept = base
+            .join("antigravity-cli")
+            .join("conversations")
+            .join(format!("{kept_id}.db"));
+        let escaped = outside
+            .join("conversations")
+            .join(format!("{escaped_id}.db"));
+        fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        fs::create_dir_all(escaped.parent().unwrap()).unwrap();
+        fs::write(&kept, b"kept").unwrap();
+        fs::write(&escaped, b"escaped").unwrap();
+        struct ClearSwap;
+        impl Drop for ClearSwap {
+            fn drop(&mut self) {
+                super::WINDOWS_POST_OPEN_SWAP.with(|slot| *slot.borrow_mut() = None);
+            }
+        }
+        let _clear = ClearSwap;
+        let catalog = SessionCatalog::new(AgentKind::Agy, &base).unwrap();
+        let replaced = catalog.root.join("antigravity-cli");
+        super::WINDOWS_POST_OPEN_SWAP.with(|slot| {
+            *slot.borrow_mut() = Some(super::WindowsPostOpenSwap {
+                directory: replaced.clone(),
+                outside: outside.clone(),
+            });
+        });
+
+        let scan = catalog.scan_with_stats();
+        let sources = scan.result.expect("junction scan");
+        let parked = catalog.root.join("antigravity-cli.real");
+        assert!(parked.exists(), "post-open replacement did not run");
+        if windows_path_is_reparse(&replaced) {
+            assert!(
+                sources.iter().all(|source| {
+                    source.source_id != kept_id
+                        && source.source_id != escaped_id
+                        && !source.path.starts_with(&outside)
+                }),
+                "replaced subtree was admitted: {sources:?}"
+            );
+        }
+        fs::remove_dir_all(&base).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
+    }
+
+    /// The opened `conversations` directory is replaced before its `.db`
+    /// children are fingerprinted. Listing the handle still sees the original
+    /// name; the fingerprint must describe that file, not the outside file
+    /// that now occupies the path.
+    #[cfg(unix)]
+    #[test]
+    fn opened_conversations_fingerprint_ignores_replacement_symlink() {
+        let kept_id = "77777777-7777-4777-8777-777777777777";
+        let escaped_id = "88888888-8888-4888-8888-888888888888";
+        let nonce = std::process::id();
+        let base = std::env::temp_dir().join(format!("aicx-fp-catalog-{nonce}"));
+        let outside = std::env::temp_dir().join(format!("aicx-fp-outside-{nonce}"));
+        let _ = fs::remove_dir_all(&base);
+        let _ = fs::remove_dir_all(&outside);
+        let conversations = base.join("antigravity-cli").join("conversations");
+        fs::create_dir_all(&conversations).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(conversations.join(format!("{kept_id}.db")), b"kept").unwrap();
+        fs::write(
+            outside.join(format!("{kept_id}.db")),
+            b"outside-database-body",
+        )
+        .unwrap();
+        fs::write(outside.join(format!("{escaped_id}.db")), b"escaped").unwrap();
+        struct ClearSwap;
+        impl Drop for ClearSwap {
+            fn drop(&mut self) {
+                super::POST_OPEN_SWAP.with(|slot| *slot.borrow_mut() = None);
+            }
+        }
+        let _clear = ClearSwap;
+        let catalog = SessionCatalog::new(AgentKind::Agy, &base).unwrap();
+        let replaced = catalog.root.join("antigravity-cli").join("conversations");
+        super::POST_OPEN_SWAP.with(|slot| {
+            *slot.borrow_mut() = Some((replaced.clone(), outside.clone()));
+        });
+        let scan = catalog.scan_with_stats();
+        let sources = scan.result.expect("fingerprint scan");
+        assert!(
+            replaced.with_file_name("conversations.real").exists(),
+            "post-open replacement did not run"
+        );
+        assert!(
+            fs::symlink_metadata(&replaced)
+                .expect("replacement path")
+                .file_type()
+                .is_symlink()
+        );
+        let kept = sources
+            .iter()
+            .find(|source| source.source_id == kept_id)
+            .unwrap_or_else(|| panic!("original db missing: {sources:?}"));
+        assert_eq!(
+            kept.fingerprint.len, 4,
+            "fingerprint followed the replacement: {kept:?}"
+        );
+        assert!(
+            sources.iter().all(|source| {
+                source.source_id != escaped_id && !source.path.starts_with(&outside)
+            }),
+            "outside db admitted: {sources:?}"
+        );
+        fs::remove_dir_all(&base).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[cfg(windows)]
+    fn windows_path_is_reparse(path: &Path) -> bool {
+        use std::os::windows::fs::MetadataExt;
+        fs::symlink_metadata(path).is_ok_and(|meta| meta.file_attributes() & 0x400 != 0)
+    }
+
+    /// Same containment as the unix fingerprint test, using a junction when
+    /// the runner cannot create a symlink.
+    #[cfg(windows)]
+    #[test]
+    fn opened_conversations_fingerprint_ignores_replacement_junction() {
+        let kept_id = "77777777-7777-4777-8777-777777777777";
+        let escaped_id = "88888888-8888-4888-8888-888888888888";
+        let nonce = std::process::id();
+        let base = std::env::temp_dir().join(format!("aicx-fp-catalog-{nonce}"));
+        let outside = std::env::temp_dir().join(format!("aicx-fp-outside-{nonce}"));
+        let _ = fs::remove_dir_all(&base);
+        let _ = fs::remove_dir_all(&outside);
+        let conversations = base.join("antigravity-cli").join("conversations");
+        fs::create_dir_all(&conversations).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(conversations.join(format!("{kept_id}.db")), b"kept").unwrap();
+        fs::write(
+            outside.join(format!("{kept_id}.db")),
+            b"outside-database-body",
+        )
+        .unwrap();
+        fs::write(outside.join(format!("{escaped_id}.db")), b"escaped").unwrap();
+        struct ClearSwap;
+        impl Drop for ClearSwap {
+            fn drop(&mut self) {
+                super::WINDOWS_POST_OPEN_SWAP.with(|slot| *slot.borrow_mut() = None);
+            }
+        }
+        let _clear = ClearSwap;
+        let catalog = SessionCatalog::new(AgentKind::Agy, &base).unwrap();
+        let replaced = catalog.root.join("antigravity-cli").join("conversations");
+        super::WINDOWS_POST_OPEN_SWAP.with(|slot| {
+            *slot.borrow_mut() = Some(super::WindowsPostOpenSwap {
+                directory: replaced.clone(),
+                outside: outside.clone(),
+            });
+        });
+        let scan = catalog.scan_with_stats();
+        let sources = scan.result.expect("fingerprint scan");
+        assert!(
+            replaced.with_file_name("conversations.real").exists(),
+            "post-open replacement did not run"
+        );
+        if windows_path_is_reparse(&replaced) {
+            let kept = sources
+                .iter()
+                .find(|source| source.source_id == kept_id)
+                .unwrap_or_else(|| panic!("original db missing: {sources:?}"));
+            assert_eq!(
+                kept.fingerprint.len, 4,
+                "fingerprint followed the replacement: {kept:?}"
+            );
+            assert!(
+                sources.iter().all(|source| {
+                    source.source_id != escaped_id && !source.path.starts_with(&outside)
+                }),
+                "outside db admitted: {sources:?}"
+            );
+        }
+        fs::remove_dir_all(&base).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
+    }
+
     fn event(root: &Path) -> PathBuf {
         let path = root.join(ID).join("events.jsonl");
         fs::write(&path, format!("{{\"type\":\"session.start\",\"id\":\"event-id\",\"data\":{{\"sessionId\":\"{ID}\",\"context\":{{\"cwd\":\"/repo/current\"}}}}}}\n")).unwrap();
@@ -1728,6 +3252,7 @@ mod copilot_tests {
         );
         assert_eq!(scan.stats.body_reads, 0);
         assert_eq!(scan.stats.files_opened, 1);
+        assert_eq!(scan.stats.canonicalize_calls, 0);
         fs::remove_dir_all(root.parent().unwrap().parent().unwrap()).unwrap();
     }
 
