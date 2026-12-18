@@ -2573,11 +2573,11 @@ mod tests {
         (source, fleet)
     }
 
-    fn append_fleet_tool_call(source: &Path, fleet: &Path) {
+    fn append_codex_exec_tool_call(source: &Path, workdir: &str) {
         use std::io::Write;
+        let escaped_workdir = serde_json::to_string(workdir).unwrap();
         let input = format!(
-            "const r = await tools.exec_command({{cmd:\"npm test\",\"workdir\":\"{}\"}});",
-            fleet.display()
+            "const r = await tools.exec_command({{cmd:\"npm test\",\"workdir\":{escaped_workdir}}});"
         );
         let line = serde_json::json!({
             "timestamp": "2026-01-01T00:02:10Z",
@@ -2591,6 +2591,37 @@ mod tests {
         });
         let mut file = fs::OpenOptions::new().append(true).open(source).unwrap();
         writeln!(file, "{line}").unwrap();
+    }
+
+    fn append_fleet_tool_call(source: &Path, fleet: &Path) {
+        append_codex_exec_tool_call(source, fleet.to_string_lossy().as_ref());
+    }
+
+    #[test]
+    fn open_codex_window_drops_json_escaped_windows_verbatim_ignored_workdir() {
+        let mut fixture = Fixture::new();
+        let (source, _) = retarget_session_0_to_codex(&mut fixture, false);
+        let windows_verbatim = r"\\?\C:\Users\user\AppData\Local\Temp\fleet-checkout";
+        fs::write(
+            fixture.home.join(".aicxignore"),
+            format!("{windows_verbatim}\n"),
+        )
+        .unwrap();
+        append_codex_exec_tool_call(&source, windows_verbatim);
+        let (_, frames, scope, _, receipt) =
+            crate::source_index::read_catalog_conversation_checked_with_scope_receipt_at(
+                &fixture.home,
+                &fixture.rows[0],
+            )
+            .expect("fresh parse of JSON-escaped Windows verbatim workdir");
+        assert!(
+            frames
+                .iter()
+                .all(|frame| !frame.message.contains("olive claim")),
+            "a fresh parse drops the window once its Windows verbatim workdir is ignored: {frames:?}"
+        );
+        assert_eq!(scope.hidden_scopes, 1);
+        assert_eq!(receipt.scope_windows_closed, Some(false));
     }
 
     #[test]

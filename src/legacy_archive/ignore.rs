@@ -195,9 +195,10 @@ impl RepoPathIgnoreMatcher {
     #[cfg(any(feature = "app", test))]
     pub(crate) fn fingerprint(&self) -> String {
         let mut hasher = Sha256::new();
-        // The version names the matching rules too: v4 compares Windows drive
-        // paths without regard to case, so content filtered under v3 re-runs.
-        hasher.update(b"aicx.repo_path_ignore.v4\0");
+        // The version names the matching rules too: v5 strips Windows verbatim
+        // prefixes (`\\?\` / `\\?\UNC\`) and recognizes UNC rules so content
+        // filtered under v4 re-runs cleanly.
+        hasher.update(b"aicx.repo_path_ignore.v5\0");
         for prefix in &self.prefixes {
             hasher.update(prefix.as_bytes());
             hasher.update([0]);
@@ -272,17 +273,52 @@ impl RepoPathIgnoreMatcher {
 /// Windows would (a Unicode lowercase, not its upcase table) can only deny
 /// more, which is the side a deny list fails on.
 fn path_is_within(value: &str, prefix: &str) -> bool {
-    if is_windows_drive_path(prefix) {
+    if is_windows_path(prefix) {
         let (value, prefix) = (value.to_lowercase(), prefix.to_lowercase());
         return value == prefix || value.starts_with(&format!("{prefix}/"));
     }
     value == prefix || value.starts_with(&format!("{prefix}/"))
 }
 
+fn is_windows_path(path: &str) -> bool {
+    is_windows_drive_path(path) || is_windows_unc_path(path)
+}
+
 /// `D:\work\private` or `D:/work/private` — a drive letter and its colon.
 fn is_windows_drive_path(path: &str) -> bool {
     let bytes = path.as_bytes();
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+/// `\\server\share` or `//server/share` — a Windows UNC share path.
+fn is_windows_unc_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("//").or_else(|| path.strip_prefix(r"\\")) else {
+        return false;
+    };
+    let mut segments = rest.split(['/', '\\']);
+    let Some(server) = segments.next() else {
+        return false;
+    };
+    let Some(share) = segments.next() else {
+        return false;
+    };
+    !server.is_empty() && !share.is_empty()
+}
+
+/// Strip a Windows `\\?\` or `\\?\UNC\` verbatim prefix (including slash-folded
+/// `//?/` spellings) via [`sanitize::strip_verbatim_prefix`].
+fn strip_verbatim_cwd(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let path_text = if let Some(rest) = trimmed.strip_prefix("//?/UNC/") {
+        std::borrow::Cow::Owned(format!(r"\\?\UNC\{rest}"))
+    } else if let Some(rest) = trimmed.strip_prefix("//?/") {
+        std::borrow::Cow::Owned(format!(r"\\?\{rest}"))
+    } else {
+        std::borrow::Cow::Borrowed(trimmed)
+    };
+    sanitize::strip_verbatim_prefix(Path::new(path_text.as_ref()))
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Load `$AICX_HOME/.aicxignore` and interpret full-path / `~/…` lines as
@@ -307,7 +343,8 @@ pub fn load_repo_path_ignore(aicx_home: &Path, user_home: &Path) -> Result<RepoP
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let pattern = trimmed.trim_start_matches('!').trim();
+        let pattern = strip_verbatim_cwd(trimmed.trim_start_matches('!'));
+        let pattern = pattern.trim();
         if pattern.is_empty() || !is_repo_path_pattern(pattern) {
             continue;
         }
@@ -353,7 +390,11 @@ pub fn load_repo_path_ignore(aicx_home: &Path, user_home: &Path) -> Result<RepoP
 /// there would turn a foreign rule into a canonical prefix for an unrelated
 /// local path.
 fn canonical_cwd_display(path: &str) -> Option<String> {
-    let path = Path::new(path.trim());
+    let plain = strip_verbatim_cwd(path);
+    if cfg!(not(windows)) && is_windows_path(&plain) {
+        return None;
+    }
+    let path = Path::new(&plain);
     if !path.is_absolute() {
         return None;
     }
@@ -367,8 +408,8 @@ fn is_repo_path_pattern(pattern: &str) -> bool {
     if pattern.starts_with('/') || pattern == "~" || pattern.starts_with("~/") {
         return true;
     }
-    // Windows drive: `D:\work\private`
-    pattern.len() >= 3 && is_windows_drive_path(pattern)
+    // Windows drive (`D:\work\private`) or UNC share (`\\server\share`).
+    (pattern.len() >= 3 && is_windows_drive_path(pattern)) || is_windows_unc_path(pattern)
 }
 
 fn contains_glob_meta(pattern: &str) -> bool {
@@ -378,16 +419,16 @@ fn contains_glob_meta(pattern: &str) -> bool {
 fn expand_tilde(pattern: &str, user_home: &Path) -> String {
     let pattern = pattern.trim();
     if pattern == "~" {
-        return user_home.to_string_lossy().replace('\\', "/");
+        return strip_verbatim_cwd(&user_home.to_string_lossy()).replace('\\', "/");
     }
     if let Some(rest) = pattern.strip_prefix("~/") {
-        return user_home.join(rest).to_string_lossy().replace('\\', "/");
+        return strip_verbatim_cwd(&user_home.join(rest).to_string_lossy()).replace('\\', "/");
     }
-    pattern.replace('\\', "/")
+    strip_verbatim_cwd(pattern).replace('\\', "/")
 }
 
 fn normalize_cwd_display(cwd: &str) -> String {
-    let mut normalized = cwd.trim().replace('\\', "/");
+    let mut normalized = strip_verbatim_cwd(cwd).replace('\\', "/");
     while normalized.ends_with('/') && normalized.len() > 1 {
         normalized.pop();
     }
@@ -745,6 +786,66 @@ mod tests {
         write_ignore(&aicx_home, "store/vetcoders/secret/**\n");
         let ignore = load_repo_path_ignore(&aicx_home, &user_home).unwrap();
         assert!(!ignore.ignores_cwd(Some("/Volumes/secret")));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn windows_verbatim_paths_match_ignored_workdirs_in_both_directions() {
+        let root = std::env::temp_dir().join(format!(
+            "aicx-ignore-windows-verbatim-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let aicx_home = root.join(".aicx");
+        let user_home = root.join("user");
+
+        // Verbatim rule in `.aicxignore` (as produced by `fs::canonicalize` on Windows)
+        // must not trip `contains_glob_meta` on `?` and must match both verbatim and plain cwds.
+        write_ignore(
+            &aicx_home,
+            "\\\\?\\C:\\Users\\user\\AppData\\Local\\Temp\\fleet-checkout\n",
+        );
+        let verbatim_rule = load_repo_path_ignore(&aicx_home, &user_home).unwrap();
+        for cwd in [
+            r"\\?\C:\Users\user\AppData\Local\Temp\fleet-checkout",
+            r"\\?\C:\Users\user\AppData\Local\Temp\fleet-checkout\subdir",
+            r"C:\Users\user\AppData\Local\Temp\fleet-checkout",
+            "c:/users/user/appdata/local/temp/fleet-checkout/subdir",
+            "//?/C:/Users/user/AppData/Local/Temp/fleet-checkout",
+        ] {
+            assert!(verbatim_rule.ignores_cwd(Some(cwd)), "{cwd}");
+        }
+        assert!(!verbatim_rule.ignores_cwd(Some(
+            r"\\?\C:\Users\user\AppData\Local\Temp\fleet-checkout-sibling"
+        )));
+
+        // Plain Windows rule must also match verbatim cwds emitted by `fs::canonicalize` or tool calls.
+        write_ignore(
+            &aicx_home,
+            "C:\\Users\\user\\AppData\\Local\\Temp\\fleet-checkout\n",
+        );
+        let plain_rule = load_repo_path_ignore(&aicx_home, &user_home).unwrap();
+        assert!(plain_rule.ignores_cwd(Some(
+            r"\\?\C:\Users\user\AppData\Local\Temp\fleet-checkout"
+        )));
+        assert!(plain_rule.ignores_cwd(Some(
+            r"\\?\c:\users\user\appdata\local\temp\fleet-checkout\pkg"
+        )));
+
+        // UNC verbatim rules and plain UNC cwds also normalize onto the same form.
+        write_ignore(&aicx_home, "\\\\?\\UNC\\files\\team\\fleet-checkout\n");
+        let unc_rule = load_repo_path_ignore(&aicx_home, &user_home).unwrap();
+        assert!(unc_rule.ignores_cwd(Some(r"\\files\team\fleet-checkout\sub")));
+        assert!(unc_rule.ignores_cwd(Some(r"\\?\UNC\FILES\TEAM\fleet-checkout")));
+
+        // Genuine globs under a verbatim prefix still fail closed.
+        write_ignore(&aicx_home, "\\\\?\\C:\\Users\\user\\*\n");
+        assert!(load_repo_path_ignore(&aicx_home, &user_home).is_err());
+
         let _ = fs::remove_dir_all(&root);
     }
 }
