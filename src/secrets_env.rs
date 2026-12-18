@@ -45,11 +45,8 @@ fn load_secrets_env_from(path: &Path) {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn load_secrets_env_preserves_file_provenance_and_inherited_env_authority() {
-        use std::os::unix::fs::PermissionsExt;
-
         let file_var = "AICX_SECRETS_ENV_LOADED_ONLY_TEST";
         let inherited_var = "AICX_SECRETS_ENV_INHERITED_TEST";
         let prev_file = std::env::var_os(file_var);
@@ -74,7 +71,11 @@ mod tests {
             format!("{file_var}=from-file\n{inherited_var}=from-file-ignored\n"),
         )
         .unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
 
         load_secrets_env_from(&file);
 
