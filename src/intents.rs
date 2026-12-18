@@ -12,8 +12,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::chunker::{
-    intent_keywords, is_decision_tag, is_local_command_artifact_line, is_outcome_tag,
-    is_result_line, normalize_key, parse_checklist_task, truncate_signal_line,
+    is_decision_tag, is_local_command_artifact_line, is_outcome_tag, is_result_line, normalize_key,
+    parse_checklist_task, truncate_signal_line,
 };
 use crate::extraction::conversation::{projection_kind_for_role, projection_role_for_role};
 use crate::extraction::projection::{ProjectionKind, ProjectionRole, ProjectionSpec};
@@ -2603,6 +2603,33 @@ fn parse_extract_document(content: &str) -> Vec<TranscriptEntry> {
     entries
 }
 
+/// Extract clean human messages from an extract or chunk markdown document
+/// (auto-detecting `# AICX session extract` vs card/chunk format).
+#[cfg(feature = "app")]
+pub(crate) fn extract_user_messages_from_document(content: &str) -> Vec<String> {
+    let entries = if content.trim_start().starts_with("# AICX session extract") {
+        parse_extract_document(content)
+    } else {
+        parse_chunk_document(content).1
+    };
+    entries
+        .into_iter()
+        .filter(|entry| is_user_role(&entry.role))
+        .filter_map(|entry| {
+            let msg = entry.lines.join("\n");
+            let trimmed = msg.trim();
+            if trimmed.is_empty()
+                || is_harness_injected_noise(&entry.role, trimmed)
+                || sanitize::is_self_echo(trimmed)
+                || is_dispatch_brief(trimmed)
+            {
+                return None;
+            }
+            Some(trimmed.to_string())
+        })
+        .collect()
+}
+
 fn parse_chunk_document(content: &str) -> (Vec<String>, Vec<TranscriptEntry>) {
     let mut in_signals = false;
     let mut fenced = false;
@@ -3342,14 +3369,16 @@ fn is_outcome_line(line: &str) -> bool {
 /// follow-on content. Once a colon + detail appears ("Zrobione: build green"),
 /// the line stops being bare and counts again.
 fn is_bare_affirmation(line: &str) -> bool {
-    let bare = crate::parser::intent_phrases::phrases().bare_affirmation;
+    let bare = crate::parser::intent_phrases::phrases()
+        .folded()
+        .bare_affirmation;
     let trimmed = line.trim().trim_end_matches(['.', '!', ',']);
     if trimmed.is_empty() || trimmed.contains(':') {
         return false;
     }
-    let stripped = trimmed
-        .trim_start_matches(['-', '*', '+', '>', ' ', '\t'])
-        .to_lowercase();
+    let stripped = crate::sanitize::fold_diacritics(
+        trimmed.trim_start_matches(['-', '*', '+', '>', ' ', '\t']),
+    );
     bare.iter().any(|word| stripped == *word)
 }
 
@@ -3391,32 +3420,33 @@ fn is_word_char(c: char) -> bool {
 ///   following clause (`don't `, `nie `, `bez `, ...).
 /// * post (~16 chars after): post-keyword negators that flip the keyword
 ///   itself (`let's not`, `chcę nie`, ...).
-fn is_negated_keyword(lower_line: &str, kw_pos: usize, kw_len: usize) -> bool {
-    let pre_negators = crate::parser::intent_phrases::phrases().negation_pre;
-    let post_negators = crate::parser::intent_phrases::phrases().negation_post;
+fn is_negated_keyword(folded_line: &str, kw_pos: usize, kw_len: usize) -> bool {
+    let folded_phrases = crate::parser::intent_phrases::phrases().folded();
+    let pre_negators = folded_phrases.negation_pre;
+    let post_negators = folded_phrases.negation_post;
 
-    let pre_window_start = lower_line[..kw_pos]
+    let pre_window_start = folded_line[..kw_pos]
         .char_indices()
         .rev()
         .take(24)
         .last()
         .map(|(i, _)| i)
         .unwrap_or(0);
-    let pre = &lower_line[pre_window_start..kw_pos];
+    let pre = &folded_line[pre_window_start..kw_pos];
     if pre_negators.iter().any(|n| pre.ends_with(n)) {
         return true;
     }
 
     let post_start = kw_pos + kw_len;
-    if post_start < lower_line.len() {
-        let post_end = lower_line[post_start..]
+    if post_start < folded_line.len() {
+        let post_end = folded_line[post_start..]
             .char_indices()
             .take(16)
             .map(|(i, c)| post_start + i + c.len_utf8())
             .last()
-            .unwrap_or(lower_line.len())
-            .min(lower_line.len());
-        let post = &lower_line[post_start..post_end];
+            .unwrap_or(folded_line.len())
+            .min(folded_line.len());
+        let post = &folded_line[post_start..post_end];
         if post_negators.iter().any(|n| post.starts_with(n)) {
             return true;
         }
@@ -3425,61 +3455,78 @@ fn is_negated_keyword(lower_line: &str, kw_pos: usize, kw_len: usize) -> bool {
     false
 }
 
-/// Substring match for `keyword` in `line` that:
-/// * is case-insensitive,
-/// * requires a word boundary on both sides (so `pomysł` does not match
-///   `pomysłu`, `let's` does not match `let'salutations`),
-/// * rejects matches that fall inside an inline `` ` `` code span,
-/// * rejects matches that are immediately negated (`let's not`, `nie chcę`).
-fn matches_keyword_word_boundary(line: &str, keyword: &str) -> bool {
-    let lower_line = line.to_lowercase();
-    let lower_kw = keyword.to_lowercase();
-    if lower_kw.is_empty() || lower_line.len() < lower_kw.len() {
+/// Word-boundary match on already-folded (`fold_diacritics`) haystack and
+/// keyword, rejecting matches inside inline code spans or immediate negations.
+fn matches_folded_keyword_word_boundary(
+    folded_line: &str,
+    spans: &[(usize, usize)],
+    folded_kw: &str,
+) -> bool {
+    if folded_kw.is_empty() || folded_line.len() < folded_kw.len() {
         return false;
     }
-    let spans = code_span_ranges(&lower_line);
 
     let mut start = 0;
-    while let Some(rel) = lower_line[start..].find(&lower_kw) {
+    while let Some(rel) = folded_line[start..].find(folded_kw) {
         let abs = start + rel;
-        let end = abs + lower_kw.len();
+        let end = abs + folded_kw.len();
 
         let prev_ok = if abs == 0 {
             true
         } else {
-            let prev = lower_line[..abs].chars().next_back().unwrap();
+            let prev = folded_line[..abs].chars().next_back().unwrap();
             !is_word_char(prev) && prev != '-'
         };
-        let next_ok = if end >= lower_line.len() {
+        let next_ok = if end >= folded_line.len() {
             true
         } else {
-            let next = lower_line[end..].chars().next().unwrap();
+            let next = folded_line[end..].chars().next().unwrap();
             !is_word_char(next)
         };
 
         if prev_ok && next_ok {
             let in_span = spans.iter().any(|&(s, e)| abs >= s && abs < e);
-            if !in_span && !is_negated_keyword(&lower_line, abs, lower_kw.len()) {
+            if !in_span && !is_negated_keyword(folded_line, abs, folded_kw.len()) {
                 return true;
             }
         }
 
-        start = abs + 1;
+        start = abs + folded_line[abs..].chars().next().map_or(1, char::len_utf8);
     }
     false
 }
 
+/// Substring match for `keyword` in `line` that:
+/// * is case- and diacritic-insensitive via `fold_diacritics`,
+/// * requires a word boundary on both sides (so `pomysł` does not match
+///   `pomysłu`, `let's` does not match `let'salutations`),
+/// * rejects matches that fall inside an inline `` ` `` code span,
+/// * rejects matches that are immediately negated (`let's not`, `nie chcę`).
+#[cfg(test)]
+fn matches_keyword_word_boundary(line: &str, keyword: &str) -> bool {
+    let folded_line = crate::sanitize::fold_diacritics(line);
+    let folded_kw = crate::sanitize::fold_diacritics(keyword);
+    if folded_kw.is_empty() || folded_line.len() < folded_kw.len() {
+        return false;
+    }
+    let spans = code_span_ranges(&folded_line);
+    matches_folded_keyword_word_boundary(&folded_line, &spans, &folded_kw)
+}
+
 fn looks_like_intent_line(line: &str) -> bool {
-    let lower = line.to_lowercase();
-    if lower.starts_with("intent:") || lower.starts_with("[intent]") {
+    let folded = crate::sanitize::fold_diacritics(line);
+    if folded.starts_with("intent:") || folded.starts_with("[intent]") {
         return true;
     }
     if severity_marker(line).is_some() {
         return true;
     }
-    intent_keywords()
+    let spans = code_span_ranges(&folded);
+    crate::parser::intent_phrases::phrases()
+        .folded()
+        .intent
         .iter()
-        .any(|kw| matches_keyword_word_boundary(line, kw))
+        .any(|kw| matches_folded_keyword_word_boundary(&folded, &spans, kw))
 }
 
 fn severity_marker(line: &str) -> Option<&'static str> {
@@ -3520,13 +3567,16 @@ fn is_source_metadata_line(line: &str) -> bool {
     .any(|prefix| lower.starts_with(prefix))
 }
 
-fn looks_like_operator_decision_line(line: &str) -> bool {
-    let lower = line.to_lowercase();
-
+fn looks_like_operator_decision_folded(folded: &str) -> bool {
     crate::parser::intent_phrases::phrases()
+        .folded()
         .decision_policy
         .iter()
-        .any(|marker| lower.contains(marker))
+        .any(|marker| folded.contains(marker))
+}
+
+fn looks_like_operator_decision_line(line: &str) -> bool {
+    looks_like_operator_decision_folded(&crate::sanitize::fold_diacritics(line))
 }
 
 /// `true` when a line is a code/log fragment rather than prose — a bare
@@ -3729,13 +3779,16 @@ fn commit_block_indices(lines: &[String]) -> HashSet<usize> {
     block
 }
 
-fn looks_like_operator_requirement_line(line: &str) -> bool {
-    let lower = line.to_lowercase();
-
+fn looks_like_operator_requirement_folded(folded: &str) -> bool {
     crate::parser::intent_phrases::phrases()
+        .folded()
         .requirement
         .iter()
-        .any(|marker| lower.contains(marker))
+        .any(|marker| folded.contains(marker))
+}
+
+fn looks_like_operator_requirement_line(line: &str) -> bool {
+    looks_like_operator_requirement_folded(&crate::sanitize::fold_diacritics(line))
 }
 
 fn is_garbled_transcription(summary: &str) -> bool {
@@ -4493,25 +4546,24 @@ const CLASSIFIER_ABSTAIN_THRESHOLD: f32 = 0.5;
 /// a digit (test count, error count, percentage), a PASS/FAIL token, or a
 /// known status word. Without one, soft markers like "tests" or "error:" are
 /// almost certainly meta-discussion, not actual outcomes.
-fn line_has_result_shape(lower_line: &str) -> bool {
-    if lower_line.chars().any(|c| c.is_ascii_digit()) {
+fn line_has_result_shape(folded_line: &str) -> bool {
+    if folded_line.chars().any(|c| c.is_ascii_digit()) {
         return true;
     }
     crate::parser::intent_phrases::phrases()
+        .folded()
         .result_shape
         .iter()
-        .any(|t| lower_line.contains(t))
+        .any(|t| folded_line.contains(t))
 }
 
 fn looks_like_task_directive_line(line: &str) -> bool {
-    let head = line.trim_start();
+    let folded_head = crate::sanitize::fold_diacritics(line.trim_start());
     crate::parser::intent_phrases::phrases()
+        .folded()
         .task_directive
         .iter()
-        .any(|marker| {
-            head.get(..marker.len())
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(marker))
-        })
+        .any(|marker| folded_head.starts_with(marker))
 }
 
 fn looks_like_bare_checkbox_task(line: &str) -> bool {
@@ -4529,72 +4581,71 @@ fn looks_like_actionable_task_line(line: &str) -> bool {
         return false;
     }
 
-    let lower = head.to_lowercase();
+    let folded_head = crate::sanitize::fold_diacritics(head);
     crate::parser::intent_phrases::phrases()
+        .folded()
         .task_action_heads
         .iter()
         .any(|marker| {
-            lower == *marker
-                || lower
+            folded_head == *marker
+                || folded_head
                     .strip_prefix(marker)
                     .is_some_and(|rest| rest.starts_with(' ') || rest.starts_with(':'))
         })
 }
 
-fn looks_like_completion_outcome_line(line: &str) -> bool {
-    let lower = line.to_lowercase();
+fn looks_like_completion_outcome_folded(folded: &str) -> bool {
     if !crate::parser::intent_phrases::phrases()
+        .folded()
         .completion
         .iter()
-        .any(|marker| lower.contains(marker))
+        .any(|marker| folded.contains(marker))
     {
         return false;
     }
 
-    lower.starts_with("plik ")
-        || lower.starts_with("file ")
-        || lower.starts_with("docs/")
-        || lower.contains(".md")
-        || lower.contains(".rs")
-        || lower.contains('/')
+    folded.starts_with("plik ")
+        || folded.starts_with("file ")
+        || folded.starts_with("docs/")
+        || folded.contains(".md")
+        || folded.contains(".rs")
+        || folded.contains('/')
 }
 
-fn looks_like_observed_count_outcome_line(line: &str) -> bool {
-    let lower = line.to_lowercase();
-    if !lower.chars().any(|c| c.is_ascii_digit()) {
+fn looks_like_observed_count_outcome_folded(folded: &str) -> bool {
+    if !folded.chars().any(|c| c.is_ascii_digit()) {
         return false;
     }
     let has_observed_counts =
-        lower.contains(" records") || lower.contains(" rekord") || lower.contains(" wynik");
-    let has_result_verb = lower.contains(" dal ")
-        || lower.contains(" dał ")
-        || lower.contains("dala ")
-        || lower.contains(" dała ")
-        || lower.contains("yielded")
-        || lower.contains("produced")
-        || lower.contains("gave");
+        folded.contains(" records") || folded.contains(" rekord") || folded.contains(" wynik");
+    let has_result_verb = folded.contains(" dal ")
+        || folded.contains(" dala ")
+        || folded.contains("yielded")
+        || folded.contains("produced")
+        || folded.contains("gave");
 
     has_observed_counts && has_result_verb
 }
 
-fn looks_like_commitment_line(line: &str) -> bool {
-    let head = line.trim_start().to_lowercase();
-    if head.starts_with("commitment:")
-        || head.starts_with("promise:")
-        || head.starts_with("obietnica:")
+fn looks_like_commitment_folded(folded_head: &str) -> bool {
+    if folded_head.starts_with("commitment:")
+        || folded_head.starts_with("promise:")
+        || folded_head.starts_with("obietnica:")
     {
         return true;
     }
 
     crate::parser::intent_phrases::phrases()
+        .folded()
         .commitment_heads
         .iter()
-        .any(|marker| head.starts_with(marker))
+        .any(|marker| folded_head.starts_with(marker))
 }
 
 pub fn classify_line_entry_type(line: &str, is_user: bool) -> Option<(EntryType, f32)> {
-    let lower = line.to_lowercase();
-    let trimmed = lower.trim();
+    let orig_trimmed = line.trim();
+    let folded = crate::sanitize::fold_diacritics(line);
+    let trimmed = folded.trim();
     let modality = if is_user {
         intent_line_modality("user", line)
     } else {
@@ -4617,51 +4668,50 @@ pub fn classify_line_entry_type(line: &str, is_user: bool) -> Option<(EntryType,
     if is_user && looks_like_actionable_task_line(line) {
         return Some((EntryType::Task, 0.75));
     }
-    if looks_like_commitment_line(line) {
+    if looks_like_commitment_folded(trimmed) {
         return Some((EntryType::Commitment, 0.72));
     }
 
     if trimmed.starts_with("question:") {
         return Some((EntryType::Question, 0.95));
     }
-    let phrases = crate::parser::intent_phrases::phrases();
-    let punctuated_question = trimmed.ends_with('?')
-        && trimmed.len() >= 4
-        && phrases
+    let folded_phrases = crate::parser::intent_phrases::phrases().folded();
+    let spans = code_span_ranges(trimmed);
+    let punctuated_question = orig_trimmed.ends_with('?')
+        && orig_trimmed.len() >= 4
+        && folded_phrases
             .question
             .iter()
-            .any(|marker| matches_keyword_word_boundary(trimmed, marker.trim_end()));
-    let dictated_question = !trimmed.ends_with('?')
-        && trimmed.len() <= 240
-        && phrases.question_dictated_prefixes.iter().any(|marker| {
-            trimmed.starts_with(marker) && matches_keyword_word_boundary(trimmed, marker.trim_end())
-        });
+            .any(|marker| matches_folded_keyword_word_boundary(trimmed, &spans, marker.trim_end()));
+    let dictated_question = !orig_trimmed.ends_with('?')
+        && orig_trimmed.len() <= 240
+        && folded_phrases
+            .question_dictated_prefixes
+            .iter()
+            .any(|marker| {
+                trimmed.starts_with(marker)
+                    && matches_folded_keyword_word_boundary(trimmed, &spans, marker.trim_end())
+            });
     if punctuated_question || dictated_question {
         return Some((EntryType::Question, 0.7));
     }
 
-    if is_user && looks_like_operator_decision_line(line) {
+    if is_user && looks_like_operator_decision_folded(&folded) {
         return Some((EntryType::Decision, 0.75));
     }
-    if is_user && looks_like_operator_requirement_line(line) {
+    if is_user && looks_like_operator_requirement_folded(&folded) {
         return Some((EntryType::Intent, 0.7));
     }
 
     if trimmed.starts_with("assumption:")
         || trimmed.starts_with("hypothesis:")
-        || trimmed.starts_with("zakładam")
         || trimmed.starts_with("zakladam")
-        || trimmed.starts_with("założenie:")
         || trimmed.starts_with("zalozenie:")
         || trimmed.starts_with("hipoteza:")
     {
         return Some((EntryType::Assumption, 0.9));
     }
-    if crate::parser::intent_phrases::phrases()
-        .assumption
-        .iter()
-        .any(|m| lower.contains(m))
-    {
+    if folded_phrases.assumption.iter().any(|m| folded.contains(m)) {
         return Some((EntryType::Assumption, 0.65));
     }
 
@@ -4673,21 +4723,17 @@ pub fn classify_line_entry_type(line: &str, is_user: bool) -> Option<(EntryType,
     {
         return Some((EntryType::Insight, 0.9));
     }
-    if crate::parser::intent_phrases::phrases()
-        .insight
-        .iter()
-        .any(|m| lower.contains(m))
-    {
+    if folded_phrases.insight.iter().any(|m| folded.contains(m)) {
         return Some((EntryType::Insight, 0.65));
     }
 
     if is_outcome_tag(line) || trimmed.starts_with("[skill_outcome]") {
         return Some((EntryType::Outcome, 0.9));
     }
-    if looks_like_completion_outcome_line(line) {
+    if looks_like_completion_outcome_folded(&folded) {
         return Some((EntryType::Outcome, 0.72));
     }
-    if looks_like_observed_count_outcome_line(line) {
+    if looks_like_observed_count_outcome_folded(&folded) {
         return Some((EntryType::Outcome, 0.72));
     }
 
@@ -4695,41 +4741,34 @@ pub fn classify_line_entry_type(line: &str, is_user: bool) -> Option<(EntryType,
         return Some((EntryType::Result, 0.95));
     }
     let user_has_intent_keyword = is_user
-        && intent_keywords()
+        && folded_phrases
+            .intent
             .iter()
-            .any(|kw| matches_keyword_word_boundary(line, kw));
+            .any(|kw| matches_folded_keyword_word_boundary(trimmed, &spans, kw));
     if !user_has_intent_keyword {
         if is_result_line(line)
-            || crate::parser::intent_phrases::phrases()
+            || folded_phrases
                 .result_strict
                 .iter()
-                .any(|m| lower.contains(m))
+                .any(|m| folded.contains(m))
         {
             return Some((EntryType::Result, 0.75));
         }
-        if crate::parser::intent_phrases::phrases()
+        if folded_phrases
             .result_soft
             .iter()
-            .any(|m| lower.contains(m))
-            && line_has_result_shape(&lower)
+            .any(|m| folded.contains(m))
+            && line_has_result_shape(&folded)
         {
             return Some((EntryType::Result, 0.6));
         }
     }
 
-    if crate::parser::intent_phrases::phrases()
-        .argue
-        .iter()
-        .any(|m| lower.contains(m))
-    {
+    if folded_phrases.argue.iter().any(|m| folded.contains(m)) {
         return Some((EntryType::Argue, 0.6));
     }
 
-    if crate::parser::intent_phrases::phrases()
-        .why
-        .iter()
-        .any(|m| lower.contains(m))
-    {
+    if folded_phrases.why.iter().any(|m| folded.contains(m)) {
         return Some((EntryType::Why, 0.7));
     }
 
@@ -5508,6 +5547,82 @@ mod universal_phrases_tests {
             infer_kind_from_line(line, true, false),
             Some(IntentKind::Intent)
         );
+    }
+
+    #[test]
+    fn word_boundary_folds_polish_diacritics_and_blocks_substrings() {
+        // Polish diacritics vs ASCII and mixed spelling.
+        assert!(matches_keyword_word_boundary("Zrób to teraz", "zrob to"));
+        assert!(matches_keyword_word_boundary("zrob to teraz", "zrób to"));
+        assert!(matches_keyword_word_boundary("ZRÓB TO teraz", "zrób to"));
+        assert!(matches_keyword_word_boundary(
+            "zażółć gęślą jaźń",
+            "zazolc gesla jazn"
+        ));
+        assert!(matches_keyword_word_boundary(
+            "zazolc gesla jazn",
+            "Zażółć Gęślą Jaźń"
+        ));
+        assert!(matches_keyword_word_boundary("Łódź na mapie", "lodz"));
+        assert!(matches_keyword_word_boundary("Øresund bridge", "oresund"));
+        assert!(matches_keyword_word_boundary(
+            "Große Straße",
+            "grosse strasse"
+        ));
+
+        // Word-boundary safety: substrings inside longer Polish/English words must NOT match.
+        assert!(!matches_keyword_word_boundary(
+            "zrobiliśmy to wczoraj",
+            "zrob"
+        ));
+        assert!(!matches_keyword_word_boundary(
+            "zrobilismy to wczoraj",
+            "zrób"
+        ));
+        assert!(!matches_keyword_word_boundary("celowy wybór modułu", "cel"));
+        assert!(!matches_keyword_word_boundary("nie mam pomysłu", "pomysl"));
+        assert!(!matches_keyword_word_boundary(
+            "użyj `zrób to` z CLI",
+            "zrob to"
+        ));
+        assert!(!matches_keyword_word_boundary(
+            "nie zrób to teraz",
+            "zrob to"
+        ));
+    }
+
+    #[test]
+    fn custom_phrase_with_diacritics_matches_ascii_and_uppercase_without_duplication() {
+        struct RestorePhrases;
+        impl Drop for RestorePhrases {
+            fn drop(&mut self) {
+                let _ = crate::parser::intent_phrases::reload_from_str(
+                    crate::parser::intent_phrases::embedded_source(),
+                );
+            }
+        }
+        let _restore = RestorePhrases;
+        let custom = crate::parser::intent_phrases::embedded_source().replacen(
+            "keywords = [",
+            "keywords = [\"dopnijmy natychmiast\",",
+            1,
+        );
+        crate::parser::intent_phrases::reload_from_str(&custom).unwrap();
+
+        for variant in [
+            "dopnijmy natychmiast ten moduł",
+            "dopnijmy natychmiast ten modul",
+            "DOPNIJMY NATYCHMIAST ten moduł",
+            "DOPNIJMY natychmiast ten modul",
+        ] {
+            assert_eq!(
+                classify_line_entry_type(variant, true).map(|r| r.0),
+                Some(EntryType::Intent),
+                "expected intent match for {variant}"
+            );
+        }
+        // Longer word with suffix must not trigger word-boundary match.
+        assert_eq!(classify_line_entry_type("dopnijmyśmy to", true), None);
     }
 }
 

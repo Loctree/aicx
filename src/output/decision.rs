@@ -1,5 +1,7 @@
-fn decision_keywords() -> &'static [&'static str] {
-    crate::parser::intent_phrases::phrases().decision_output
+fn decision_keywords_folded() -> &'static [&'static str] {
+    crate::parser::intent_phrases::phrases()
+        .folded()
+        .decision_output
 }
 
 fn decision_keywords_case_sensitive() -> &'static [&'static str] {
@@ -7,10 +9,10 @@ fn decision_keywords_case_sensitive() -> &'static [&'static str] {
 }
 
 pub(crate) fn is_decision_message(message: &str) -> bool {
-    let lower = message.to_lowercase();
-    decision_keywords()
+    let folded = crate::sanitize::fold_diacritics(message);
+    decision_keywords_folded()
         .iter()
-        .any(|kw| lower.contains(&kw.to_lowercase()))
+        .any(|kw| folded.contains(kw))
         || decision_keywords_case_sensitive()
             .iter()
             .any(|kw| message.contains(kw))

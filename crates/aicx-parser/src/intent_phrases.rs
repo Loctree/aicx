@@ -93,6 +93,39 @@ pub struct Phrases {
     pub insight: &'static [&'static str],
     pub negation_pre: &'static [&'static str],
     pub negation_post: &'static [&'static str],
+    folded: FoldedPhrases,
+}
+
+/// Pre-folded (`fold_diacritics`) and deduplicated phrase slices for fast
+/// diacritic- and case-insensitive matching.
+pub struct FoldedPhrases {
+    pub intent: &'static [&'static str],
+    pub task_directive: &'static [&'static str],
+    pub task_action_heads: &'static [&'static str],
+    pub commitment_heads: &'static [&'static str],
+    pub decision_policy: &'static [&'static str],
+    pub decision_output: &'static [&'static str],
+    pub requirement: &'static [&'static str],
+    pub result_keywords: &'static [&'static str],
+    pub bare_affirmation: &'static [&'static str],
+    pub result_strict: &'static [&'static str],
+    pub result_soft: &'static [&'static str],
+    pub result_shape: &'static [&'static str],
+    pub completion: &'static [&'static str],
+    pub question: &'static [&'static str],
+    pub question_dictated_prefixes: &'static [&'static str],
+    pub assumption: &'static [&'static str],
+    pub why: &'static [&'static str],
+    pub argue: &'static [&'static str],
+    pub insight: &'static [&'static str],
+    pub negation_pre: &'static [&'static str],
+    pub negation_post: &'static [&'static str],
+}
+
+impl Phrases {
+    pub fn folded(&self) -> &FoldedPhrases {
+        &self.folded
+    }
 }
 
 pub fn embedded_source() -> &'static str {
@@ -148,15 +181,46 @@ pub fn read_operator_or_embedded(path: &Path) -> String {
 
 fn parse_phrases(text: &str) -> Result<Phrases, String> {
     let raw: Raw = toml::from_str(text).map_err(|err| err.to_string())?;
+    let intent_raw = raw.intent.keywords.ok_or("intent.keywords")?;
+    let requirement_raw = raw.requirement.markers.ok_or("requirement.markers")?;
+    let assumption_raw = raw.assumption.markers.ok_or("assumption.markers")?;
+    let why_raw = raw.why.markers.ok_or("why.markers")?;
+    let argue_raw = raw.argue.markers.ok_or("argue.markers")?;
+    let insight_raw = raw.insight.markers.ok_or("insight.markers")?;
+
+    let folded = FoldedPhrases {
+        intent: leak_folded(&intent_raw),
+        task_directive: leak_folded(&raw.task.directive),
+        task_action_heads: leak_folded(&raw.task.action_heads),
+        commitment_heads: leak_folded(&raw.task.commitment_heads),
+        decision_policy: leak_folded(&raw.decision.policy),
+        decision_output: leak_folded(&raw.decision.output),
+        requirement: leak_folded(&requirement_raw),
+        result_keywords: leak_folded(&raw.outcome.result_keywords),
+        bare_affirmation: leak_folded(&raw.outcome.bare_affirmation),
+        result_strict: leak_folded(&raw.outcome.result_strict),
+        result_soft: leak_folded(&raw.outcome.result_soft),
+        result_shape: leak_folded(&raw.outcome.result_shape),
+        completion: leak_folded(&raw.outcome.completion),
+        question: leak_folded(&raw.question.markers),
+        question_dictated_prefixes: leak_folded(&raw.question.dictated_prefixes),
+        assumption: leak_folded(&assumption_raw),
+        why: leak_folded(&why_raw),
+        argue: leak_folded(&argue_raw),
+        insight: leak_folded(&insight_raw),
+        negation_pre: leak_folded(&raw.negation.pre),
+        negation_post: leak_folded(&raw.negation.post),
+    };
+
     Ok(Phrases {
-        intent: leak(&raw.intent.keywords.ok_or("intent.keywords")?),
+        intent: leak(&intent_raw),
         task_directive: leak(&raw.task.directive),
         task_action_heads: leak(&raw.task.action_heads),
         commitment_heads: leak(&raw.task.commitment_heads),
         decision_policy: leak(&raw.decision.policy),
         decision_output: leak(&raw.decision.output),
         decision_output_case_sensitive: leak(&raw.decision.output_case_sensitive),
-        requirement: leak(&raw.requirement.markers.ok_or("requirement.markers")?),
+        requirement: leak(&requirement_raw),
         result_keywords: leak(&raw.outcome.result_keywords),
         bare_affirmation: leak(&raw.outcome.bare_affirmation),
         result_strict: leak(&raw.outcome.result_strict),
@@ -165,12 +229,13 @@ fn parse_phrases(text: &str) -> Result<Phrases, String> {
         completion: leak(&raw.outcome.completion),
         question: leak(&raw.question.markers),
         question_dictated_prefixes: leak(&raw.question.dictated_prefixes),
-        assumption: leak(&raw.assumption.markers.ok_or("assumption.markers")?),
-        why: leak(&raw.why.markers.ok_or("why.markers")?),
-        argue: leak(&raw.argue.markers.ok_or("argue.markers")?),
-        insight: leak(&raw.insight.markers.ok_or("insight.markers")?),
+        assumption: leak(&assumption_raw),
+        why: leak(&why_raw),
+        argue: leak(&argue_raw),
+        insight: leak(&insight_raw),
         negation_pre: leak(&raw.negation.pre),
         negation_post: leak(&raw.negation.post),
+        folded,
     })
 }
 
@@ -181,6 +246,21 @@ fn leak(items: &[String]) -> &'static [&'static str] {
         .iter()
         .map(|item| Box::leak(item.clone().into_boxed_str()) as &'static str)
         .collect();
+    Box::leak(leaked.into_boxed_slice())
+}
+
+fn leak_folded(items: &[String]) -> &'static [&'static str] {
+    let mut seen = std::collections::HashSet::with_capacity(items.len());
+    let mut leaked = Vec::with_capacity(items.len());
+    for item in items {
+        let folded = crate::sanitize::fold_diacritics(item);
+        if folded.is_empty() {
+            continue;
+        }
+        if seen.insert(folded.clone()) {
+            leaked.push(Box::leak(folded.into_boxed_str()) as &'static str);
+        }
+    }
     Box::leak(leaked.into_boxed_slice())
 }
 
@@ -288,5 +368,31 @@ mod tests {
             parse_phrases(embedded_source()).unwrap().intent
         );
         std::fs::remove_dir(&root).unwrap();
+    }
+
+    #[test]
+    fn parsed_phrases_pre_fold_and_deduplicate_diacritic_variants() {
+        let custom =
+            embedded_source().replacen("keywords = [", "keywords = [\"zrób to\", \"ZROB TO\",", 1);
+        let parsed = parse_phrases(&custom).unwrap();
+        assert!(parsed.intent.contains(&"zrób to"));
+        assert!(parsed.folded().intent.contains(&"zrob to"));
+        let count_zrob_to = parsed
+            .folded()
+            .intent
+            .iter()
+            .filter(|&&kw| kw == "zrob to")
+            .count();
+        assert_eq!(count_zrob_to, 1, "folded phrases should be deduplicated");
+        let count_mam_pomysl = parsed
+            .folded()
+            .intent
+            .iter()
+            .filter(|&&kw| kw == "mam pomysl")
+            .count();
+        assert_eq!(
+            count_mam_pomysl, 1,
+            "embedded diacritic and ASCII pairs collapse into one folded entry"
+        );
     }
 }
