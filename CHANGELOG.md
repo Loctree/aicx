@@ -5,12 +5,48 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
+## [0.17.3] - 2026-12-18
+
+### Changed
+
+- Report `semantic_not_built` (with a hint to run `aicx index --semantic`)
+  instead of `operator_requested` across CLI and MCP `--deep` when configured
+  semantic embedders have no dense data in `CURRENT`, keep `aicx doctor` fast
+  with a bounded probe, and report `api_key_env` provenance (`secrets.env` vs
+  process environment) without logging secret values (#114).
+- Prioritize sessions belonging to a matching project above passing body
+  mentions by unioning folded project-token matches (`len >= 3`) at query time
+  and honoring `cwd` tail matches in ranking and snippets (#115).
+
 ### Fixed
 
+- Serve the last validated complete read for busy live-writer sources in
+  `aicx overlay` (keeping the feed uncached with a `busy_source` stderr note
+  and removing the closing all-source snapshot comparison) so active agent
+  sessions no longer abort overlay builds (#110).
+- Add a diacritic-folded any-term coverage lane to Tantivy query parsing so
+  extra query terms no longer drop diacritic-free matches while keeping exact
+  spellings ranked higher (#111).
+- Migrate secret-named LaunchAgent plist and systemd environment keys into
+  `0600` `<AICX_HOME>/secrets.env` via `tools/plist_secret_migrate.py` before
+  removing them during `repair` and `install-reindex-schedule`, taking rollback
+  snapshots after migration and keeping unsafe/unmigratable keys intact (#112).
 - Share one in-flight source freshness probe per `(AICX_HOME, generation, policy)`
   and reuse a finished observation for `AICX_FRESHNESS_CACHE_TTL_MS` (default
   60s). Concurrent searches wait for that probe instead of starting another,
-  and a caller that already timed out still leaves the result cached.
+  and a caller that already timed out still leaves the result cached (#113).
+- Carry forward a deferred live session's last durable ledger row and
+  sha-matched cached extract (`carried_forward: true`) during `aicx index`
+  after privacy, catalog, and scope checks instead of dropping it until a quiet
+  run or restoring legacy `CompleteVisible` rows (#116).
+- Keep `continuity show --for inject` within the 15s launcher budget by avoiding
+  per-row `hostname` subprocess spawns, skipping docstore decompression for
+  the `INDEX HEALTH` census, and bounding stale bus ledger replays (#117).
+- Strip Windows verbatim (`\\?\` and `\\?\UNC\`) prefixes in the ignore
+  matcher before pattern classification, glob validation, tilde expansion, and
+  display normalization (bumping ignore fingerprint to v5), and keep only Unix
+  `0600` setup `#[cfg(unix)]`-gated in `secrets_env` tests for Windows clippy
+  and test parity (#118).
 
 ## [0.17.2] - 2026-12-09
 
