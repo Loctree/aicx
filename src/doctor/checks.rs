@@ -2206,7 +2206,7 @@ pub(crate) async fn check_steer_lance(base: &Path) -> CheckResult {
         };
     }
 
-    match aicx_retrieve::TantivyAdapter::new(generation) {
+    match aicx_retrieve::TantivyAdapter::open_existing(generation) {
         Ok(count) => CheckResult {
             name: "steer_current_metadata".to_string(),
             severity: Severity::Green,
@@ -2216,12 +2216,19 @@ pub(crate) async fn check_steer_lance(base: &Path) -> CheckResult {
             ),
             recommendation: None,
         },
-        Err(error) => CheckResult {
-            name: "steer_current_metadata".to_string(),
-            severity: Severity::Critical,
-            detail: format!("published CURRENT metadata probe failed: {error}"),
-            recommendation: Some("Rebuild CURRENT with `aicx index`".to_string()),
-        },
+        Err(error) => {
+            let recommendation = if aicx_retrieve::is_access_denied_error(&error) {
+                "Do not rebuild the index — check sandbox or filesystem read permissions on CURRENT"
+            } else {
+                "Rebuild CURRENT with `aicx index`"
+            };
+            CheckResult {
+                name: "steer_current_metadata".to_string(),
+                severity: Severity::Critical,
+                detail: format!("published CURRENT metadata probe failed: {error:#}"),
+                recommendation: Some(recommendation.to_string()),
+            }
+        }
     }
 }
 
@@ -3094,5 +3101,31 @@ mod fast_health_budget_tests {
         assert!(deep_built.detail.contains("current_dense=built"));
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn check_steer_lance_never_creates_empty_tantivy_index_when_meta_missing() {
+        let root = std::env::temp_dir().join(format!(
+            "aicx-doctor-readonly-meta-missing-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let hybrid_root = root.join("indexed/_all/hybrid");
+        let gen_id = "g-missing-tantivy-meta";
+        let gen_dir = hybrid_root.join("generations").join(gen_id);
+        std::fs::create_dir_all(&gen_dir).expect("create gen_dir");
+        std::fs::write(hybrid_root.join("CURRENT"), format!("{gen_id}\n")).expect("write CURRENT");
+        std::fs::write(gen_dir.join("manifest.json"), "{}").expect("write manifest placeholder");
+
+        let tantivy_dir = gen_dir.join(aicx_retrieve::TANTIVY_INDEX_DIR);
+        assert!(!tantivy_dir.exists());
+
+        let result = check_steer_lance(&root).await;
+        assert_eq!(result.severity, Severity::Critical);
+        assert!(
+            !tantivy_dir.exists(),
+            "doctor must never create tantivy_lex/ or an empty meta.json when probing a broken generation"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

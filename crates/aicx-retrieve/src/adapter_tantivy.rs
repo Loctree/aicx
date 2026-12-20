@@ -3,11 +3,21 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
+use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use aicx_parser::normalize_query;
 use anyhow::{Context, Result, anyhow};
+use tantivy::TantivyError;
 use tantivy::collector::{FilterCollector, TopDocs};
+use tantivy::directory::error::{
+    DeleteError, LockError, OpenDirectoryError, OpenReadError, OpenWriteError,
+};
+use tantivy::directory::{
+    Directory, DirectoryLock, FileHandle, FileSlice, Lock, META_LOCK, MmapDirectory, WatchCallback,
+    WatchHandle, WritePtr,
+};
 use tantivy::query::{
     AllQuery, BooleanQuery, ConstScoreQuery, PhraseQuery, Query, QueryParser, TermQuery,
 };
@@ -102,6 +112,164 @@ pub fn is_lexical_boilerplate(excerpt: &str) -> bool {
     is_boilerplate_excerpt(clean_excerpt_candidate(excerpt))
 }
 
+/// Strict read-only wrapper around [`MmapDirectory`] for committed generations.
+///
+/// Published AICX generations are immutable once switched via `CURRENT`.
+/// Tantivy's stock [`MmapDirectory::acquire_lock`] opens `.tantivy-meta.lock`
+/// with `O_WRONLY | O_CREAT` when constructing a reader, which fails with
+/// `EPERM` inside read-only sandboxes (for example Codex workspace-write
+/// sessions where `~/.aicx` is readable but not writable) and would otherwise
+/// touch disk during read-only probes such as `aicx doctor`.
+///
+/// This directory delegates all read operations to [`MmapDirectory`], satisfies
+/// Tantivy's read-path `META_LOCK` without touching disk, and fails closed with
+/// `PermissionDenied` on any write, delete, sync, or writer-lock request.
+#[derive(Debug, Clone)]
+struct ReadOnlyMmapDirectory(MmapDirectory);
+
+impl ReadOnlyMmapDirectory {
+    fn open(path: &Path) -> std::result::Result<Self, OpenDirectoryError> {
+        MmapDirectory::open(path).map(Self)
+    }
+
+    fn read_only_error() -> io::Error {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "read-only tantivy directory refuses write operations",
+        )
+    }
+}
+
+impl Directory for ReadOnlyMmapDirectory {
+    fn get_file_handle(
+        &self,
+        path: &Path,
+    ) -> std::result::Result<Arc<dyn FileHandle>, OpenReadError> {
+        self.0.get_file_handle(path)
+    }
+
+    fn open_read(&self, path: &Path) -> std::result::Result<FileSlice, OpenReadError> {
+        self.0.open_read(path)
+    }
+
+    fn delete(&self, path: &Path) -> std::result::Result<(), DeleteError> {
+        Err(DeleteError::IoError {
+            io_error: Arc::new(Self::read_only_error()),
+            filepath: path.to_path_buf(),
+        })
+    }
+
+    fn exists(&self, path: &Path) -> std::result::Result<bool, OpenReadError> {
+        self.0.exists(path)
+    }
+
+    fn open_write(&self, path: &Path) -> std::result::Result<WritePtr, OpenWriteError> {
+        Err(OpenWriteError::wrap_io_error(
+            Self::read_only_error(),
+            path.to_path_buf(),
+        ))
+    }
+
+    fn atomic_read(&self, path: &Path) -> std::result::Result<Vec<u8>, OpenReadError> {
+        self.0.atomic_read(path)
+    }
+
+    fn atomic_write(&self, _path: &Path, _data: &[u8]) -> io::Result<()> {
+        Err(Self::read_only_error())
+    }
+
+    fn sync_directory(&self) -> io::Result<()> {
+        Err(Self::read_only_error())
+    }
+
+    fn acquire_lock(&self, lock: &Lock) -> std::result::Result<DirectoryLock, LockError> {
+        if lock.filepath == META_LOCK.filepath {
+            // Committed AICX generations are write-once; reader open must never
+            // create or write-open `.tantivy-meta.lock`.
+            return Ok(DirectoryLock::from(Box::new(())));
+        }
+        Err(LockError::wrap_io_error(Self::read_only_error()))
+    }
+
+    fn watch(&self, _watch_callback: WatchCallback) -> tantivy::Result<WatchHandle> {
+        Ok(WatchHandle::empty())
+    }
+}
+
+fn is_access_denied_io(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+    )
+}
+
+fn is_open_dir_access_denied(err: &OpenDirectoryError) -> bool {
+    match err {
+        OpenDirectoryError::IoError { io_error, .. }
+        | OpenDirectoryError::FailedToCreateTempDir(io_error) => is_access_denied_io(io_error),
+        OpenDirectoryError::DoesNotExist(_) | OpenDirectoryError::NotADirectory(_) => false,
+    }
+}
+
+fn is_open_read_access_denied(err: &OpenReadError) -> bool {
+    match err {
+        OpenReadError::IoError { io_error, .. } => is_access_denied_io(io_error),
+        OpenReadError::FileDoesNotExist(_) | OpenReadError::IncompatibleIndex(_) => false,
+    }
+}
+
+fn is_open_write_access_denied(err: &OpenWriteError) -> bool {
+    match err {
+        OpenWriteError::IoError { io_error, .. } => is_access_denied_io(io_error),
+        OpenWriteError::FileAlreadyExists(_) => false,
+    }
+}
+
+fn is_lock_access_denied(err: &LockError) -> bool {
+    match err {
+        LockError::IoError(io_error) => is_access_denied_io(io_error),
+        LockError::LockBusy => false,
+    }
+}
+
+fn is_tantivy_access_denied(err: &TantivyError) -> bool {
+    match err {
+        TantivyError::IoError(io_error) => is_access_denied_io(io_error),
+        TantivyError::OpenDirectoryError(dir_err) => is_open_dir_access_denied(dir_err),
+        TantivyError::OpenReadError(read_err) => is_open_read_access_denied(read_err),
+        TantivyError::OpenWriteError(write_err) => is_open_write_access_denied(write_err),
+        TantivyError::LockFailure(lock_err, _) => is_lock_access_denied(lock_err),
+        _ => false,
+    }
+}
+
+/// Returns `true` when an error chain originates from filesystem permissions or
+/// a read-only mount/sandbox (`EPERM`, `EACCES`, `EROFS`), so callers do not
+/// misreport an unreadable healthy index as corrupt.
+pub fn is_access_denied_error(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        if let Some(io_err) = cause.downcast_ref::<io::Error>() {
+            return is_access_denied_io(io_err);
+        }
+        if let Some(tantivy_err) = cause.downcast_ref::<TantivyError>() {
+            return is_tantivy_access_denied(tantivy_err);
+        }
+        if let Some(dir_err) = cause.downcast_ref::<OpenDirectoryError>() {
+            return is_open_dir_access_denied(dir_err);
+        }
+        if let Some(read_err) = cause.downcast_ref::<OpenReadError>() {
+            return is_open_read_access_denied(read_err);
+        }
+        if let Some(write_err) = cause.downcast_ref::<OpenWriteError>() {
+            return is_open_write_access_denied(write_err);
+        }
+        if let Some(lock_err) = cause.downcast_ref::<LockError>() {
+            return is_lock_access_denied(lock_err);
+        }
+        false
+    })
+}
+
 /// Tantivy-backed BM25 implementation of [`LexicalIndex`].
 pub struct TantivyAdapter {
     pub index: Index,
@@ -146,11 +314,15 @@ impl TantivyAdapter {
         Self::from_index(dir, index)
     }
 
-    /// Open a committed lexical index without initializing a missing artifact.
-    /// Search readers must use this rather than the writer's create-or-open path.
+    /// Open a committed lexical index without initializing a missing artifact
+    /// or requiring write access to `.tantivy-meta.lock`.
+    /// Search, steer, intents, and doctor readers must use this rather than
+    /// the writer's create-or-open path.
     pub fn open_existing(base_dir: PathBuf) -> Result<Self> {
         let dir = base_dir.join(TANTIVY_INDEX_DIR);
-        let index = Index::open_in_dir(&dir)
+        let ro_dir = ReadOnlyMmapDirectory::open(&dir)
+            .with_context(|| format!("open existing tantivy directory {}", dir.display()))?;
+        let index = Index::open(ro_dir)
             .with_context(|| format!("open existing tantivy index {}", dir.display()))?;
         Self::from_index(dir, index)
     }
