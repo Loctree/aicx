@@ -68,7 +68,8 @@ fn open_current_adapter_in(
             tantivy_meta.display()
         );
     }
-    aicx_retrieve::TantivyAdapter::new(generation).context("open CURRENT Tantivy metadata index")
+    aicx_retrieve::TantivyAdapter::open_existing(generation)
+        .context("open CURRENT Tantivy metadata index")
 }
 
 fn search_generation_metadata(
