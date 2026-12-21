@@ -7835,7 +7835,6 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
     };
 
     let root = aicx::aicx_home::ensure()?;
-    let mut coverage = aicx::source_index::current_search_coverage(&root);
 
     // Build the canonical filter pushdown for the retrieval primitive.
     // The explicit date filter wins over `--hours`, matching legacy
@@ -7897,6 +7896,7 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
         filters: index_filters,
         embedder_cached_unavailable: false,
     };
+    let mut coverage;
     let (results, scanned, semantic_status, pushdown_diagnostic, semantic_fallback) = match request
         .retrieve(&search_query)
     {
@@ -7922,6 +7922,7 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
                 outcome,
                 diagnostic,
             } = pass.filtered;
+            coverage = outcome.search_coverage(&root);
             let status = (
                 outcome.backend_label,
                 outcome.model_id.clone(),
@@ -7938,10 +7939,9 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
         }
         Err(err) => {
             if no_semantic {
-                eprintln!("{}", coverage.render_line());
                 anyhow::bail!(
                     "aicx search --no-semantic requires the published CURRENT lexical index: \
-                         {} ({})\n  recommendation: {}",
+                     {} ({})\n  recommendation: {}",
                     err.kind(),
                     err.reason(),
                     err.recommendation()
@@ -7956,7 +7956,6 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
                     eprintln!("  reason:         {}", err.reason());
                     eprintln!("  recommendation: {}", err.recommendation());
                 }
-                eprintln!("{}", coverage.render_line());
                 anyhow::bail!(
                     "aicx search failed: {} ({})\n  recommendation: {}",
                     err.kind(),
@@ -7982,6 +7981,7 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
                 eprintln!("  reason:         {}", err.reason());
                 eprintln!("  recommendation: {}", err.recommendation());
             }
+            coverage = aicx::source_index::SearchCoverage::filesystem_fuzzy(scanned);
             (results, scanned, None, diagnostic, Some(fallback))
         }
     };

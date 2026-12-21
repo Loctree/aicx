@@ -36,6 +36,9 @@ use aicx_retrieve::{
 use crate::extraction::projection::{ProjectionKind, ProjectionSpec, ProjectionWindow, ResultBody};
 use crate::rank::FuzzyResult;
 use crate::sanitize::normalize_query;
+use crate::source_index::{
+    SearchCoverage, SearchCoverageGeneration, search_coverage_for_generation,
+};
 use crate::timeline::FrameKind;
 
 /// Search options that control rendering. Limits, sorting and retrieval
@@ -185,6 +188,42 @@ pub struct SemanticSearchOutcome {
     /// Manifest-backed hybrid retrieval status, when the live path is the
     /// committed hybrid stack rather than a legacy vector scan.
     pub retrieval_status: Option<HybridRetrievalStatus>,
+    coverage_generation: Option<SearchCoverageGeneration>,
+}
+
+#[cfg(test)]
+type BeforeSearchCoverage = Box<dyn FnOnce() + Send>;
+
+#[cfg(test)]
+static BEFORE_SEARCH_COVERAGE: LazyLock<Mutex<HashMap<PathBuf, BeforeSearchCoverage>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Run a one-shot callback after retrieval and before reading its coverage.
+/// Keyed by the isolated fixture home so it also works on MCP blocking workers.
+#[cfg(test)]
+pub fn set_before_search_coverage_hook(aicx_home: PathBuf, hook: BeforeSearchCoverage) {
+    BEFORE_SEARCH_COVERAGE
+        .lock()
+        .unwrap()
+        .insert(aicx_home, hook);
+}
+
+impl SemanticSearchOutcome {
+    pub fn search_coverage(&self, aicx_home: &Path) -> SearchCoverage {
+        #[cfg(test)]
+        {
+            let hook = BEFORE_SEARCH_COVERAGE.lock().unwrap().remove(aicx_home);
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        match &self.coverage_generation {
+            Some(generation) => {
+                search_coverage_for_generation(aicx_home, generation, self.backend_label)
+            }
+            None => SearchCoverage::unbound(self.backend_label),
+        }
+    }
 }
 
 /// Result of a semantic search call.
@@ -1172,9 +1211,11 @@ fn try_semantic_search_with_boundary(
     let mut any_lexical = false;
     let mut any_global_project_scope = false;
     let mut boundary = CandidateBoundary::default();
-    for scope in scopes {
+    let mut coverage_generation = None;
+    for (index, scope) in scopes.into_iter().enumerate() {
         let (mut outcome, scope_boundary) = if deep || legacy_dense {
             try_semantic_search_native(
+                store_root,
                 query,
                 per_scope_limit,
                 scope,
@@ -1221,6 +1262,11 @@ fn try_semantic_search_with_boundary(
         if let Some(status) = outcome.retrieval_status.clone() {
             hybrid_statuses.push(status);
         }
+        if index == 0 {
+            coverage_generation = outcome.coverage_generation.take();
+        } else if coverage_generation != outcome.coverage_generation {
+            coverage_generation = None;
+        }
         merged_results.append(&mut outcome.results);
     }
     apply_recency_prior(&mut merged_results);
@@ -1263,6 +1309,7 @@ fn try_semantic_search_with_boundary(
             },
             model_id: model_id.unwrap_or_else(|| "unknown".to_string()),
             retrieval_status: merge_hybrid_statuses(&hybrid_statuses),
+            coverage_generation,
         },
         boundary,
     ))
@@ -1797,6 +1844,7 @@ fn try_lexical_search_native(
             backend_label,
             model_id: manifest.embedder_model.clone(),
             retrieval_status,
+            coverage_generation: SearchCoverageGeneration::new(&gen_dir, &manifest),
         },
         boundary,
     ))
@@ -2321,6 +2369,7 @@ fn thought_token_preview_ratio(result: &FuzzyResult) -> f32 {
 
 #[cfg(not(any(feature = "native-embedder", feature = "cloud-embedder")))]
 fn try_semantic_search_native(
+    _store_root: &Path,
     _query: &str,
     _limit: usize,
     _project: Option<&str>,
@@ -2336,6 +2385,7 @@ fn try_semantic_search_native(
 
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
 fn try_semantic_search_native(
+    store_root: &Path,
     query: &str,
     limit: usize,
     project_filter: Option<&str>,
@@ -2355,10 +2405,14 @@ fn try_semantic_search_native(
     let legacy_dense = candidate_filters.is_some_and(|filters| filters.legacy_dense);
     // The source publisher commits a manifest + mmap generation, without a
     // primary NDJSON. Only explicit legacy recovery may require that old file.
-    let resolve_path = if legacy_dense {
-        crate::vector_index::index_path
-    } else {
-        crate::vector_index::hybrid_manifest_path
+    let resolve_path = |project| {
+        if legacy_dense {
+            Ok(crate::vector_index::index_path_for(store_root, project))
+        } else {
+            crate::vector_index::hybrid_root_dir_at(store_root, project).map(|root| {
+                crate::vector_index::resolve_hybrid_generation_dir(&root).join("manifest.json")
+            })
+        }
     };
     let project_index_path =
         resolve_path(project_filter).map_err(|err| SemanticError::IndexNotBuilt {
@@ -2496,7 +2550,7 @@ fn try_semantic_search_native(
 
     // The selected published manifest is authoritative. Never silently query
     // an old NDJSON when the generation is absent, stale, or corrupt.
-    let hybrid = load_hybrid_index(scope.index_project, &path, &info, &path)?;
+    let hybrid = load_hybrid_index(&path, &info)?;
     let manifest = hybrid.manifest().cloned();
     if let Some(ref manifest) = manifest {
         crate::source_index::verify_generation_policy(manifest).map_err(|error| {
@@ -2588,6 +2642,14 @@ fn try_semantic_search_native(
     };
 
     let retrieval_status = manifest.as_ref().map(HybridRetrievalStatus::from);
+    // The global source publisher writes the catalog coverage receipt.
+    let coverage_generation = if scope.index_project.is_none() {
+        manifest
+            .as_ref()
+            .and_then(|manifest| SearchCoverageGeneration::new(path.parent()?, manifest))
+    } else {
+        None
+    };
     let scanned = boundary.examined;
     let mut results: Vec<FuzzyResult> = hits
         .into_iter()
@@ -2651,6 +2713,7 @@ fn try_semantic_search_native(
             },
             model_id: info.model_id,
             retrieval_status,
+            coverage_generation,
         },
         boundary,
     ))
@@ -2658,10 +2721,8 @@ fn try_semantic_search_native(
 
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
 fn load_hybrid_index(
-    project_filter: Option<&str>,
-    source_index_path: &std::path::Path,
+    manifest_path: &Path,
     info: &crate::embedder::EmbeddingModelInfo,
-    manifest_path: &std::path::Path,
 ) -> std::result::Result<aicx_retrieve::HybridIndex, SemanticError> {
     // The published manifest is the sole adapter resolver. Parse it before
     // opening either payload so malformed metadata cannot make readers touch
@@ -2676,23 +2737,24 @@ fn load_hybrid_index(
     manifest
         .ensure_lexical_schema_supported(aicx_retrieve::TANTIVY_SCHEMA_VERSION)
         .map_err(|err| lexical_schema_conflict_error(manifest_path, &err))?;
-    let manifest_dir = crate::vector_index::hybrid_index_dir(project_filter).map_err(|err| {
-        SemanticError::RetrievalManifestStale {
-            path: manifest_path.to_path_buf(),
-            reason: format!("could not resolve hybrid index dir: {err}"),
-            recommendation: "run `aicx index` to rebuild the hybrid retrieval bucket".to_string(),
-        }
-    })?;
+    let manifest_dir =
+        manifest_path
+            .parent()
+            .ok_or_else(|| SemanticError::RetrievalManifestStale {
+                path: manifest_path.to_path_buf(),
+                reason: "published manifest has no generation directory".into(),
+                recommendation: "run `aicx index` to rebuild the hybrid retrieval bucket"
+                    .to_string(),
+            })?;
     // Do NOT re-hash the multi-GB primary NDJSON on the search hot path —
     // that alone made global search hang for tens of seconds. Generation
     // bindings (lexical commit, dense count/kind, embedder fingerprint)
     // still validate the published CURRENT generation.
-    let _ = source_index_path;
-    let lexical = Box::new(open_published_lexical(&manifest_dir, &manifest)?);
+    let lexical = Box::new(open_published_lexical(manifest_dir, &manifest)?);
 
     let dense: Box<dyn aicx_retrieve::DenseIndex> = match manifest.dense_kind.as_str() {
         aicx_retrieve::MMAP_DENSE_KIND => {
-            Box::new(manifest.open_dense_payload(&manifest_dir).map_err(|err| {
+            Box::new(manifest.open_dense_payload(manifest_dir).map_err(|err| {
                 SemanticError::RetrievalManifestStale {
                     path: manifest_path.to_path_buf(),
                     reason: format!("could not open hybrid dense mmap artifact: {err:#}"),
@@ -2848,6 +2910,7 @@ fn query_dense_only_from_primary_filtered(
             backend_label,
             model_id: model_id.to_string(),
             retrieval_status: None,
+            coverage_generation: None,
         });
     }
 
@@ -2927,6 +2990,7 @@ fn query_dense_only_from_primary_filtered(
         backend_label,
         model_id: model_id.to_string(),
         retrieval_status: None,
+        coverage_generation: None,
     })
 }
 
@@ -3624,6 +3688,12 @@ impl PublishedSearch {
                         &base.outcome.results,
                         &mut filtered.outcome.results,
                     );
+                    // The lexical floor and dense pass can observe different
+                    // generations during publication. Their merged results
+                    // cannot inherit either generation's coverage in that case.
+                    if filtered.outcome.coverage_generation != base.outcome.coverage_generation {
+                        filtered.outcome.coverage_generation = None;
+                    }
                     return Ok(PublishedHits {
                         filtered,
                         dense_failure: None,
@@ -3776,6 +3846,7 @@ pub fn try_semantic_search_filtered(
         backend_label,
         model_id,
         retrieval_status,
+        coverage_generation,
     } = outcome;
 
     let examined = results.len();
@@ -3808,6 +3879,7 @@ pub fn try_semantic_search_filtered(
             backend_label,
             model_id,
             retrieval_status,
+            coverage_generation,
         },
         diagnostic,
     })
@@ -6178,7 +6250,7 @@ mod tests {
             source: aicx_embeddings::NativeEmbeddingSource::ExplicitPath(dir.join("model.gguf")),
         };
 
-        let err = load_hybrid_index(None, &dir.join("missing.ndjson"), &info, &manifest_path)
+        let err = load_hybrid_index(&manifest_path, &info)
             .expect_err("corrupt published manifest must fail closed");
         assert!(matches!(err, SemanticError::RetrievalManifestStale { .. }));
         assert!(err.reason().contains("could not read retrieval manifest"));

@@ -1260,7 +1260,7 @@ fn render_mcp_fuzzy_fallback_payload(
         .iter()
         .filter(|result| req.kind_filter.is_none_or(|kind| result.kind == kind))
         .count();
-    let mut coverage = crate::source_index::current_search_coverage(req.aicx_home);
+    let mut coverage = crate::source_index::SearchCoverage::filesystem_fuzzy(scanned);
     coverage.record_query(diagnostic.as_ref(), req.limit, eligible);
     let results = crate::search_engine::finalize_fuzzy_results(
         req.query,
@@ -1511,10 +1511,12 @@ impl AicxMcpServer {
         let scanned = outcome.scanned;
         let backend_label = outcome.backend_label;
         let retrieval_status = outcome.retrieval_status.clone();
-        let results = outcome.results;
-        let coverage_home = aicx_home.clone();
-        let mut coverage = tokio::task::spawn_blocking(move || {
-            crate::source_index::current_search_coverage(&coverage_home)
+        let (results, mut coverage) = tokio::task::spawn_blocking({
+            let coverage_home = aicx_home.clone();
+            move || {
+                let coverage = outcome.search_coverage(&coverage_home);
+                (outcome.results, coverage)
+            }
         })
         .await
         .map_err(|_| McpError::internal_error("search coverage worker failed", None))?;
