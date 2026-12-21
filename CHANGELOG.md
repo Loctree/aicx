@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
+## [0.17.4] - 2026-12-21
+
+### Fixed
+
+- Resolve ambiguous short project filters such as `-p api` using the current
+  checkout's Git origin. Explicit owner/repository filters keep their scope
+  ([#120](https://github.com/Loctree/aicx/pull/120)).
+- Match intent phrases with or without diacritics and restore phrase
+  discovery during onboarding ([#121](https://github.com/Loctree/aicx/pull/121)).
+- Open Tantivy readers without requiring write access. Report permission
+  failures separately from stale index manifests in search and diagnostics
+  ([#122](https://github.com/Loctree/aicx/pull/122)).
+
 ## [0.17.3] - 2026-12-18
 
 ### Changed
