@@ -1136,26 +1136,45 @@ mod tests {
 }
 
 // ============================================================================
-// Query normalization (PL/EN diacritics + case folding)
+// Diacritic & query normalization (Unicode NFD + Latin folding + case folding)
 // ============================================================================
 
-/// Normalize text for lexical/fuzzy matching: NFD + mark removal + lowercase.
-///
-/// Canonical decomposition makes composed and decomposed Unicode spellings
-/// converge. Combining marks are then removed. Polish `ł`/`Ł` needs an
-/// explicit mapping because Unicode decomposition intentionally leaves it
-/// intact.
-pub fn normalize_query(text: &str) -> String {
+/// Fold text for case- and diacritic-insensitive matching:
+/// - fast-path ASCII lowercase,
+/// - Unicode lowercase (`to_lowercase()`),
+/// - Unicode NFD decomposition + stripping Unicode combining marks,
+/// - explicit folding of non-decomposing Latin characters:
+///   `ł -> l`, `đ -> d`, `ø -> o`, `ß -> ss`, `æ -> ae`, `œ -> oe`, `þ -> th`.
+pub fn fold_diacritics(input: &str) -> String {
+    if input.is_ascii() {
+        return input.to_ascii_lowercase();
+    }
     use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
-    text.nfd()
-        .filter(|ch| !is_combining_mark(*ch))
-        .flat_map(char::to_lowercase)
-        .map(|ch| match ch {
-            'ł' => 'l',
-            _ => ch,
-        })
-        .collect()
+    let mut out = String::with_capacity(input.len());
+    for lc in input.chars().flat_map(char::to_lowercase) {
+        for ch in std::iter::once(lc).nfd() {
+            if is_combining_mark(ch) {
+                continue;
+            }
+            match ch {
+                'ł' => out.push('l'),
+                'đ' => out.push('d'),
+                'ø' => out.push('o'),
+                'ß' => out.push_str("ss"),
+                'æ' => out.push_str("ae"),
+                'œ' => out.push_str("oe"),
+                'þ' => out.push_str("th"),
+                other => out.push(other),
+            }
+        }
+    }
+    out
+}
+
+/// Normalize text for lexical/fuzzy matching via [`fold_diacritics`].
+pub fn normalize_query(text: &str) -> String {
+    fold_diacritics(text)
 }
 
 // ============================================================================
@@ -1788,6 +1807,19 @@ mod normalize_tests {
         assert_eq!(normalize_query("Crème déjà vu"), "creme deja vu");
         assert_eq!(normalize_query("Łódź łódź"), "lodz lodz");
         assert_eq!(normalize_query("z\u{301}o\u{308}l\u{301}te"), "zolte");
+    }
+
+    #[test]
+    fn test_fold_diacritics_polish_and_extended_latin_pairs() {
+        assert_eq!(fold_diacritics("ą ć ę ł ń ó ś ź ż"), "a c e l n o s z z");
+        assert_eq!(fold_diacritics("Ą Ć Ę Ł Ń Ó Ś Ź Ż"), "a c e l n o s z z");
+        assert_eq!(fold_diacritics("Zażółć gęślą jaźń"), "zazolc gesla jazn");
+        assert_eq!(
+            fold_diacritics("łódź đorđe øresund straße ẞ æther œuf þór"),
+            "lodz dorde oresund strasse ss aether oeuf thor"
+        );
+        assert_eq!(fold_diacritics("Ł Đ Ø Æ Œ Þ"), "l d o ae oe th");
+        assert_eq!(fold_diacritics("ASCII Only 123"), "ascii only 123");
     }
 
     #[test]
