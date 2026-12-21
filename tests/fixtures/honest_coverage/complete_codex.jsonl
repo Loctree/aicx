@@ -1,0 +1,4 @@
+{"timestamp":"2026-10-01T10:01:00Z","type":"session_meta","payload":{"id":"22222222-2222-4222-8222-222222222222","cwd":"/workspace/loctree/honest-coverage","model":"gpt-test","timestamp":"2026-10-01T10:01:00Z"}}
+{"timestamp":"2026-10-01T10:01:01Z","type":"turn_context","payload":{"turn_id":"t1","cwd":"/workspace/loctree/honest-coverage"}}
+{"timestamp":"2026-10-01T10:01:02Z","type":"event_msg","payload":{"type":"user_message","message":"Check complete codex fixture marker COMPLETE_CODEX_MARKER_2001."}}
+{"timestamp":"2026-10-01T10:01:05Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Confirmed complete codex fixture response COMPLETE_CODEX_REPLY_2002."}]}}
