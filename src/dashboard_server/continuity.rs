@@ -86,9 +86,13 @@ fn build_response(
     let corpus =
         legacy_archive::project_identities_for_search_at(request.aicx_home).map_err(internal)?;
     let filters = vec![query.project.clone()];
-    let resolution =
-        legacy_archive::require_project_resolution(&filters, &corpus, request.project_match)
-            .map_err(|error| bad_request(error.to_string()))?;
+    let resolution = legacy_archive::require_project_resolution_with_cwd(
+        &filters,
+        &corpus,
+        request.project_match,
+        None,
+    )
+    .map_err(|error| bad_request(error.to_string()))?;
     let pack = crate::continuity::build_with_scope_at(
         request.aicx_home,
         &resolution.selected,

@@ -609,6 +609,10 @@ pub struct SearchParams {
     pub projects: Option<Vec<String>>,
     /// Project identity matching: `exact` (default) or explicit `fuzzy` family search.
     pub project_match: Option<String>,
+    /// Optional caller checkout directory used only to disambiguate an
+    /// ambiguous bare project filter via its git `origin` remote.
+    #[serde(default)]
+    pub cwd: Option<String>,
     /// Minimum score threshold (0-100)
     pub score: Option<u8>,
     /// Hours to look back (0 = all time)
@@ -684,11 +688,12 @@ fn search_project_scopes(
     aicx_home: &std::path::Path,
     projects: &[String],
     match_mode: legacy_archive::ProjectMatchMode,
+    cwd: Option<&std::path::Path>,
 ) -> Result<Vec<Option<String>>, McpError> {
     if projects.is_empty() {
         return Ok(vec![None]);
     }
-    let resolution = resolve_mcp_projects(aicx_home, projects, match_mode, true)?;
+    let resolution = resolve_mcp_projects_with_cwd(aicx_home, projects, match_mode, true, cwd)?;
     Ok(resolution.selected.into_iter().map(Some).collect())
 }
 
@@ -723,11 +728,48 @@ fn project_resolution_mcp_error(error: legacy_archive::ProjectResolutionError) -
     McpError::invalid_params(format!("Project filter: {error}"), Some(payload))
 }
 
+fn resolve_mcp_cwd(raw_cwd: Option<&str>) -> Result<Option<std::path::PathBuf>, McpError> {
+    validate_string_len(raw_cwd, 4096, "cwd")?;
+    if let Some(raw) = raw_cwd.map(str::trim).filter(|value| !value.is_empty()) {
+        let path = std::path::PathBuf::from(raw);
+        if !path.is_absolute() {
+            return Err(McpError::invalid_params(
+                format!("cwd must be an absolute path, got {raw:?}"),
+                Some(serde_json::json!({
+                    "ok": false,
+                    "error": "invalid_cwd",
+                    "cwd": raw,
+                })),
+            ));
+        }
+        return Ok(Some(path));
+    }
+    Ok(std::env::current_dir().ok())
+}
+
+#[cfg(test)]
 fn resolve_mcp_projects(
     aicx_home: &std::path::Path,
     projects: &[String],
     match_mode: legacy_archive::ProjectMatchMode,
     include_index: bool,
+) -> Result<legacy_archive::ProjectIdentityResolution, McpError> {
+    let cwd = std::env::current_dir().ok();
+    resolve_mcp_projects_with_cwd(
+        aicx_home,
+        projects,
+        match_mode,
+        include_index,
+        cwd.as_deref(),
+    )
+}
+
+fn resolve_mcp_projects_with_cwd(
+    aicx_home: &std::path::Path,
+    projects: &[String],
+    match_mode: legacy_archive::ProjectMatchMode,
+    include_index: bool,
+    cwd: Option<&std::path::Path>,
 ) -> Result<legacy_archive::ProjectIdentityResolution, McpError> {
     let corpus = if include_index {
         legacy_archive::project_identities_for_search_at(aicx_home)
@@ -735,7 +777,7 @@ fn resolve_mcp_projects(
         legacy_archive::project_identities_in_store_at(aicx_home)
     }
     .map_err(|error| McpError::internal_error(format!("Project catalog error: {error}"), None))?;
-    legacy_archive::require_project_resolution(projects, &corpus, match_mode)
+    legacy_archive::require_project_resolution_with_cwd(projects, &corpus, match_mode, cwd)
         .map_err(project_resolution_mcp_error)
 }
 
@@ -760,6 +802,10 @@ pub struct RankParams {
     pub project: String,
     /// Project identity matching: `exact` (default) or explicit `fuzzy` family search.
     pub project_match: Option<String>,
+    /// Optional caller checkout directory used only to disambiguate an
+    /// ambiguous bare project filter via its git `origin` remote.
+    #[serde(default)]
+    pub cwd: Option<String>,
     /// Hours to look back (default: 72, 0 = all time)
     #[serde(default = "default_rank_hours")]
     pub hours: u64,
@@ -814,6 +860,10 @@ pub struct SteerParams {
     pub projects: Option<Vec<String>>,
     /// Project identity matching: `exact` (default) or explicit `fuzzy` family search.
     pub project_match: Option<String>,
+    /// Optional caller checkout directory used only to disambiguate an
+    /// ambiguous bare project filter via its git `origin` remote.
+    #[serde(default)]
+    pub cwd: Option<String>,
     /// Filter by date (YYYY-MM-DD, or range like 2026-03-20..2026-03-28)
     pub date: Option<String>,
     /// Max results (default: 10 — matches CLI `aicx steer`)
@@ -850,6 +900,10 @@ pub struct IntentsParams {
     pub projects: Option<Vec<String>>,
     /// Project identity matching: `exact` (default) or explicit `fuzzy` family search.
     pub project_match: Option<String>,
+    /// Optional caller checkout directory used only to disambiguate an
+    /// ambiguous bare project filter via its git `origin` remote.
+    #[serde(default)]
+    pub cwd: Option<String>,
     /// Hours to look back (default: 720 = 30 days, 0 = all time). Matches CLI default.
     #[serde(default = "default_intents_hours")]
     pub hours: u64,
@@ -931,6 +985,10 @@ pub struct SessionsParams {
     pub projects: Option<Vec<String>>,
     /// Project identity matching: `exact` (default) or explicit `fuzzy`.
     pub project_match: Option<String>,
+    /// Optional caller checkout directory used only to disambiguate an
+    /// ambiguous bare project filter via its git `origin` remote.
+    #[serde(default)]
+    pub cwd: Option<String>,
     /// Filter by agent: claude, codex, cursor, gemini, junie, kimi, grok, copilot, omp, agy.
     pub agent: Option<String>,
     /// Hours to look back (default 720 = 30 days, 0 = all time).
@@ -971,6 +1029,10 @@ pub struct ContinuityParams {
     pub projects: Option<Vec<String>>,
     /// Project identity matching: `exact` (default) or explicit `fuzzy`.
     pub project_match: Option<String>,
+    /// Optional caller checkout directory used only to disambiguate an
+    /// ambiguous bare project filter via its git `origin` remote.
+    #[serde(default)]
+    pub cwd: Option<String>,
     /// Window in hours (default 24, matching `aicx continuity show`).
     #[serde(default = "mcp_session::default_continuity_hours")]
     pub hours: u64,
@@ -1360,6 +1422,7 @@ impl AicxMcpServer {
         let limit = params.limit.min(50);
         let strict_semantic = params.strict_semantic;
         let project_match = parse_project_match(params.project_match.as_deref())?;
+        let cwd = resolve_mcp_cwd(params.cwd.as_deref())?;
         let project = params.project;
         let owned_projects = params
             .projects
@@ -1369,7 +1432,7 @@ impl AicxMcpServer {
         let aicx_home = crate::aicx_home::ensure()
             .map_err(|e| McpError::internal_error(format!("AICX home error: {e}"), None))?;
         let project_scopes_owned =
-            search_project_scopes(&aicx_home, &owned_projects, project_match)?;
+            search_project_scopes(&aicx_home, &owned_projects, project_match, cwd.as_deref())?;
         let project_scopes: Vec<Option<&str>> = project_scopes_owned
             .iter()
             .map(|scope| scope.as_deref())
@@ -1592,6 +1655,7 @@ impl AicxMcpServer {
 
         let requested_project = params.project;
         let project_match = parse_project_match(params.project_match.as_deref())?;
+        let cwd = resolve_mcp_cwd(params.cwd.as_deref())?;
         let hours = params.hours;
         let strict = params.strict;
         const MAX_TOP: usize = 1000;
@@ -1605,11 +1669,12 @@ impl AicxMcpServer {
         };
         let aicx_home = crate::aicx_home::ensure()
             .map_err(|e| McpError::internal_error(format!("AICX home error: {e}"), None))?;
-        let resolution = resolve_mcp_projects(
+        let resolution = resolve_mcp_projects_with_cwd(
             &aicx_home,
             std::slice::from_ref(&requested_project),
             project_match,
             false,
+            cwd.as_deref(),
         )?;
         let mut scored = Vec::new();
 
@@ -1768,9 +1833,11 @@ impl AicxMcpServer {
             .filter(|projects| !projects.is_empty())
             .unwrap_or_else(|| params.project.clone().into_iter().collect());
         let project_match = parse_project_match(params.project_match.as_deref())?;
+        let cwd = resolve_mcp_cwd(params.cwd.as_deref())?;
         let aicx_home = crate::aicx_home::ensure()
             .map_err(|e| McpError::internal_error(format!("AICX home error: {e}"), None))?;
-        let project_scopes = search_project_scopes(&aicx_home, &owned_projects, project_match)?;
+        let project_scopes =
+            search_project_scopes(&aicx_home, &owned_projects, project_match, cwd.as_deref())?;
         let mut metadatas = Vec::new();
 
         for project in project_scopes {
@@ -1922,6 +1989,7 @@ impl AicxMcpServer {
             .filter(|projects| !projects.is_empty())
             .unwrap_or_else(|| params.project.clone().into_iter().collect());
         let project_match = parse_project_match(params.project_match.as_deref())?;
+        let cwd = resolve_mcp_cwd(params.cwd.as_deref())?;
         let aicx_home = crate::aicx_home::ensure()
             .map_err(|e| McpError::internal_error(format!("AICX home error: {e}"), None))?;
         let project_resolution = if owned_projects.is_empty() {
@@ -1932,7 +2000,13 @@ impl AicxMcpServer {
                 match_mode: project_match,
             }
         } else {
-            resolve_mcp_projects(&aicx_home, &owned_projects, project_match, true)?
+            resolve_mcp_projects_with_cwd(
+                &aicx_home,
+                &owned_projects,
+                project_match,
+                true,
+                cwd.as_deref(),
+            )?
         };
         let effective_projects = project_resolution.selected.clone();
 
@@ -2064,22 +2138,26 @@ impl AicxMcpServer {
             }
         }
         let project_match = parse_project_match(params.project_match.as_deref())?;
+        let cwd = resolve_mcp_cwd(params.cwd.as_deref())?;
         let user_home = crate::source_path::discovery_home()
             .ok_or_else(|| McpError::internal_error("No operator home directory", None))?;
         let aicx_home = crate::aicx_home::ensure()
             .map_err(|e| McpError::internal_error(format!("AICX home error: {e}"), None))?;
         let projects = params.projects.unwrap_or_default();
-        let payload = mcp_session::list_sessions(mcp_session::ListSessionsRequest {
-            user_home: &user_home,
-            aicx_home: &aicx_home,
-            project: params.project.as_deref(),
-            projects: &projects,
-            project_match,
-            agent: params.agent.as_deref(),
-            hours: params.hours,
-            since: params.since.as_deref(),
-            limit: params.limit,
-        })
+        let payload = mcp_session::list_sessions_with_cwd(
+            mcp_session::ListSessionsRequest {
+                user_home: &user_home,
+                aicx_home: &aicx_home,
+                project: params.project.as_deref(),
+                projects: &projects,
+                project_match,
+                agent: params.agent.as_deref(),
+                hours: params.hours,
+                since: params.since.as_deref(),
+                limit: params.limit,
+            },
+            cwd.as_deref(),
+        )
         .map_err(mcp_session::SessionSurfaceError::into_mcp)?;
         let json = serde_json::to_string(&payload)
             .map_err(|e| McpError::internal_error(format!("Serialize sessions JSON: {e}"), None))?;
@@ -2132,10 +2210,11 @@ impl AicxMcpServer {
             }
         }
         let project_match = parse_project_match(params.project_match.as_deref())?;
+        let cwd = resolve_mcp_cwd(params.cwd.as_deref())?;
         let aicx_home = crate::aicx_home::ensure()
             .map_err(|e| McpError::internal_error(format!("AICX home error: {e}"), None))?;
         let projects = params.projects.unwrap_or_default();
-        let payload = mcp_session::continuity_pack_as(
+        let payload = mcp_session::continuity_pack_as_with_cwd(
             mcp_session::ContinuityRequest {
                 until: params
                     .until
@@ -2157,6 +2236,7 @@ impl AicxMcpServer {
                 distill_mixed: params.distill_mixed,
             },
             params.addressee.as_deref(),
+            cwd.as_deref(),
         )
         .map_err(mcp_session::SessionSurfaceError::into_mcp)?;
         let json = serde_json::to_string(&payload).map_err(|e| {
@@ -2671,6 +2751,83 @@ mod tests {
         fs::remove_dir_all(root).expect("remove MCP resolver fixture");
     }
 
+    #[test]
+    fn mcp_project_resolution_disambiguates_via_cwd_and_keeps_explicit_isolated() {
+        let root = project_store_root("cwd-disambiguate");
+        let aicx_home = root.join("aicx");
+        for slug in ["vetcoders/x9bus", "x9bus/macos"] {
+            fs::create_dir_all(aicx_home.join("store").join(slug)).expect("create project bucket");
+        }
+        let checkout = root.join("x9bus-checkout");
+        let unrelated = root.join("unrelated-checkout");
+        for (dir, remote) in [
+            (&checkout, "git@github.com:vetcoders/x9bus.git"),
+            (&unrelated, "https://github.com/Loctree/aicx.git"),
+        ] {
+            fs::create_dir_all(dir).expect("create checkout dir");
+            assert!(
+                crate::git_env::git_command_isolated()
+                    .arg("-C")
+                    .arg(dir)
+                    .args(["init", "--quiet"])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            assert!(
+                crate::git_env::git_command_isolated()
+                    .arg("-C")
+                    .arg(dir)
+                    .args(["remote", "add", "origin", remote])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+
+        let disambiguated = super::resolve_mcp_projects_with_cwd(
+            &aicx_home,
+            &["x9bus".to_string()],
+            crate::legacy_archive::ProjectMatchMode::Exact,
+            false,
+            Some(&checkout),
+        )
+        .expect("matching checkout CWD should disambiguate MCP bare project");
+        assert_eq!(disambiguated.selected, ["vetcoders/x9bus"]);
+
+        let explicit = super::resolve_mcp_projects_with_cwd(
+            &aicx_home,
+            &["x9bus/macos".to_string()],
+            crate::legacy_archive::ProjectMatchMode::Exact,
+            false,
+            Some(&checkout),
+        )
+        .expect("explicit owner/repo must not be overridden by MCP cwd");
+        assert_eq!(explicit.selected, ["x9bus/macos"]);
+
+        let error = super::resolve_mcp_projects_with_cwd(
+            &aicx_home,
+            &["x9bus".to_string()],
+            crate::legacy_archive::ProjectMatchMode::Exact,
+            false,
+            Some(&unrelated),
+        )
+        .expect_err("unrelated checkout CWD must stay fail-closed");
+        let data = error.data.expect("structured ambiguity data");
+        assert_eq!(data["error"], "ambiguous_project");
+        assert_eq!(
+            data["candidates"],
+            serde_json::json!(["vetcoders/x9bus", "x9bus/macos"])
+        );
+
+        let relative_cwd = super::resolve_mcp_cwd(Some("relative/path"))
+            .expect_err("relative MCP cwd must fail closed");
+        let rel_data = relative_cwd.data.expect("structured invalid_cwd data");
+        assert_eq!(rel_data["error"], "invalid_cwd");
+
+        fs::remove_dir_all(root).expect("remove MCP cwd disambiguation fixture");
+    }
+
     fn minimal_search_params() -> SearchParams {
         SearchParams {
             query: "dashboard".to_string(),
@@ -2678,6 +2835,7 @@ mod tests {
             project: None,
             projects: None,
             project_match: None,
+            cwd: None,
             score: None,
             hours: None,
             agent: None,

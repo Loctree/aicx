@@ -128,6 +128,7 @@ impl Fixture {
             command.args(["--as", name]);
         }
         command
+            .current_dir(&self.root)
             .env("HOME", &self.root)
             .env("USERPROFILE", &self.root)
             .env("AICX_HOME", &self.root)

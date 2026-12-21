@@ -1199,6 +1199,41 @@ impl std::fmt::Display for ProjectResolutionError {
 
 impl std::error::Error for ProjectResolutionError {}
 
+pub(crate) fn checkout_project_for_dir(dir: &Path) -> Option<String> {
+    if !dir.is_dir() {
+        return None;
+    }
+    if let Some(slug) = crate::git_env::checkout_remote_project(dir) {
+        return Some(slug);
+    }
+    crate::sessions::worktree_owner_repo(&dir.to_string_lossy())
+        .map(|(owner, repo)| crate::git_env::canonicalize_project_slug(&format!("{owner}/{repo}")))
+}
+
+/// Disambiguate a bare/alias project filter's multiple candidates using the
+/// caller's checkout directory (`git remote get-url origin`, or Vibecrafted
+/// worktree owner/repo fallback). Returns `Some(candidate)` iff the checkout
+/// uniquely matches one candidate (case-insensitive); otherwise returns `None`
+/// so callers stay strictly fail-closed.
+pub(crate) fn disambiguate_candidates_with_cwd(
+    candidates: &[String],
+    cwd: Option<&Path>,
+) -> Option<String> {
+    if candidates.len() <= 1 {
+        return candidates.first().cloned();
+    }
+    let dir = cwd.filter(|path| path.is_dir())?;
+    let checkout_slug = checkout_project_for_dir(dir)?;
+    let mut matched = candidates
+        .iter()
+        .filter(|candidate| candidate.eq_ignore_ascii_case(&checkout_slug));
+    let first = matched.next()?;
+    if matched.next().is_some() {
+        return None;
+    }
+    Some(first.clone())
+}
+
 /// Resolve project filters against a complete, topology-independent identity
 /// corpus. Both CLI and MCP pass their discovered identities through this one
 /// function; callers do not select a bucket before ambiguity is assessed.
@@ -1206,12 +1241,26 @@ impl std::error::Error for ProjectResolutionError {}
 /// Exact-mode rules:
 /// - `owner/repo` is case-insensitive slug equality;
 /// - `owner/` and `/repo` are explicit multi-project wildcards;
-/// - a bare name must identify exactly one owner-or-repository identity;
-/// - two or more bare-name candidates fail closed with the full sorted list.
+/// - a bare name must identify exactly one owner-or-repository identity, or
+///   be uniquely disambiguated by the caller's current git checkout / CWD;
+/// - two or more bare-name candidates without a unique CWD checkout match fail
+///   closed with the full sorted list.
 pub fn resolve_project_identities(
     filters: &[String],
     corpus: &[String],
     match_mode: ProjectMatchMode,
+) -> std::result::Result<ProjectIdentityResolution, ProjectResolutionError> {
+    let cwd = std::env::current_dir().ok();
+    resolve_project_identities_with_cwd(filters, corpus, match_mode, cwd.as_deref())
+}
+
+/// Variant of [`resolve_project_identities`] accepting an explicit `cwd`
+/// (used by MCP and deterministic tests without mutating process state).
+pub fn resolve_project_identities_with_cwd(
+    filters: &[String],
+    corpus: &[String],
+    match_mode: ProjectMatchMode,
+    cwd: Option<&Path>,
 ) -> std::result::Result<ProjectIdentityResolution, ProjectResolutionError> {
     let identities: Vec<String> = corpus
         .iter()
@@ -1243,6 +1292,10 @@ pub fn resolve_project_identities(
             continue;
         }
         if match_mode == ProjectMatchMode::Exact && !filter.contains('/') && matches.len() > 1 {
+            if let Some(resolved) = disambiguate_candidates_with_cwd(&matches, cwd) {
+                selected.insert(resolved);
+                continue;
+            }
             return Err(ProjectResolutionError::Ambiguous {
                 filter: raw_filter.clone(),
                 candidates: matches,
@@ -1264,7 +1317,17 @@ pub fn require_project_resolution(
     corpus: &[String],
     match_mode: ProjectMatchMode,
 ) -> std::result::Result<ProjectIdentityResolution, ProjectResolutionError> {
-    let resolution = resolve_project_identities(filters, corpus, match_mode)?;
+    let cwd = std::env::current_dir().ok();
+    require_project_resolution_with_cwd(filters, corpus, match_mode, cwd.as_deref())
+}
+
+pub fn require_project_resolution_with_cwd(
+    filters: &[String],
+    corpus: &[String],
+    match_mode: ProjectMatchMode,
+    cwd: Option<&Path>,
+) -> std::result::Result<ProjectIdentityResolution, ProjectResolutionError> {
+    let resolution = resolve_project_identities_with_cwd(filters, corpus, match_mode, cwd)?;
     if !filters.is_empty() && !resolution.unresolved_filters.is_empty() {
         return Err(ProjectResolutionError::NoMatch {
             filters: resolution.unresolved_filters,

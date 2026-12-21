@@ -1974,14 +1974,23 @@ fn reattribute_catalog_entries(
 /// persisted remote memo and, when running inside a matching checkout, its
 /// `origin` remote.
 pub fn remote_aliases_for_filter_at(aicx_home: &Path, raw_filter: &str) -> Vec<String> {
+    let cwd = std::env::current_dir().ok();
+    remote_aliases_for_filter_at_with_cwd(aicx_home, raw_filter, cwd.as_deref())
+}
+
+pub fn remote_aliases_for_filter_at_with_cwd(
+    aicx_home: &Path,
+    raw_filter: &str,
+    cwd: Option<&Path>,
+) -> Vec<String> {
     let trimmed = raw_filter.trim();
     let bare = trimmed.strip_prefix('/').unwrap_or(trimmed).trim();
     if bare.is_empty() || bare.contains('/') {
         return Vec::new();
     }
     let mut out = BTreeSet::new();
-    if let Ok(cwd) = std::env::current_dir()
-        && let Some(slug) = checkout_remote_if_basename_matches(&cwd, bare)
+    if let Some(cwd) = cwd
+        && let Some(slug) = checkout_remote_if_basename_matches(cwd, bare)
     {
         out.insert(canonicalize_project_slug(&slug));
     }
@@ -2245,58 +2254,11 @@ fn mtime_unix_ns(meta: &fs::Metadata) -> Option<u64> {
 }
 
 fn project_from_git_remote(cwd: &str) -> Option<String> {
-    let path = Path::new(cwd);
-    if !path.is_dir() {
-        return None;
-    }
-    let output = crate::git_env::git_command_isolated()
-        .arg("-C")
-        .arg(path)
-        .args(["remote", "get-url", "origin"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    project_slug_from_remote(String::from_utf8_lossy(&output.stdout).trim())
+    crate::git_env::checkout_remote_project(Path::new(cwd))
 }
 
-pub fn project_slug_from_remote(remote: &str) -> Option<String> {
-    let trimmed = remote
-        .trim()
-        .split(['?', '#'])
-        .next()?
-        .trim_end_matches('/')
-        .trim_end_matches(".git");
-    let path = if let Some((_, rest)) = trimmed.split_once("://") {
-        rest.split_once('/')?.1
-    } else if let Some((_, rest)) = trimmed.rsplit_once(':') {
-        rest
-    } else {
-        trimmed
-    };
-    let mut parts = path.split('/').filter(|part| !part.is_empty()).rev();
-    let repository = parts.next()?.trim();
-    let organization = parts.next()?.trim();
-    if organization.is_empty() || repository.is_empty() {
-        return None;
-    }
-    Some(canonicalize_project_slug(&format!(
-        "{organization}/{repository}"
-    )))
-}
-
-/// Case-fold and normalize separators so catalog admission does not mint
-/// parallel buckets (`VetCoders/vibecrafted` vs `vetcoders/vibecrafted`).
-/// Hyphens inside a segment stay; only path separators are folded.
-pub(crate) fn canonicalize_project_slug(raw: &str) -> String {
-    raw.replace('\\', "/")
-        .split('/')
-        .filter(|segment| !segment.trim().is_empty())
-        .map(|segment| segment.trim().to_ascii_lowercase())
-        .collect::<Vec<_>>()
-        .join("/")
-}
+pub(crate) use crate::git_env::canonicalize_project_slug;
+pub use crate::git_env::project_slug_from_remote;
 
 #[cfg(test)]
 static HOSTNAME_LIBC_RESOLVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

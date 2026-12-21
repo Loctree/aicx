@@ -2508,3 +2508,92 @@ fn chunk_body_is_empty_is_header_agnostic() {
         "---\nsome unrelated text\n---\nDecision: real content survives\n"
     ));
 }
+
+#[test]
+fn bare_filter_disambiguates_via_checkout_git_origin_and_fails_closed_outside() {
+    let root = migration_test_root("cwd-disambiguate");
+    let x9bus_checkout = root.join("checkouts/x9bus");
+    let x9bus_subdir = x9bus_checkout.join("crates/x9");
+    let unrelated_checkout = root.join("checkouts/aicx");
+    let non_git_dir = root.join("plain-dir/x9bus");
+    let worktree_dir = root.join(".vibecrafted/worktrees/vetcoders/x9bus/2026_1218/fix-cwd");
+    fs::create_dir_all(&x9bus_subdir).unwrap();
+    fs::create_dir_all(&unrelated_checkout).unwrap();
+    fs::create_dir_all(&non_git_dir).unwrap();
+    fs::create_dir_all(&worktree_dir).unwrap();
+
+    for (checkout, remote) in [
+        (&x9bus_checkout, "https://github.com/vetcoders/x9bus.git"),
+        (&unrelated_checkout, "https://github.com/Loctree/aicx.git"),
+    ] {
+        let init = crate::git_env::git_command_isolated()
+            .arg("-C")
+            .arg(checkout)
+            .args(["init", "--quiet"])
+            .status()
+            .unwrap();
+        assert!(init.success());
+        let add_remote = crate::git_env::git_command_isolated()
+            .arg("-C")
+            .arg(checkout)
+            .args(["remote", "add", "origin", remote])
+            .status()
+            .unwrap();
+        assert!(add_remote.success());
+    }
+
+    let corpus = vec!["vetcoders/x9bus".to_string(), "x9bus/macos".to_string()];
+
+    // Inside vetcoders/x9bus checkout (or a nested subdir): disambiguates cleanly.
+    for dir in [&x9bus_checkout, &x9bus_subdir, &worktree_dir] {
+        let resolved = resolve_project_identities_with_cwd(
+            &["x9bus".to_string()],
+            &corpus,
+            ProjectMatchMode::Exact,
+            Some(dir),
+        )
+        .expect("matching checkout must disambiguate bare filter");
+        assert_eq!(resolved.selected, ["vetcoders/x9bus"]);
+    }
+
+    // Outside matching checkout (unrelated repo, non-git dir even if named x9bus, or None):
+    // must remain strictly fail-closed with all candidates.
+    for dir in [
+        Some(unrelated_checkout.as_path()),
+        Some(non_git_dir.as_path()),
+        None,
+    ] {
+        let err = resolve_project_identities_with_cwd(
+            &["x9bus".to_string()],
+            &corpus,
+            ProjectMatchMode::Exact,
+            dir,
+        )
+        .expect_err("non-matching or missing checkout must stay ambiguous");
+        assert_eq!(err.kind(), "ambiguous_project");
+        assert_eq!(err.candidates(), ["vetcoders/x9bus", "x9bus/macos"]);
+    }
+
+    // Explicit owner/repo filter inside vetcoders/x9bus must NEVER be overridden by CWD.
+    let explicit = resolve_project_identities_with_cwd(
+        &["x9bus/macos".to_string()],
+        &corpus,
+        ProjectMatchMode::Exact,
+        Some(&x9bus_checkout),
+    )
+    .expect("explicit owner/repo must resolve independently of CWD");
+    assert_eq!(explicit.selected, ["x9bus/macos"]);
+
+    // Explicit /repo cross-org wildcard must NEVER be narrowed by CWD.
+    let wildcard_corpus = vec!["other/x9bus".to_string(), "vetcoders/x9bus".to_string()];
+    let wildcard = resolve_project_identities_with_cwd(
+        &["/x9bus".to_string()],
+        &wildcard_corpus,
+        ProjectMatchMode::Exact,
+        Some(&x9bus_checkout),
+    )
+    .expect("explicit /repo wildcard must stay multi-project");
+    assert_eq!(wildcard.selected, ["other/x9bus", "vetcoders/x9bus"]);
+
+    let _ = fs::remove_dir_all(root);
+}
