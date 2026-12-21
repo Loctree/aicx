@@ -375,6 +375,31 @@ impl SearchCoverage {
         }
     }
 
+    /// Explain an IndexNotBuilt error using only the catalog and the failed
+    /// retrieval attempt. A concurrent publication cannot supply coverage.
+    pub fn missing_published_index(aicx_home: &Path) -> Self {
+        let mut coverage = Self {
+            details: CoverageDetails::uncertain("published_index_unavailable"),
+            ..Self::default()
+        };
+        match crate::catalog::read_entries_at(aicx_home) {
+            Ok(entries) => {
+                coverage.total_sessions = entries.len();
+                for entry in entries {
+                    let agent = coverage_agent_key(&entry.agent);
+                    *coverage
+                        .skipped
+                        .entry(format!("{agent}_unindexed"))
+                        .or_default() += 1;
+                }
+            }
+            Err(_) => {
+                coverage.skipped.insert("catalog_unreadable".into(), 1);
+            }
+        }
+        coverage
+    }
+
     pub fn single_session(scanned: bool, agent: &str) -> Self {
         let mut skipped = BTreeMap::new();
         if !scanned {

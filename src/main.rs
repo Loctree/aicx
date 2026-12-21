@@ -7959,6 +7959,11 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
         }
         Err(err) => {
             if no_semantic {
+                if err.allows_filesystem_fallback() {
+                    let missing =
+                        aicx::source_index::SearchCoverage::missing_published_index(&root);
+                    eprintln!("{}", missing.render_line());
+                }
                 anyhow::bail!(
                     "aicx search --no-semantic requires the published CURRENT lexical index: \
                      {} ({})\n  recommendation: {}",
