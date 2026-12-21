@@ -236,10 +236,44 @@ pub struct HybridRetrievalStatus {
 /// at `--semantic` would ask for an embedder it never used.
 fn privacy_policy_recommendation(manifest: &aicx_retrieve::Manifest) -> String {
     if manifest.dense_count == 0 {
-        "run aicx index (or click Build index in the dashboard) to admit the current privacy policy"
-            .into()
+        "review .aicxignore, then run aicx index to publish under the current privacy policy".into()
     } else {
-        "run aicx index --semantic to admit the current privacy policy".into()
+        "review .aicxignore, then run aicx index --semantic to publish under the current privacy policy"
+            .into()
+    }
+}
+
+fn verify_generation_policy(
+    home: &Path,
+    manifest_path: &Path,
+    manifest: &aicx_retrieve::Manifest,
+) -> Result<(), SemanticError> {
+    let stale = |reason: &str, recommendation: String| SemanticError::RetrievalManifestStale {
+        path: manifest_path.to_path_buf(),
+        reason: reason.into(),
+        recommendation,
+    };
+    match (manifest.schema_version.as_str(), &manifest.source_policy_fingerprint) {
+        ("2.0" | "3.0", Some(expected)) => {
+            let current = crate::source_index::current_policy_fingerprint(home).map_err(|_| {
+                stale(
+                    "cannot read or validate the current .aicxignore checkout policy; stored text cannot be served",
+                    "check that .aicxignore is readable and its checkout paths are valid, then rerun aicx doctor".into(),
+                )
+            })?;
+            if current != *expected {
+                return Err(stale(
+                    "privacy policy changed since this generation (.aicxignore or matcher version fingerprint mismatch); stored text cannot be served",
+                    privacy_policy_recommendation(manifest),
+                ));
+            }
+            Ok(())
+        }
+        ("2.0", None) => Ok(()), // Historical policy-less snapshots report unknown freshness.
+        _ => Err(stale(
+            "cannot verify the published generation's schema or privacy policy receipt",
+            "inspect the published generation and verify that the index writer and reader versions match".into(),
+        )),
     }
 }
 
@@ -1443,32 +1477,19 @@ fn open_published_lexical(
     Ok(lexical)
 }
 
-/// Lexical-first retrieval against the published `_all` hybrid CURRENT
-/// generation (Tantivy only). No embedder bootstrap, no dense mmap, no
-/// primary-NDJSON rehash. Project/kind/frame/agent filters are metadata
-/// pushdown. Dense re-rank lives behind `--deep` / `SemanticSearchFilters::deep`.
-fn try_lexical_search_native(
-    store_root: &Path,
-    query: &str,
-    limit: usize,
-    project_filter: Option<&str>,
-    frame_kind_filter: Option<FrameKind>,
-    kind_filter: Option<&str>,
-    candidate_filters: Option<&SemanticSearchFilters>,
-) -> std::result::Result<(SemanticOutcome, CandidateBoundary), SemanticError> {
-    if query.trim().is_empty() {
-        return Err(SemanticError::NoResults {
-            path: std::path::PathBuf::new(),
-            scanned: 0,
-            reason: "query is empty or whitespace-only".to_string(),
-            recommendation:
-                "pass a non-empty query, e.g. `aicx search 'how does the noise filter work'`"
-                    .to_string(),
-        });
-    }
-
+/// Doctor and lexical search use the same read-only admission checks.
+pub(crate) fn open_current_lexical_generation(
+    home: &Path,
+) -> Result<
+    (
+        PathBuf,
+        aicx_retrieve::Manifest,
+        aicx_retrieve::TantivyAdapter,
+    ),
+    SemanticError,
+> {
     // Always the global `_all` hybrid root — project is a filter, not a bucket.
-    let hybrid_root = crate::vector_index::hybrid_root_dir_at(store_root, None).map_err(|err| {
+    let hybrid_root = crate::vector_index::hybrid_root_dir_at(home, None).map_err(|err| {
         SemanticError::IndexNotBuilt {
             path: std::path::PathBuf::new(),
             reason: format!("could not resolve hybrid root: {err}"),
@@ -1543,31 +1564,7 @@ fn try_lexical_search_native(
 
     // The published lexical schema and admission policy govern stored text.
     // Dense integrity receipts only govern use of the optional vector payload.
-    let policy_error = || SemanticError::RetrievalManifestStale {
-        path: manifest_path.clone(),
-        reason: "cannot verify the published lexical generation's schema or privacy policy".into(),
-        recommendation: "inspect the published generation and current source policy".into(),
-    };
-    match (
-        manifest.schema_version.as_str(),
-        &manifest.source_policy_fingerprint,
-    ) {
-        ("2.0" | "3.0", Some(expected)) => {
-            if crate::source_index::current_policy_fingerprint().map_err(|_| policy_error())?
-                != *expected
-            {
-                return Err(SemanticError::RetrievalManifestStale {
-                    path: manifest_path.clone(),
-                    reason:
-                        "privacy policy changed since this generation; stored text cannot be served"
-                            .into(),
-                    recommendation: privacy_policy_recommendation(&manifest),
-                });
-            }
-        }
-        ("2.0", None) => {} // Historical policy-less snapshots report unknown freshness.
-        _ => return Err(policy_error()),
-    }
+    verify_generation_policy(home, &manifest_path, &manifest)?;
     manifest
         .ensure_lexical_schema_supported(aicx_retrieve::TANTIVY_SCHEMA_VERSION)
         .map_err(|err| lexical_schema_conflict_error(&manifest_path, &err))?;
@@ -1586,6 +1583,34 @@ fn try_lexical_search_native(
     }
 
     let lexical = open_published_lexical(&gen_dir, &manifest)?;
+    Ok((gen_dir, manifest, lexical))
+}
+
+/// Lexical-first retrieval against the published `_all` hybrid CURRENT
+/// generation (Tantivy only). No embedder bootstrap, no dense mmap, no
+/// primary-NDJSON rehash. Project/kind/frame/agent filters are metadata
+/// pushdown. Dense re-rank lives behind `--deep` / `SemanticSearchFilters::deep`.
+fn try_lexical_search_native(
+    store_root: &Path,
+    query: &str,
+    limit: usize,
+    project_filter: Option<&str>,
+    frame_kind_filter: Option<FrameKind>,
+    kind_filter: Option<&str>,
+    candidate_filters: Option<&SemanticSearchFilters>,
+) -> std::result::Result<(SemanticOutcome, CandidateBoundary), SemanticError> {
+    if query.trim().is_empty() {
+        return Err(SemanticError::NoResults {
+            path: std::path::PathBuf::new(),
+            scanned: 0,
+            reason: "query is empty or whitespace-only".to_string(),
+            recommendation:
+                "pass a non-empty query, e.g. `aicx search 'how does the noise filter work'`"
+                    .to_string(),
+        });
+    }
+
+    let (gen_dir, manifest, lexical) = open_current_lexical_generation(store_root)?;
 
     let retrieval_filters = SemanticRetrievalFilters {
         kind: kind_filter,
@@ -2499,13 +2524,16 @@ fn try_semantic_search_native(
     let hybrid = load_hybrid_index(scope.index_project, &path, &info, &path)?;
     let manifest = hybrid.manifest().cloned();
     if let Some(ref manifest) = manifest {
-        crate::source_index::verify_generation_policy(manifest).map_err(|error| {
-            SemanticError::RetrievalManifestStale {
+        let home =
+            crate::aicx_home::resolve().map_err(|error| SemanticError::RetrievalManifestStale {
                 path: path.clone(),
-                reason: format!("{error:#}"),
-                recommendation: privacy_policy_recommendation(manifest),
-            }
-        })?;
+                reason: format!(
+                    "cannot resolve AICX home for the published privacy policy: {error}"
+                ),
+                recommendation: "check AICX_HOME and rerun aicx doctor".into(),
+            })?;
+        // The hybrid reader has already validated the dense manifest and its receipts.
+        verify_generation_policy(&home, &path, manifest)?;
         if let Some(expected) = &manifest.semantic_input_contract {
             let recorded = aicx_retrieve::EmbedderFingerprint::from_hash(
                 &manifest.embedder_model,
