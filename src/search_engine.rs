@@ -188,7 +188,6 @@ pub struct SemanticSearchOutcome {
     /// Manifest-backed hybrid retrieval status, when the live path is the
     /// committed hybrid stack rather than a legacy vector scan.
     pub retrieval_status: Option<HybridRetrievalStatus>,
-    coverage_generation: Option<SearchCoverageGeneration>,
 }
 
 #[cfg(test)]
@@ -208,24 +207,6 @@ pub fn set_before_search_coverage_hook(aicx_home: PathBuf, hook: BeforeSearchCov
         .insert(aicx_home, hook);
 }
 
-impl SemanticSearchOutcome {
-    pub fn search_coverage(&self, aicx_home: &Path) -> SearchCoverage {
-        #[cfg(test)]
-        {
-            let hook = BEFORE_SEARCH_COVERAGE.lock().unwrap().remove(aicx_home);
-            if let Some(hook) = hook {
-                hook();
-            }
-        }
-        match &self.coverage_generation {
-            Some(generation) => {
-                search_coverage_for_generation(aicx_home, generation, self.backend_label)
-            }
-            None => SearchCoverage::unbound(self.backend_label),
-        }
-    }
-}
-
 /// Result of a semantic search call.
 pub type SemanticOutcome = SemanticSearchOutcome;
 
@@ -233,6 +214,13 @@ pub type SemanticOutcome = SemanticSearchOutcome;
 struct CandidateBoundary {
     examined: usize,
     saturated: bool,
+}
+
+#[derive(Debug)]
+struct SearchCandidates {
+    outcome: SemanticOutcome,
+    boundary: CandidateBoundary,
+    coverage_generation: Option<SearchCoverageGeneration>,
 }
 
 const BACKEND_HYBRID_RRF: &str = "hybrid_rrf";
@@ -1175,7 +1163,7 @@ pub fn try_semantic_search(
         kind_filter,
         None,
     )
-    .map(|(outcome, _)| outcome)
+    .map(|candidates| candidates.outcome)
 }
 
 fn try_semantic_search_with_boundary(
@@ -1186,7 +1174,7 @@ fn try_semantic_search_with_boundary(
     frame_kind_filter: Option<FrameKind>,
     kind_filter: Option<&str>,
     candidate_filters: Option<&SemanticSearchFilters>,
-) -> std::result::Result<(SemanticOutcome, CandidateBoundary), SemanticError> {
+) -> Result<SearchCandidates, SemanticError> {
     validate_search_frame_kind(frame_kind_filter)?;
     // Doctrine (2026-07-23): always query the published `_all` hybrid
     // CURRENT generation once. Project is a metadata filter, never a
@@ -1213,7 +1201,11 @@ fn try_semantic_search_with_boundary(
     let mut boundary = CandidateBoundary::default();
     let mut coverage_generation = None;
     for (index, scope) in scopes.into_iter().enumerate() {
-        let (mut outcome, scope_boundary) = if deep || legacy_dense {
+        let SearchCandidates {
+            mut outcome,
+            boundary: scope_boundary,
+            coverage_generation: scope_generation,
+        } = if deep || legacy_dense {
             try_semantic_search_native(
                 store_root,
                 query,
@@ -1263,8 +1255,8 @@ fn try_semantic_search_with_boundary(
             hybrid_statuses.push(status);
         }
         if index == 0 {
-            coverage_generation = outcome.coverage_generation.take();
-        } else if coverage_generation != outcome.coverage_generation {
+            coverage_generation = scope_generation;
+        } else if coverage_generation != scope_generation {
             coverage_generation = None;
         }
         merged_results.append(&mut outcome.results);
@@ -1286,8 +1278,8 @@ fn try_semantic_search_with_boundary(
             *line = crate::redact::redact_secrets(line);
         }
     }
-    Ok((
-        SemanticOutcome {
+    Ok(SearchCandidates {
+        outcome: SemanticOutcome {
             results: merged_results,
             scanned,
             backend_label: if any_legacy_dense && any_global_project_scope {
@@ -1309,10 +1301,10 @@ fn try_semantic_search_with_boundary(
             },
             model_id: model_id.unwrap_or_else(|| "unknown".to_string()),
             retrieval_status: merge_hybrid_statuses(&hybrid_statuses),
-            coverage_generation,
         },
         boundary,
-    ))
+        coverage_generation,
+    })
 }
 
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
@@ -1502,7 +1494,7 @@ fn try_lexical_search_native(
     frame_kind_filter: Option<FrameKind>,
     kind_filter: Option<&str>,
     candidate_filters: Option<&SemanticSearchFilters>,
-) -> std::result::Result<(SemanticOutcome, CandidateBoundary), SemanticError> {
+) -> Result<SearchCandidates, SemanticError> {
     if query.trim().is_empty() {
         return Err(SemanticError::NoResults {
             path: std::path::PathBuf::new(),
@@ -1837,17 +1829,17 @@ fn try_lexical_search_native(
         saturated: examined >= window && results.len() < limit,
     };
 
-    Ok((
-        SemanticOutcome {
+    Ok(SearchCandidates {
+        outcome: SemanticOutcome {
             results,
             scanned: examined,
             backend_label,
             model_id: manifest.embedder_model.clone(),
             retrieval_status,
-            coverage_generation: SearchCoverageGeneration::new(&gen_dir, &manifest),
         },
         boundary,
-    ))
+        coverage_generation: SearchCoverageGeneration::new(&gen_dir, &manifest),
+    })
 }
 
 fn metadata_matches_filters(
@@ -2376,7 +2368,7 @@ fn try_semantic_search_native(
     _frame: Option<FrameKind>,
     _kind: Option<&str>,
     _filters: Option<&SemanticSearchFilters>,
-) -> Result<(SemanticOutcome, CandidateBoundary), SemanticError> {
+) -> Result<SearchCandidates, SemanticError> {
     Err(SemanticError::EmbedderFeatureMissing {
         reason: "no embedder feature in this binary".into(),
         recommendation: "use lexical retrieval or install a release with an embedder".into(),
@@ -2392,7 +2384,7 @@ fn try_semantic_search_native(
     frame_kind_filter: Option<FrameKind>,
     kind_filter: Option<&str>,
     candidate_filters: Option<&SemanticSearchFilters>,
-) -> std::result::Result<(SemanticOutcome, CandidateBoundary), SemanticError> {
+) -> Result<SearchCandidates, SemanticError> {
     // Resolve + verify the committed index FIRST, BEFORE paying the
     // (potentially heavy) embedder bootstrap. On a host with no local index
     // (e.g. a read mirror, which serves semantic from a remote mesh host and
@@ -2545,7 +2537,11 @@ fn try_semantic_search_native(
             &info.model_id,
             backend_label,
         )
-        .map(|outcome| (outcome, CandidateBoundary::default()));
+        .map(|outcome| SearchCandidates {
+            outcome,
+            boundary: CandidateBoundary::default(),
+            coverage_generation: None,
+        });
     }
 
     // The selected published manifest is authoritative. Never silently query
@@ -2702,8 +2698,8 @@ fn try_semantic_search_native(
         }
     }
 
-    Ok((
-        SemanticOutcome {
+    Ok(SearchCandidates {
+        outcome: SemanticOutcome {
             results,
             scanned,
             backend_label: if scope.used_global_project_scope {
@@ -2713,10 +2709,10 @@ fn try_semantic_search_native(
             },
             model_id: info.model_id,
             retrieval_status,
-            coverage_generation,
         },
         boundary,
-    ))
+        coverage_generation,
+    })
 }
 
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
@@ -2910,7 +2906,6 @@ fn query_dense_only_from_primary_filtered(
             backend_label,
             model_id: model_id.to_string(),
             retrieval_status: None,
-            coverage_generation: None,
         });
     }
 
@@ -2990,7 +2985,6 @@ fn query_dense_only_from_primary_filtered(
         backend_label,
         model_id: model_id.to_string(),
         retrieval_status: None,
-        coverage_generation: None,
     })
 }
 
@@ -3611,9 +3605,25 @@ pub struct PublishedSearch {
 pub struct PublishedHits {
     pub filtered: FilteredSemanticOutcome,
     pub dense_failure: Option<&'static str>,
+    coverage_generation: Option<SearchCoverageGeneration>,
 }
 
 impl PublishedHits {
+    pub fn search_coverage(&self, aicx_home: &Path) -> SearchCoverage {
+        #[cfg(test)]
+        {
+            let hook = BEFORE_SEARCH_COVERAGE.lock().unwrap().remove(aicx_home);
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        let backend = self.filtered.outcome.backend_label;
+        match &self.coverage_generation {
+            Some(generation) => search_coverage_for_generation(aicx_home, generation, backend),
+            None => SearchCoverage::unbound(backend),
+        }
+    }
+
     pub fn used_semantic(&self) -> bool {
         !self
             .filtered
@@ -3638,14 +3648,18 @@ impl PublishedSearch {
             .map(Option::as_deref)
             .collect::<Vec<_>>();
         let retrieve = |filters: &SemanticSearchFilters| {
-            let mut result = try_semantic_search_filtered(
+            let (mut filtered, coverage_generation) = search_filtered_with_generation(
                 &self.home, query, self.limit, &scopes, self.frame, self.kind, filters,
             )?;
             // The distill axis is an indexed scalar, already enforced by retrieval.
             if let Some(kind) = self.kind.filter(|kind| *kind != "distill:decision") {
-                result.outcome.results.retain(|hit| hit.kind == kind);
+                filtered.outcome.results.retain(|hit| hit.kind == kind);
             }
-            Ok::<_, SemanticError>(result)
+            Ok::<_, SemanticError>(PublishedHits {
+                filtered,
+                dense_failure: None,
+                coverage_generation,
+            })
         };
         // Explicit primary-index recovery works even when CURRENT is absent or
         // invalid. Normal hybrid requests still validate the lexical floor.
@@ -3656,10 +3670,7 @@ impl PublishedSearch {
                     recommendation: "retry after the provider recovers".into(),
                 });
             }
-            return retrieve(&self.filters).map(|filtered| PublishedHits {
-                filtered,
-                dense_failure: None,
-            });
+            return retrieve(&self.filters);
         }
         let lexical = SemanticSearchFilters {
             deep: false,
@@ -3669,43 +3680,35 @@ impl PublishedSearch {
         // Capture a validated, usable floor before attempting any optional
         // model work. A failed enhancement must not require another read of a
         // generation that might have changed in the meantime.
-        let base = retrieve(&lexical)?;
+        let mut base = retrieve(&lexical)?;
         if !self.filters.deep {
-            return Ok(PublishedHits {
-                filtered: base,
-                dense_failure: None,
-            });
+            return Ok(base);
         }
         let failure = if self.embedder_cached_unavailable {
             "embedder_negative_cache"
         } else {
             match retrieve(&self.filters) {
-                Ok(mut filtered) => {
+                Ok(mut hybrid) => {
                     // Semantic retrieval augments the validated lexical pool;
                     // it must not hide a strong Tantivy answer from reranking.
                     merge_lexical_candidates(
                         query,
-                        &base.outcome.results,
-                        &mut filtered.outcome.results,
+                        &base.filtered.outcome.results,
+                        &mut hybrid.filtered.outcome.results,
                     );
                     // The lexical floor and dense pass can observe different
                     // generations during publication. Their merged results
                     // cannot inherit either generation's coverage in that case.
-                    if filtered.outcome.coverage_generation != base.outcome.coverage_generation {
-                        filtered.outcome.coverage_generation = None;
+                    if hybrid.coverage_generation != base.coverage_generation {
+                        hybrid.coverage_generation = None;
                     }
-                    return Ok(PublishedHits {
-                        filtered,
-                        dense_failure: None,
-                    });
+                    return Ok(hybrid);
                 }
                 Err(err) => err.kind(),
             }
         };
-        Ok(PublishedHits {
-            filtered: base,
-            dense_failure: Some(failure),
-        })
+        base.dense_failure = Some(failure);
+        Ok(base)
     }
 }
 
@@ -3828,9 +3831,34 @@ pub fn try_semantic_search_filtered(
     kind_filter: Option<&str>,
     post_filters: &SemanticSearchFilters,
 ) -> std::result::Result<FilteredSemanticOutcome, SemanticError> {
+    search_filtered_with_generation(
+        aicx_home,
+        query,
+        user_limit,
+        project_filters,
+        frame_kind_filter,
+        kind_filter,
+        post_filters,
+    )
+    .map(|(filtered, _)| filtered)
+}
+
+fn search_filtered_with_generation(
+    aicx_home: &Path,
+    query: &str,
+    user_limit: usize,
+    project_filters: &[Option<&str>],
+    frame_kind_filter: Option<FrameKind>,
+    kind_filter: Option<&str>,
+    post_filters: &SemanticSearchFilters,
+) -> Result<(FilteredSemanticOutcome, Option<SearchCoverageGeneration>), SemanticError> {
     let fetch_limit = semantic_fetch_limit(user_limit, frame_kind_filter, post_filters);
 
-    let (outcome, candidate_boundary) = try_semantic_search_with_boundary(
+    let SearchCandidates {
+        outcome,
+        boundary: candidate_boundary,
+        coverage_generation,
+    } = try_semantic_search_with_boundary(
         aicx_home,
         query,
         fetch_limit,
@@ -3846,7 +3874,6 @@ pub fn try_semantic_search_filtered(
         backend_label,
         model_id,
         retrieval_status,
-        coverage_generation,
     } = outcome;
 
     let examined = results.len();
@@ -3872,17 +3899,17 @@ pub fn try_semantic_search_filtered(
             })
     });
 
-    Ok(FilteredSemanticOutcome {
+    let filtered = FilteredSemanticOutcome {
         outcome: SemanticSearchOutcome {
             results: filtered,
             scanned,
             backend_label,
             model_id,
             retrieval_status,
-            coverage_generation,
         },
         diagnostic,
-    })
+    };
+    Ok((filtered, coverage_generation))
 }
 
 fn apply_default_semantic_quality(
@@ -5884,7 +5911,9 @@ mod tests {
             }
         }
 
-        let (outcome, _) = search_res.expect("read-only published generation must be searchable");
+        let outcome = search_res
+            .expect("read-only published generation must be searchable")
+            .outcome;
         assert_eq!(outcome.results.len(), 1);
         assert!(
             !lock_created,

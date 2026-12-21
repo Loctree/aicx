@@ -1505,22 +1505,23 @@ impl AicxMcpServer {
             self.mark_embedder_unavailable(Instant::now(), MCP_EMBEDDER_NEGATIVE_TTL);
         }
         telemetry.apply(&quality, &query, &request, &mut pass).await;
-        let crate::search_engine::FilteredSemanticOutcome {
-            outcome,
-            diagnostic: pushdown_diagnostic,
-        } = pass.filtered;
-        let scanned = outcome.scanned;
-        let backend_label = outcome.backend_label;
-        let retrieval_status = outcome.retrieval_status.clone();
-        let (results, mut coverage) = tokio::task::spawn_blocking({
+        let (filtered, mut coverage) = tokio::task::spawn_blocking({
             let coverage_home = aicx_home.clone();
             move || {
-                let coverage = outcome.search_coverage(&coverage_home);
-                (outcome.results, coverage)
+                let coverage = pass.search_coverage(&coverage_home);
+                (pass.filtered, coverage)
             }
         })
         .await
         .map_err(|_| McpError::internal_error("search coverage worker failed", None))?;
+        let crate::search_engine::FilteredSemanticOutcome {
+            outcome,
+            diagnostic: pushdown_diagnostic,
+        } = filtered;
+        let scanned = outcome.scanned;
+        let backend_label = outcome.backend_label;
+        let retrieval_status = outcome.retrieval_status.clone();
+        let results = outcome.results;
         let eligible = results
             .iter()
             .filter(|result| kind_filter_dir.is_none_or(|kind| result.kind == kind))

@@ -413,7 +413,8 @@ impl SearchScreen {
                     results,
                     scanned,
                     backend_label,
-                    ..
+                    model_id: _,
+                    retrieval_status: _,
                 } = filtered.outcome;
                 self.scanned = scanned;
                 self.hits = results.into_iter().map(SearchHit::from_fuzzy).collect();
