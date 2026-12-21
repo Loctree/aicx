@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING** for MCP `aicx_search` clients using `since: "YYYY-MM-DD"`.
+  The value is now an inclusive lower date bound, matching CLI `aicx search
+  --since`. Use `date: "YYYY-MM-DD"` to select one day or combine `since`
+  with `until` for a closed range.
+
 ## [0.17.4] - 2026-12-21
 
 ### Fixed
