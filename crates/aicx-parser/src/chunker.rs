@@ -1218,11 +1218,15 @@ fn strip_signal_bullet(line: &str) -> &str {
 }
 
 pub(crate) fn is_intent_line(line: &str) -> bool {
-    let lower = line.to_lowercase();
-    lower.starts_with("intent:")
-        || lower.starts_with("[intent]")
+    let folded = crate::sanitize::fold_diacritics(line);
+    folded.starts_with("intent:")
+        || folded.starts_with("[intent]")
         || severity_marker(line).is_some()
-        || intent_keywords().iter().any(|kw| lower.contains(kw))
+        || phrases()
+            .folded()
+            .intent
+            .iter()
+            .any(|kw| folded.contains(kw))
 }
 
 fn severity_marker(line: &str) -> Option<&'static str> {
@@ -1289,8 +1293,12 @@ fn extract_result_lines(entries: &[&TimelineEntry]) -> Vec<SignalItem> {
 }
 
 pub fn is_result_line(line: &str) -> bool {
-    let lower = line.to_lowercase();
-    result_keywords().iter().any(|kw| lower.contains(kw))
+    let folded = crate::sanitize::fold_diacritics(line);
+    phrases()
+        .folded()
+        .result_keywords
+        .iter()
+        .any(|kw| folded.contains(kw))
 }
 
 pub fn normalize_key(s: &str) -> String {
@@ -2960,5 +2968,17 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn is_intent_line_and_is_result_line_fold_polish_diacritics_and_mixed_case() {
+        // Embedded keywords fold across diacritic, ASCII, and mixed-case variants.
+        assert!(is_intent_line("Mam pomysł na nowy moduł"));
+        assert!(is_intent_line("MAM POMYSL na nowy modul"));
+        assert!(is_intent_line("mam pomysŁ na nowy moduł"));
+        assert!(is_intent_line("Proponuję uprościć parser"));
+        assert!(is_intent_line("PROPONUJE uproscic parser"));
+        assert!(is_result_line("Wszystko działa poprawnie"));
+        assert!(is_result_line("WSZYSTKO DZIALA poprawnie"));
     }
 }

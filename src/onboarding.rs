@@ -89,15 +89,15 @@ const SOURCE_FILE_CAP: usize = 2_000;
 const SOURCE_ENTRY_CAP: usize = 20_000;
 const SOURCE_WALK_DEPTH: usize = 8;
 
-const SUGGESTION_SESSION_CAP: usize = 30;
-const SUGGESTION_UTTERANCE_CAP: usize = 400;
-const SUGGESTION_BUDGET: Duration = Duration::from_millis(150);
+const SUGGESTION_SESSION_CAP: usize = 200;
+const SUGGESTION_UTTERANCE_CAP: usize = 8_000;
+const SUGGESTION_BUDGET: Duration = Duration::from_millis(2_500);
 /// Enough for the opening turns of a session and small enough to parse inside
 /// the budget. Active sessions run to many megabytes; their head still parses.
 const SUGGESTION_HEAD_BYTES: u64 = 256 * 1024;
 const RECENT_WALK_DEPTH: usize = 5;
-const RECENT_DIR_FANOUT: usize = 3;
-const RECENT_DIR_ENTRY_CAP: usize = 256;
+const RECENT_DIR_FANOUT: usize = 16;
+const RECENT_DIR_ENTRY_CAP: usize = 2_048;
 /// A longer message is a worker prompt or a paste, not how this person talks.
 const UTTERANCE_MESSAGE_BYTE_CAP: usize = 4_000;
 const UTTERANCE_MESSAGE_LINE_CAP: usize = 12;
@@ -2681,20 +2681,148 @@ fn collect_recent_sessions(
     }
 }
 
+enum SuggestionSource {
+    Extract(PathBuf),
+    Raw(RecentSession),
+}
+
+fn interleave_by_mtime<T>(mut buckets: Vec<Vec<(SystemTime, T)>>, cap: usize) -> Vec<T> {
+    for bucket in &mut buckets {
+        // Sort ascending so `pop()` yields newest-first in O(1).
+        bucket.sort_by_key(|item| item.0);
+    }
+    // Order agents by their newest item first so the freshest agent starts.
+    buckets.retain(|bucket| !bucket.is_empty());
+    buckets.sort_by_key(|bucket| std::cmp::Reverse(bucket.last().map(|x| x.0)));
+
+    let total: usize = buckets.iter().map(Vec::len).sum();
+    let mut out = Vec::with_capacity(cap.min(total));
+    while out.len() < cap {
+        let mut pushed = false;
+        for bucket in &mut buckets {
+            if out.len() >= cap {
+                break;
+            }
+            if let Some((_, item)) = bucket.pop() {
+                out.push(item);
+                pushed = true;
+            }
+        }
+        if !pushed {
+            break;
+        }
+    }
+    out
+}
+
 fn recent_sessions(user_home: &Path, deadline: Instant) -> Vec<RecentSession> {
-    let mut found = Vec::new();
+    let mut buckets: Vec<Vec<(SystemTime, RecentSession)>> = Vec::new();
     for kind in AgentKind::ALL {
+        if Instant::now() >= deadline {
+            break;
+        }
         // A SQLite store has no bounded read: it would be copied out whole.
         if matches!(kind, AgentKind::Agy) {
             continue;
         }
+        let mut agent_found = Vec::new();
         for root in kind.session_roots(user_home) {
-            collect_recent_sessions(&root, kind, deadline, &mut found);
+            collect_recent_sessions(&root, kind, deadline, &mut agent_found);
+        }
+        if !agent_found.is_empty() {
+            buckets.push(agent_found.into_iter().map(|s| (s.modified, s)).collect());
         }
     }
-    found.sort_by_key(|right| std::cmp::Reverse(right.modified));
-    found.truncate(SUGGESTION_SESSION_CAP);
-    found
+    interleave_by_mtime(buckets, SUGGESTION_SESSION_CAP)
+}
+
+fn extract_suggestion_sources(home: &Path, deadline: Instant) -> Vec<SuggestionSource> {
+    const EXTRACT_AGENTS: &[&str] = &[
+        "codescribe",
+        "claude",
+        "codex",
+        "agy",
+        "gemini",
+        "grok",
+        "omp",
+        "cursor",
+        "copilot",
+        "junie",
+        "kimi",
+    ];
+    let extracts_root = home.join("extracts");
+    if !extracts_root.is_dir() {
+        return Vec::new();
+    }
+    let mut buckets: Vec<Vec<(SystemTime, SuggestionSource)>> = Vec::new();
+    for agent in EXTRACT_AGENTS {
+        if Instant::now() >= deadline {
+            break;
+        }
+        let dir = extracts_root.join(agent);
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut conv_files: Vec<(SystemTime, PathBuf)> = Vec::new();
+        let mut md_files: Vec<(SystemTime, PathBuf)> = Vec::new();
+        for entry in entries.flatten().take(RECENT_DIR_ENTRY_CAP * 4) {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if !ft.is_file() {
+                continue;
+            }
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !name.ends_with(".md") {
+                continue;
+            }
+            let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
+                continue;
+            };
+            if name.ends_with("_conversation.md") {
+                conv_files.push((modified, path));
+            } else {
+                md_files.push((modified, path));
+            }
+        }
+        let chosen = if !conv_files.is_empty() {
+            conv_files
+        } else {
+            md_files
+        };
+        if !chosen.is_empty() {
+            buckets.push(
+                chosen
+                    .into_iter()
+                    .map(|(modified, path)| (modified, SuggestionSource::Extract(path)))
+                    .collect(),
+            );
+        }
+    }
+    interleave_by_mtime(buckets, SUGGESTION_SESSION_CAP)
+}
+
+fn suggestion_sources(home: &Path, user_home: &Path, deadline: Instant) -> Vec<SuggestionSource> {
+    let mut sources = extract_suggestion_sources(home, deadline);
+    if sources.len() >= SUGGESTION_SESSION_CAP || Instant::now() >= deadline {
+        return sources;
+    }
+    let remaining = SUGGESTION_SESSION_CAP.saturating_sub(sources.len());
+    let raw = recent_sessions(user_home, deadline);
+    sources.extend(raw.into_iter().take(remaining).map(SuggestionSource::Raw));
+    sources
+}
+
+fn extract_doc_user_messages(path: &Path) -> Option<Vec<String>> {
+    let file = crate::sanitize::open_file_validated(path).ok()?;
+    let mut bytes = Vec::new();
+    let mut reader = file.take(SUGGESTION_HEAD_BYTES);
+    reader.read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    Some(crate::intents::extract_user_messages_from_document(&text))
 }
 
 /// Read up to `SUGGESTION_HEAD_BYTES`, cut back to a whole line.
@@ -2755,10 +2883,35 @@ fn session_user_messages(session: &RecentSession) -> Option<Vec<String>> {
                         &entry.message,
                     )
                     && !crate::sanitize::is_self_echo(&entry.message)
+                    && !crate::intents::is_dispatch_brief(&entry.message)
             })
             .map(|entry| entry.message)
             .collect(),
     )
+}
+
+fn is_boilerplate_utterance_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("from:")
+        || lower.starts_with("kind:")
+        || lower.starts_with("severity:")
+        || lower.starts_with("wall time:")
+        || lower.starts_with("addressed to:")
+        || lower.starts_with("queue copy:")
+        || lower.starts_with("other live channels")
+        || lower.starts_with("[also sent to:")
+        || lower.starts_with("also sent to:")
+        || lower.starts_with("no text is attached to this queue notice")
+        || lower.starts_with("read the output file to retrieve the result:")
+        || lower.starts_with("briefly inform the user about the task result")
+        || lower.starts_with("extra usage or upgrade your plan:")
+        || lower.starts_with("if this persists, run")
+        || lower.starts_with("learn more about ")
+        || (lower.starts_with("used ") && trimmed.contains(" · "))
 }
 
 /// The lines of a message that read as something a person typed.
@@ -2781,6 +2934,7 @@ fn utterance_lines(message: &str) -> Vec<&str> {
         .filter(|line| {
             line.chars().count() <= UTTERANCE_LINE_CHAR_CAP
                 && intent_line_modality("user", line) != IntentLineModality::PastedReference
+                && !is_boilerplate_utterance_line(line)
         })
         .collect()
 }
@@ -2789,23 +2943,67 @@ fn utterance_lines(message: &str) -> Vec<&str> {
 struct OpenerTally {
     count: usize,
     question_lines: usize,
+    surface_counts: HashMap<String, usize>,
     sample_line: String,
 }
 
-/// Tally the first two and three words of a line. Stops at the first token that
-/// is not a plain word, so code and paths never become a phrase.
+impl OpenerTally {
+    fn preferred_surface(&self, fallback: &str) -> String {
+        self.surface_counts
+            .iter()
+            .max_by(|(left_phrase, left_count), (right_phrase, right_count)| {
+                left_count
+                    .cmp(right_count)
+                    .then_with(|| (!left_phrase.is_ascii()).cmp(&(!right_phrase.is_ascii())))
+                    .then_with(|| right_phrase.cmp(left_phrase))
+            })
+            .map(|(phrase, _)| phrase.clone())
+            .unwrap_or_else(|| fallback.to_string())
+    }
+}
+
+/// Tally the first two and three words of a line under their diacritic-folded
+/// key while retaining surface-form counts so the most common spelling wins as
+/// the display label. Stops at the first token that is not a plain prose word,
+/// so metadata keys (`from:`, `Severity:`), mentions (`@all`), paths, and code
+/// never become a phrase.
 fn tally_openers(line: &str, openers: &mut HashMap<String, OpenerTally>) {
-    let words: Vec<String> = line
+    const PROSE_EDGE_PUNCT: &[char] = &[
+        ',', '.', '?', '!', ';', '"', '\'', '(', ')', '„', '”', '«', '»', '—', '–',
+    ];
+    if line
         .split_whitespace()
         .take(3)
-        .map(|word| word.trim_matches(|ch: char| !ch.is_alphanumeric()))
-        .take_while(|word| !word.is_empty() && word.chars().all(char::is_alphabetic))
+        .any(|word| word.ends_with(':'))
+    {
+        return;
+    }
+    let surface_words: Vec<String> = line
+        .split_whitespace()
+        .take(3)
+        .map(|word| word.trim_matches(PROSE_EDGE_PUNCT))
+        .take_while(|word| {
+            !word.is_empty()
+                && word.chars().all(char::is_alphabetic)
+                && !(word.chars().count() >= 2 && word.chars().all(char::is_uppercase))
+        })
         .map(str::to_lowercase)
         .collect();
-    for size in 2..=words.len() {
-        let tally = openers.entry(words[..size].join(" ")).or_default();
+    if surface_words.len() < 2 {
+        return;
+    }
+    let folded_words: Vec<String> = surface_words
+        .iter()
+        .map(|word| crate::sanitize::fold_diacritics(word))
+        .collect();
+    let is_question = line.ends_with('?');
+    for size in 2..=surface_words.len() {
+        let folded_key = folded_words[..size].join(" ");
+        let surface_phrase = surface_words[..size].join(" ");
+        let tally = openers.entry(folded_key).or_default();
         tally.count += 1;
-        if line.ends_with('?') {
+        *tally.surface_counts.entry(surface_phrase).or_insert(0) += 1;
+        if is_question {
             tally.question_lines += 1;
         }
         if tally.sample_line.is_empty() {
@@ -2821,18 +3019,22 @@ fn rank_openers(
     openers: &HashMap<String, OpenerTally>,
     known: &BTreeSet<String>,
 ) -> Vec<CandidateOpener> {
+    let known_folded: BTreeSet<String> = known
+        .iter()
+        .map(|phrase| crate::sanitize::fold_diacritics(phrase.trim()))
+        .collect();
     let mut ranked: Vec<CandidateOpener> = openers
         .iter()
         .filter(|(phrase, tally)| {
             let longer_prefix = format!("{phrase} ");
             tally.count >= 2
-                && !known.contains(phrase.as_str())
+                && !known_folded.contains(phrase.as_str())
                 && !openers.iter().any(|(longer, other)| {
                     other.count == tally.count && longer.starts_with(&longer_prefix)
                 })
         })
-        .map(|(phrase, tally)| CandidateOpener {
-            phrase: phrase.clone(),
+        .map(|(folded_phrase, tally)| CandidateOpener {
+            phrase: tally.preferred_surface(folded_phrase),
             count: tally.count,
             suggested_bucket: if tally.question_lines * 2 > tally.count {
                 "question_markers"
@@ -2870,14 +3072,19 @@ fn discover_phrase_suggestions_in(
     let mut suggestions = PhraseSuggestions::default();
     let mut samples_per_type: HashMap<&'static str, usize> = HashMap::new();
     let mut openers: HashMap<String, OpenerTally> = HashMap::new();
-    // Half the budget at most for finding files, so some is left to read them.
-    for session in recent_sessions(user_home, started + budget / 2) {
+    // At most half the budget for discovering sessions, leaving the rest for
+    // parsing and classifying utterances.
+    for source in suggestion_sources(home, user_home, started + budget / 2) {
         if suggestions.scanned_utterances >= SUGGESTION_UTTERANCE_CAP
             || (suggestions.scanned_sessions > 0 && Instant::now() >= deadline)
         {
             break;
         }
-        let Some(messages) = session_user_messages(&session) else {
+        let messages = match &source {
+            SuggestionSource::Extract(path) => extract_doc_user_messages(path),
+            SuggestionSource::Raw(session) => session_user_messages(session),
+        };
+        let Some(messages) = messages else {
             continue;
         };
         suggestions.scanned_sessions += 1;
@@ -2917,7 +3124,7 @@ fn discover_phrase_suggestions_in(
     ]
     .into_iter()
     .flatten()
-    .map(|phrase| phrase.trim().to_lowercase())
+    .map(|phrase| crate::sanitize::fold_diacritics(phrase.trim()))
     .collect();
     suggestions.candidate_openers = rank_openers(&openers, &known);
     suggestions
@@ -5008,6 +5215,82 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&user_home).unwrap();
         assert!(build_initial_index(&home, &user_home).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn openers_merge_diacritic_and_ascii_counts_and_keep_most_common_surface() {
+        let mut openers = HashMap::new();
+        tally_openers("zróbmy nowy raport", &mut openers);
+        tally_openers("Zróbmy nowy endpoint", &mut openers);
+        tally_openers("zrobmy nowy parser", &mut openers);
+        tally_openers("From: User (typed)", &mut openers);
+        tally_openers("Also sent to: 5 (staś)", &mut openers);
+        tally_openers("OTHER LIVE CHANNELS AT CAPTURE CLOSE", &mut openers);
+
+        let known = BTreeSet::new();
+        let ranked = rank_openers(&openers, &known);
+        assert_eq!(ranked.len(), 1, "{ranked:?}");
+        assert_eq!(ranked[0].phrase, "zróbmy nowy");
+        assert_eq!(ranked[0].count, 3);
+
+        // Filtering against `known` works across diacritic/ASCII differences.
+        let known_ascii = BTreeSet::from(["zrobmy nowy".to_string()]);
+        assert!(rank_openers(&openers, &known_ascii).is_empty());
+    }
+
+    #[test]
+    fn discovery_scans_beyond_legacy_30_session_and_400_utterance_caps() {
+        let root = scratch_dir("beyond-caps");
+        let home = root.join("aicx");
+        let user_home = root.join("user");
+        std::fs::create_dir_all(&home).unwrap();
+
+        // Write 35 Claude sessions with 15 lines each (525 utterances total) across
+        // 3 project directories. Put the recurring unknown opener in the oldest 5
+        // sessions (sessions 0..5, i.e., past the old 30-session and 400-utterance caps!).
+        let base_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        for idx in 0..35usize {
+            let dir = user_home.join(format!(".claude/projects/proj-{}", idx % 3));
+            std::fs::create_dir_all(&dir).unwrap();
+            let session_id = format!("99999999-9999-4999-8999-{idx:012}");
+            let path = dir.join(format!("{session_id}.jsonl"));
+            let mut body = String::new();
+            for line_idx in 0..15usize {
+                let text = if idx < 5 && line_idx == 0 {
+                    if idx % 2 == 0 {
+                        "dopracujmy jeszcze ten układ"
+                    } else {
+                        "dopracujmy jeszcze ten uklad"
+                    }
+                } else {
+                    "ok"
+                };
+                let row = serde_json::json!({
+                    "type": "user",
+                    "cwd": "/tmp/demo",
+                    "sessionId": session_id,
+                    "timestamp": format!("2026-12-18T10:00:{line_idx:02}.000Z"),
+                    "message": { "role": "user", "content": text },
+                });
+                body.push_str(&format!("{row}\n"));
+            }
+            std::fs::write(&path, body).unwrap();
+            let mtime = filetime::FileTime::from_system_time(
+                base_time + Duration::from_secs((idx as u64) * 60),
+            );
+            filetime::set_file_mtime(&path, mtime).unwrap();
+        }
+
+        let found = discover_phrase_suggestions_in(&home, &user_home, Duration::from_secs(10));
+        assert_eq!(found.scanned_sessions, 35);
+        assert_eq!(found.scanned_utterances, 525);
+        let opener = found
+            .candidate_openers
+            .iter()
+            .find(|c| c.phrase == "dopracujmy jeszcze ten")
+            .expect("merged opener from sessions past the old cap should surface");
+        assert_eq!(opener.count, 5);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
