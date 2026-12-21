@@ -621,7 +621,7 @@ pub struct SearchParams {
     pub agent: Option<String>,
     /// Optional date filter (single day or range)
     pub date: Option<String>,
-    /// Optional lower date bound or single-day shorthand
+    /// Optional inclusive lower date bound
     pub since: Option<String>,
     /// Optional upper date bound
     pub until: Option<String>,
@@ -1125,13 +1125,14 @@ fn build_mcp_semantic_filters(
     score: Option<u8>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> McpSemanticFilterBuild {
-    // Date filter (explicit `date` or shorthand `since`) wins over
-    // `--hours`, preserving the legacy precedence.
-    let date_effective = params.date.clone().or(params.since.clone());
-    let (date_lo, date_hi) = if let Some(ref date_filter) = date_effective {
+    // Like the CLI, explicit date wins over bounds, and bounds win over hours.
+    let (date_lo, date_hi) = if let Some(date_filter) = &params.date {
         parse_date_filter_mcp(date_filter)
+    } else if let Some(since) = params.since.as_deref().filter(|since| since.contains("..")) {
+        let (lo, hi) = parse_date_filter_mcp(since);
+        (lo, params.until.clone().or(hi))
     } else {
-        (None, params.until.clone())
+        (params.since.clone(), params.until.clone())
     };
     let hours = params.hours.unwrap_or(0);
     let hours_cutoff = if hours > 0 && date_lo.is_none() && date_hi.is_none() {

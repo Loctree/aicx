@@ -634,7 +634,7 @@ pub(super) fn load_catalog_feed(
                 }
             }
         };
-        if let ConversationCoverage::BoundedProjection { skipped_records } = coverage {
+        if let ConversationCoverage::BoundedProjection { skipped_records } = coverage.base() {
             let note = format!(
                 "bounded_projection source_ref={} skipped_oversized_records={skipped_records}; cached coverage is not CompleteVisible",
                 diagnostic_source_ref(&row.entry)

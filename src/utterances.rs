@@ -22,7 +22,7 @@ use serde::Serialize;
 /// Process status for a settlement that must not be treated as complete.
 pub const REFUSAL_EXIT_CODE: i32 = 2;
 
-/// One session is read whole or not at all. Larger sources are omitted.
+/// Switch to the bounded projection above this per-session size.
 pub const SESSION_BYTE_BUDGET: u64 = 32 * 1024 * 1024;
 
 /// Clock skew kept before the window start, in hours.
@@ -52,7 +52,7 @@ pub struct SpokenFrame {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum HoleReason {
     Unreadable,
-    /// The source was over [`SESSION_BYTE_BUDGET`] and was not parsed.
+    /// The reader did not produce any frames from this source.
     Omitted,
     /// The parser did not return the whole visible conversation.
     Partial,
@@ -105,7 +105,7 @@ impl Settlement {
         for hole in &self.holes {
             let why = match hole.reason {
                 HoleReason::Unreadable => "could not be read",
-                HoleReason::Omitted => "omitted whole; it was over the session byte budget",
+                HoleReason::Omitted => "omitted whole because it could not be read",
                 HoleReason::Partial => "was not read whole",
             };
             reasons.push(format!(
@@ -322,28 +322,24 @@ pub fn settle_catalog(aicx_home: &Path, filters: &[String], window: Window) -> R
             continue;
         }
         coverage.total_sessions += 1;
-        if source_exceeds_budget(&entry) {
-            *coverage
-                .skipped
-                .entry("session_byte_budget".into())
-                .or_default() += 1;
-            reads.push(SessionRead::Hole(hole_from(&entry, HoleReason::Omitted)));
-            continue;
-        }
-        match crate::source_index::read_catalog_conversation_checked_at(aicx_home, &entry) {
+        match crate::source_index::read_conversation_with_budget(
+            aicx_home,
+            &entry,
+            SESSION_BYTE_BUDGET,
+        ) {
             Err(error) => {
                 *coverage
                     .skipped
                     .entry(source_failure_reason(&error).into())
                     .or_default() += 1;
-                reads.push(SessionRead::Hole(hole_from(&entry, HoleReason::Unreadable)));
+                reads.push(SessionRead::Hole(hole_from(&entry, HoleReason::Omitted)));
             }
-            Ok((path, frames, _scope, source_coverage)) => {
+            Ok((path, frames, _scope, source_coverage, _)) => {
                 coverage.scanned_sessions += 1;
                 let details = source_coverage.details();
                 if details != Default::default() {
                     reads.push(SessionRead::Hole(hole_from(&entry, HoleReason::Partial)));
-                    coverage.details.merge(&details);
+                    coverage.merge_source_details(&details);
                 }
                 let project = entry.project.clone().unwrap_or_default();
                 let source_path = path.display().to_string();
@@ -380,15 +376,6 @@ fn hole_from(entry: &crate::catalog::CatalogEntry, reason: HoleReason) -> Sessio
         project: entry.project.clone().unwrap_or_default(),
         reason,
     }
-}
-
-fn source_exceeds_budget(entry: &crate::catalog::CatalogEntry) -> bool {
-    let len = entry.source_len.or_else(|| {
-        std::fs::metadata(&entry.source_path)
-            .ok()
-            .map(|meta| meta.len())
-    });
-    matches!(len, Some(len) if len > SESSION_BYTE_BUDGET)
 }
 
 fn source_file_mtime(path: &Path) -> Option<DateTime<Utc>> {
