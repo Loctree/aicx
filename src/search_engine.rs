@@ -4479,17 +4479,48 @@ pub fn fuzzy_search_with_post_filters(
     frame_kind: Option<FrameKind>,
     post_filters: &SemanticSearchFilters,
 ) -> anyhow::Result<(Vec<crate::rank::FuzzyResult>, usize)> {
+    let (results, scanned, _) = fuzzy_search_with_coverage(
+        aicx_home,
+        query,
+        limit,
+        project_scopes,
+        frame_kind,
+        post_filters,
+    )?;
+    Ok((results, scanned))
+}
+
+pub fn fuzzy_search_with_coverage(
+    aicx_home: &Path,
+    query: &str,
+    limit: usize,
+    project_scopes: &[Option<&str>],
+    frame_kind: Option<FrameKind>,
+    post_filters: &SemanticSearchFilters,
+) -> anyhow::Result<(
+    Vec<crate::rank::FuzzyResult>,
+    usize,
+    Option<FilterPushdownDiagnostic>,
+)> {
     let fetch_limit = fuzzy_fetch_limit(limit, post_filters.is_active());
     let (mut results, scanned) =
         crate::rank::fuzzy_search_store(aicx_home, query, fetch_limit, project_scopes, frame_kind)?;
+    let examined = results.len();
     apply_fuzzy_post_filters(&mut results, post_filters);
+    let diagnostic = partial_pushdown_diagnostic(
+        post_filters.is_active(),
+        examined,
+        results.len(),
+        limit,
+        fetch_limit,
+    );
     // Doctrine 2026-07-23: filesystem-fuzzy is the last resort when no
     // hybrid index exists. Recency-ranked literal — not letter-soup of
     // stale cards burying a same-day plan (operator repro: 2026-03 over
     // 2026-07-22).
     apply_recency_prior(&mut results);
     results.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| b.date.cmp(&a.date)));
-    Ok((results, scanned))
+    Ok((results, scanned, diagnostic))
 }
 
 /// Shared "finalize" step for fuzzy/semantic result sets: optional kind retain,
