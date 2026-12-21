@@ -7938,11 +7938,11 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
                     Err(_) => telemetry.skip("could not initialize optional HTTP runtime"),
                 }
             }
+            coverage = pass.search_coverage(&root);
             let aicx::search_engine::FilteredSemanticOutcome {
                 outcome,
                 diagnostic,
             } = pass.filtered;
-            coverage = outcome.search_coverage(&root);
             let status = (
                 outcome.backend_label,
                 outcome.model_id.clone(),
