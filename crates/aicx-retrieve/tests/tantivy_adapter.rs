@@ -385,3 +385,119 @@ fn scan_chunks_returns_stored_bodies_and_honors_the_predicate() {
         .expect("scan chunks with a cap");
     assert_eq!(capped.len(), 1, "limit must bound the returned set");
 }
+
+#[test]
+fn open_existing_never_creates_or_touches_meta_lock_and_refuses_writes() {
+    let temp = TempDir::new().expect("create temp index dir");
+    let mut writer = TantivyAdapter::new(temp.path().to_path_buf()).expect("open writer");
+    writer
+        .build(&[chunk(
+            0,
+            "quartz sandbox readonly verification payload",
+            "codex",
+        )])
+        .expect("build index");
+    let expected_commit = writer.commit_id().clone();
+    drop(writer);
+
+    let index_dir = temp.path().join(TANTIVY_INDEX_DIR);
+    let meta_lock = index_dir.join(".tantivy-meta.lock");
+    if meta_lock.exists() {
+        fs::remove_file(&meta_lock).expect("remove .tantivy-meta.lock");
+    }
+
+    #[cfg(unix)]
+    let restored_perms = {
+        use std::os::unix::fs::PermissionsExt;
+        for entry in fs::read_dir(&index_dir).expect("read index dir") {
+            let path = entry.expect("entry").path();
+            if path.is_file() {
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o444))
+                    .expect("chmod file read-only");
+            }
+        }
+        fs::set_permissions(&index_dir, fs::Permissions::from_mode(0o555))
+            .expect("chmod dir read-only");
+        true
+    };
+
+    let reader_res = TantivyAdapter::open_existing(temp.path().to_path_buf());
+    let query_res = reader_res.as_ref().map(|reader| {
+        (
+            reader.commit_id().clone(),
+            reader.doc_count(),
+            reader.query(&query("quartz", 5)),
+            reader.scan_metadata(10, |_| true),
+            reader
+                .index
+                .writer_with_num_threads::<tantivy::TantivyDocument>(1, 15_000_000),
+        )
+    });
+    let lock_created = meta_lock.exists();
+
+    #[cfg(unix)]
+    if restored_perms {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&index_dir, fs::Permissions::from_mode(0o755))
+            .expect("restore dir perms");
+        for entry in fs::read_dir(&index_dir).expect("read index dir") {
+            let path = entry.expect("entry").path();
+            if path.is_file() {
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o644))
+                    .expect("restore file perms");
+            }
+        }
+    }
+
+    let (commit_id, doc_count, hits_res, meta_res, writer_attempt) =
+        query_res.expect("read-only open_existing must succeed without write access");
+    assert_eq!(commit_id, expected_commit);
+    assert_eq!(doc_count, 1);
+    assert_eq!(hits_res.expect("read-only query").len(), 1);
+    assert_eq!(meta_res.expect("read-only scan_metadata").len(), 1);
+    assert!(
+        !lock_created,
+        "read-only open_existing must not create .tantivy-meta.lock"
+    );
+
+    let write_err = anyhow::Error::from(
+        writer_attempt
+            .err()
+            .expect("read-only adapter must refuse acquiring an index writer"),
+    );
+    assert!(
+        aicx_retrieve::is_access_denied_error(&write_err),
+        "writer refusal must surface as access-denied, got: {write_err:#}"
+    );
+}
+
+#[test]
+fn is_access_denied_error_detects_io_and_tantivy_permission_errors() {
+    let io_perm = anyhow::Error::from(std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        "EPERM on .tantivy-meta.lock",
+    ))
+    .context("open existing tantivy index");
+    assert!(aicx_retrieve::is_access_denied_error(&io_perm));
+
+    let io_rofs = anyhow::Error::from(std::io::Error::new(
+        std::io::ErrorKind::ReadOnlyFilesystem,
+        "EROFS on sandbox mount",
+    ));
+    assert!(aicx_retrieve::is_access_denied_error(&io_rofs));
+
+    let tantivy_lock_perm = anyhow::Error::from(tantivy::TantivyError::LockFailure(
+        tantivy::directory::error::LockError::wrap_io_error(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Operation not permitted",
+        )),
+        None,
+    ));
+    assert!(aicx_retrieve::is_access_denied_error(&tantivy_lock_perm));
+
+    let not_found = anyhow::Error::from(std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        "missing meta.json",
+    ));
+    assert!(!aicx_retrieve::is_access_denied_error(&not_found));
+}

@@ -874,6 +874,15 @@ pub enum SemanticError {
         reason: String,
         recommendation: String,
     },
+    /// Index artifacts could not be opened due to filesystem permissions or a
+    /// read-only/sandboxed execution environment (`EPERM`/`EACCES`/`EROFS`).
+    /// Distinct from [`Self::IndexCorrupt`]: do not suggest rebuilding a healthy
+    /// index when access is blocked.
+    IndexAccessDenied {
+        path: std::path::PathBuf,
+        reason: String,
+        recommendation: String,
+    },
     /// Index file exists but cannot be read or parsed.
     IndexCorrupt {
         path: std::path::PathBuf,
@@ -932,6 +941,7 @@ impl SemanticError {
             | Self::EmbedderUnavailable { reason, .. }
             | Self::IndexNotBuilt { reason, .. }
             | Self::IndexBusy { reason, .. }
+            | Self::IndexAccessDenied { reason, .. }
             | Self::IndexCorrupt { reason, .. }
             | Self::RetrievalManifestMissing { reason, .. }
             | Self::RetrievalManifestStale { reason, .. }
@@ -950,6 +960,7 @@ impl SemanticError {
             | Self::EmbedderUnavailable { recommendation, .. }
             | Self::IndexNotBuilt { recommendation, .. }
             | Self::IndexBusy { recommendation, .. }
+            | Self::IndexAccessDenied { recommendation, .. }
             | Self::IndexCorrupt { recommendation, .. }
             | Self::RetrievalManifestMissing { recommendation, .. }
             | Self::RetrievalManifestStale { recommendation, .. }
@@ -968,6 +979,7 @@ impl SemanticError {
             Self::EmbedderUnavailable { .. } => "embedder_unavailable",
             Self::IndexNotBuilt { .. } => "index_not_built",
             Self::IndexBusy { .. } => "index_busy",
+            Self::IndexAccessDenied { .. } => "index_access_denied",
             Self::IndexCorrupt { .. } => "index_corrupt",
             Self::RetrievalManifestMissing { .. } => "retrieval_manifest_missing",
             Self::RetrievalManifestStale { .. } => "retrieval_manifest_stale",
@@ -1057,9 +1069,27 @@ fn invalid_lexical_query(err: &anyhow::Error) -> Option<SemanticError> {
     }
 }
 
+fn is_io_access_denied(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+    )
+}
+
+fn index_access_denied_error(path: &Path, detail: impl std::fmt::Display) -> SemanticError {
+    SemanticError::IndexAccessDenied {
+        path: path.to_path_buf(),
+        reason: format!("published index is blocked by permissions or sandbox: {detail}"),
+        recommendation: "do not rebuild the index — check sandbox or filesystem permissions on the published index path and retry in an unrestricted terminal".into(),
+    }
+}
+
 fn index_query_error(path: &std::path::Path, err: anyhow::Error) -> SemanticError {
     if let Some(invalid) = invalid_lexical_query(&err) {
         return invalid;
+    }
+    if aicx_retrieve::is_access_denied_error(&err) {
+        return index_access_denied_error(path, format_args!("{err:#}"));
     }
     let reason = format!("index query failed: {err}");
     if reason.contains("timed out acquiring shared lock") {
@@ -1371,24 +1401,47 @@ fn open_published_lexical(
     let meta = directory
         .join(aicx_retrieve::TANTIVY_INDEX_DIR)
         .join("meta.json");
-    let invalid = || SemanticError::IndexCorrupt {
+    let invalid = |reason: String| SemanticError::IndexCorrupt {
         path: meta.clone(),
-        reason:
-            "published Tantivy index is missing, unreadable or does not match its lexical commit"
-                .into(),
+        reason,
         recommendation: "inspect the CURRENT generation and its lexical artifact".into(),
     };
     // The adapter also serves writers and would initialize an absent directory.
     // A reader must only open an already committed generation.
-    if !meta.is_file() {
-        return Err(invalid());
+    match std::fs::metadata(&meta) {
+        Ok(stat) if stat.is_file() => {}
+        Ok(_) => {
+            return Err(invalid(
+                "published Tantivy meta.json is not a regular file".into(),
+            ));
+        }
+        Err(err) if is_io_access_denied(&err) => {
+            return Err(index_access_denied_error(&meta, err));
+        }
+        Err(err) => {
+            return Err(invalid(format!(
+                "published Tantivy meta.json is missing or unreadable: {err}"
+            )));
+        }
     }
-    let lexical = aicx_retrieve::TantivyAdapter::open_existing(directory.to_owned())
-        .map_err(|_| invalid())?;
+    let lexical =
+        aicx_retrieve::TantivyAdapter::open_existing(directory.to_owned()).map_err(|err| {
+            if aicx_retrieve::is_access_denied_error(&err) {
+                index_access_denied_error(&meta, format_args!("{err:#}"))
+            } else {
+                invalid(format!("published Tantivy index failed to open: {err:#}"))
+            }
+        })?;
     if lexical.commit_id().0 != manifest.lexical_commit_id
         || lexical.doc_count() != manifest.lexical_doc_count
     {
-        return Err(invalid());
+        return Err(invalid(format!(
+            "published Tantivy index does not match its manifest (commit={} vs {}, docs={} vs {})",
+            lexical.commit_id().0,
+            manifest.lexical_commit_id,
+            lexical.doc_count(),
+            manifest.lexical_doc_count
+        )));
     }
     Ok(lexical)
 }
@@ -1427,30 +1480,47 @@ fn try_lexical_search_native(
         }
     })?;
     let current = hybrid_root.join("CURRENT");
-    let corrupt = || SemanticError::IndexCorrupt {
+    let corrupt = |detail: String| SemanticError::IndexCorrupt {
         path: hybrid_root.clone(),
-        reason: "published lexical generation or its manifest is unreadable".into(),
+        reason: detail,
         recommendation: "inspect CURRENT and the generation's manifest and Tantivy artifacts"
             .into(),
+    };
+    let map_fs_err = |path: &Path, err: std::io::Error| {
+        if is_io_access_denied(&err) {
+            index_access_denied_error(path, err)
+        } else {
+            corrupt(format!(
+                "published lexical generation or its manifest is unreadable: {err}"
+            ))
+        }
     };
     let published = match std::fs::symlink_metadata(&current) {
         Ok(_) => true,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-        Err(_) => return Err(corrupt()),
+        Err(err) => return Err(map_fs_err(&current, err)),
     };
     let gen_dir = crate::vector_index::resolve_hybrid_generation_dir(&hybrid_root);
     if published && gen_dir == hybrid_root {
-        return Err(corrupt());
+        return Err(corrupt(
+            "published CURRENT pointer could not be resolved to a generation directory".into(),
+        ));
     }
     let manifest_path = gen_dir.join("manifest.json");
-    if !manifest_path.try_exists().map_err(|_| corrupt())? {
+    if !manifest_path
+        .try_exists()
+        .map_err(|err| map_fs_err(&manifest_path, err))?
+    {
+        let tantivy_dir = gen_dir.join(aicx_retrieve::TANTIVY_INDEX_DIR);
         if published
-            || gen_dir
-                .join(aicx_retrieve::TANTIVY_INDEX_DIR)
+            || tantivy_dir
                 .try_exists()
-                .map_err(|_| corrupt())?
+                .map_err(|err| map_fs_err(&tantivy_dir, err))?
         {
-            return Err(corrupt());
+            return Err(corrupt(format!(
+                "published lexical generation is missing its manifest at {}",
+                manifest_path.display()
+            )));
         }
         return Err(SemanticError::IndexNotBuilt {
             path: manifest_path.clone(),
@@ -1464,6 +1534,9 @@ fn try_lexical_search_native(
     }
 
     let manifest = aicx_retrieve::Manifest::read_from_path(&manifest_path).map_err(|err| {
+        if aicx_retrieve::is_access_denied_error(&err) {
+            return index_access_denied_error(&manifest_path, format_args!("{err:#}"));
+        }
         SemanticError::RetrievalManifestStale {
             path: manifest_path.clone(),
             reason: format!("could not read retrieval manifest: {err}"),
@@ -1557,11 +1630,17 @@ fn try_lexical_search_native(
         },
     )
     .map_err(|err| {
-        invalid_lexical_query(&err).unwrap_or_else(|| SemanticError::IndexCorrupt {
+        if let Some(invalid) = invalid_lexical_query(&err) {
+            return invalid;
+        }
+        if aicx_retrieve::is_access_denied_error(&err) {
+            return index_access_denied_error(&gen_dir, format_args!("{err:#}"));
+        }
+        SemanticError::IndexCorrupt {
             path: gen_dir.clone(),
             reason: format!("lexical query failed: {err:#}"),
             recommendation: "retry; if it persists rebuild with `aicx index`".to_string(),
-        })
+        }
     })?;
 
     let examined = raw.len();
@@ -1662,14 +1741,17 @@ fn try_lexical_search_native(
         .take(LEXICAL_SNIPPET_RERANK_LIMIT)
         .filter_map(|result| chunk_ids_by_path.get(&result.path).cloned())
         .collect::<Vec<_>>();
-    let snippets =
-        lexical
-            .query_snippets(query, &snippet_ids)
-            .map_err(|err| SemanticError::IndexCorrupt {
+    let snippets = lexical.query_snippets(query, &snippet_ids).map_err(|err| {
+        if aicx_retrieve::is_access_denied_error(&err) {
+            index_access_denied_error(&gen_dir, format_args!("{err:#}"))
+        } else {
+            SemanticError::IndexCorrupt {
                 path: gen_dir.clone(),
                 reason: format!("lexical snippet enrichment failed: {err:#}"),
                 recommendation: "retry; if it persists rebuild with `aicx index`".to_string(),
-            })?;
+            }
+        }
+    })?;
     for result in results.iter_mut().take(LEXICAL_SNIPPET_RERANK_LIMIT) {
         let Some(chunk_id) = chunk_ids_by_path.get(&result.path) else {
             continue;
@@ -2319,6 +2401,9 @@ fn try_semantic_search_native(
     // Touch the file once to surface IO errors early with a readable
     // recommendation.
     if let Err(err) = std::fs::metadata(&path) {
+        if is_io_access_denied(&err) {
+            return Err(index_access_denied_error(&path, err));
+        }
         return Err(SemanticError::IndexCorrupt {
             path: path.clone(),
             reason: format!("cannot stat index file: {err}"),
@@ -5558,6 +5643,11 @@ mod tests {
             reason: "writer holds lock".into(),
             recommendation: "wait for index".into(),
         };
+        let denied = SemanticError::IndexAccessDenied {
+            path: PathBuf::from("/tmp/aicx/indexed/_all/hybrid"),
+            reason: "sandbox EPERM".into(),
+            recommendation: "do not rebuild".into(),
+        };
         let corrupt = SemanticError::IndexCorrupt {
             path: PathBuf::from("/tmp/aicx/indexed/_all/hybrid"),
             reason: "manifest unreadable".into(),
@@ -5572,12 +5662,177 @@ mod tests {
             reason: "model missing".into(),
             recommendation: "hydrate embedder".into(),
         };
-        for err in [&busy, &corrupt, &stale, &embedder] {
+        for err in [&busy, &denied, &corrupt, &stale, &embedder] {
             assert!(
                 !err.allows_filesystem_fallback(),
                 "{} must not fall back to filesystem fuzzy",
                 err.kind()
             );
+        }
+    }
+
+    #[test]
+    fn permission_denied_query_error_is_index_access_denied_not_corrupt() {
+        let err = index_query_error(
+            Path::new("/tmp/aicx/indexed/_all/hybrid/generations/g-1/tantivy_lex"),
+            anyhow::Error::from(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Operation not permitted (os error 1)",
+            ))
+            .context("open existing tantivy index"),
+        );
+
+        assert_eq!(err.kind(), "index_access_denied");
+        assert!(!err.allows_filesystem_fallback());
+        assert!(err.reason().contains("Operation not permitted"));
+        assert!(
+            err.recommendation().contains("do not rebuild"),
+            "permission error must never tell operator to rebuild: {}",
+            err.recommendation()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lexical_search_succeeds_on_readonly_generation_and_classifies_unreadable_meta_honestly() {
+        use aicx_retrieve::{ChunkRef, LexicalIndex, Manifest, TANTIVY_INDEX_DIR, TantivyAdapter};
+        use chrono::Utc;
+        use std::os::unix::fs::PermissionsExt;
+
+        let root =
+            std::env::temp_dir().join(format!("aicx-readonly-lexical-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let hybrid_root = root.join("indexed/_all/hybrid");
+        let gen_id = "g-readonly-lexical-test";
+        let gen_dir = hybrid_root.join("generations").join(gen_id);
+        std::fs::create_dir_all(&gen_dir).expect("create gen_dir");
+        std::fs::write(hybrid_root.join("CURRENT"), format!("{gen_id}\n")).expect("write CURRENT");
+
+        let mut writer = TantivyAdapter::new(gen_dir.clone()).expect("create writer");
+        let commit = writer
+            .build(&[ChunkRef {
+                id: "chunk-ro-1".into(),
+                source_path: root.join("session.md").to_string_lossy().into_owned(),
+                text: "obsidian sandbox lexical proof token".into(),
+                metadata: serde_json::json!({
+                    "agent": "codex",
+                    "date": "20261219",
+                    "project": "Loctree/aicx",
+                    "kind": "conversations",
+                    "preview_lines": ["obsidian sandbox lexical proof token"],
+                }),
+            }])
+            .expect("build lexical");
+        let doc_count = writer.doc_count();
+        drop(writer);
+
+        let now = Utc::now();
+        let manifest = Manifest {
+            schema_version: "2.0".into(),
+            generation_id: gen_id.into(),
+            writer_version: "0.17.3".into(),
+            build_id: "0.17.3".into(),
+            source_chunk_count: doc_count,
+            source_hash_blake3: "deadbeef".into(),
+            semantic_input_contract: None,
+            source_policy_fingerprint: None,
+            dense_payload_blake3: None,
+            dense_payload_identity: None,
+            embedder_model: "none".into(),
+            embedder_url_hash: "none".into(),
+            embedder_dim: 0,
+            embedder_distance: "cosine".into(),
+            dense_count: 0,
+            dense_kind: "none".into(),
+            lexical_commit_id: commit.0,
+            lexical_doc_count: doc_count,
+            build_started_at: now,
+            build_completed_at: now,
+            build_wall_seconds: 0,
+            fusion_algorithm: "rrf".into(),
+            fusion_k: 60,
+        };
+        manifest
+            .write_to_path(&gen_dir.join("manifest.json"))
+            .expect("write manifest");
+
+        let tantivy_dir = gen_dir.join(TANTIVY_INDEX_DIR);
+        let meta_lock = tantivy_dir.join(".tantivy-meta.lock");
+        if meta_lock.exists() {
+            std::fs::remove_file(&meta_lock).expect("remove lock");
+        }
+        for entry in std::fs::read_dir(&tantivy_dir).expect("read tantivy_dir") {
+            let path = entry.expect("entry").path();
+            if path.is_file() {
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444))
+                    .expect("chmod file 0444");
+            }
+        }
+        std::fs::set_permissions(&tantivy_dir, std::fs::Permissions::from_mode(0o555))
+            .expect("chmod dir 0555");
+
+        let search_res = try_lexical_search_native(
+            &root,
+            "obsidian sandbox lexical proof",
+            5,
+            None,
+            None,
+            None,
+            None,
+        );
+        let lock_created = meta_lock.exists();
+
+        // Restore dir write permission so we can test unreadable meta.json and clean up.
+        std::fs::set_permissions(&tantivy_dir, std::fs::Permissions::from_mode(0o755))
+            .expect("restore dir perms");
+        for entry in std::fs::read_dir(&tantivy_dir).expect("read tantivy_dir") {
+            let path = entry.expect("entry").path();
+            if path.is_file() {
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
+                    .expect("restore file perms");
+            }
+        }
+
+        let (outcome, _) = search_res.expect("read-only published generation must be searchable");
+        assert_eq!(outcome.results.len(), 1);
+        assert!(
+            !lock_created,
+            "read-only lexical search must not create .tantivy-meta.lock"
+        );
+
+        // Now block read access to meta.json and verify we classify it as
+        // index_access_denied rather than index_corrupt (skip if running as root).
+        let meta_path = tantivy_dir.join("meta.json");
+        std::fs::set_permissions(&meta_path, std::fs::Permissions::from_mode(0o000))
+            .expect("chmod meta.json 0000");
+        let actually_unreadable = std::fs::File::open(&meta_path).is_err();
+        let blocked_res = if actually_unreadable {
+            Some(try_lexical_search_native(
+                &root,
+                "obsidian sandbox lexical proof",
+                5,
+                None,
+                None,
+                None,
+                None,
+            ))
+        } else {
+            None
+        };
+        std::fs::set_permissions(&meta_path, std::fs::Permissions::from_mode(0o644))
+            .expect("restore meta.json perms");
+        let _ = std::fs::remove_dir_all(&root);
+
+        if let Some(res) = blocked_res {
+            let err = res.expect_err("unreadable meta.json must fail closed");
+            assert_eq!(
+                err.kind(),
+                "index_access_denied",
+                "expected index_access_denied, got {} ({})",
+                err.kind(),
+                err.reason()
+            );
+            assert!(!err.allows_filesystem_fallback());
         }
     }
 
