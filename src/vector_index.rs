@@ -511,7 +511,7 @@ pub fn index_path(project: Option<&str>) -> Result<PathBuf> {
     Ok(index_path_for(&base, project))
 }
 
-fn index_path_for(base: &Path, project: Option<&str>) -> PathBuf {
+pub(crate) fn index_path_for(base: &Path, project: Option<&str>) -> PathBuf {
     // Keep the vector index inside the operator-owned AICX home so build,
     // status, and search all agree.
     let index_root = base.join(INDEX_DIR_NAME);
@@ -538,7 +538,7 @@ pub fn index_bucket_name(project: Option<&str>) -> String {
 }
 
 /// Subdirectory of the hybrid root holding one directory per build generation.
-const HYBRID_GENERATIONS_DIR_NAME: &str = "generations";
+pub(crate) const HYBRID_GENERATIONS_DIR_NAME: &str = "generations";
 /// Pointer file at the hybrid root naming the published generation directory.
 /// Written last (tmp + atomic rename), so an interrupted build never becomes
 /// current — see [`resolve_hybrid_generation_dir`].

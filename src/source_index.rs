@@ -289,6 +289,9 @@ pub struct SearchCoverage {
     pub scanned_sessions: usize,
     pub total_sessions: usize,
     pub skipped: BTreeMap<String, usize>,
+    backend: Option<&'static str>,
+    generation_id: Option<String>,
+    scanned_files: Option<usize>,
     details: CoverageDetails,
     partial_sessions: usize,
     empty_sessions: usize,
@@ -309,7 +312,7 @@ impl Serialize for SearchCoverage {
     ) -> std::result::Result<S::Ok, S::Error> {
         let pool = self.candidate_pool.as_ref();
         let limit = self.result_limit.as_ref();
-        serde_json::json!({
+        let mut value = serde_json::json!({
             "scanned_sessions": self.scanned_sessions,
             "total_sessions": self.total_sessions,
             "skipped": self.skipped,
@@ -340,12 +343,38 @@ impl Serialize for SearchCoverage {
                 "applied": limit.is_some_and(|limit| limit.eligible > limit.requested),
                 "available": limit.filter(|_| pool.is_none()).map(|limit| limit.eligible),
             },
-        })
-        .serialize(serializer)
+        });
+        if let Some(backend) = self.backend {
+            value["backend"] = serde_json::json!(backend);
+        }
+        if let Some(generation_id) = &self.generation_id {
+            value["generation_id"] = serde_json::json!(generation_id);
+        }
+        if let Some(scanned_files) = self.scanned_files {
+            value["scanned_files"] = serde_json::json!(scanned_files);
+        }
+        value.serialize(serializer)
     }
 }
 
 impl SearchCoverage {
+    pub(crate) fn unbound(backend: &'static str) -> Self {
+        Self {
+            backend: Some(backend),
+            details: CoverageDetails::uncertain("coverage_not_bound_to_result"),
+            ..Self::default()
+        }
+    }
+
+    pub fn filesystem_fuzzy(scanned_files: usize) -> Self {
+        Self {
+            backend: Some("filesystem_fuzzy"),
+            scanned_files: Some(scanned_files),
+            details: CoverageDetails::uncertain("filesystem_session_coverage_unavailable"),
+            ..Self::default()
+        }
+    }
+
     pub fn single_session(scanned: bool, agent: &str) -> Self {
         let mut skipped = BTreeMap::new();
         if !scanned {
@@ -405,16 +434,29 @@ impl SearchCoverage {
                 .collect::<Vec<_>>()
                 .join(", ")
         }
+        let scanned = self.scanned_files.map_or_else(
+            || {
+                format!(
+                    "scanned {} of {} sessions",
+                    self.scanned_sessions, self.total_sessions
+                )
+            },
+            |files| format!("scanned {files} stored files"),
+        );
         let mut line = format!(
-            "scanned {} of {} sessions; skipped: {}; coverage: {}; partial records: {}; truncated: {}; unknown coverage: {}",
-            self.scanned_sessions,
-            self.total_sessions,
+            "{scanned}; skipped: {}; coverage: {}; partial records: {}; truncated: {}; unknown coverage: {}",
             counts(&self.skipped),
             self.status(),
             counts(&self.details.partial_records),
             counts(&self.details.truncated),
             counts(&self.details.uncertain),
         );
+        if let Some(backend) = self.backend {
+            line.push_str(&format!("; backend: {backend}"));
+        }
+        if let Some(generation_id) = &self.generation_id {
+            line.push_str(&format!("; generation: {generation_id}"));
+        }
         if self.empty_sessions != 0 {
             line.push_str(&format!(
                 "; read without searchable text: {}",
@@ -1837,54 +1879,81 @@ fn current_dense_stats() -> (String, usize) {
     }
 }
 
-/// Compare the durable catalog with the document identities actually committed
-/// to CURRENT. This intentionally scans the exact id term dictionary rather
-/// than trusting only the manifest count: the count alone cannot say which
-/// extractor has holes.
-pub fn current_search_coverage(aicx_home: &Path) -> SearchCoverage {
+/// Identity of the immutable generation directory used by retrieval.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct SearchCoverageGeneration {
+    directory: PathBuf,
+    generation_id: String,
+    lexical_commit_id: String,
+    lexical_doc_count: usize,
+}
+
+impl SearchCoverageGeneration {
+    pub(crate) fn new(directory: &Path, manifest: &aicx_retrieve::Manifest) -> Option<Self> {
+        // The pre-CURRENT layout stores its artifacts in a mutable root.
+        // Only versioned publication directories bind coverage to retrieval.
+        if directory.parent().and_then(Path::file_name)?
+            != crate::vector_index::HYBRID_GENERATIONS_DIR_NAME
+        {
+            return None;
+        }
+        Some(Self {
+            directory: directory.to_path_buf(),
+            generation_id: manifest.generation_id.clone(),
+            lexical_commit_id: manifest.lexical_commit_id.clone(),
+            lexical_doc_count: manifest.lexical_doc_count,
+        })
+    }
+
+    fn indexed_session_keys(&self) -> Result<HashSet<String>> {
+        use aicx_retrieve::LexicalIndex;
+
+        let manifest =
+            aicx_retrieve::Manifest::read_from_path(&self.directory.join("manifest.json"))?;
+        anyhow::ensure!(
+            manifest.generation_id == self.generation_id,
+            "search generation changed"
+        );
+        let lexical = aicx_retrieve::TantivyAdapter::open_existing(self.directory.clone())?;
+        anyhow::ensure!(
+            lexical.commit_id().0 == self.lexical_commit_id
+                && lexical.doc_count() == self.lexical_doc_count,
+            "search generation lexical index changed"
+        );
+        Ok(lexical.scan_chunk_ids()?.into_iter().collect())
+    }
+}
+
+/// Compare the live catalog with the committed document identities and source
+/// receipt from the generation that served the query.
+pub(crate) fn search_coverage_for_generation(
+    aicx_home: &Path,
+    generation: &SearchCoverageGeneration,
+    backend: &'static str,
+) -> SearchCoverage {
+    let mut coverage = SearchCoverage {
+        backend: Some(backend),
+        generation_id: Some(generation.generation_id.clone()),
+        ..SearchCoverage::default()
+    };
     let entries = match crate::catalog::read_entries_at(aicx_home) {
         Ok(entries) => entries,
         Err(_) => {
-            return SearchCoverage {
-                skipped: BTreeMap::from([("catalog_unreadable".to_string(), 1)]),
-                ..SearchCoverage::default()
-            };
+            coverage.skipped.insert("catalog_unreadable".into(), 1);
+            return coverage;
         }
     };
-    let total_sessions = entries.len();
-    let generation = crate::vector_index::hybrid_root_dir_at(aicx_home, None)
-        .map(|root| crate::vector_index::resolve_hybrid_generation_dir(&root));
-    let indexed = match generation
-        .as_deref()
-        .map_err(|error| anyhow::anyhow!("{error}"))
-        .and_then(indexed_session_keys)
-    {
-        Ok(indexed) => indexed,
-        Err(_) => {
-            let mut skipped = BTreeMap::new();
-            for entry in &entries {
-                *skipped
-                    .entry(format!(
-                        "{}_index_unreadable",
-                        coverage_agent_key(entry.agent.as_str())
-                    ))
-                    .or_default() += 1;
-            }
-            return SearchCoverage {
-                scanned_sessions: 0,
-                total_sessions,
-                skipped,
-                ..SearchCoverage::default()
-            };
-        }
+    let Ok(indexed) = generation.indexed_session_keys() else {
+        // Publication can prune the generation after retrieval. There is no
+        // safe substitute for its coverage evidence.
+        coverage.details = CoverageDetails::uncertain("result_generation_unavailable");
+        return coverage;
     };
-    let receipt = generation
-        .ok()
-        .and_then(|path| read_coverage_receipt(aicx_home, &path));
-    let mut coverage = SearchCoverage {
-        total_sessions,
-        ..SearchCoverage::default()
-    };
+    coverage.total_sessions = entries.len();
+    let receipt = read_coverage_receipt(aicx_home, &generation.directory);
+    if receipt.is_none() {
+        coverage.details = CoverageDetails::uncertain("result_generation_receipt_unavailable");
+    }
     let withheld = withheld_sessions(
         aicx_home,
         entries
@@ -1892,6 +1961,7 @@ pub fn current_search_coverage(aicx_home: &Path) -> SearchCoverage {
             .filter(|entry| !indexed.contains(&session_state_key(&entry.agent, &entry.session_id))),
     );
 
+    let mut catalog_keys = HashSet::with_capacity(entries.len());
     for entry in &entries {
         let key = session_state_key(&entry.agent, &entry.session_id);
         if indexed.contains(&key) {
@@ -1937,6 +2007,17 @@ pub fn current_search_coverage(aicx_home: &Path) -> SearchCoverage {
                     coverage_agent_key(entry.agent.as_str())
                 ))
                 .or_default() += 1;
+        }
+        catalog_keys.insert(key);
+    }
+    // A catalog update can remove a source before the response is rendered.
+    // Keep omissions from the served generation visible in that response.
+    if let Some(receipt) = &receipt {
+        for (key, reason) in &receipt.omitted {
+            if !catalog_keys.contains(key) && !indexed.contains(key) {
+                coverage.total_sessions += 1;
+                *coverage.skipped.entry(reason.clone()).or_default() += 1;
+            }
         }
     }
     let indexed_orphans = indexed.len().saturating_sub(coverage.scanned_sessions);
@@ -1991,14 +2072,6 @@ fn withheld_sessions<'a>(
             .then_some(key)
         })
         .collect()
-}
-
-fn indexed_session_keys(generation: &Path) -> Result<HashSet<String>> {
-    if !generation.join("manifest.json").is_file() {
-        return Ok(HashSet::new());
-    }
-    let lexical = aicx_retrieve::TantivyAdapter::open_existing(generation.to_path_buf())?;
-    Ok(lexical.scan_chunk_ids()?.into_iter().collect())
 }
 
 fn coverage_agent_key(agent: &str) -> String {
