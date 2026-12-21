@@ -205,6 +205,14 @@ pub fn default_continuity_hours() -> u64 {
 pub fn list_sessions(
     req: ListSessionsRequest<'_>,
 ) -> Result<SessionListPayload, SessionSurfaceError> {
+    let cwd = std::env::current_dir().ok();
+    list_sessions_with_cwd(req, cwd.as_deref())
+}
+
+pub fn list_sessions_with_cwd(
+    req: ListSessionsRequest<'_>,
+    cwd: Option<&Path>,
+) -> Result<SessionListPayload, SessionSurfaceError> {
     let agent = parse_optional_agent(req.agent)?;
     let filters = collect_project_filters(req.project, req.projects);
     let since_dt = lower_bound(req.hours, req.since)?;
@@ -217,8 +225,13 @@ pub fn list_sessions(
     );
     let scanned = discovered.len();
     let project_lookup = crate::catalog::CanonicalSessionProjectLookup::load(req.aicx_home);
-    let filters_to_apply =
-        resolve_session_project_filters(&filters, &discovered, req.aicx_home, req.project_match)?;
+    let filters_to_apply = resolve_session_project_filters_with_cwd(
+        &filters,
+        &discovered,
+        req.aicx_home,
+        req.project_match,
+        cwd,
+    )?;
     let live_paths = live_source_paths(req.aicx_home, req.user_home, since_dt);
     let mut selected = if filters_to_apply.is_empty() {
         discovered
@@ -304,6 +317,15 @@ pub fn continuity_pack_as(
     req: ContinuityRequest<'_>,
     addressee: Option<&str>,
 ) -> Result<ContinuityPayload, SessionSurfaceError> {
+    let cwd = std::env::current_dir().ok();
+    continuity_pack_as_with_cwd(req, addressee, cwd.as_deref())
+}
+
+pub fn continuity_pack_as_with_cwd(
+    req: ContinuityRequest<'_>,
+    addressee: Option<&str>,
+    cwd: Option<&Path>,
+) -> Result<ContinuityPayload, SessionSurfaceError> {
     let filters = collect_project_filters(req.project, req.projects);
     if filters.is_empty() {
         return Err(SessionSurfaceError::invalid(
@@ -314,8 +336,13 @@ pub fn continuity_pack_as(
             }),
         ));
     }
-    let selected =
-        resolve_session_project_filters(&filters, &[], req.aicx_home, req.project_match)?;
+    let selected = resolve_session_project_filters_with_cwd(
+        &filters,
+        &[],
+        req.aicx_home,
+        req.project_match,
+        cwd,
+    )?;
     let pack = crate::continuity::build_with_scope_at(
         req.aicx_home,
         &selected,
@@ -480,21 +507,40 @@ pub fn resolve_session_project_filters(
     aicx_home: &Path,
     match_mode: ProjectMatchMode,
 ) -> Result<Vec<String>, SessionSurfaceError> {
+    let cwd = std::env::current_dir().ok();
+    resolve_session_project_filters_with_cwd(
+        filters,
+        sessions,
+        aicx_home,
+        match_mode,
+        cwd.as_deref(),
+    )
+}
+
+pub fn resolve_session_project_filters_with_cwd(
+    filters: &[String],
+    sessions: &[SessionInfo],
+    aicx_home: &Path,
+    match_mode: ProjectMatchMode,
+    cwd: Option<&Path>,
+) -> Result<Vec<String>, SessionSurfaceError> {
     if filters.is_empty() {
         return Ok(Vec::new());
     }
     let corpus = identity_corpus(sessions, aicx_home);
-    let mut resolution =
-        match legacy_archive::resolve_project_identities(filters, &corpus, match_mode) {
-            Ok(resolution) => resolution,
-            Err(error) => return Err(project_error(error)),
-        };
-    augment_resolution_with_checkout_aliases(
+    let mut resolution = match legacy_archive::resolve_project_identities_with_cwd(
+        filters, &corpus, match_mode, cwd,
+    ) {
+        Ok(resolution) => resolution,
+        Err(error) => return Err(project_error(error)),
+    };
+    augment_resolution_with_checkout_aliases_with_cwd(
         filters,
         &corpus,
         aicx_home,
         match_mode,
         &mut resolution,
+        cwd,
     )
     .map_err(project_error)?;
     if !resolution.unresolved_filters.is_empty() {
@@ -530,6 +576,25 @@ pub fn augment_resolution_with_checkout_aliases(
     match_mode: ProjectMatchMode,
     resolution: &mut legacy_archive::ProjectIdentityResolution,
 ) -> std::result::Result<(), ProjectResolutionError> {
+    let cwd = std::env::current_dir().ok();
+    augment_resolution_with_checkout_aliases_with_cwd(
+        filters,
+        corpus,
+        aicx_home,
+        match_mode,
+        resolution,
+        cwd.as_deref(),
+    )
+}
+
+pub fn augment_resolution_with_checkout_aliases_with_cwd(
+    filters: &[String],
+    corpus: &[String],
+    aicx_home: &Path,
+    match_mode: ProjectMatchMode,
+    resolution: &mut legacy_archive::ProjectIdentityResolution,
+    cwd: Option<&Path>,
+) -> std::result::Result<(), ProjectResolutionError> {
     let corpus_match = |slug: &str| -> Vec<String> {
         corpus
             .iter()
@@ -555,7 +620,9 @@ pub fn augment_resolution_with_checkout_aliases(
 
     for filter in filters {
         if match_mode == ProjectMatchMode::Fuzzy {
-            for alias in crate::catalog::remote_aliases_for_filter_at(aicx_home, filter) {
+            for alias in
+                crate::catalog::remote_aliases_for_filter_at_with_cwd(aicx_home, filter, cwd)
+            {
                 for hit in corpus_match(&alias) {
                     if !resolution.selected.contains(&hit) {
                         resolution.selected.push(hit);
@@ -573,7 +640,9 @@ pub fn augment_resolution_with_checkout_aliases(
     let mut still_unresolved = Vec::new();
     for unresolved in std::mem::take(&mut resolution.unresolved_filters) {
         let mut alias_hits = Vec::new();
-        for alias in crate::catalog::remote_aliases_for_filter_at(aicx_home, &unresolved) {
+        for alias in
+            crate::catalog::remote_aliases_for_filter_at_with_cwd(aicx_home, &unresolved, cwd)
+        {
             for hit in corpus_match(&alias) {
                 if !alias_hits.contains(&hit) {
                     alias_hits.push(hit);
@@ -595,6 +664,14 @@ pub fn augment_resolution_with_checkout_aliases(
             && !unresolved.trim().contains('/')
             && alias_hits.len() > 1
         {
+            if let Some(resolved) =
+                legacy_archive::disambiguate_candidates_with_cwd(&alias_hits, cwd)
+            {
+                if !resolution.selected.contains(&resolved) {
+                    resolution.selected.push(resolved);
+                }
+                continue;
+            }
             return Err(ProjectResolutionError::Ambiguous {
                 filter: unresolved,
                 candidates: alias_hits,
@@ -1725,6 +1802,90 @@ mod tests {
         })
         .expect("case-folded identities must not report ambiguity");
         assert_eq!(by_repo.matched, 2);
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn resolve_session_project_filters_disambiguates_via_cwd_and_fails_closed_outside() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "aicx-mcp-session-cwd-{}-{nonce}",
+            std::process::id()
+        ));
+        let home = root.join("home");
+        let aicx_home = home.join(".aicx");
+        fs::create_dir_all(aicx_home.join("store/vetcoders/x9bus")).unwrap();
+        fs::create_dir_all(aicx_home.join("store/x9bus/macos")).unwrap();
+
+        let checkout = root.join("vetcoders-x9bus");
+        let unrelated = root.join("other-repo");
+        for (dir, remote) in [
+            (&checkout, "https://github.com/vetcoders/x9bus.git"),
+            (&unrelated, "https://github.com/Loctree/aicx.git"),
+        ] {
+            fs::create_dir_all(dir).unwrap();
+            assert!(
+                crate::git_env::git_command_isolated()
+                    .arg("-C")
+                    .arg(dir)
+                    .args(["init", "--quiet"])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            assert!(
+                crate::git_env::git_command_isolated()
+                    .arg("-C")
+                    .arg(dir)
+                    .args(["remote", "add", "origin", remote])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+
+        let disambiguated = resolve_session_project_filters_with_cwd(
+            &["x9bus".to_string()],
+            &[],
+            &aicx_home,
+            ProjectMatchMode::Exact,
+            Some(&checkout),
+        )
+        .expect("checkout CWD should disambiguate x9bus");
+        assert_eq!(disambiguated, ["vetcoders/x9bus"]);
+
+        let explicit = resolve_session_project_filters_with_cwd(
+            &["x9bus/macos".to_string()],
+            &[],
+            &aicx_home,
+            ProjectMatchMode::Exact,
+            Some(&checkout),
+        )
+        .expect("explicit x9bus/macos must stay isolated from CWD");
+        assert_eq!(explicit, ["x9bus/macos"]);
+
+        let err = resolve_session_project_filters_with_cwd(
+            &["x9bus".to_string()],
+            &[],
+            &aicx_home,
+            ProjectMatchMode::Exact,
+            Some(&unrelated),
+        )
+        .expect_err("unrelated CWD must stay ambiguous");
+        match err {
+            SessionSurfaceError::InvalidParams { payload, .. } => {
+                assert_eq!(payload["error"], "ambiguous_project");
+                assert_eq!(
+                    payload["candidates"],
+                    json!(["vetcoders/x9bus", "x9bus/macos"])
+                );
+            }
+            other => panic!("expected InvalidParams ambiguity, got {other:?}"),
+        }
 
         let _ = fs::remove_dir_all(root);
     }

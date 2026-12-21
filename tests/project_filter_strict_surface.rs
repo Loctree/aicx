@@ -1134,3 +1134,189 @@ fn f6_newest_and_collapse_world_model_has_cli_mcp_parity() {
 
     fs::remove_dir_all(root).expect("remove F6 determinism corpus");
 }
+
+#[test]
+fn cwd_disambiguates_ambiguous_short_filter_across_cli_and_mcp_without_overriding_explicit() {
+    let root = unique_store_root("cwd-disambiguation");
+    let aicx_home = root.join("aicx");
+    let empty_home = root.join("empty-home");
+    fs::create_dir_all(&empty_home).expect("create isolated HOME");
+    write_intent_chunk(&aicx_home, "vetcoders/x9bus", "X9BUS_VETCODERS", 1);
+    write_intent_chunk(&aicx_home, "x9bus/macos", "X9BUS_MACOS", 2);
+
+    let x9bus_root = root.join("checkouts/vetcoders-x9bus");
+    fs::create_dir_all(&x9bus_root).expect("create x9bus root");
+    run_git(&x9bus_root, &["init", "--quiet"]);
+    run_git(
+        &x9bus_root,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/vetcoders/x9bus.git",
+        ],
+    );
+    let x9bus_subdir = x9bus_root.join("crates/x9");
+    fs::create_dir_all(&x9bus_subdir).expect("create x9bus subdir");
+
+    let unrelated_checkout = synthetic_checkout(&root, "https://github.com/Loctree/aicx.git");
+    let non_git_tmp = root.join("non-git-tmp");
+    fs::create_dir_all(&non_git_tmp).expect("create non-git temp dir");
+
+    let run_cli = |cwd: &std::path::Path, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_aicx"))
+            .current_dir(cwd)
+            .env("HOME", &empty_home)
+            .env("USERPROFILE", &empty_home)
+            .env("AICX_HOME", &aicx_home)
+            .env("AICX_ALLOW_TMP", "1")
+            .args(args)
+            .output()
+            .expect("run aicx CLI")
+    };
+
+    // 1. Ambiguous short `-p x9bus` inside vetcoders/x9bus checkout (and subdir) disambiguates cleanly.
+    for cwd in [&x9bus_root, &x9bus_subdir] {
+        let intents_ok = run_cli(
+            cwd,
+            &["intents", "-p", "x9bus", "--emit", "json", "-H", "0"],
+        );
+        assert!(
+            intents_ok.status.success(),
+            "intents -p x9bus inside {} failed: {}",
+            cwd.display(),
+            String::from_utf8_lossy(&intents_ok.stderr)
+        );
+        let intents_payload: Value =
+            serde_json::from_slice(&intents_ok.stdout).expect("parse intents JSON");
+        assert_eq!(payload_projects(&intents_payload), ["vetcoders/x9bus"]);
+        assert_eq!(
+            intents_payload["completeness"]["scope"]["selected"],
+            serde_json::json!(["vetcoders/x9bus"])
+        );
+
+        let search_ok = run_cli(
+            cwd,
+            &["search", "X9BUS", "-p", "x9bus", "--json", "-H", "0"],
+        );
+        assert!(
+            search_ok.status.success(),
+            "search -p x9bus inside {} failed: {}",
+            cwd.display(),
+            String::from_utf8_lossy(&search_ok.stderr)
+        );
+        let search_payload: Value =
+            serde_json::from_slice(&search_ok.stdout).expect("parse search JSON");
+        let search_items = search_payload["items"]
+            .as_array()
+            .expect("search items array");
+        assert!(
+            !search_items.is_empty(),
+            "expected search hit for vetcoders/x9bus"
+        );
+        assert!(
+            search_items
+                .iter()
+                .all(|item| item["project"] == "vetcoders/x9bus"),
+            "search leaked foreign project: {search_items:?}"
+        );
+    }
+
+    // 2. Same ambiguous short `-p x9bus` from unrelated repo or non-git directory STILL fails closed.
+    for cwd in [&unrelated_checkout, &non_git_tmp] {
+        for args in [
+            vec!["intents", "-p", "x9bus", "--emit", "json", "-H", "0"],
+            vec!["search", "X9BUS", "-p", "x9bus", "--json", "-H", "0"],
+        ] {
+            let fail = run_cli(cwd, &args);
+            assert!(
+                !fail.status.success(),
+                "{args:?} inside {} must fail closed on ambiguity",
+                cwd.display()
+            );
+            let stderr = String::from_utf8_lossy(&fail.stderr);
+            assert!(stderr.contains("vetcoders/x9bus"), "{stderr}");
+            assert!(stderr.contains("x9bus/macos"), "{stderr}");
+        }
+    }
+
+    // 3. Explicit `-p x9bus/macos` from inside vetcoders/x9bus stays strictly `x9bus/macos`.
+    let explicit_intents = run_cli(
+        &x9bus_root,
+        &["intents", "-p", "x9bus/macos", "--emit", "json", "-H", "0"],
+    );
+    assert!(
+        explicit_intents.status.success(),
+        "{}",
+        String::from_utf8_lossy(&explicit_intents.stderr)
+    );
+    let explicit_intents_payload: Value =
+        serde_json::from_slice(&explicit_intents.stdout).expect("parse explicit intents JSON");
+    assert_eq!(payload_projects(&explicit_intents_payload), ["x9bus/macos"]);
+
+    let explicit_search = run_cli(
+        &x9bus_root,
+        &["search", "X9BUS", "-p", "x9bus/macos", "--json", "-H", "0"],
+    );
+    assert!(
+        explicit_search.status.success(),
+        "{}",
+        String::from_utf8_lossy(&explicit_search.stderr)
+    );
+    let explicit_search_payload: Value =
+        serde_json::from_slice(&explicit_search.stdout).expect("parse explicit search JSON");
+    let explicit_items = explicit_search_payload["items"]
+        .as_array()
+        .expect("explicit search items");
+    assert!(!explicit_items.is_empty());
+    assert!(
+        explicit_items
+            .iter()
+            .all(|item| item["project"] == "x9bus/macos"),
+        "explicit -p x9bus/macos was hijacked by CWD: {explicit_items:?}"
+    );
+
+    // 4. MCP `aicx_intents` parity: explicit `cwd` (and stdio process CWD) disambiguates `x9bus`,
+    //    unrelated `cwd` fails closed with candidates, and explicit `x9bus/macos` stays isolated.
+    let mcp_ok = mcp_intents_payload_with_arguments(
+        &aicx_home,
+        serde_json::json!({
+            "project": "x9bus",
+            "cwd": x9bus_root.display().to_string(),
+            "hours": 0,
+            "emit": "json",
+            "limit": 100
+        }),
+    );
+    assert_eq!(payload_projects(&mcp_ok), ["vetcoders/x9bus"]);
+
+    let mcp_fail = mcp_intents_response_with_arguments(
+        &aicx_home,
+        serde_json::json!({
+            "project": "x9bus",
+            "cwd": unrelated_checkout.display().to_string(),
+            "hours": 0,
+            "emit": "json",
+            "limit": 100
+        }),
+    );
+    assert_eq!(mcp_fail["error"]["data"]["error"], "ambiguous_project");
+    assert_eq!(
+        mcp_fail["error"]["data"]["candidates"],
+        serde_json::json!(["vetcoders/x9bus", "x9bus/macos"])
+    );
+
+    let mcp_explicit = mcp_intents_payload_with_arguments(
+        &aicx_home,
+        serde_json::json!({
+            "project": "x9bus/macos",
+            "cwd": x9bus_root.display().to_string(),
+            "hours": 0,
+            "emit": "json",
+            "limit": 100
+        }),
+    );
+    assert_eq!(payload_projects(&mcp_explicit), ["x9bus/macos"]);
+
+    fs::remove_dir_all(root).expect("remove cwd-disambiguation fixture");
+}

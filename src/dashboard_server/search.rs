@@ -159,9 +159,14 @@ fn search_project_scopes(
     if projects.is_empty() {
         return Ok(vec![None]);
     }
-    let resolved = crate::legacy_archive::resolve_filters_to_store_or_index_slugs_at_or_error(
-        aicx_home, projects,
-    )?;
+    let corpus = crate::legacy_archive::project_identities_in_store_or_index_at(aicx_home)?;
+    let resolved = crate::legacy_archive::require_project_resolution_with_cwd(
+        projects,
+        &corpus,
+        crate::legacy_archive::ProjectMatchMode::Exact,
+        None,
+    )?
+    .selected;
     Ok(resolved.into_iter().map(Some).collect())
 }
 
