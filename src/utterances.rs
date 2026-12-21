@@ -15,7 +15,9 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 
 use crate::intents::is_user_role;
+use crate::source_index::{SearchCoverage, source_failure_reason};
 use crate::timeline::FrameKind;
+use serde::Serialize;
 
 /// Process status for a settlement that must not be treated as complete.
 pub const REFUSAL_EXIT_CODE: i32 = 2;
@@ -30,7 +32,7 @@ pub const SESSION_BYTE_BUDGET: u64 = 32 * 1024 * 1024;
 /// start minus this margin cannot: its mtime bounds the newest byte written.
 pub const SOURCE_MTIME_MARGIN_HOURS: i64 = 24;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Window {
     pub start: DateTime<Utc>,
     pub end: DateTime<Utc>,
@@ -47,7 +49,7 @@ pub struct SpokenFrame {
     pub text: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum HoleReason {
     Unreadable,
     /// The source was over [`SESSION_BYTE_BUDGET`] and was not parsed.
@@ -56,7 +58,7 @@ pub enum HoleReason {
     Partial,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SessionHole {
     pub session_id: String,
     pub source_path: String,
@@ -73,7 +75,7 @@ pub enum SessionRead {
     Hole(SessionHole),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Utterance {
     pub timestamp: DateTime<Utc>,
     pub session_id: String,
@@ -82,7 +84,7 @@ pub struct Utterance {
     pub text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Settlement {
     pub window: Window,
     pub projects: Vec<String>,
@@ -94,6 +96,7 @@ pub struct Settlement {
     /// Sources not read because their file mtime is older than the window
     /// start minus [`SOURCE_MTIME_MARGIN_HOURS`].
     pub skipped_before_window: usize,
+    pub coverage: SearchCoverage,
 }
 
 impl Settlement {
@@ -163,6 +166,8 @@ impl Settlement {
                 self.skipped_before_window
             ));
         }
+        out.push_str(&self.coverage.render_line());
+        out.push('\n');
         for reason in self.refusal_reasons() {
             out.push_str(&reason);
             out.push('\n');
@@ -266,6 +271,7 @@ pub fn settle(reads: &[SessionRead], window: Window, projects: &[String]) -> Set
         holes,
         control_plane_excluded: 0,
         skipped_before_window: 0,
+        coverage: SearchCoverage::default(),
     }
 }
 
@@ -276,12 +282,13 @@ pub fn settle(reads: &[SessionRead], window: Window, projects: &[String]) -> Set
 /// written before the window start minus [`SOURCE_MTIME_MARGIN_HOURS`] is
 /// counted in [`Settlement::skipped_before_window`] and is not read. Every
 /// other matching session is read whole, omitted whole, or recorded as a hole.
-/// Frames from a partial parse are discarded. Turn timestamps decide what
-/// enters the list.
+/// Partial reads retain their frames and make settlement refuse. Turn
+/// timestamps decide what enters the list.
 pub fn settle_catalog(aicx_home: &Path, filters: &[String], window: Window) -> Result<Settlement> {
     let entries = crate::catalog::read_entries_at(aicx_home)
         .with_context(|| format!("read catalog under {}", aicx_home.display()))?;
     let mut reads = Vec::new();
+    let mut coverage = SearchCoverage::default();
     let mut control_plane_excluded = 0usize;
     let mut skipped_before_window = 0usize;
     for original in entries {
@@ -290,7 +297,12 @@ pub fn settle_catalog(aicx_home: &Path, filters: &[String], window: Window) -> R
         }
         let entry = match crate::catalog::recover_catalog_scope_at(aicx_home, &original) {
             Ok(entry) => entry,
-            Err(_) => {
+            Err(error) => {
+                coverage.total_sessions += 1;
+                *coverage
+                    .skipped
+                    .entry(source_failure_reason(&error).into())
+                    .or_default() += 1;
                 reads.push(SessionRead::Hole(hole_from(
                     &original,
                     HoleReason::Unreadable,
@@ -309,19 +321,29 @@ pub fn settle_catalog(aicx_home: &Path, filters: &[String], window: Window) -> R
             skipped_before_window += 1;
             continue;
         }
+        coverage.total_sessions += 1;
         if source_exceeds_budget(&entry) {
+            *coverage
+                .skipped
+                .entry("session_byte_budget".into())
+                .or_default() += 1;
             reads.push(SessionRead::Hole(hole_from(&entry, HoleReason::Omitted)));
             continue;
         }
         match crate::source_index::read_catalog_conversation_checked_at(aicx_home, &entry) {
-            Err(_) => reads.push(SessionRead::Hole(hole_from(&entry, HoleReason::Unreadable))),
-            Ok((path, frames, _scope, coverage)) => {
-                if !matches!(
-                    coverage,
-                    crate::source_index::ConversationCoverage::CompleteVisible
-                ) {
+            Err(error) => {
+                *coverage
+                    .skipped
+                    .entry(source_failure_reason(&error).into())
+                    .or_default() += 1;
+                reads.push(SessionRead::Hole(hole_from(&entry, HoleReason::Unreadable)));
+            }
+            Ok((path, frames, _scope, source_coverage)) => {
+                coverage.scanned_sessions += 1;
+                let details = source_coverage.details();
+                if details != Default::default() {
                     reads.push(SessionRead::Hole(hole_from(&entry, HoleReason::Partial)));
-                    continue;
+                    coverage.details.merge(&details);
                 }
                 let project = entry.project.clone().unwrap_or_default();
                 let source_path = path.display().to_string();
@@ -347,6 +369,7 @@ pub fn settle_catalog(aicx_home: &Path, filters: &[String], window: Window) -> R
     let mut settlement = settle(&reads, window, filters);
     settlement.control_plane_excluded = control_plane_excluded;
     settlement.skipped_before_window = skipped_before_window;
+    settlement.coverage = coverage;
     Ok(settlement)
 }
 

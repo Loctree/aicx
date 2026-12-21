@@ -1709,6 +1709,10 @@ pub(crate) enum Commands {
         /// Inclusive window end, YYYY-MM-DD UTC. Omit to end at now.
         #[arg(long)]
         until: Option<String>,
+
+        /// Emit JSON with coverage counters, including when settlement refuses.
+        #[arg(short, long)]
+        json: bool,
     },
 
     /// Extract structured intents from the durable catalog and allowlisted session sources.

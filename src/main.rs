@@ -904,8 +904,9 @@ fn run_command(command: Option<Commands>, project_fuzzy: bool) -> Result<()> {
             hours,
             since,
             until,
+            json,
         }) => {
-            run_utterances(&project, hours, since, until, project_match)?;
+            run_utterances(&project, hours, since, until, project_match, json)?;
         }
         Some(Commands::Intents {
             project,
@@ -3124,6 +3125,7 @@ fn run_utterances(
     since: Option<String>,
     until: Option<String>,
     project_match: legacy_archive::ProjectMatchMode,
+    json: bool,
 ) -> Result<()> {
     let since = parse_cli_date(since.as_deref(), "--since")?;
     let until = parse_cli_date(until.as_deref(), "--until")?;
@@ -3140,7 +3142,11 @@ fn run_utterances(
     };
     let aicx_home = aicx::aicx_home::ensure()?;
     let settlement = utterances::settle_catalog(&aicx_home, filters, window)?;
-    print!("{}", settlement.render());
+    if json {
+        println!("{}", serde_json::to_string(&settlement)?);
+    } else {
+        print!("{}", settlement.render());
+    }
     io::stdout().flush()?;
     if !settlement.complete() {
         std::process::exit(utterances::REFUSAL_EXIT_CODE);
@@ -7679,18 +7685,6 @@ fn run_session_passage_search(
     Ok(())
 }
 
-fn inject_search_coverage(
-    payload: &str,
-    coverage: &aicx::source_index::SearchCoverage,
-) -> Result<String> {
-    let mut value: serde_json::Value = serde_json::from_str(payload)?;
-    let object = value
-        .as_object_mut()
-        .ok_or_else(|| anyhow::anyhow!("search JSON renderer returned a non-object payload"))?;
-    object.insert("coverage".to_string(), serde_json::to_value(coverage)?);
-    Ok(serde_json::to_string(&value)?)
-}
-
 fn run_eval_search_quality(args: SearchQualityEvalArgs) -> Result<()> {
     let SearchQualityEvalArgs {
         run,
@@ -7861,7 +7855,7 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
     };
 
     let root = aicx::aicx_home::ensure()?;
-    let coverage = aicx::source_index::current_search_coverage(&root);
+    let mut coverage = aicx::source_index::current_search_coverage(&root);
 
     // Build the canonical filter pushdown for the retrieval primitive.
     // The explicit date filter wins over `--hours`, matching legacy
@@ -7992,7 +7986,7 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
             }
             telemetry.skip("published index unavailable; serving the filesystem fallback");
             let fallback = SemanticFallbackNotice::from_error(&err);
-            let (results, scanned) = aicx::search_engine::fuzzy_search_with_post_filters(
+            let (results, scanned, diagnostic) = aicx::search_engine::fuzzy_search_with_coverage(
                 &root,
                 &search_query,
                 limit,
@@ -8008,7 +8002,7 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
                 eprintln!("  reason:         {}", err.reason());
                 eprintln!("  recommendation: {}", err.recommendation());
             }
-            (results, scanned, None, None, Some(fallback))
+            (results, scanned, None, diagnostic, Some(fallback))
         }
     };
 
@@ -8023,6 +8017,8 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
     if let Some(kind_filter) = kind_filter {
         results.retain(|r| r.kind == kind_filter.dir_name());
     }
+
+    coverage.record_query(pushdown_diagnostic.as_ref(), limit, results.len());
 
     if evidence {
         let report = telemetry.evidence(&search_query, results, limit);
@@ -8097,7 +8093,7 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
                 }
                 payload = serde_json::to_string(&value)?;
             }
-            payload = inject_search_coverage(&payload, &coverage)?;
+            payload = coverage.attach(&payload)?;
             eprintln!("{}", coverage.render_line());
             println!("{}", telemetry.attach(payload)?);
             return Ok(());
@@ -8250,7 +8246,7 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
             }
             payload = serde_json::to_string(&value)?;
         }
-        payload = inject_search_coverage(&payload, &coverage)?;
+        payload = coverage.attach(&payload)?;
         eprintln!("{}", coverage.render_line());
         println!("{}", telemetry.attach(payload)?);
         return Ok(());
