@@ -544,6 +544,23 @@ pub(crate) struct ActivitySpan {
     pub last: Option<String>,
 }
 
+impl ActivitySpan {
+    fn normalized(first: &str, last: Option<&str>) -> Self {
+        use crate::legacy_archive::expand_compact_date;
+
+        // Catalog and index dates can use different encodings. Only compare
+        // days after both endpoints have the same YYYY-MM-DD representation.
+        let mut first = expand_compact_date(first);
+        let mut last = last.map(expand_compact_date);
+        if let Some(end) = &mut last
+            && *end < first
+        {
+            std::mem::swap(&mut first, end);
+        }
+        Self { first, last }
+    }
+}
+
 fn record_activity(
     spans: &mut ActivitySpans,
     key: &str,
@@ -553,14 +570,8 @@ fn record_activity(
     if start == latest && latest.is_some() {
         return;
     }
-    let first = start.or(latest).unwrap_or_default();
-    spans.insert(
-        key.to_owned(),
-        ActivitySpan {
-            first: latest.map_or(first, |day| first.min(day)).to_owned(),
-            last: latest.map(|day| first.max(day).to_owned()),
-        },
-    );
+    let span = ActivitySpan::normalized(start.or(latest).unwrap_or_default(), latest);
+    spans.insert(key.to_owned(), span);
 }
 
 const CHANGED: &str = "source_changed_during_read";
@@ -2070,7 +2081,12 @@ impl SearchCoverageGeneration {
         let Some(receipt) = read_coverage_receipt(home, &self.directory) else {
             return Ok(());
         };
-        if let Some(activity) = receipt.activity {
+        if let Some(mut activity) = receipt.activity {
+            // Older writers could invert mixed compact and dashed bounds.
+            // Repair them in memory without rewriting a published generation.
+            for span in activity.values_mut() {
+                *span = ActivitySpan::normalized(&span.first, span.last.as_deref());
+            }
             self.activity = activity;
             return Ok(());
         }
