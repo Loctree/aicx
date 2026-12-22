@@ -12,7 +12,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Published search hits and coverage use inclusive UTC day overlap. A session
   spans its catalog day through its latest signal frame, including intervening
-  days. Deferred sessions remain visible in coverage for that span.
+  days. Compact and dashed dates count equally, including in older indexes.
+  If a deferred session has no known last day, coverage includes it from
+  its start through the index generation's UTC publication day, inclusive.
 
 - Doctor warns when CURRENT contains deferred sources and reports how many
   still use a prior extract. It lists size and parse failures separately.

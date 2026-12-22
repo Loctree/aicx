@@ -37,7 +37,7 @@ use crate::extraction::projection::{ProjectionKind, ProjectionSpec, ProjectionWi
 use crate::rank::FuzzyResult;
 use crate::sanitize::normalize_query;
 use crate::source_index::{
-    ActivitySpan, SearchCoverage, SearchCoverageGeneration, search_coverage_for_generation,
+    SearchCoverage, SearchCoverageGeneration, search_coverage_for_generation,
 };
 use crate::timeline::FrameKind;
 
@@ -3606,7 +3606,7 @@ fn semantic_candidate_metadata_matches(
 fn candidate_scope_matches(
     stored_agent: Option<&str>,
     stored_date: Option<&str>,
-    span: Option<&ActivitySpan>,
+    span: Option<(&str, &str)>,
     filters: &SemanticSearchFilters,
 ) -> bool {
     if let Some(agent) = filters.agent.as_deref() {
@@ -3622,18 +3622,20 @@ fn candidate_scope_matches(
         return true;
     }
     // Closed UTC day intervals overlap iff neither ends before the other starts.
-    let (first, last) = match (span, stored_date) {
-        (Some(span), _) => (span.first.as_str(), span.last.as_deref()),
-        (None, Some(day)) => (day, Some(day)),
-        (None, None) => return false,
+    let Some((first, last)) = span.or_else(|| stored_date.map(|day| (day, day))) else {
+        return false;
     };
+    // A catalog start after the publication bound leaves no covered days.
+    if first > last {
+        return false;
+    }
     let normalize = |value: &str| value.replace('-', "");
 
     if filters.date_lo.is_some() || filters.date_hi.is_some() {
         filters
             .date_lo
             .as_deref()
-            .is_none_or(|lo| last.is_none_or(|day| normalize(day) >= normalize(lo)))
+            .is_none_or(|lo| normalize(last) >= normalize(lo))
             && filters
                 .date_hi
                 .as_deref()
@@ -3642,7 +3644,7 @@ fn candidate_scope_matches(
         filters
             .hours_cutoff
             .as_deref()
-            .is_none_or(|cutoff| last.is_none_or(|day| normalize(day) >= normalize(cutoff)))
+            .is_none_or(|cutoff| normalize(last) >= normalize(cutoff))
     }
 }
 
@@ -3725,7 +3727,7 @@ impl PublishedSearch {
     pub(crate) fn covers_entry(
         &self,
         entry: &crate::catalog::CatalogEntry,
-        span: Option<&ActivitySpan>,
+        span: Option<(&str, &str)>,
     ) -> bool {
         candidate_scope_matches(
             Some(&entry.agent),
