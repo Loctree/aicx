@@ -735,7 +735,7 @@ impl SessionSecret {
                 "Dashboard session-secret must have mode 0600"
             );
         }
-        let secret = std::fs::read_to_string(path)?;
+        let secret = crate::sanitize::read_to_string_validated(&path)?;
         let secret = secret.trim();
         anyhow::ensure!(
             secret.len() == 64 && secret.bytes().all(|b| b.is_ascii_hexdigit()),
