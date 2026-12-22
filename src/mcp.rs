@@ -621,7 +621,7 @@ pub struct SearchParams {
     pub agent: Option<String>,
     /// Optional date filter (single day or range)
     pub date: Option<String>,
-    /// Optional lower date bound or single-day shorthand
+    /// Optional inclusive lower date bound
     pub since: Option<String>,
     /// Optional upper date bound
     pub until: Option<String>,
@@ -1125,13 +1125,14 @@ fn build_mcp_semantic_filters(
     score: Option<u8>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> McpSemanticFilterBuild {
-    // Date filter (explicit `date` or shorthand `since`) wins over
-    // `--hours`, preserving the legacy precedence.
-    let date_effective = params.date.clone().or(params.since.clone());
-    let (date_lo, date_hi) = if let Some(ref date_filter) = date_effective {
+    // Like the CLI, explicit date wins over bounds, and bounds win over hours.
+    let (date_lo, date_hi) = if let Some(date_filter) = &params.date {
         parse_date_filter_mcp(date_filter)
+    } else if let Some(since) = params.since.as_deref().filter(|since| since.contains("..")) {
+        let (lo, hi) = parse_date_filter_mcp(since);
+        (lo, params.until.clone().or(hi))
     } else {
-        (None, params.until.clone())
+        (params.since.clone(), params.until.clone())
     };
     let hours = params.hours.unwrap_or(0);
     let hours_cutoff = if hours > 0 && date_lo.is_none() && date_hi.is_none() {
@@ -1247,7 +1248,7 @@ fn render_mcp_fuzzy_fallback_payload(
 ) -> Result<String, McpError> {
     // Shared retrieval + post-filter + finalize primitives keep this MCP
     // fallback byte-identical to the CLI `aicx search` fuzzy path.
-    let (results, scanned) = crate::search_engine::fuzzy_search_with_post_filters(
+    let (results, scanned, diagnostic) = crate::search_engine::fuzzy_search_with_coverage(
         req.aicx_home,
         req.query,
         req.limit,
@@ -1256,6 +1257,12 @@ fn render_mcp_fuzzy_fallback_payload(
         req.post_filters,
     )
     .map_err(|e| McpError::internal_error(format!("Filesystem fuzzy search: {e}"), None))?;
+    let eligible = results
+        .iter()
+        .filter(|result| req.kind_filter.is_none_or(|kind| result.kind == kind))
+        .count();
+    let mut coverage = crate::source_index::SearchCoverage::filesystem_fuzzy(scanned);
+    coverage.record_query(diagnostic.as_ref(), req.limit, eligible);
     let results = crate::search_engine::finalize_fuzzy_results(
         req.query,
         results,
@@ -1288,7 +1295,10 @@ fn render_mcp_fuzzy_fallback_payload(
             .map_err(|e| {
                 McpError::internal_error(format!("Serialize fallback search JSON: {e}"), None)
             })?;
-    inject_mcp_semantic_fallback_payload(&rendered, fallback)
+    let rendered = inject_mcp_semantic_fallback_payload(&rendered, fallback)?;
+    coverage.attach(&rendered).map_err(|error| {
+        McpError::internal_error(format!("Serialize search coverage: {error}"), None)
+    })
 }
 
 #[derive(Clone)]
@@ -1495,14 +1505,33 @@ impl AicxMcpServer {
             self.mark_embedder_unavailable(Instant::now(), MCP_EMBEDDER_NEGATIVE_TTL);
         }
         telemetry.apply(&quality, &query, &request, &mut pass).await;
+        let (filtered, mut coverage) = tokio::task::spawn_blocking({
+            let coverage_home = aicx_home.clone();
+            move || {
+                let coverage = pass.search_coverage(&coverage_home);
+                (pass.filtered, coverage)
+            }
+        })
+        .await
+        .map_err(|_| McpError::internal_error("search coverage worker failed", None))?;
         let crate::search_engine::FilteredSemanticOutcome {
             outcome,
             diagnostic: pushdown_diagnostic,
-        } = pass.filtered;
+        } = filtered;
         let scanned = outcome.scanned;
         let backend_label = outcome.backend_label;
         let retrieval_status = outcome.retrieval_status.clone();
         let results = outcome.results;
+        let eligible = results
+            .iter()
+            .filter(|result| kind_filter_dir.is_none_or(|kind| result.kind == kind))
+            .count();
+        coverage.record_query(pushdown_diagnostic.as_ref(), limit, eligible);
+        let attach_coverage = |payload: &str| {
+            coverage.attach(payload).map_err(|error| {
+                McpError::internal_error(format!("Serialize search coverage: {error}"), None)
+            })
+        };
 
         if params.evidence {
             let report = telemetry.evidence(&query, results, limit);
@@ -1551,7 +1580,8 @@ impl AicxMcpServer {
                     McpError::internal_error(format!("Attach semantic index hint: {e}"), None)
                 })?;
             return Ok(CallToolResult::success(vec![ContentBlock::text(attach(
-                &telemetry, payload,
+                &telemetry,
+                attach_coverage(&payload)?,
             )?)]));
         }
 
@@ -1614,7 +1644,8 @@ impl AicxMcpServer {
             })?;
 
         Ok(CallToolResult::success(vec![ContentBlock::text(attach(
-            &telemetry, payload,
+            &telemetry,
+            attach_coverage(&payload)?,
         )?)]))
     }
 

@@ -253,6 +253,17 @@ fn analyze(source: &SourceHandle, read: &SourceRead) -> Result<Analysis, Adapter
     Ok(state)
 }
 
+/// The branch link used by the full adapter and the bounded catalog reader.
+pub fn session_tree_entry(value: &Value) -> Option<(&str, Option<&str>)> {
+    let kind = string(value, "type")?;
+    if !SESSION_ENTRY_TYPES.contains(&kind) {
+        return None;
+    }
+    let id = string(value, "id").filter(|id| !id.is_empty())?;
+    let parent = string(value, "parentId").filter(|id| !id.is_empty());
+    Some((id, parent))
+}
+
 fn prepare_line(state: &mut Analysis, raw: &RawUnit) -> Line {
     if raw.boundary == UnitBoundary::Oversized {
         state.visible_lost = true;
@@ -313,15 +324,10 @@ fn prepare_line(state: &mut Analysis, raw: &RawUnit) -> Line {
             early: None,
         };
     }
-    let entry_id = string(&value, "id")
-        .filter(|id| !id.is_empty())
-        .map(str::to_owned);
-    let parent_id = value
-        .get("parentId")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
-        .map(str::to_owned);
-    let tree = known_entry && entry_id.is_some();
+    let (entry_id, parent_id) = session_tree_entry(&value).map_or((None, None), |(id, parent)| {
+        (Some(id.to_owned()), parent.map(str::to_owned))
+    });
+    let tree = entry_id.is_some();
     Line {
         value: Some(value),
         type_name,
