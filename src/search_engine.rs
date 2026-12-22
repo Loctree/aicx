@@ -37,7 +37,7 @@ use crate::extraction::projection::{ProjectionKind, ProjectionSpec, ProjectionWi
 use crate::rank::FuzzyResult;
 use crate::sanitize::normalize_query;
 use crate::source_index::{
-    SearchCoverage, SearchCoverageGeneration, search_coverage_for_generation,
+    ActivitySpan, SearchCoverage, SearchCoverageGeneration, search_coverage_for_generation,
 };
 use crate::timeline::FrameKind;
 
@@ -1651,6 +1651,8 @@ fn try_lexical_search_native(
 
     let (gen_dir, manifest, lexical) = open_current_lexical_generation(store_root)?;
 
+    let mut coverage_generation = SearchCoverageGeneration::new(&gen_dir, &manifest);
+    load_search_activity(store_root, &mut coverage_generation, candidate_filters)?;
     let retrieval_filters = SemanticRetrievalFilters {
         kind: kind_filter,
         frame_kind: frame_kind_filter,
@@ -1709,8 +1711,9 @@ fn try_lexical_search_native(
         .into_iter()
         .filter(|hit| {
             metadata_matches_filters(&hit.metadata, &filters)
-                && candidate_filters
-                    .is_none_or(|f| semantic_candidate_metadata_matches(&hit.metadata, f))
+                && candidate_filters.is_none_or(|f| {
+                    published_candidate_matches(&hit.metadata, f, coverage_generation.as_ref())
+                })
         })
         .collect();
 
@@ -1856,7 +1859,7 @@ fn try_lexical_search_native(
             retrieval_status,
         },
         boundary,
-        coverage_generation: SearchCoverageGeneration::new(&gen_dir, &manifest),
+        coverage_generation,
     })
 }
 
@@ -2607,6 +2610,15 @@ fn try_semantic_search_native(
             }
         }
     }
+    // The global source publisher writes the catalog coverage receipt.
+    let mut coverage_generation = if scope.index_project.is_none() {
+        manifest
+            .as_ref()
+            .and_then(|manifest| SearchCoverageGeneration::new(path.parent()?, manifest))
+    } else {
+        None
+    };
+    load_search_activity(store_root, &mut coverage_generation, candidate_filters)?;
     let filters = hybrid_filters(retrieval_filters);
     let extra_filter_active = candidate_filters.is_some_and(supported_candidate_filter_active);
     let query_result = match hybrid.query_hybrid_with_budget_and_filter(
@@ -2619,8 +2631,9 @@ fn try_semantic_search_native(
         aicx_retrieve::DEFAULT_FILTER_REFILL_BUDGET,
         extra_filter_active,
         |metadata| {
-            candidate_filters
-                .is_none_or(|filters| semantic_candidate_metadata_matches(metadata, filters))
+            candidate_filters.is_none_or(|filters| {
+                published_candidate_matches(metadata, filters, coverage_generation.as_ref())
+            })
         },
     ) {
         Ok(result) => result,
@@ -2659,14 +2672,6 @@ fn try_semantic_search_native(
     };
 
     let retrieval_status = manifest.as_ref().map(HybridRetrievalStatus::from);
-    // The global source publisher writes the catalog coverage receipt.
-    let coverage_generation = if scope.index_project.is_none() {
-        manifest
-            .as_ref()
-            .and_then(|manifest| SearchCoverageGeneration::new(path.parent()?, manifest))
-    } else {
-        None
-    };
     let scanned = boundary.examined;
     let mut results: Vec<FuzzyResult> = hits
         .into_iter()
@@ -3554,6 +3559,41 @@ fn search_project_matches(stored: &str, project: &str) -> bool {
         || crate::legacy_archive::project_filter_matches(org, repo, project)
 }
 
+fn load_search_activity(
+    home: &Path,
+    generation: &mut Option<SearchCoverageGeneration>,
+    filters: Option<&SemanticSearchFilters>,
+) -> Result<(), SemanticError> {
+    if let Some(generation) = generation
+        && filters
+            .is_some_and(|f| f.date_lo.is_some() || f.date_hi.is_some() || f.hours_cutoff.is_some())
+    {
+        generation
+            .load_activity(home)
+            .map_err(|error| index_query_error(home, error))?;
+    }
+    Ok(())
+}
+
+fn published_candidate_matches(
+    metadata: &serde_json::Value,
+    filters: &SemanticSearchFilters,
+    generation: Option<&SearchCoverageGeneration>,
+) -> bool {
+    let agent = metadata.get("agent").and_then(serde_json::Value::as_str);
+    if let (Some(generation), Some(agent), Some(session)) = (
+        generation,
+        agent,
+        metadata
+            .get("session_id")
+            .and_then(serde_json::Value::as_str),
+    ) && let Some(span) = generation.activity(&format!("{agent}:{session}"))
+    {
+        return candidate_scope_matches(Some(agent), None, Some(span), filters);
+    }
+    semantic_candidate_metadata_matches(metadata, filters)
+}
+
 fn semantic_candidate_metadata_matches(
     metadata: &serde_json::Value,
     filters: &SemanticSearchFilters,
@@ -3561,6 +3601,7 @@ fn semantic_candidate_metadata_matches(
     candidate_scope_matches(
         metadata.get("agent").and_then(serde_json::Value::as_str),
         metadata.get("date").and_then(serde_json::Value::as_str),
+        None,
         filters,
     )
 }
@@ -3568,6 +3609,7 @@ fn semantic_candidate_metadata_matches(
 fn candidate_scope_matches(
     stored_agent: Option<&str>,
     stored_date: Option<&str>,
+    span: Option<&ActivitySpan>,
     filters: &SemanticSearchFilters,
 ) -> bool {
     if let Some(agent) = filters.agent.as_deref() {
@@ -3582,26 +3624,28 @@ fn candidate_scope_matches(
     if !date_filter_active {
         return true;
     }
-    let Some(raw_date) = stored_date else {
-        return false;
+    // Closed UTC day intervals overlap iff neither ends before the other starts.
+    let (first, last) = match (span, stored_date) {
+        (Some(span), _) => (span.first.as_str(), span.last.as_deref()),
+        (None, Some(day)) => (day, Some(day)),
+        (None, None) => return false,
     };
-    let date = raw_date.replace('-', "");
     let normalize = |value: &str| value.replace('-', "");
 
     if filters.date_lo.is_some() || filters.date_hi.is_some() {
         filters
             .date_lo
             .as_deref()
-            .is_none_or(|lo| date >= normalize(lo))
+            .is_none_or(|lo| last.is_none_or(|day| normalize(day) >= normalize(lo)))
             && filters
                 .date_hi
                 .as_deref()
-                .is_none_or(|hi| date <= normalize(hi))
+                .is_none_or(|hi| normalize(first) <= normalize(hi))
     } else {
         filters
             .hours_cutoff
             .as_deref()
-            .is_none_or(|cutoff| date >= normalize(cutoff))
+            .is_none_or(|cutoff| last.is_none_or(|day| normalize(day) >= normalize(cutoff)))
     }
 }
 
@@ -3681,17 +3725,25 @@ impl PublishedHits {
 impl PublishedSearch {
     // A missing session has no score or frame to filter. Only apply the
     // request predicates that can be established from the catalog.
-    pub(crate) fn covers_entry(&self, entry: &crate::catalog::CatalogEntry) -> bool {
-        candidate_scope_matches(Some(&entry.agent), entry.date.as_deref(), &self.filters)
-            && (self.projects.is_empty()
-                || self.projects.iter().any(|project| {
-                    project.as_deref().is_none_or(|filter| {
-                        entry
-                            .project
-                            .as_deref()
-                            .is_some_and(|stored| search_project_matches(stored, filter))
-                    })
-                }))
+    pub(crate) fn covers_entry(
+        &self,
+        entry: &crate::catalog::CatalogEntry,
+        span: Option<&ActivitySpan>,
+    ) -> bool {
+        candidate_scope_matches(
+            Some(&entry.agent),
+            entry.date.as_deref(),
+            span,
+            &self.filters,
+        ) && (self.projects.is_empty()
+            || self.projects.iter().any(|project| {
+                project.as_deref().is_none_or(|filter| {
+                    entry
+                        .project
+                        .as_deref()
+                        .is_some_and(|stored| search_project_matches(stored, filter))
+                })
+            }))
     }
 
     pub fn retrieve(&self, query: &str) -> Result<PublishedHits, SemanticError> {
@@ -3941,7 +3993,15 @@ fn search_filtered_with_generation(
 
     let examined = results.len();
     let quality_filtered = apply_default_semantic_quality(results, query, frame_kind_filter);
-    let filtered = apply_semantic_post_filters(quality_filtered, post_filters);
+    // Both candidate paths already checked activity. Reapplying date bounds
+    // to the single display date would discard overlapping sessions.
+    let filtered = apply_semantic_post_filters(
+        quality_filtered,
+        &SemanticSearchFilters {
+            score_min: post_filters.score_min,
+            ..Default::default()
+        },
+    );
     let matched = filtered.len();
     let diagnostic = partial_pushdown_diagnostic(
         post_filters.is_active() || default_search_quality_active(frame_kind_filter),

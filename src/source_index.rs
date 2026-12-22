@@ -525,9 +525,42 @@ const COVERAGE_RECEIPT: &str = "source-coverage.v1.json";
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct SourceCoverageReceipt {
+    /// Absent on older generations. Single-day sessions normally need no
+    /// override of their catalog and document dates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    activity: Option<ActivitySpans>,
     omitted: BTreeMap<String, String>,
     empty: BTreeSet<String>,
     details: BTreeMap<String, CoverageDetails>,
+}
+
+type ActivitySpans = BTreeMap<String, ActivitySpan>;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct ActivitySpan {
+    pub first: String,
+    // Drift before parsing, or older omitted documents, have no observed
+    // last day. A date scope cannot rule those sources out by start alone.
+    pub last: Option<String>,
+}
+
+fn record_activity(
+    spans: &mut ActivitySpans,
+    key: &str,
+    start: Option<&str>,
+    latest: Option<&str>,
+) {
+    if start == latest && latest.is_some() {
+        return;
+    }
+    let first = start.or(latest).unwrap_or_default();
+    spans.insert(
+        key.to_owned(),
+        ActivitySpan {
+            first: latest.map_or(first, |day| first.min(day)).to_owned(),
+            last: latest.map(|day| first.max(day).to_owned()),
+        },
+    );
 }
 
 const CHANGED: &str = "source_changed_during_read";
@@ -1236,6 +1269,7 @@ pub fn build_with_mode(
     let mut distill_docs = 0usize;
     let mut skipped_by_agent = BTreeMap::new();
     let mut coverage_receipt = SourceCoverageReceipt::default();
+    let mut activity = ActivitySpans::new();
     let mut next_state = SourceParseState {
         schema: PARSE_STATE_SCHEMA.to_string(),
         signal_filter_version: SIGNAL_FILTER_VERSION.to_string(),
@@ -1292,6 +1326,7 @@ pub fn build_with_mode(
                 .tick((sources_parsed + sources_reused + sources_skipped + deferred.len()) as u64);
             let session_key = session_state_key(&entry.agent, &entry.session_id);
             if source_observation(entry, &source_allow) != *observed {
+                record_activity(&mut activity, &session_key, entry.date.as_deref(), None);
                 deferred.insert(session_key);
                 continue;
             }
@@ -1373,6 +1408,21 @@ pub fn build_with_mode(
                 };
             notify_after_source_read(&source_path);
             if source_observation(entry, &source_allow) != *observed {
+                // A changed source cannot publish a ledger row. Keep only its
+                // observed days for the generation's coverage calculation.
+                let last = parsed_source
+                    .frames
+                    .iter()
+                    .filter(|frame| is_signal_frame(frame))
+                    .map(|frame| frame.timestamp)
+                    .max()
+                    .map(|at| at.format("%Y-%m-%d").to_string());
+                record_activity(
+                    &mut activity,
+                    &session_key,
+                    entry.date.as_deref(),
+                    last.as_deref(),
+                );
                 deferred.insert(session_key);
                 continue;
             }
@@ -1403,6 +1453,14 @@ pub fn build_with_mode(
                 }
             }
         }
+        // Freeze both fresh and reused activity before publication may drop
+        // a drifted session or substitute a prior extract.
+        for (key, record) in &next_state.sessions {
+            if let Some(last) = record.recency.as_deref() {
+                record_activity(&mut activity, key, record.date.as_deref(), Some(last));
+            }
+        }
+        coverage_receipt.activity = Some(activity);
         // Parse-time defers are not in `chunks` yet. Put a reusable prior
         // extract back before embedding so a semantic run can keep its vectors.
         restore_deferred_priors(
@@ -1981,6 +2039,7 @@ fn current_dense_stats() -> (String, usize) {
 /// Identity of the immutable generation directory used by retrieval.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct SearchCoverageGeneration {
+    activity: ActivitySpans,
     directory: PathBuf,
     generation_id: String,
     lexical_commit_id: String,
@@ -1997,11 +2056,43 @@ impl SearchCoverageGeneration {
             return None;
         }
         Some(Self {
+            activity: ActivitySpans::new(),
             directory: directory.to_path_buf(),
             generation_id: manifest.generation_id.clone(),
             lexical_commit_id: manifest.lexical_commit_id.clone(),
             lexical_doc_count: manifest.lexical_doc_count,
         })
+    }
+
+    /// Resolve once from the same immutable directory that supplies hits.
+    /// Old commits have the last day in Tantivy and the start in the catalog.
+    pub(crate) fn load_activity(&mut self, home: &Path) -> Result<()> {
+        let Some(receipt) = read_coverage_receipt(home, &self.directory) else {
+            return Ok(());
+        };
+        if let Some(activity) = receipt.activity {
+            self.activity = activity;
+            return Ok(());
+        }
+        let dates = aicx_retrieve::TantivyAdapter::open_existing(self.directory.clone())?
+            .scan_chunk_dates()?;
+        for entry in crate::catalog::read_entries_at(home)? {
+            let key = session_state_key(&entry.agent, &entry.session_id);
+            if let Some(day) = dates.get(&key) {
+                record_activity(&mut self.activity, &key, entry.date.as_deref(), Some(day));
+            } else if receipt
+                .omitted
+                .get(&key)
+                .is_some_and(|reason| reason == CHANGED)
+            {
+                record_activity(&mut self.activity, &key, entry.date.as_deref(), None);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn activity(&self, key: &str) -> Option<&ActivitySpan> {
+        self.activity.get(key)
     }
 
     fn indexed_session_keys(&self) -> Result<HashSet<String>> {
@@ -2065,7 +2156,7 @@ pub(crate) fn search_coverage_for_generation(
     let mut excluded = HashSet::new();
     for entry in &entries {
         let key = session_state_key(&entry.agent, &entry.session_id);
-        if scope.is_some_and(|scope| !scope.covers_entry(entry)) {
+        if scope.is_some_and(|scope| !scope.covers_entry(entry, generation.activity(&key))) {
             coverage.total_sessions -= 1;
             excluded.insert(key);
             continue;
