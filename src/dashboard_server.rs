@@ -34,6 +34,8 @@ use crate::dashboard::{self, DashboardPayload, DashboardScope, DashboardStats};
 mod browse;
 mod continuity;
 mod cors;
+#[cfg(target_os = "linux")]
+mod exchange_peer;
 mod intents;
 mod operator;
 mod search;

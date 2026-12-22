@@ -478,18 +478,21 @@ pub(super) async fn post_auth_logout(
     )
 }
 
-fn loopback_get(request: &axum::extract::Request) -> bool {
-    request.method() == axum::http::Method::GET
-        && request
-            .extensions()
-            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-            .is_some_and(|peer| peer.0.ip().is_loopback())
+fn loopback_get_peer(request: &axum::extract::Request) -> Option<std::net::SocketAddr> {
+    if request.method() != axum::http::Method::GET {
+        return None;
+    }
+    let peer = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()?
+        .0;
+    peer.ip().is_loopback().then_some(peer)
 }
 
 fn eligible_for_handoff(state: &DashboardServerState, request: &axum::extract::Request) -> bool {
     let headers = request.headers();
     if !state.config.host.is_loopback()
-        || !loopback_get(request)
+        || loopback_get_peer(request).is_none()
         || !state.config.auth.is_enforced()
         || ["forwarded", "x-forwarded-for", "x-real-ip"]
             .iter()
@@ -617,8 +620,24 @@ pub(super) async fn get_auth_exchange(
         .token
         .as_deref()
         .filter(|_| state.config.auth.is_enforced());
-    let redeemed =
-        loopback_get(&request) && query.code.as_deref().is_some_and(auth::consume_login_nonce);
+    let peer = loopback_get_peer(&request);
+    let eligible =
+        session_master.is_some() && query.code.as_ref().is_some_and(|code| code.len() == 64);
+    #[cfg(target_os = "linux")]
+    let eligible = if eligible
+        && let Some(peer) = peer
+        && let Some(&super::DashboardListener(bound)) = request.extensions().get()
+    {
+        tokio::task::spawn_blocking(move || super::exchange_peer::same_user(peer, bound))
+            .await
+            .unwrap_or(false)
+    } else {
+        false
+    };
+    #[cfg(not(target_os = "linux"))]
+    let eligible = eligible && peer.is_some();
+    // A denied or unverified client must leave the code for the owner.
+    let redeemed = eligible && query.code.as_deref().is_some_and(auth::consume_login_nonce);
     let (target, cookie) = match session_master {
         Some(master) if redeemed => ("/", Some(state.session_secret.set_cookie(master))),
         _ => ("/auth", None),
@@ -1489,10 +1508,19 @@ mod tests {
                 .uri(uri)
                 .body(Body::empty())
                 .unwrap();
-            ok_req.extensions_mut().insert(axum::extract::ConnectInfo(
-                "127.0.0.1:51000".parse::<std::net::SocketAddr>().unwrap(),
-            ));
+            // A synthetic loopback address no longer proves ownership on Linux.
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let bound = listener.local_addr().unwrap();
+            let client = std::net::TcpStream::connect(bound).unwrap();
+            let (_connection, peer) = listener.accept().unwrap();
+            ok_req
+                .extensions_mut()
+                .insert(super::super::DashboardListener(bound));
+            ok_req
+                .extensions_mut()
+                .insert(axum::extract::ConnectInfo(peer));
             let ok_res = app.clone().oneshot(ok_req).await.unwrap();
+            drop(client);
             assert_eq!(ok_res.status(), StatusCode::SEE_OTHER);
             assert_eq!(ok_res.headers().get(header::LOCATION).unwrap(), "/");
             assert_eq!(

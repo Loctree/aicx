@@ -3481,24 +3481,63 @@ fn env_flag(name: &str) -> bool {
     )
 }
 
+/// Keep the one-time link out of the launcher's process arguments. Launch
+/// Services resolves the user's HTTP handler, even if HTML opens in an editor.
+#[cfg(target_os = "macos")]
 pub(crate) fn open_dashboard(url: &str) -> bool {
-    let mut command = if cfg!(target_os = "macos") {
-        Command::new("open")
-    } else if cfg!(target_os = "windows") {
-        let mut command = Command::new("cmd");
-        command.args(["/C", "start", ""]);
-        command
-    } else {
-        Command::new("xdg-open")
+    // Input is generated from a socket address and an optional hex nonce.
+    if url.contains(['"', '\\']) || url.chars().any(char::is_control) {
+        return false;
+    }
+    let Ok(mut child) = Command::new("osascript")
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
     };
-    command
+    let written = child
+        .stdin
+        .take()
+        .is_some_and(|mut pipe| writeln!(pipe, "open location \"{url}\"").is_ok());
+    child.wait().is_ok_and(|status| status.success()) && written
+}
+
+#[cfg(windows)]
+pub(crate) fn open_dashboard(url: &str) -> bool {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+
+    // Ask the registered HTTP handler directly. No cmd.exe command line.
+    let url: Vec<u16> = url.encode_utf16().chain([0]).collect();
+    // SAFETY: NUL-terminated URL lives through the call. All optional
+    // arguments are null. ShellExecute returns a value above 32 on success.
+    unsafe {
+        ShellExecuteW(
+            null_mut(),
+            null(),
+            url.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        ) as isize
+            > 32
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+pub(crate) fn open_dashboard(url: &str) -> bool {
+    // Linux browsers can receive this in argv. Redemption independently
+    // requires an established client socket owned by the server's user.
+    Command::new("xdg-open")
         .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
+        .is_ok_and(|status| status.success())
 }
 
 /// Serializes tests that mutate process-global `AICX_SERVICE_UNIT`.
