@@ -3,12 +3,15 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use aicx::progress::{NoopReporter, Phase, PhaseOutcome, Reporter};
-use serde_json::json;
+use aicx::source_index::{SourceIndexMode, SourceIndexReport};
+use aicx_parser::engine::DEFAULT_MAX_SOURCE_BYTES;
+use serde_json::{Value, json};
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -205,18 +208,43 @@ fn write_codex_session(root: &Path, n: u32, message: &str) -> PathBuf {
             .collect::<String>(),
     )
     .unwrap();
+    catalog_session(
+        root,
+        json!({"schema":"aicx.catalog.session.v1","agent":"codex","session_id":sid,"source_path":path,"project":"loctree/aicx","cwd":cwd,"date":"2026-10-01"}),
+    );
+    path
+}
+
+/// A Claude session of another project and a later day than the Codex ones.
+fn write_claude_session(root: &Path, n: u32, message: &str) -> PathBuf {
+    let cwd = "/synthetic/fixture/other";
+    let sid = format!("00000000-0000-4000-8000-{n:012}");
+    let path = root.join(format!("{sid}.jsonl"));
+    let rows = [
+        json!({"type":"user","uuid":format!("{sid}-u"),"sessionId":sid,"cwd":cwd,"timestamp":"2026-11-05T10:00:00Z","message":{"role":"user","content":message}}),
+        json!({"type":"assistant","uuid":format!("{sid}-a"),"sessionId":sid,"cwd":cwd,"timestamp":"2026-11-05T10:00:01Z","message":{"role":"assistant","content":[{"type":"text","text":"Noted."}]}}),
+    ];
+    std::fs::write(
+        &path,
+        rows.iter()
+            .map(|row| format!("{row}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+    catalog_session(
+        root,
+        json!({"schema":"aicx.catalog.session.v1","agent":"claude","session_id":sid,"source_path":path,"project":"fixture/other","cwd":cwd,"date":"2026-11-05"}),
+    );
+    path
+}
+
+fn catalog_session(root: &Path, row: Value) {
     let mut catalog = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(root.join("catalog/sessions.jsonl"))
         .unwrap();
-    writeln!(
-        catalog,
-        "{}",
-        json!({"schema":"aicx.catalog.session.v1","agent":"codex","session_id":sid,"source_path":path,"project":"loctree/aicx","cwd":cwd,"date":"2026-10-01"})
-    )
-    .unwrap();
-    path
+    writeln!(catalog, "{row}").unwrap();
 }
 
 fn temp_aicx_home(label: &str) -> (PathBuf, Option<std::ffi::OsString>) {
@@ -319,6 +347,187 @@ fn deferred_session_without_a_prior_record_is_absent() {
             .all(|chunk| !chunk.id.ends_with("000000000002"))
     );
     restore_aicx_home(&root, previous);
+}
+
+/// Give one isolated case a private HOME and store. `isolated_home!` runs the
+/// case alone in a child process, so the variables need no restoring.
+fn private_store(home: &Path) -> PathBuf {
+    let store = home.join(".aicx");
+    std::fs::create_dir_all(store.join("catalog")).unwrap();
+    unsafe {
+        std::env::set_var("HOME", home);
+        std::env::set_var("AICX_HOME", &store);
+    }
+    store
+}
+
+fn command(store: &Path, binary: &str) -> Command {
+    let mut command = Command::new(binary);
+    command
+        .env("HOME", store.parent().unwrap())
+        .env("USERPROFILE", store.parent().unwrap())
+        .env("AICX_HOME", store)
+        .env_remove("AICX_EMBEDDER_CONFIG")
+        .env_remove("AICX_EMBEDDER_BACKEND")
+        .stdin(Stdio::null());
+    command
+}
+
+/// Run maintenance while `source` grows during admission of the first candidate.
+fn publish_with_admission_drift(store: &Path, source: &Path, message: &str) -> SourceIndexReport {
+    let row = json!({"timestamp":"2026-10-01T10:00:05Z","type":"event_msg","payload":{"type":"user_message","message":message}});
+    let drift = Arc::new(AtPublish {
+        path: source.to_path_buf(),
+        phase: "index_admission",
+        replacement: false,
+        bytes: format!("{row}\n").into_bytes(),
+        fired: AtomicBool::new(false),
+    });
+    aicx::source_index::build_with_mode(store, &[], false, true, SourceIndexMode::Maintain, drift)
+        .unwrap()
+}
+
+/// The CURRENT metadata check as `aicx doctor` prints it: JSON from the fast
+/// and deep passes, then the text line of each.
+fn doctor_current_checks(store: &Path) -> Vec<(&'static str, String, String)> {
+    let mut checks = Vec::new();
+    for (pass, args) in [
+        ("fast json", &["doctor", "--format", "json"][..]),
+        ("deep json", &["doctor", "--deep", "--format", "json"][..]),
+        ("fast text", &["doctor"][..]),
+        ("deep text", &["doctor", "--deep"][..]),
+    ] {
+        // Other checks decide the exit code, so only the report is read.
+        let output = command(store, env!("CARGO_BIN_EXE_aicx"))
+            .args(args)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let (severity, detail) = if pass.ends_with("json") {
+            let report: Value = serde_json::from_str(&stdout).unwrap_or_else(|error| {
+                panic!(
+                    "{pass}: {error}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                )
+            });
+            let check = &report["steer_lance"];
+            (
+                check["severity"].as_str().unwrap().to_owned(),
+                check["detail"].as_str().unwrap().to_owned(),
+            )
+        } else {
+            let line = stdout
+                .lines()
+                .find(|line| line.contains("] steer_current_metadata: "))
+                .unwrap_or_else(|| panic!("{pass}: {stdout}"));
+            let (severity, detail) = line.split_once("] steer_current_metadata: ").unwrap();
+            (
+                severity.trim_start_matches('[').to_lowercase(),
+                detail.to_owned(),
+            )
+        };
+        checks.push((pass, severity, detail));
+    }
+    checks
+}
+
+#[test]
+fn doctor_warns_about_one_deferred_source_with_and_without_a_prior_extract() {
+    let home = test_home::isolated_home!();
+    let store = private_store(&home);
+    let _stable = write_codex_session(&store, 1, "Stable session");
+    let changing = write_codex_session(&store, 2, "Changing session");
+
+    let omitted = publish_with_admission_drift(&store, &changing, "First drift");
+    assert_eq!(
+        (omitted.sources_deferred, omitted.sources_carried_forward),
+        (1, 0)
+    );
+    for (pass, severity, detail) in doctor_current_checks(&store) {
+        assert!(
+            ["warning", "critical"].contains(&severity.as_str()),
+            "{pass} must warn about the omitted source: [{severity}] {detail}"
+        );
+        assert!(
+            detail
+                .contains("deferred sources: 1 (changed during indexing, 0 using prior extracts)"),
+            "{pass}: {detail}"
+        );
+    }
+
+    // A clean pass gives the source an extract and must also clear the warning.
+    let stable = aicx::source_index::build(&store, &[], false, false, false).unwrap();
+    assert_eq!((stable.sources_deferred, stable.lexical_docs), (0, 2));
+    for (pass, severity, detail) in doctor_current_checks(&store) {
+        assert_eq!(severity, "green", "{pass}: {detail}");
+        assert!(!detail.contains("deferred"), "{pass}: {detail}");
+    }
+
+    let carried = publish_with_admission_drift(&store, &changing, "Second drift");
+    assert_eq!(
+        (carried.sources_deferred, carried.sources_carried_forward),
+        (1, 1)
+    );
+    for (pass, severity, detail) in doctor_current_checks(&store) {
+        assert!(
+            ["warning", "critical"].contains(&severity.as_str()),
+            "{pass} must warn about the stale extract: [{severity}] {detail}"
+        );
+        assert!(
+            detail
+                .contains("deferred sources: 1 (changed during indexing, 1 using prior extracts)"),
+            "{pass}: {detail}"
+        );
+    }
+}
+
+#[test]
+fn doctor_separates_size_and_parse_skips_from_drift_and_keeps_critical() {
+    let home = test_home::isolated_home!();
+    let store = private_store(&home);
+    let _stable = write_codex_session(&store, 1, "Stable session");
+    let changing = write_codex_session(&store, 2, "Changing session");
+    // Sparse, so the reader limit is crossed without writing the bytes.
+    let oversized = write_claude_session(&store, 3, "Oversized session");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(oversized)
+        .unwrap()
+        .set_len(DEFAULT_MAX_SOURCE_BYTES as u64 + 1)
+        .unwrap();
+    let malformed = write_claude_session(&store, 4, "Malformed session");
+    std::fs::write(malformed, [0xff, 0xfe, b'\n']).unwrap();
+
+    let report = publish_with_admission_drift(&store, &changing, "Drift");
+    assert_eq!((report.sources_deferred, report.sources_skipped), (1, 2));
+    let findings = [
+        "deferred sources: 1 (changed during indexing, 0 using prior extracts)",
+        "skipped sources (size limit): 1",
+        "skipped sources (read or parse failure): 1",
+    ];
+    let assert_findings = |expected_severity: &str| {
+        for (pass, severity, detail) in doctor_current_checks(&store) {
+            assert_eq!(severity, expected_severity, "{pass}: {detail}");
+            for finding in findings {
+                assert!(
+                    detail.contains(finding),
+                    "{pass} lacks `{finding}`: {detail}"
+                );
+            }
+        }
+    };
+    assert_findings("warning");
+
+    // An unreadable lexical index is Critical by itself. The coverage findings
+    // join it and must not replace or soften it.
+    let generation =
+        aicx::vector_index::resolve_hybrid_generation_dir(&store.join("indexed/_all/hybrid"));
+    let meta = generation
+        .join(aicx_retrieve::TANTIVY_INDEX_DIR)
+        .join("meta.json");
+    assert!(meta.is_file(), "{}", meta.display());
+    std::fs::write(meta, "{broken").unwrap();
+    assert_findings("critical");
 }
 
 #[path = "../src/test_home.rs"]
