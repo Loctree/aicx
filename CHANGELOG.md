@@ -7,12 +7,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Search reports coverage for the generation that returned the results.
+  Large session files are processed incrementally ([#124](https://github.com/Loctree/aicx/pull/124)).
+
 - **BREAKING** for MCP `aicx_search` clients using `since: "YYYY-MM-DD"`.
   The value is now an inclusive lower date bound, matching CLI `aicx search
   --since`. Use `date: "YYYY-MM-DD"` to select one day or combine `since`
   with `until` for a closed range.
 
-## [0.17.4] - 2026-12-21
+## [0.17.4] - 2026-12-22
+
+### Upgrade
+
+- **Index migration required for v4 indexes.** The v5 privacy policy checks
+  additional Windows workdir spellings on every platform. On a v4 index,
+  `aicx doctor` reports Critical and search refuses stored text until you
+  review `.aicxignore` and run `aicx index --semantic` (or `aicx index` for a
+  lexical-only index). AICX reuses cached vectors for unchanged, admitted
+  passages with the same embedding configuration. Run `aicx doctor` again
+  and check that `steer_current_lexical` is Green
+  ([#125](https://github.com/Loctree/aicx/pull/125)).
+- **Upcoming breaking change to MCP `since`** ([#124](https://github.com/Loctree/aicx/pull/124),
+  deferred). In 0.17.4 a bare date still selects one day. Use
+  `date: "YYYY-MM-DD"` for that purpose before upgrading to a version where
+  `since` sets an inclusive lower bound and `until` sets the upper bound.
 
 ### Fixed
 
