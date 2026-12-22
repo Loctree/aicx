@@ -147,18 +147,24 @@ fn spawn_index_operation(
 
 pub(super) async fn get_auth_page(
     State(state): State<Arc<DashboardServerState>>,
-    headers: HeaderMap,
-) -> Html<String> {
+    request: axum::extract::Request,
+) -> Response {
+    if let Some(cookie) = local_cookie(&state, &request) {
+        return with_cookie(
+            axum::response::Redirect::to("/").into_response(),
+            Some(&cookie),
+        );
+    }
     let page = AUTH_HTML.replace("<!--mark-->", crate::dashboard::AICX_MARK_SVG);
     // The token form is a local paste of the bearer token. A non-loopback
     // bind, including 0.0.0.0, must not render it even if the Host header says
     // 127.0.0.1.
-    let login = if state.config.host.is_loopback() && passphrase_on_loopback(&headers) {
+    let login = if state.config.host.is_loopback() && passphrase_on_loopback(request.headers()) {
         LOGIN_FORM_HTML
     } else {
         REMOTE_NOTE_HTML
     };
-    Html(page.replace("<!--login-->", login))
+    Html(page.replace("<!--login-->", login)).into_response()
 }
 
 /// The six onboarding pillars, read from this machine.
@@ -393,7 +399,7 @@ pub(super) struct ExchangeQuery {
 /// Mark a response `no-store` and optionally set a cookie on it. The cookie
 /// values built here are ASCII hex plus fixed attributes, so the header
 /// conversion cannot fail.
-fn with_cookie(mut response: Response, cookie: Option<&str>) -> Response {
+pub(super) fn with_cookie(mut response: Response, cookie: Option<&str>) -> Response {
     if let Some(value) = cookie.and_then(|cookie| HeaderValue::from_str(cookie).ok()) {
         response.headers_mut().append(header::SET_COOKIE, value);
     }
@@ -444,7 +450,7 @@ pub(super) async fn post_auth_login(
             redacted_json(serde_json::json!({ "ok": true })),
         )
             .into_response(),
-        Some(auth::session_set_cookie(master).as_str()),
+        Some(state.session_secret.set_cookie(master).as_str()),
     )
 }
 
@@ -466,29 +472,81 @@ pub(super) async fn post_auth_logout(
     )
 }
 
+fn loopback_get(request: &axum::extract::Request) -> bool {
+    request.method() == axum::http::Method::GET
+        && request
+            .extensions()
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .is_some_and(|peer| peer.0.ip().is_loopback())
+}
+
+pub(super) fn local_cookie(
+    state: &DashboardServerState,
+    request: &axum::extract::Request,
+) -> Option<String> {
+    let headers = request.headers();
+    if !loopback_get(request)
+        || !state.config.auth.is_enforced()
+        || ["forwarded", "x-forwarded-for", "x-real-ip"]
+            .iter()
+            .any(|name| headers.contains_key(*name))
+    {
+        return None;
+    }
+    let mut sites = headers.get_all("sec-fetch-site").iter();
+    if let Some(site) = sites.next()
+        && (!matches!(site.as_bytes(), b"none" | b"same-origin") || sites.next().is_some())
+    {
+        return None;
+    }
+    let mut hosts = headers.get_all(header::HOST).iter();
+    let (name, port) = hosts.next()?.to_str().ok()?.rsplit_once(':')?;
+    if hosts.next().is_some()
+        || port != state.config.port.to_string()
+        || !(name.eq_ignore_ascii_case("localhost") || matches!(name, "127.0.0.1" | "[::1]"))
+    {
+        return None;
+    }
+    Some(
+        state
+            .session_secret
+            .set_cookie(state.config.auth.token.as_deref()?),
+    )
+}
+
+pub(super) async fn local_auto_auth(
+    State(state): State<Arc<DashboardServerState>>,
+    request: axum::extract::Request,
+) -> Response {
+    let cookie = local_cookie(&state, &request);
+    let status = if cookie.is_some() {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::UNAUTHORIZED
+    };
+    with_cookie(status.into_response(), cookie.as_deref())
+}
+
 /// `GET /auth/exchange?code=<one-time code>`: the loopback browser launch.
 ///
 /// A valid, unexpired, unused code becomes an `HttpOnly` session and a 303 to
-/// the dashboard. Anything else lands on the sign-in page. A peer that is known
-/// and not loopback never redeems a code.
+/// the dashboard. Anything else lands on the sign-in page. Only a confirmed loopback
+/// peer can redeem a code.
 pub(super) async fn get_auth_exchange(
     State(state): State<Arc<DashboardServerState>>,
     Query(query): Query<ExchangeQuery>,
     request: axum::extract::Request,
 ) -> Response {
-    let peer_is_loopback = request
-        .extensions()
-        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-        .is_none_or(|peer| peer.0.ip().is_loopback());
     let session_master = state
         .config
         .auth
         .token
         .as_deref()
         .filter(|_| state.config.auth.is_enforced());
-    let redeemed = peer_is_loopback && query.code.as_deref().is_some_and(auth::consume_login_nonce);
+    let redeemed =
+        loopback_get(&request) && query.code.as_deref().is_some_and(auth::consume_login_nonce);
     let (target, cookie) = match session_master {
-        Some(master) if redeemed => ("/", Some(auth::session_set_cookie(master))),
+        Some(master) if redeemed => ("/", Some(state.session_secret.set_cookie(master))),
         _ => ("/auth", None),
     };
     let response = (
@@ -1248,6 +1306,41 @@ mod tests {
     }
 
     #[test]
+    fn local_dashboard_and_recovery_require_direct_loopback_get() {
+        runtime().block_on(async {
+            let app = onboarding_app(super::super::test_server_state(
+                "127.0.0.1".parse().unwrap(),
+            ));
+            for uri in ["/", "/auth", "/api/auth/local"] {
+                for (method, host, forwarded, expected) in [
+                    ("GET", "localhost:9", false, true),
+                    ("GET", "localhost:9", true, false),
+                    ("GET", "example.org:9", false, false),
+                    ("HEAD", "localhost:9", false, false),
+                ] {
+                    let mut req = axum::http::Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .header(header::HOST, host);
+                    if forwarded {
+                        req = req.header("forwarded", "for=proxy");
+                    }
+                    let res = app
+                        .clone()
+                        .oneshot(with_test_peer(req.body(Body::empty()).unwrap()))
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        res.headers().contains_key(header::SET_COOKIE),
+                        expected,
+                        "{method} {uri} {host}"
+                    );
+                }
+            }
+        });
+    }
+
+    #[test]
     fn loopback_exchange_is_single_use_rejects_head_and_remote_peers() {
         runtime().block_on(async {
             let app = auth_router("127.0.0.1".parse().unwrap());
@@ -1440,9 +1533,10 @@ mod tests {
                 .auth
                 .clone();
             let ok_handler = || async { StatusCode::OK };
-            let dash_api = auth::require_session_auth_layer(
+            let dash_api = auth::layer_auth(
                 Router::new().route("/api/ping", get(ok_handler)),
                 auth_cfg.clone(),
+                Some(&auth::SessionSecret::fixture()),
             );
             let mcp_api =
                 auth::require_auth_layer(Router::new().route("/mcp", get(ok_handler)), auth_cfg);

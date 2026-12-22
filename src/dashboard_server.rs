@@ -126,6 +126,7 @@ impl DashboardScanStatus {
 
 #[derive(Debug)]
 struct DashboardServerState {
+    session_secret: auth::SessionSecret,
     config: DashboardServerConfig,
     snapshot: RwLock<DashboardSnapshot>,
     rebuilding: AtomicBool,
@@ -253,7 +254,7 @@ pub async fn run_dashboard_server(config: DashboardServerConfig) -> Result<()> {
     eprintln!("  CORS: {}", config.cors_policy.label());
     eprintln!("  Auth: Bearer required on data routes (source: {auth_source_label})");
     eprintln!(
-        "  Browser: loopback launches sign in through a one-time link; otherwise paste the Bearer token from AICX_HOME/auth-token on /auth"
+        "  Browser: direct local browsers sign in automatically; remote or proxied access needs a Bearer token"
     );
     if let Some(msg) = auth::proxy_rate_limit_warning(config.host) {
         eprintln!("  ⚠ Rate-limit (proxy): {msg}");
@@ -310,7 +311,8 @@ pub async fn dashboard_router(
     };
     Ok(assemble_router(
         Arc::new(DashboardServerState {
-            config: config.clone(),
+            session_secret: auth::SessionSecret::load(&config.aicx_home)?,
+            config,
             snapshot: RwLock::new(DashboardSnapshot::from_build(initial)),
             rebuilding: AtomicBool::new(false),
         }),
@@ -328,7 +330,8 @@ pub async fn dashboard_router_deferred(
 ) -> Result<Router> {
     let initial = DashboardSnapshot::deferred(&config);
     let state = Arc::new(DashboardServerState {
-        config: config.clone(),
+        session_secret: auth::SessionSecret::load(&config.aicx_home)?,
+        config,
         snapshot: RwLock::new(initial),
         rebuilding: AtomicBool::new(false),
     });
@@ -341,6 +344,10 @@ fn assemble_router(state: Arc<DashboardServerState>, mount_health: bool) -> Rout
         .route("/manifest.webmanifest", get(get_manifest))
         .route("/service-worker.js", get(get_service_worker))
         .route("/auth", get(operator::get_auth_page))
+        .route(
+            "/api/auth/local",
+            get(operator::local_auto_auth).head(|| async { StatusCode::METHOD_NOT_ALLOWED }),
+        )
         .route(
             "/auth/exchange",
             get(operator::get_auth_exchange).head(|| async { StatusCode::METHOD_NOT_ALLOWED }),
@@ -381,7 +388,11 @@ fn assemble_router(state: Arc<DashboardServerState>, mount_health: bool) -> Rout
         )
         .route("/api/index", post(operator::post_index));
 
-    let api_router = auth::require_session_auth_layer(api_router, state.config.auth.clone());
+    let api_router = auth::layer_auth(
+        api_router,
+        state.config.auth.clone(),
+        Some(&state.session_secret),
+    );
 
     // Login and logout are the only unauthenticated POSTs. They sit outside the
     // auth layer (nobody has a session yet) but inside the rate limit.
@@ -447,13 +458,17 @@ fn test_server_state_at(
     };
     let initial = empty_build(&config);
     Arc::new(DashboardServerState {
+        session_secret: auth::SessionSecret::fixture(),
         config,
         snapshot: RwLock::new(DashboardSnapshot::from_build(initial)),
         rebuilding: AtomicBool::new(false),
     })
 }
 
-async fn get_dashboard_html(State(state): State<Arc<DashboardServerState>>) -> impl IntoResponse {
+async fn get_dashboard_html(
+    State(state): State<Arc<DashboardServerState>>,
+    request: axum::extract::Request,
+) -> impl IntoResponse {
     let shell_html = dashboard::render_server_shell_html_for(&state.config.title, false, true);
     let mut headers = HeaderMap::new();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -467,7 +482,10 @@ async fn get_dashboard_html(State(state): State<Arc<DashboardServerState>>) -> i
         "permissions-policy",
         HeaderValue::from_static("interest-cohort=()"),
     );
-    (headers, Html(shell_html))
+    operator::with_cookie(
+        (headers, Html(shell_html)).into_response(),
+        operator::local_cookie(&state, &request).as_deref(),
+    )
 }
 
 async fn get_health() -> Json<serde_json::Value> {

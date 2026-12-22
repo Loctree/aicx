@@ -199,16 +199,24 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     if (el) el.style.display = 'flex';
     if (tok) { tok.value = ''; setTimeout(function() { tok.focus(); }, 0); }
   };
+  let localRecovery = null;
   const apiFetch = (url, opts) => {
     opts = Object.assign({}, opts || {}, { credentials: 'same-origin' });
-    return fetch(url, opts).then(function(r) {
-      if (r.status === 401) {
-        showLogin('Session expired or not signed in. Paste a valid token and try again.');
-        const err = new Error('unauthorized');
-        err.status = 401;
-        throw err;
+    return fetch(url, opts).then(async function(r) {
+      if (r.status !== 401) return r;
+      if (!localRecovery) {
+        localRecovery = fetch('/api/auth/local', {
+          mode: 'same-origin', credentials: 'same-origin', cache: 'no-store'
+        }).then(response => response.ok).finally(() => { localRecovery = null; });
       }
-      return r;
+      if (await localRecovery) {
+        const retry = await fetch(url, opts);
+        if (retry.status !== 401) return retry;
+      }
+      showLogin('Remote or proxied access, a missing local token, or blocked cookies require sign-in. Paste a valid token.');
+      const err = new Error('unauthorized');
+      err.status = 401;
+      throw err;
     });
   };
 

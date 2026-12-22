@@ -6,8 +6,7 @@
 //! Mismatch and missing produce the same 401 body to defeat oracle probing.
 //!
 //! The dashboard additionally accepts an `HttpOnly` session cookie minted from
-//! the master token (login form or one-time loopback exchange); the cookie
-//! value is derived per boot and is never the master token.
+//! the master token and a private, persistent dashboard secret.
 //!
 //! Vibecrafted with AI Agents by Vetcoders (c)2026 Vetcoders
 
@@ -705,37 +704,81 @@ const EXCHANGE_TTL: Duration = Duration::from_secs(30);
 /// Most login codes alive at once; the oldest is evicted past this.
 const EXCHANGE_CAP: usize = 32;
 
-static SESSION_BOOT_SECRET: OnceLock<[u8; 32]> = OnceLock::new();
 static EXCHANGE_STORE: OnceLock<Mutex<ExchangeStore>> = OnceLock::new();
 
-fn session_boot_secret() -> &'static [u8; 32] {
-    SESSION_BOOT_SECRET.get_or_init(|| {
-        let mut secret = [0u8; 32];
-        getrandom::fill(&mut secret).expect("OS random source for the dashboard session secret");
-        secret
-    })
+/// Snapshot alongside the master token so issuance and verification agree
+/// until the next startup, including during an on-disk rotation.
+pub(crate) struct SessionSecret(String);
+
+impl std::fmt::Debug for SessionSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SessionSecret([redacted])")
+    }
 }
 
-/// The value the dashboard session cookie carries.
-///
-/// Derived from a per-boot random secret plus the master token, so it is never
-/// the master token itself, a restart invalidates every session, and a router
-/// guarding a different token rejects it.
+impl SessionSecret {
+    pub(crate) fn load(home: &Path) -> Result<Self> {
+        let path = home.join("session-secret");
+        if !path.try_exists()? {
+            persist_token_file(&path, &generate_token()?)?;
+        }
+        let metadata = std::fs::symlink_metadata(&path)?;
+        anyhow::ensure!(
+            metadata.is_file(),
+            "Expected a regular dashboard secret file"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            anyhow::ensure!(
+                metadata.permissions().mode() & 0o777 == 0o600,
+                "Dashboard session-secret must have mode 0600"
+            );
+        }
+        let secret = std::fs::read_to_string(path)?;
+        let secret = secret.trim();
+        anyhow::ensure!(
+            secret.len() == 64 && secret.bytes().all(|b| b.is_ascii_hexdigit()),
+            "Invalid dashboard session-secret"
+        );
+        Ok(Self(secret.to_owned()))
+    }
+
+    fn value(&self, master_token: &str) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(b"aicx-dashboard-session-v1\0");
+        hasher.update(self.0.as_bytes());
+        hasher.update(master_token.as_bytes());
+        hex_encode(&hasher.finalize())
+    }
+
+    pub(crate) fn set_cookie(&self, master_token: &str) -> String {
+        format!(
+            "{SESSION_COOKIE}={}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000",
+            self.value(master_token)
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture() -> Self {
+        Self("a".repeat(64))
+    }
+}
+
+fn default_session_secret() -> SessionSecret {
+    crate::aicx_home::resolve()
+        .and_then(|home| SessionSecret::load(&home))
+        .expect("Load private dashboard session secret")
+}
+
+/// Session value for callers using the default AICX home.
 pub fn session_cookie_value(master_token: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(b"aicx-dashboard-session-v1\0");
-    hasher.update(session_boot_secret());
-    hasher.update(master_token.as_bytes());
-    hex_encode(&hasher.finalize())
+    default_session_secret().value(master_token)
 }
 
-/// `Set-Cookie` value that starts a dashboard session. `HttpOnly` keeps it away
-/// from page JavaScript; `SameSite=Strict` keeps it off cross-site requests.
+/// Set-Cookie for callers using the default AICX home.
 pub fn session_set_cookie(master_token: &str) -> String {
-    format!(
-        "{SESSION_COOKIE}={}; HttpOnly; SameSite=Strict; Path=/",
-        session_cookie_value(master_token)
-    )
+    default_session_secret().set_cookie(master_token)
 }
 
 /// `Set-Cookie` value that ends the dashboard session in the browser.
@@ -903,29 +946,32 @@ pub fn require_auth_layer<S>(router: Router<S>, config: AuthConfig) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
 {
-    layer_auth(router, config, false)
+    layer_auth(router, config, None)
 }
 
 /// Like [`require_auth_layer`], and additionally accepts the dashboard's
-/// `HttpOnly` session cookie minted by `/api/auth/login` or `/auth/exchange`.
+/// `HttpOnly` session cookie minted on local navigation, login or exchange.
 /// `Authorization: Bearer <token>` keeps working exactly as before. MCP keeps
 /// using the Bearer-only layer.
 pub fn require_session_auth_layer<S>(router: Router<S>, config: AuthConfig) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
 {
-    layer_auth(router, config, true)
+    layer_auth(router, config, Some(&default_session_secret()))
 }
 
-fn layer_auth<S>(router: Router<S>, config: AuthConfig, accept_session: bool) -> Router<S>
+pub(crate) fn layer_auth<S>(
+    router: Router<S>,
+    config: AuthConfig,
+    secret: Option<&SessionSecret>,
+) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
 {
     let token = config.token.filter(|token| !token.trim().is_empty());
     let gate = token.as_deref().map(|token| AuthGate {
         master: <[u8; 32]>::from(Sha256::digest(token.as_bytes())),
-        session: accept_session
-            .then(|| <[u8; 32]>::from(Sha256::digest(session_cookie_value(token).as_bytes()))),
+        session: secret.map(|key| Sha256::digest(key.value(token).as_bytes()).into()),
     });
     let enforced = gate.is_some();
     let router = router.layer(middleware::from_fn_with_state(gate, auth_middleware));
@@ -1042,6 +1088,17 @@ mod tests {
 
         let tailscale = std::net::IpAddr::from([100u8, 64, 0, 1]);
         assert!(super::proxy_rate_limit_warning(tailscale).is_some());
+    }
+
+    #[test]
+    fn dashboard_cookie_survives_reload_until_either_secret_rotates() {
+        let home = crate::test_home::isolated_home!();
+        let cookie = session_cookie_value("first");
+        assert_eq!(cookie, session_cookie_value("first"));
+        assert_ne!(cookie, session_cookie_value("second"));
+        assert!(session_set_cookie("first").ends_with("Max-Age=2592000"));
+        std::fs::write(home.join("session-secret"), generate_token().unwrap()).unwrap();
+        assert_ne!(cookie, session_cookie_value("first"));
     }
 
     #[test]
