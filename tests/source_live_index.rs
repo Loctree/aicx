@@ -428,6 +428,28 @@ fn publish_with_admission_drift(store: &Path, source: &Path, message: &str) -> S
         .unwrap()
 }
 
+/// Trigger real source drift after parsing so the receipt records the signal
+/// span observed before publication rejects that source.
+fn publish_with_post_read_drift(store: &Path, source: &Path, message: &str) -> SourceIndexReport {
+    let _clear_hook = ClearSourceHook;
+    let watched = source.file_name().unwrap().to_owned();
+    let message = message.to_owned();
+    aicx::source_index::set_after_source_read_hook(Some(Arc::new(move |path: &Path| {
+        if path.file_name() == Some(watched.as_ref()) {
+            append_user_message(path, &message);
+        }
+    })));
+    aicx::source_index::build_with_mode(
+        store,
+        &[],
+        false,
+        true,
+        SourceIndexMode::Maintain,
+        Arc::new(NoopReporter),
+    )
+    .unwrap()
+}
+
 /// The CURRENT metadata check as `aicx doctor` prints it: JSON from the fast
 /// and deep passes, then the text line of each.
 fn doctor_current_checks(store: &Path) -> Vec<(&'static str, String, String)> {
@@ -717,6 +739,76 @@ fn search_both(store: &Path, cli: &[&str], mcp: Value) -> [(&'static str, Value)
     search_both_for(store, "telescope", cli, mcp)
 }
 
+fn served_generation(store: &Path) -> PathBuf {
+    aicx::vector_index::resolve_hybrid_generation_dir(&store.join("indexed/_all/hybrid"))
+}
+
+fn coverage_receipt_path(generation: &Path) -> PathBuf {
+    generation.join("source-coverage.v1.json")
+}
+
+fn rewrite_catalog_date(store: &Path, session_id: &str, date: &str) {
+    let path = store.join("catalog/sessions.jsonl");
+    let mut entries = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    let entry = entries
+        .iter_mut()
+        .find(|entry| entry["session_id"] == session_id)
+        .unwrap_or_else(|| panic!("missing catalog session {session_id}"));
+    entry["date"] = json!(date);
+    std::fs::write(
+        path,
+        entries
+            .iter()
+            .map(|entry| format!("{entry}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+}
+
+fn set_receipt_activity(receipt: &mut Value, session_id: &str, first: &str, last: Option<&str>) {
+    receipt["activity"] = json!({
+        format!("codex:{session_id}"): {"first": first, "last": last},
+    });
+}
+
+fn assert_search_ids_and_coverage(
+    found: &Value,
+    expected_ids: &[&str],
+    scanned: usize,
+    total: usize,
+    status: &str,
+    deferred: Value,
+    label: &str,
+) {
+    assert_eq!(found["results"], expected_ids.len(), "{label}: {found}");
+    let mut ids = found["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{label}: {found}"))
+        .iter()
+        .map(|item| {
+            item["session_id"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{label}: {item}"))
+        })
+        .collect::<Vec<_>>();
+    ids.sort_unstable();
+    let mut expected = expected_ids.to_vec();
+    expected.sort_unstable();
+    assert_eq!(ids, expected, "{label}: {found}");
+    let coverage = &found["coverage"];
+    assert_eq!(coverage["scanned_sessions"], scanned, "{label}: {coverage}");
+    assert_eq!(coverage["total_sessions"], total, "{label}: {coverage}");
+    assert_eq!(coverage["status"], status, "{label}: {coverage}");
+    assert_eq!(
+        coverage["deferred_sources"], deferred,
+        "{label}: {coverage}"
+    );
+}
+
 #[test]
 fn search_reports_a_deferral_only_inside_the_requested_scope() {
     let home = test_home::isolated_home!();
@@ -889,6 +981,265 @@ fn single_day_date_scope_returns_all_sessions_active_that_day_via_cli_and_mcp() 
                 "{surface} {scope}: {coverage}"
             );
         }
+    }
+}
+
+#[test]
+fn legacy_mixed_date_receipts_keep_spans_ordered_without_rewriting_them() {
+    let home = test_home::isolated_home!();
+    let store = private_store(&home);
+    let session_id = write_codex_session_with_activity(
+        &store,
+        201,
+        "2026-10-01",
+        &[
+            ("2026-10-01", "The telescope records the first observation."),
+            ("2026-10-20", "The telescope records the last observation."),
+        ],
+    );
+    aicx::source_index::build(&store, &[], false, false, false).unwrap();
+    let generation = served_generation(&store);
+    let receipt_path = coverage_receipt_path(&generation);
+    let published_receipt = std::fs::read(&receipt_path).unwrap();
+    let no_deferrals = json!({"count": 0, "reasons": {}});
+
+    // Older receipts carry no activity. Their span is reconstructed from the
+    // catalog start and the published Tantivy date; both date encodings must
+    // produce the same inclusive interval.
+    for catalog_date in ["2026-10-01", "20261001"] {
+        rewrite_catalog_date(&store, &session_id, catalog_date);
+        let mut legacy: Value = serde_json::from_slice(&published_receipt).unwrap();
+        legacy.as_object_mut().unwrap().remove("activity");
+        std::fs::write(&receipt_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let before_search = std::fs::read(&receipt_path).unwrap();
+
+        for day in ["2026-10-01", "2026-10-11", "2026-10-20"] {
+            let found = search_cli(&store, "telescope", &["--date", day]);
+            assert_search_ids_and_coverage(
+                &found,
+                &[&session_id],
+                1,
+                1,
+                "complete",
+                no_deferrals.clone(),
+                &format!("legacy {catalog_date} {day}"),
+            );
+        }
+        let after = search_cli(&store, "telescope", &["--date", "2026-10-21"]);
+        assert_search_ids_and_coverage(
+            &after,
+            &[],
+            0,
+            0,
+            "complete",
+            no_deferrals.clone(),
+            &format!("legacy {catalog_date} after end"),
+        );
+        assert_eq!(std::fs::read(&receipt_path).unwrap(), before_search);
+    }
+
+    // A published pre-fix receipt can persist the same bounds inverted. Read
+    // repair must normalize it in memory, leaving its on-disk bytes intact.
+    rewrite_catalog_date(&store, &session_id, "20261001");
+    let mut inverted: Value = serde_json::from_slice(&published_receipt).unwrap();
+    set_receipt_activity(&mut inverted, &session_id, "2026-10-20", Some("20261001"));
+    std::fs::write(&receipt_path, serde_json::to_vec(&inverted).unwrap()).unwrap();
+    let before_search = std::fs::read(&receipt_path).unwrap();
+    for day in ["2026-10-01", "2026-10-11", "2026-10-20"] {
+        let found = search_cli(&store, "telescope", &["--date", day]);
+        assert_search_ids_and_coverage(
+            &found,
+            &[&session_id],
+            1,
+            1,
+            "complete",
+            no_deferrals.clone(),
+            &format!("inverted receipt {day}"),
+        );
+    }
+    let after = search_cli(&store, "telescope", &["--date", "2026-10-21"]);
+    assert_search_ids_and_coverage(
+        &after,
+        &[],
+        0,
+        0,
+        "complete",
+        no_deferrals.clone(),
+        "inverted receipt after end",
+    );
+    assert_eq!(std::fs::read(&receipt_path).unwrap(), before_search);
+
+    // The omission path must apply the identical repair before coverage is
+    // scoped, even though no matching passage can be returned.
+    std::fs::remove_dir_all(&store).unwrap();
+    std::fs::create_dir_all(store.join("catalog")).unwrap();
+    let _stable = write_codex_session_with_activity(
+        &store,
+        204,
+        "2026-11-01",
+        &[(
+            "2026-11-01",
+            "A stable control session stays outside the October scope.",
+        )],
+    );
+    let omitted_id = write_codex_session_with_activity(
+        &store,
+        202,
+        "20261001",
+        &[
+            ("2026-10-01", "The telescope starts before publication."),
+            ("2026-10-20", "The telescope is still active later."),
+        ],
+    );
+    let source = store.join(format!("{omitted_id}.jsonl"));
+    let report = publish_with_post_read_drift(&store, &source, "changed after source read");
+    assert_eq!(report.sources_deferred, 1);
+    let generation = served_generation(&store);
+    let receipt_path = coverage_receipt_path(&generation);
+    let mut omitted: Value =
+        serde_json::from_slice(&std::fs::read(&receipt_path).unwrap()).unwrap();
+    let activity_key = format!("codex:{omitted_id}");
+    assert_eq!(omitted["activity"][&activity_key]["first"], "2026-10-01");
+    assert_eq!(omitted["activity"][&activity_key]["last"], "2026-10-20");
+    let deferred = json!({"count": 1, "reasons": {"source_changed_during_read": 1}});
+    let fresh_bytes = std::fs::read(&receipt_path).unwrap();
+    for day in ["2026-10-01", "2026-10-11", "2026-10-20"] {
+        let found = search_cli(&store, "telescope", &["--date", day]);
+        assert_search_ids_and_coverage(
+            &found,
+            &[],
+            0,
+            1,
+            "incomplete",
+            deferred.clone(),
+            &format!("omitted fresh receipt {day}"),
+        );
+    }
+    let after = search_cli(&store, "telescope", &["--date", "2026-10-21"]);
+    assert_search_ids_and_coverage(
+        &after,
+        &[],
+        0,
+        0,
+        "complete",
+        no_deferrals.clone(),
+        "omitted fresh receipt after end",
+    );
+    assert_eq!(std::fs::read(&receipt_path).unwrap(), fresh_bytes);
+
+    set_receipt_activity(&mut omitted, &omitted_id, "2026-10-20", Some("20261001"));
+    std::fs::write(&receipt_path, serde_json::to_vec(&omitted).unwrap()).unwrap();
+    let before_search = std::fs::read(&receipt_path).unwrap();
+    for day in ["2026-10-01", "2026-10-11", "2026-10-20"] {
+        let found = search_cli(&store, "telescope", &["--date", day]);
+        assert_search_ids_and_coverage(
+            &found,
+            &[],
+            0,
+            1,
+            "incomplete",
+            deferred.clone(),
+            &format!("omitted inverted receipt {day}"),
+        );
+    }
+    let after = search_cli(&store, "telescope", &["--date", "2026-10-21"]);
+    assert_search_ids_and_coverage(
+        &after,
+        &[],
+        0,
+        0,
+        "complete",
+        no_deferrals,
+        "omitted inverted receipt after end",
+    );
+    assert_eq!(std::fs::read(&receipt_path).unwrap(), before_search);
+}
+
+#[test]
+fn deferred_unknown_end_is_bounded_by_the_served_publication_day() {
+    let home = test_home::isolated_home!();
+    let store = private_store(&home);
+    let _stable = write_codex_session_with_activity(
+        &store,
+        205,
+        "2025-01-01",
+        &[(
+            "2025-01-01",
+            "A stable control session is outside every asserted scope.",
+        )],
+    );
+    let session_id = write_codex_session_with_activity(
+        &store,
+        203,
+        "2026-10-01",
+        &[(
+            "2026-10-01",
+            "The telescope is deferred before publication.",
+        )],
+    );
+    let source = store.join(format!("{session_id}.jsonl"));
+    let report = publish_with_admission_drift(&store, &source, "changed during publication");
+    assert_eq!(report.sources_deferred, 1);
+    let generation = served_generation(&store);
+    let manifest_path = generation.join("manifest.json");
+    let mut manifest: Value =
+        serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+    manifest["build_completed_at"] = json!("2026-12-01T10:01:00Z");
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    let generation_id = manifest["generation_id"].clone();
+    assert_eq!(manifest["build_completed_at"], "2026-12-01T10:01:00Z");
+
+    let receipt_path = coverage_receipt_path(&generation);
+    let published_receipt = std::fs::read(&receipt_path).unwrap();
+    let deferred = json!({"count": 1, "reasons": {"source_changed_during_read": 1}});
+    let no_deferrals = json!({"count": 0, "reasons": {}});
+    for (variant, use_stored_activity) in [("legacy", false), ("stored null", true)] {
+        let mut receipt: Value = serde_json::from_slice(&published_receipt).unwrap();
+        if use_stored_activity {
+            set_receipt_activity(&mut receipt, &session_id, "2026-10-01", None);
+        } else {
+            receipt.as_object_mut().unwrap().remove("activity");
+        }
+        std::fs::write(&receipt_path, serde_json::to_vec(&receipt).unwrap()).unwrap();
+        let before_search = std::fs::read(&receipt_path).unwrap();
+
+        for day in ["2026-11-06", "2026-12-01"] {
+            let found = search_cli(&store, "telescope", &["--date", day]);
+            assert_eq!(
+                found["coverage"]["generation_id"], generation_id,
+                "{variant} {day}"
+            );
+            assert_search_ids_and_coverage(
+                &found,
+                &[],
+                0,
+                1,
+                "incomplete",
+                deferred.clone(),
+                &format!("{variant} in publication {day}"),
+            );
+        }
+        for day in ["2026-09-30", "2026-12-02", "2026-12-15", "2030-01-01"] {
+            let found = search_cli(&store, "telescope", &["--date", day]);
+            assert_eq!(
+                found["coverage"]["generation_id"], generation_id,
+                "{variant} {day}"
+            );
+            assert_search_ids_and_coverage(
+                &found,
+                &[],
+                0,
+                0,
+                "complete",
+                no_deferrals.clone(),
+                &format!("{variant} outside publication {day}"),
+            );
+        }
+        assert_eq!(std::fs::read(&receipt_path).unwrap(), before_search);
     }
 }
 
