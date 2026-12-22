@@ -377,6 +377,10 @@ fn assemble_router(state: Arc<DashboardServerState>, mount_health: bool) -> Rout
             get(operator::get_phrases).put(operator::put_phrases),
         )
         .route("/api/onboarding", post(operator::post_onboarding))
+        .route(
+            "/api/onboarding/source-counts",
+            get(operator::get_source_counts),
+        )
         .route("/api/onboarding/state", get(operator::get_onboarding_state))
         .route(
             "/api/onboarding/phrase-suggestions",

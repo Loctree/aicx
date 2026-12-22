@@ -33,7 +33,7 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     if (data.scan_status) state.scanStatus = data.scan_status;
     if (typeof data.survey_required === 'boolean') {
       setOnboardingReadiness(data.survey_required);
-      if (data.survey_required === true && !onboarding.autoOpened) {
+      if (setupHash() || (data.survey_required === true && !onboarding.autoOpened)) {
         onboarding.autoOpened = true;
         showSetup();
       }
@@ -209,12 +209,12 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
           mode: 'same-origin', credentials: 'same-origin', cache: 'no-store'
         }).then(response => response.ok).finally(() => { localRecovery = null; });
       }
-      if (await localRecovery) {
+      if (await localRecovery.catch(() => false)) {
         const retry = await fetch(url, opts);
         if (retry.status !== 401) return retry;
       }
       showLogin('Remote or proxied access, a missing local token, or blocked cookies require sign-in. Paste a valid token.');
-      const err = new Error('unauthorized');
+      const err = await responseError(r);
       err.status = 401;
       throw err;
     });
@@ -232,7 +232,7 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     if (state.scoreMin > 0) p.set('score', String(state.scoreMin));
     const qs = p.toString();
     const url = qs ? '?' + qs : location.pathname;
-    history.replaceState(null, '', url);
+    history.replaceState(null, '', url + (setupHash() ? location.hash : ''));
   };
   const readUrlState = () => {
     const p = new URLSearchParams(location.search);
@@ -690,6 +690,7 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     data: null, hydrated: false, autoOpened: false, busy: false,
     building: false, finishing: false, pollTimer: null, loading: null,
     suggestions: null, discovering: null, editedFields: new Set(),
+    step: null, counting: false, sidebarBuild: false, indexError: null, phraseError: false,
   };
   const phraseFields = {
     intent_keywords: 'ctx-ob-intent-keywords', task_action_heads: 'ctx-ob-task-heads',
@@ -709,14 +710,103 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
       survey.hidden = !required;
     }
   };
+  const studioPanel = $('ctx-onboarding-studio');
+  const tabs = Array.from(studioPanel.querySelectorAll('[role=tab]'));
+  const setupHash = () => /^#setup(?:\/|$)/.test(location.hash);
+  const stepFromHash = () => tabs.findIndex(tab => tab.id === 'tab-' + location.hash.slice(7));
+  const selectStep = (step, focus = false) => {
+    onboarding.step = step;
+    const collapsed = step < 0;
+    $('ctx-ob-summary').hidden = !collapsed;
+    studioPanel.querySelectorAll('.ob-welcome, .ob-tabs, .ob-nav').forEach(el => { el.hidden = collapsed; });
+    tabs.forEach((tab, i) => {
+      const active = step === i;
+      tab.tabIndex = active ? 0 : -1;
+      tab.setAttribute('aria-selected', String(active));
+      const panel = $(tab.getAttribute('aria-controls'));
+      panel.setAttribute('aria-labelledby', tab.id);
+      panel.hidden = !active;
+    });
+    $('ctx-ob-back').disabled = step === 0;
+    $('ctx-ob-next').hidden = step === tabs.length - 1;
+    obText('ctx-ob-position', 'Step ' + (step + 1) + ' of ' + tabs.length);
+    history.replaceState(null, '', location.pathname + location.search + '#setup' +
+      (collapsed ? '' : '/' + tabs[step].id.slice(4)));
+    if (collapsed) {
+      $('ctx-ob-summary').querySelector('a').focus();
+      return;
+    }
+    if (focus) tabs[step].focus();
+    if (step === 0) loadSourceCounts();
+    if (step === 1) loadPhraseSuggestions(false);
+  };
+  const updateSteps = () => {
+    const data = onboarding.data;
+    if (!data || state.view !== 'setup') return;
+    const done = value => value ? 'Done' : 'Needs action';
+    const index = data.index || {};
+    const states = [
+      done((data.sources || []).some(row => row.session_files > 0)),
+      onboarding.phraseError ? 'Error' : onboarding.discovering ? 'Running' : done(data.phrases_configured),
+      done(data.embedder_configured),
+      done(data.service_configured),
+      onboarding.building ? 'Running' : onboarding.indexError || index.last_error ? 'Error'
+        : done(index.catalog_exists && index.index_exists),
+    ];
+    tabs.forEach((tab, i) => {
+      const badge = tab.querySelector('span');
+      badge.textContent = states[i];
+      badge.dataset.tone = states[i] === 'Done' ? 'ready' : states[i] === 'Error' ? 'attention' : '';
+    });
+    obText('ctx-ob-total', String(index.indexed_documents || 0));
+    const first = states.findIndex(status => status !== 'Done');
+    if (onboarding.step == null || (onboarding.step < 0 && first >= 0)) {
+      const linked = stepFromHash();
+      selectStep(linked >= 0 ? linked : first);
+    }
+  };
+  const loadSourceCounts = async () => {
+    const data = onboarding.data;
+    if (!data || !(data.sources || []).some(row => row.session_files_truncated) || onboarding.counting) return;
+    onboarding.counting = true;
+    try {
+      const rows = await onboardingJson('/api/onboarding/source-counts');
+      if (state.view === 'setup') {
+        onboarding.data.sources = rows;
+        renderSources(rows);
+        updateSteps();
+      }
+    } catch (error) {
+      obText('ctx-ob-status', 'Full counts unavailable: ' + error.message + '. Refresh setup status to retry.');
+    } finally { onboarding.counting = false; }
+  };
+  const responseError = async response => {
+    const text = await response.text();
+    let body;
+    try { body = JSON.parse(text); } catch (_) { /* Plain text response. */ }
+    const reason = body && (body.detail || body.message || body.error);
+    return new Error('HTTP ' + response.status + ' · ' + (typeof reason === 'string' ? reason : text || response.statusText));
+  };
+  const indexFailure = message => {
+    const action = /401|403|unauthorized/i.test(message) ? 'Sign in and retry.'
+      : /409|lock|in progress|already running/i.test(message) ? 'Wait for the current operation to finish, then retry.'
+      : /source|session|catalog/i.test(message) ? 'Check Sources, then retry.'
+      : /fetch|network/i.test(message) ? 'Check the dashboard connection and retry.'
+      : 'Review your setup and retry.';
+    onboarding.indexError = message + ' ' + action;
+    obText('ctx-index-status', onboarding.indexError);
+    obText('ctx-ob-finish-status', onboarding.indexError);
+    updateSteps();
+  };
   const onboardingJson = async (url, payload) => {
     const opts = payload === undefined ? {} : {
       method: 'POST', body: JSON.stringify(payload),
       headers: { 'content-type': 'application/json', 'x-ai-contexters-action': 'regenerate' },
     };
     const response = await apiFetch(url, opts);
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok || body.ok === false) throw new Error(body.detail || body.error || ('HTTP ' + response.status));
+    if (!response.ok) throw await responseError(response);
+    const body = await response.json();
+    if (body.ok === false) throw new Error('HTTP ' + response.status + ' · ' + (body.detail || body.message || body.error));
     if (url === '/api/onboarding' && body.ok !== true) throw new Error('Setup save was not confirmed by the server');
     return body;
   };
@@ -738,6 +828,7 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     if (quick) quick.disabled = onboarding.busy || onboarding.building;
     const index = $('ctx-index');
     if (index) index.disabled = onboarding.busy || onboarding.building;
+    updateSteps();
     $('ctx-ob-progress').hidden = !onboarding.building;
     $('ctx-ob-finish').setAttribute('aria-busy', String(onboarding.busy || onboarding.building));
   };
@@ -754,6 +845,25 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     obText('ctx-ob-model-status', sameProfile && saved.model_cached
       ? 'Selected model is cached on this machine.' : 'Model may need a download when dense indexing starts. Lexical search needs no model.');
   };
+  const renderSources = rows => {
+    const sources = $('ctx-ob-source-list');
+    sources.replaceChildren();
+    rows.forEach((source) => {
+      const item = document.createElement('li');
+      const name = document.createElement('strong'); name.textContent = source.label || source.agent;
+      const status = document.createElement('span'); status.className = 'ob-status';
+      status.textContent = source.detected ? String(source.session_files || 0) + (source.session_files_truncated ? '+ (scan capped)' : ' session files on disk') : 'Not detected';
+      status.dataset.tone = source.detected ? 'ready' : '';
+      const path = document.createElement('code'); path.textContent = source.root_path || 'No directory reported';
+      const directory = document.createElement('details');
+      const summary = document.createElement('summary'); summary.textContent = 'Source path';
+      directory.append(summary, path);
+      item.append(name, status, directory); sources.appendChild(item);
+    });
+    if (!sources.children.length) {
+      const item = document.createElement('li'); item.textContent = 'No agent source directories were reported on this machine.'; sources.appendChild(item);
+    }
+  };
   const renderOnboardingState = (data) => {
     onboarding.data = data;
     onboarding.building = data.rebuilding === true;
@@ -761,20 +871,8 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     obText('ctx-ob-home', data.home_dir || 'Not reported');
     obText('ctx-ob-phrases-path', data.phrases_path || 'Not reported');
     obText('ctx-ob-config-path', data.config_path || 'Not reported');
-    const sources = $('ctx-ob-source-list');
-    sources.replaceChildren();
-    (data.sources || []).forEach((source) => {
-      const item = document.createElement('li');
-      const name = document.createElement('strong'); name.textContent = source.label || source.agent;
-      const status = document.createElement('span'); status.className = 'ob-status';
-      status.textContent = source.detected ? String(source.session_files || 0) + ' session files on disk' : 'Not detected';
-      status.dataset.tone = source.detected ? 'ready' : '';
-      const path = document.createElement('code'); path.textContent = source.root_path || 'No directory reported';
-      item.append(name, status, path); sources.appendChild(item);
-    });
-    if (!sources.children.length) {
-      const item = document.createElement('li'); item.textContent = 'No agent source directories were reported on this machine.'; sources.appendChild(item);
-    }
+    renderSources(data.sources || []);
+    if (state.view === 'setup' && onboarding.step === 0 && !data.rebuilding) loadSourceCounts();
     const services = data.services || {};
     obText('ctx-ob-mcp-address', '127.0.0.1:' + (services.mcp_port || 8044));
     obBadge('ctx-ob-mcp-status', services.mcp_service_healthy ? 'Healthy' : (services.mcp_service_installed ? 'Installed · not healthy' : 'Not installed'), services.mcp_service_healthy ? 'ready' : 'attention');
@@ -812,6 +910,11 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
       : (data.ready ? 'This machine is configured. Review or update your setup below.' : 'Review the five pillars, then complete setup.'));
     if (data.rebuilding) {
       obText('ctx-ob-finish-status', 'Building catalog and index… ' + (index.catalog_sessions || 0) + ' sessions · ' + (index.indexed_documents || 0) + ' indexed documents.');
+    } else if (onboarding.indexError || index.last_error) {
+      onboarding.finishing = false;
+      onboarding.sidebarBuild = false;
+      if (onboarding.indexError) obText('ctx-ob-finish-status', onboarding.indexError);
+      else { indexFailure(index.last_error); onboarding.indexError = null; }
     } else if (onboarding.finishing) {
       onboarding.finishing = false;
       if (data.ready && !data.survey_required) {
@@ -821,6 +924,10 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
       } else {
         obText('ctx-ob-finish-status', 'The build stopped, but setup is not ready. Review the service and index status, then retry.');
       }
+    } else if (onboarding.sidebarBuild) {
+      obText('ctx-index-status', index.index_exists ? 'Index available.' : 'Build stopped. Check Setup → Index.');
+      obText('ctx-ob-finish-status', $('ctx-index-status').textContent);
+      onboarding.sidebarBuild = false;
     } else if (!onboarding.busy) {
       obText('ctx-ob-finish-status', data.ready ? 'Ready to update settings and rebuild your corpus.' : 'Ready to save settings and build your first index.');
     }
@@ -877,26 +984,31 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     if (!force && onboarding.suggestions) return Promise.resolve();
     $('ctx-ob-discover-phrases').disabled = true;
     obText('ctx-ob-discovery-status', 'Scanning real session utterances on disk…');
+    onboarding.phraseError = false;
     onboarding.discovering = onboardingJson('/api/onboarding/phrase-suggestions').then((data) => {
       if (!Array.isArray(data.matched_samples) || !Array.isArray(data.candidate_openers)) throw new Error('Unrecognized phrase discovery response');
       onboarding.suggestions = data; showPhraseSuggestions(data);
     }).catch((error) => {
+      onboarding.phraseError = true;
       obText('ctx-ob-discovery-status', 'Discovery unavailable: ' + error.message + '. Use Discover to retry.');
-    }).finally(() => { onboarding.discovering = null; $('ctx-ob-discover-phrases').disabled = false; });
+    }).finally(() => { onboarding.discovering = null; $('ctx-ob-discover-phrases').disabled = false; updateSteps(); });
+    updateSteps();
     return onboarding.discovering;
   };
   const showSetup = () => {
+    onboarding.step = null;
     state.view = 'setup';
     markNav($('ctx-nav-setup'));
     showContinuity(false);
     $('ctx-layout').hidden = true;
     $('ctx-onboarding-studio').hidden = false;
     document.body.classList.add('setup-view');
+    studioPanel.querySelector('.ob-welcome').hidden = false;
+    $('ctx-ob-summary').hidden = true;
     $('ctx-ob-title').focus();
     loadOnboardingState().then(scheduleOnboardingPoll).catch((error) => {
       obText('ctx-ob-status', 'Setup status unavailable: ' + error.message + '. Refresh setup status to retry.');
     });
-    loadPhraseSuggestions(false);
   };
   const savePersonalPhrases = async () => {
     if (!onboarding.data || onboarding.busy || onboarding.building) return;
@@ -907,9 +1019,10 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
         install_services: false, install_reindex_schedule: false, wire_mcp_clients: false,
         selected_mcp_clients: [], build_initial_index: false,
       }));
+      onboarding.phraseError = false;
       obText('ctx-ob-phrase-status', 'Personal phrases saved. Preview now uses your additions.');
       await loadOnboardingState();
-    } catch (error) { obText('ctx-ob-phrase-status', 'Could not save phrases: ' + error.message); }
+    } catch (error) { onboarding.phraseError = true; obText('ctx-ob-phrase-status', 'Could not save phrases: ' + error.message); }
     finally { onboarding.busy = false; updateOnboardingButtons(); }
   };
   const completeOnboarding = async () => {
@@ -926,7 +1039,7 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
       wire_mcp_clients: clients.length > 0, selected_mcp_clients: clients, build_initial_index: true,
     });
     if (payload.embedder.backend === 'cloud' && (!payload.embedder.cloud_url || !payload.embedder.cloud_model)) {
-      obText('ctx-ob-finish-status', 'Enter the HTTP endpoint URL and model before completing setup.'); return;
+      indexFailure('Enter the HTTP endpoint URL and model in Search before completing setup.'); return;
     }
     onboarding.busy = true; updateOnboardingButtons();
     obText('ctx-ob-finish-status', 'Saving settings and starting the initial index build…');
@@ -934,13 +1047,15 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
       // Drain any earlier status read so it cannot settle this new build.
       if (onboarding.loading) await onboarding.loading;
       const result = await onboardingJson('/api/onboarding', payload);
-      if (!result.index_started && !result.rebuilding) throw new Error('Settings saved, but the index build was not started');
+      if (!result.index_started) throw new Error('HTTP 200 · ' + ((result.warnings || []).join(' · ') || 'Settings saved, but the index build was not started'));
+      onboarding.indexError = null;
+      obText('ctx-index-status', '');
       onboarding.finishing = true; onboarding.building = true; updateOnboardingButtons();
       obText('ctx-ob-finish-status', 'Index build started. Waiting for catalog and index status…');
       try { await loadOnboardingState(); }
       catch (error) { obText('ctx-ob-finish-status', 'Build accepted; status unavailable: ' + error.message + '. Retrying…'); }
       scheduleOnboardingPoll();
-    } catch (error) { obText('ctx-ob-finish-status', 'Setup could not complete: ' + error.message); }
+    } catch (error) { indexFailure(error.message); }
     finally { onboarding.busy = false; updateOnboardingButtons(); }
   };
   const previewOnboardingPhrases = async () => {
@@ -967,6 +1082,23 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     $('ctx-onboarding-studio').querySelectorAll('textarea, input, select').forEach((input) => {
       ['input', 'change'].forEach((event) => input.addEventListener(event, () => onboarding.editedFields.add(input.id)));
     });
+    tabs.forEach((tab, i) => {
+      tab.addEventListener('click', () => selectStep(i));
+      tab.addEventListener('keydown', event => {
+        const destinations = { ArrowLeft: (i + tabs.length - 1) % tabs.length,
+          ArrowRight: (i + 1) % tabs.length, Home: 0, End: tabs.length - 1 };
+        if (!Object.hasOwn(destinations, event.key)) return;
+        event.preventDefault();
+        selectStep(destinations[event.key], true);
+      });
+    });
+    $('ctx-ob-back').addEventListener('click', () => selectStep(onboarding.step - 1, true));
+    $('ctx-ob-next').addEventListener('click', () => selectStep(onboarding.step + 1, true));
+    $('ctx-ob-continuity').addEventListener('click', () => navContinuity.click());
+    window.addEventListener('hashchange', () => {
+      if (setupHash()) showSetup();
+      else if (state.view === 'setup') showSessions();
+    });
     const openStudio = $('ctx-open-onboarding-studio');
     if (openStudio) openStudio.addEventListener('click', showSetup);
     $('ctx-ob-discover-phrases').addEventListener('click', () => loadPhraseSuggestions(true));
@@ -977,6 +1109,8 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     $('ctx-ob-profile').addEventListener('change', updateEmbedderFields);
     $('ctx-ob-cloud-key-env').addEventListener('input', updateEmbedderFields);
     $('ctx-ob-retry').addEventListener('click', () => {
+      if (onboarding.indexError) obText('ctx-index-status', '');
+      onboarding.indexError = null;
       loadOnboardingState().then(scheduleOnboardingPoll).catch((error) => {
         obText('ctx-ob-status', 'Setup status unavailable: ' + error.message);
       });
@@ -1012,13 +1146,22 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     });
     const indexBtn = $('ctx-index');
     const indexStatus = $('ctx-index-status');
-    if (indexBtn) indexBtn.addEventListener('click', () => {
-      indexBtn.disabled = true;
-      if (indexStatus) indexStatus.textContent = 'Indexing…';
-      apiFetch('/api/index', { method: 'POST', headers: { 'x-ai-contexters-action': 'regenerate' } })
-        .then((r) => { if (indexStatus) indexStatus.textContent = r.status === 202 ? 'Index started.' : 'Index was refused.'; })
-        .catch(() => { if (indexStatus) indexStatus.textContent = 'Index was refused.'; })
-        .finally(() => { indexBtn.disabled = false; });
+    if (indexBtn) indexBtn.addEventListener('click', async () => {
+      onboarding.busy = true;
+      updateOnboardingButtons();
+      indexStatus.textContent = 'Indexing…';
+      try {
+        if (onboarding.loading) await onboarding.loading;
+        const response = await apiFetch('/api/index', { method: 'POST', headers: { 'x-ai-contexters-action': 'regenerate' } });
+        if (response.status !== 202) throw await responseError(response);
+        onboarding.indexError = null;
+        onboarding.sidebarBuild = true;
+        onboarding.building = true;
+        indexStatus.textContent = 'Index started.';
+        obText('ctx-ob-finish-status', 'Index started.');
+        scheduleOnboardingPoll();
+      } catch (error) { indexFailure(error.message); }
+      finally { onboarding.busy = false; updateOnboardingButtons(); }
     });
   };
 
@@ -1057,6 +1200,7 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
   const railNav = document.querySelector('.rail-nav');
   if (railNav) railNav.appendChild(navContinuity);
   const showContinuity = (visible) => {
+    if (setupHash() && (visible || state.view !== 'setup')) history.replaceState(null, '', location.pathname + location.search);
     $('ctx-onboarding-studio').hidden = true;
     document.body.classList.remove('setup-view');
     if (visible) state.view = 'continuity';
@@ -1166,6 +1310,7 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
   };
   if (navSessions) navSessions.addEventListener('click', showSessions);
   if (navIntents) navIntents.addEventListener('click', function() {
+    state.view = 'intents';
     markNav(navIntents);
     showContinuity(false);
     setTimeBtnActive(state.intentHours === 0 ? '' : (state.intentHours === 720 ? '30d' : ''));

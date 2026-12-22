@@ -2213,6 +2213,9 @@ pub struct OnboardingIndex {
 #[derive(Debug, Clone, Serialize)]
 pub struct OnboardingReadiness {
     pub survey_required: bool,
+    pub phrases_configured: bool,
+    pub embedder_configured: bool,
+    pub service_configured: bool,
     pub ready: bool,
     pub home_dir: String,
     pub phrases_path: String,
@@ -2242,11 +2245,18 @@ fn inspect_onboarding_readiness_in(
     port: u16,
     rebuilding: bool,
 ) -> OnboardingReadiness {
-    let survey_required = needs_full_survey(home);
+    let phrases_configured = !phrases_missing(home);
+    let backend = embedder_backend(home);
+    let service_configured = service_meets_contract(home);
+    let survey_required =
+        survey_required(!phrases_configured, backend.as_deref(), service_configured);
     let index = inspect_index(home);
     let services = inspect_services(home, user_home, port);
     OnboardingReadiness {
         survey_required,
+        phrases_configured,
+        embedder_configured: backend.is_some(),
+        service_configured,
         ready: !survey_required && index.catalog_exists && index.index_exists,
         home_dir: home.display().to_string(),
         phrases_path: home.join("intent_phrases.toml").display().to_string(),
@@ -2300,15 +2310,20 @@ fn is_source_file(kind: AgentKind, path: &Path) -> bool {
 
 /// Count session files under `roots`. Returns the count and whether a cap cut it.
 fn count_source_files(roots: &[PathBuf], kind: AgentKind) -> (usize, bool) {
+    walk_source_files(roots, kind, true)
+}
+
+fn walk_source_files(roots: &[PathBuf], kind: AgentKind, bounded: bool) -> (usize, bool) {
     let mut files = 0usize;
     let mut entries_seen = 0usize;
+    let mut depth_capped = false;
     let mut pending: Vec<(PathBuf, usize)> = roots.iter().map(|root| (root.clone(), 0)).collect();
     while let Some((dir, depth)) = pending.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
-            if files >= SOURCE_FILE_CAP || entries_seen >= SOURCE_ENTRY_CAP {
+            if bounded && (files >= SOURCE_FILE_CAP || entries_seen >= SOURCE_ENTRY_CAP) {
                 return (files, true);
             }
             entries_seen += 1;
@@ -2318,21 +2333,31 @@ fn count_source_files(roots: &[PathBuf], kind: AgentKind) -> (usize, bool) {
             };
             let path = entry.path();
             if file_type.is_dir() {
-                if depth < SOURCE_WALK_DEPTH {
+                if !bounded || depth < SOURCE_WALK_DEPTH {
                     pending.push((path, depth + 1));
+                } else {
+                    depth_capped = true;
                 }
             } else if file_type.is_file() && is_source_file(kind, &path) {
                 files += 1;
             }
         }
     }
-    (files, false)
+    (files, depth_capped)
 }
 
 fn inspect_sources(user_home: &Path) -> Vec<OnboardingSource> {
+    source_counts(user_home, true)
+}
+
+pub(crate) fn source_counts(user_home: &Path, bounded: bool) -> Vec<OnboardingSource> {
     let agent_row = |kind: AgentKind, label: &'static str| {
         let roots = kind.session_roots(user_home);
-        let (session_files, session_files_truncated) = count_source_files(&roots, kind);
+        let (session_files, session_files_truncated) = if bounded {
+            count_source_files(&roots, kind)
+        } else {
+            walk_source_files(&roots, kind, false)
+        };
         source_row(
             kind.as_str(),
             label,
@@ -3436,12 +3461,17 @@ fn build_initial_index(home: &Path, user_home: &Path) -> Result<()> {
 /// The lexical build an onboarding save asks for. It runs after the HTTP
 /// response has gone, so a failure is left where the state endpoint can show it.
 pub fn run_onboarding_index_job(home: &Path) {
+    track_index_result(home, || {
+        crate::os_user_home()
+            .context("No home directory")
+            .and_then(|user_home| build_initial_index(home, &user_home))
+    });
+}
+
+pub(crate) fn track_index_result(home: &Path, build: impl FnOnce() -> Result<()>) {
     let _ = std::fs::remove_file(home.join(INDEX_ERROR_REL));
-    let outcome = crate::os_user_home()
-        .context("No home directory")
-        .and_then(|user_home| build_initial_index(home, &user_home));
-    if let Err(error) = outcome {
-        tracing::error!(%error, "onboarding index build failed");
+    if let Err(error) = build() {
+        tracing::error!(%error, "dashboard index build failed");
         let detail = clamp_chars(
             &crate::redact::redact_secrets(&format!("{error:#}")),
             INDEX_ERROR_CHAR_CAP,

@@ -83,6 +83,32 @@ pub fn release(handle: LockHandle) {
     drop(handle);
 }
 
+/// Dashboard requests should report contention immediately, without the
+/// command-line timeout's process termination suggestion.
+pub(crate) fn try_index_writer(home: &Path) -> std::io::Result<LockHandle> {
+    let path = home.join("locks/index.lock");
+    acquire_exclusive_with_timeout(&path, Duration::ZERO).map_err(|error| {
+        if error.to_string().contains("timed out acquiring") {
+            if let Ok(Some(holder)) = read_holder_sidecar(&path) {
+                return std::io::Error::new(
+                    std::io::ErrorKind::WouldBlock,
+                    format!(
+                        "Index lock held by {} (PID {}) since {}.",
+                        holder.run_kind,
+                        holder.pid,
+                        holder.timestamp.to_rfc3339()
+                    ),
+                );
+            }
+            return std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "Another writer holds the index lock.",
+            );
+        }
+        std::io::Error::other(error)
+    })
+}
+
 pub fn state_lock_path() -> Result<PathBuf> {
     resource_lock_path("state.lock")
 }
