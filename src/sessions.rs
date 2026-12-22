@@ -3293,6 +3293,7 @@ mod tests {
 
     #[test]
     fn discovers_copilot_metadata_counts_and_exact_directory_identity() {
+        crate::test_home::isolated_home!();
         let home = temp_root("copilot_metadata");
         let id = "12345678-1234-1234-1234-123456789abc";
         let root = home.join(".copilot").join("session-state");
@@ -3573,6 +3574,7 @@ mod tests {
 
     #[test]
     fn find_session_by_id_locates_claude_by_filename() {
+        crate::test_home::isolated_home!();
         let home = temp_root("findsession");
         let proj = home.join(".claude").join("projects").join("-tmp-proj");
         fs::create_dir_all(&proj).unwrap();
@@ -4140,6 +4142,7 @@ mod tests {
 
     #[test]
     fn find_session_by_id_codex_matches_id_segment_not_timestamp() {
+        crate::test_home::isolated_home!();
         let home = temp_root("codexfind");
         let day = home.join(".codex").join("sessions").join("2026").join("01");
         fs::create_dir_all(&day).unwrap();
@@ -4261,6 +4264,7 @@ mod tests {
 
     #[test]
     fn find_session_by_id_locates_junie_by_dir_name() {
+        crate::test_home::isolated_home!();
         let home = temp_root("junie_find");
         let session_dir = home
             .join(".junie")
@@ -4317,6 +4321,7 @@ mod tests {
 
     #[test]
     fn find_session_by_id_gemini_ambiguous_prefix_resolves_deterministically() {
+        crate::test_home::isolated_home!();
         let home = temp_root("gemini_ambiguous");
         let chats = home.join(".gemini").join("tmp").join("proj").join("chats");
         fs::create_dir_all(&chats).unwrap();
@@ -4447,6 +4452,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn codex_walk_does_not_follow_symlinks() {
+        crate::test_home::isolated_home!();
         use std::os::unix::fs::symlink;
         let home = temp_root("codex_symlink_home");
         let root = home.join(".codex").join("sessions");
@@ -4484,6 +4490,7 @@ mod tests {
 
     #[test]
     fn codex_walk_caps_depth() {
+        crate::test_home::isolated_home!();
         let home = temp_root("codex_depth_home");
         let root = home.join(".codex").join("sessions");
         // A rollout at the deepest scanned level (MAX_CODEX_SCAN_DEPTH dirs
@@ -4540,6 +4547,7 @@ mod tests {
 
     #[test]
     fn grok_chat_history_uses_parent_uuid_as_session_id() {
+        crate::test_home::isolated_home!();
         let home = temp_root("grok_uuid_home");
         let dir = home
             .join(".grok")

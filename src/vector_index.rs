@@ -3635,19 +3635,8 @@ mod source_hybrid_publish_tests {
 
     #[test]
     fn publish_source_hybrid_writes_dense_mmap_and_manifest() {
-        let root = std::env::temp_dir().join(format!(
-            "aicx-hybrid-publish-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("indexed").join("_all").join("hybrid")).unwrap();
-        // Point hybrid_root via AICX_HOME under the shared env lock — raw
-        // set_var here raced the iter3 AICX_HOME-scoped tests.
-        let _home = super::iter3_tests::ScopedAicxHome::set(&root);
+        let root = crate::test_home::isolated_home!();
+        std::fs::create_dir_all(root.join("indexed/_all/hybrid")).unwrap();
 
         let chunk = ChunkRef {
             id: "claude:sess-1".into(),
@@ -3674,7 +3663,6 @@ mod source_hybrid_publish_tests {
         );
         assert!(!current_dense_not_built().unwrap());
 
-        drop(_home);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3707,17 +3695,8 @@ mod source_hybrid_publish_tests {
 
     #[test]
     fn lexical_publish_carries_matching_dense_but_refuses_downgrade() {
-        let root = std::env::temp_dir().join(format!(
-            "aicx-lexical-keep-dense-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("indexed").join("_all").join("hybrid")).unwrap();
-        let _home = super::iter3_tests::ScopedAicxHome::set(&root);
+        let root = crate::test_home::isolated_home!();
+        std::fs::create_dir_all(root.join("indexed/_all/hybrid")).unwrap();
 
         let chunk = sample_chunk("claude:sess-keep-dense", "hello hybrid then lexical");
         let dense = DenseChunkRef {
@@ -3798,22 +3777,13 @@ mod source_hybrid_publish_tests {
             lexical.source_hash_blake3
         );
 
-        drop(_home);
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn corrupt_dense_payload_is_not_current_or_carried_forward() {
-        let root = std::env::temp_dir().join(format!(
-            "aicx-corrupt-dense-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
-        let _home = super::iter3_tests::ScopedAicxHome::set(&root);
+        let root = crate::test_home::isolated_home!();
+        std::fs::create_dir_all(root.join("indexed/_all/hybrid")).unwrap();
         let chunk = sample_chunk("claude:corrupt", "valid lexical source");
         let dense = DenseChunkRef {
             chunk: chunk.clone(),
@@ -3837,7 +3807,6 @@ mod source_hybrid_publish_tests {
             publish_source_lexical_generation(std::slice::from_ref(&chunk), "corpus").unwrap();
         assert_eq!(next.dense_count, 0);
         assert!(current_dense_not_built().unwrap());
-        drop(_home);
         let _ = std::fs::remove_dir_all(root);
     }
 

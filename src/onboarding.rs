@@ -4705,6 +4705,7 @@ mod tests {
 
     #[test]
     fn readiness_reads_the_machine_instead_of_guessing() {
+        crate::test_home::isolated_home!();
         let _unit_guard = SERVICE_UNIT_ENV_LOCK
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
@@ -4953,6 +4954,7 @@ mod tests {
 
     #[test]
     fn full_payload_writes_every_requested_pillar_and_finishes_onboarding() {
+        crate::test_home::isolated_home!();
         let _unit_guard = SERVICE_UNIT_ENV_LOCK
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
@@ -5209,6 +5211,7 @@ mod tests {
 
     #[test]
     fn initial_build_refuses_a_machine_with_no_sessions() {
+        crate::test_home::isolated_home!();
         let root = scratch_dir("empty-index");
         let home = root.join("aicx");
         let user_home = root.join("user");

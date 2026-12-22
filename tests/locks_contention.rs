@@ -107,6 +107,7 @@ fn exclusive_contention_serializes_threads() {
 
 #[test]
 fn concurrent_state_updates_do_not_lose_watermarks_or_hashes() {
+    test_home::isolated_home!();
     let _env_lock = AICX_HOME_LOCK
         .get_or_init(|| Mutex::new(()))
         .lock()
@@ -165,3 +166,6 @@ fn test_contention_succeeds_under_60s_timeout() {
     assert!(started.elapsed() >= Duration::from_secs(6));
     aicx::locks::release(second);
 }
+
+#[path = "../src/test_home.rs"]
+mod test_home;

@@ -2337,6 +2337,7 @@ mod tests {
 
     #[test]
     fn copilot_broken_provider_root_fails_catalog_operations_and_preserves_prior_catalog() {
+        crate::test_home::isolated_home!();
         let dir = test_root("copilot-provider-error");
         let home = dir.join(".aicx");
         let user = dir.join("user");
@@ -2360,6 +2361,7 @@ mod tests {
 
     #[test]
     fn copilot_named_sdk_session_is_admitted_into_durable_catalog() {
+        crate::test_home::isolated_home!();
         let dir = test_root("copilot-named-session");
         let home = dir.join(".aicx");
         let user = dir.join("user");
@@ -2383,6 +2385,7 @@ mod tests {
 
     #[test]
     fn copilot_catalog_hot_refresh_observes_sidecar_metadata_only_change() {
+        crate::test_home::isolated_home!();
         let dir = test_root("copilot-sidecar-refresh");
         let home = dir.join(".aicx");
         let user = dir.join("user");
@@ -2435,6 +2438,7 @@ mod tests {
 
     #[test]
     fn copilot_catalog_status_and_hot_admission_notice_sidecar_edits_below_event_mtime() {
+        crate::test_home::isolated_home!();
         let dir = test_root("copilot-independent-artifacts");
         let home = dir.join(".aicx");
         let user = dir.join("user");
@@ -2501,6 +2505,7 @@ mod tests {
 
     #[test]
     fn copilot_hot_catalog_uses_resume_metadata_beyond_identity_header() {
+        crate::test_home::isolated_home!();
         let dir = test_root("copilot-resume-refresh");
         let home = dir.join(".aicx");
         let user = dir.join("user");
@@ -2524,6 +2529,7 @@ mod tests {
 
     #[test]
     fn copilot_hot_catalog_uses_direct_context_change_beyond_identity_header() {
+        crate::test_home::isolated_home!();
         let dir = test_root("copilot-context-change-refresh");
         let home = dir.join(".aicx");
         let user = dir.join("user");
@@ -2560,6 +2566,7 @@ mod tests {
 
     #[test]
     fn live_delta_reports_unadmitted_until_rebuild_admits_them() {
+        crate::test_home::isolated_home!();
         let dir = test_root("live-delta");
         let home = dir.join(".aicx");
         let user = dir.join("user");
@@ -2596,6 +2603,7 @@ mod tests {
 
     #[test]
     fn refresh_hot_reconciles_covering_cutoff_cache() {
+        crate::test_home::isolated_home!();
         let dir = test_root("covering-cutoff");
         let home = dir.join(".aicx");
         let user = dir.join("user");
@@ -2677,6 +2685,7 @@ mod tests {
 
     #[test]
     fn catalog_roundtrip_writes_zero_cards() {
+        crate::test_home::isolated_home!();
         let dir = test_root("roundtrip");
         let home = dir.join(".aicx");
         let user = dir.join("user");
@@ -2820,6 +2829,7 @@ mod tests {
 
     #[test]
     fn status_reports_missing_catalog_and_unadmitted_live() {
+        crate::test_home::isolated_home!();
         let dir = test_root("status-unadmitted");
         let home = dir.join(".aicx");
         let user = dir.join("user");
@@ -2847,6 +2857,7 @@ mod tests {
 
     #[test]
     fn status_marks_stale_when_live_fingerprint_drifts() {
+        crate::test_home::isolated_home!();
         let dir = test_root("status-stale");
         let home = dir.join(".aicx");
         let user = dir.join("user");
@@ -2885,6 +2896,7 @@ mod tests {
 
     #[test]
     fn status_marks_fresh_after_rebuild() {
+        crate::test_home::isolated_home!();
         let dir = test_root("status-fresh");
         let home = dir.join(".aicx");
         let user = dir.join("user");
@@ -2907,6 +2919,7 @@ mod tests {
 
     #[test]
     fn status_marks_missing_source_when_path_gone() {
+        crate::test_home::isolated_home!();
         let dir = test_root("status-missing-source");
         let home = dir.join(".aicx");
         fs::create_dir_all(catalog_dir_for(&home)).unwrap();
@@ -2942,6 +2955,7 @@ mod tests {
 
     #[test]
     fn status_does_not_stat_catalog_paths_outside_live_agent_roots() {
+        crate::test_home::isolated_home!();
         let dir = test_root("status-untrusted-catalog-path");
         let home = dir.join(".aicx");
         fs::create_dir_all(catalog_dir_for(&home)).unwrap();
@@ -3002,6 +3016,7 @@ mod tests {
 
     #[test]
     fn hot_refresh_reattributes_existing_path_guess_from_git_origin() {
+        crate::test_home::isolated_home!();
         let dir = test_root("refresh-reattribute");
         let home = dir.join(".aicx");
         let user = dir.join("user");
@@ -3077,6 +3092,7 @@ mod tests {
     }
     #[test]
     fn continuity_contract_hot_codex_keeps_recorded_header_scope() {
+        crate::test_home::isolated_home!();
         let dir = test_root("continuity-hot-header");
         let user = dir.join("user");
         let home = dir.join(".aicx");
@@ -3100,6 +3116,7 @@ mod tests {
 
     #[test]
     fn separate_bus_roots_preserve_both_same_named_ledgers_in_catalog() {
+        crate::test_home::isolated_home!();
         let dir = test_root("dual-bus-ledgers");
         let user = dir.join("user");
         let home = dir.join(".aicx");
@@ -3152,6 +3169,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn linked_root_upgrade_reconciles_existing_catalog_alias_without_duplicates() {
+        crate::test_home::isolated_home!();
         let dir = test_root("linked-root-upgrade");
         let user = dir.join("user");
         let home = dir.join(".aicx");

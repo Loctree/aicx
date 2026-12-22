@@ -1310,11 +1310,13 @@ fn default_session_conversation_extract_file_name(session_id: &str) -> String {
 
 #[test]
 fn default_session_extract_path_empty_session_uses_safe_fallback() {
+    crate::test_home::isolated_home!();
     assert_eq!(default_session_extract_file_name(""), "session.md");
 }
 
 #[test]
 fn default_session_conversation_extract_path_uses_distinct_suffix() {
+    crate::test_home::isolated_home!();
     assert_eq!(
         default_session_conversation_extract_file_name("abc-123"),
         "abc-123_conversation.md"
@@ -1327,6 +1329,7 @@ fn default_session_conversation_extract_path_uses_distinct_suffix() {
 
 #[test]
 fn default_session_extract_paths_never_collide_across_mode_axes() {
+    crate::test_home::isolated_home!();
     // The four (conversation, user_only) modes must each resolve to a distinct
     // file so a user-only extract never overwrites the both-roles one.
     let full = default_session_extract_path_for("claude", "abc-123", false, false)
@@ -1369,6 +1372,7 @@ fn default_session_extract_paths_never_collide_across_mode_axes() {
 
 #[test]
 fn default_session_extract_path_dot_session_gets_hashed_safe_name() {
+    crate::test_home::isolated_home!();
     let file_name = default_session_extract_file_name(".");
 
     assert_ne!(file_name, "..md");
@@ -1381,6 +1385,7 @@ fn default_session_extract_path_dot_session_gets_hashed_safe_name() {
 
 #[test]
 fn default_session_extract_path_dotdot_session_gets_hashed_safe_name() {
+    crate::test_home::isolated_home!();
     let file_name = default_session_extract_file_name("..");
 
     assert_ne!(file_name, "...md");
@@ -1393,6 +1398,7 @@ fn default_session_extract_path_dotdot_session_gets_hashed_safe_name() {
 
 #[test]
 fn default_session_extract_path_oversized_session_is_length_capped() {
+    crate::test_home::isolated_home!();
     let file_name = default_session_extract_file_name(&"a".repeat(500));
     let stem = file_name
         .strip_suffix(".md")
@@ -1408,6 +1414,7 @@ fn default_session_extract_path_oversized_session_is_length_capped() {
 
 #[test]
 fn default_session_extract_path_whitespace_only_uses_safe_fallback() {
+    crate::test_home::isolated_home!();
     // Whitespace-only ids collapse to nothing safe → "session" stem + hash,
     // never a filename made of spaces.
     let file_name = default_session_extract_file_name("   ");
@@ -1424,6 +1431,7 @@ fn default_session_extract_path_whitespace_only_uses_safe_fallback() {
 
 #[test]
 fn default_session_extract_path_unicode_control_chars_are_stripped() {
+    crate::test_home::isolated_home!();
     // RTL override (U+202E), zero-width space (U+200B) and a combining
     // acute (U+0301) must never survive into the on-disk filename.
     let file_name = default_session_extract_file_name("a\u{202E}b\u{200B}c\u{0301}");
@@ -1442,6 +1450,7 @@ fn default_session_extract_path_unicode_control_chars_are_stripped() {
 
 #[test]
 fn default_session_extract_path_backslash_is_not_a_path_separator() {
+    crate::test_home::isolated_home!();
     // A backslash in the session id must sanitize to a safe char, never
     // leak as a Windows path separator that could split the component.
     let path =
@@ -1474,6 +1483,7 @@ fn default_session_extract_path_backslash_is_not_a_path_separator() {
 
 #[test]
 fn default_session_extract_path_oversized_with_extension_like_suffix_is_capped() {
+    crate::test_home::isolated_home!();
     // Distinct from the pure-'a' oversized case: a surviving '.' (an
     // extension-like suffix in the input) must not break the byte-slice cap.
     let file_name = default_session_extract_file_name(&format!("{}.txt", "a".repeat(300)));
@@ -1490,6 +1500,7 @@ fn default_session_extract_path_oversized_with_extension_like_suffix_is_capped()
 
 #[test]
 fn default_session_extract_path_normal_input_passthrough() {
+    crate::test_home::isolated_home!();
     // Closes audit gap I-3 (P3): a UUID-like session id that
     // uses only the safe charset (`[a-zA-Z0-9-_.]`) and fits under
     // DEFAULT_SESSION_EXTRACT_FILENAME_STEM_MAX_BYTES must round-trip
@@ -3111,6 +3122,7 @@ fn conversations_output_path_is_deterministic() {
 
 #[test]
 fn conversations_batch_writes_synthetic_sessions_without_store_path() {
+    crate::test_home::isolated_home!();
     let root = unique_test_dir("conversations-batch");
     let out_dir = root.join("out");
     let ts = Utc.with_ymd_and_hms(2026, 5, 14, 12, 0, 0).unwrap();

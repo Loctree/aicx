@@ -10,48 +10,6 @@ use std::{env, fs};
 //
 // Use explicit roots so a configured home need not contain a fixed directory
 // name and parallel tests do not mutate process-wide environment variables.
-//   * `aicx_home::resolve` is tested under a process-wide Mutex
-//     because env reads are global; the Mutex pattern keeps the two
-//     env-touching tests serialized within `cargo test` without
-//     pulling in a `serial_test` dependency.
-// ──────────────────────────────────────────────────────────────────
-
-/// Shared lock for tests that mutate `$AICX_HOME`. `Mutex<()>` is
-/// const-constructible in modern Rust so no `Lazy` machinery is
-/// needed. We always recover from poisoning via `into_inner()` —
-/// a panicking test still leaves the env in a known shape because
-/// every env-touching test restores via a [`Drop`] guard.
-static AICX_HOME_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// RAII guard: restores `$AICX_HOME` to its prior value (or unset
-/// state) when dropped. Used by env-resolution tests so panics do
-/// not leak global env mutations into sibling tests.
-struct AicxHomeEnvGuard {
-    prev: Option<std::ffi::OsString>,
-}
-
-impl AicxHomeEnvGuard {
-    fn capture() -> Self {
-        Self {
-            prev: env::var_os("AICX_HOME"),
-        }
-    }
-}
-
-impl Drop for AicxHomeEnvGuard {
-    fn drop(&mut self) {
-        match self.prev.take() {
-            // SAFETY: `set_var` / `remove_var` are `unsafe` from Rust
-            // 2024 because they race against other threads reading
-            // env. The `AICX_HOME_ENV_LOCK` Mutex guarantees we hold
-            // exclusive access for the duration of the test +
-            // restore, so the race window is closed.
-            Some(value) => unsafe { env::set_var("AICX_HOME", value) },
-            None => unsafe { env::remove_var("AICX_HOME") },
-        }
-    }
-}
-
 #[test]
 fn test_aicx_home_root_for_is_identity_on_explicit_home() {
     let home = PathBuf::from("/tmp/test-aicx-base");
@@ -89,14 +47,9 @@ fn legacy_cards_dir_for_is_pure_and_does_not_regrow_archive() {
 
 #[test]
 fn test_aicx_home_resolve_honors_explicit_env_var() {
-    let _serial = AICX_HOME_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let _guard = AicxHomeEnvGuard::capture();
-    // SAFETY: lock is held; sibling env-touching tests cannot race.
-    unsafe { env::set_var("AICX_HOME", "/tmp/test-aicx-resolve") };
+    let pinned = crate::test_home::isolated_home!();
     let resolved = crate::aicx_home::resolve().expect("aicx_home::resolve should succeed");
-    assert_eq!(resolved, PathBuf::from("/tmp/test-aicx-resolve"));
+    assert_eq!(resolved, pinned);
 }
 
 #[test]
@@ -238,13 +191,7 @@ fn test_aicx_home_resolve_rejects_control_chars_in_bootstrap_storage_home() {
 /// flips red.
 #[test]
 fn test_canonical_resolvers_agree_on_pinned_home() {
-    let _serial = AICX_HOME_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let _guard = AicxHomeEnvGuard::capture();
-    let pinned = PathBuf::from("/tmp/test-aicx-canonical-agree");
-    // SAFETY: lock is held; sibling env-touching tests cannot race.
-    unsafe { env::set_var("AICX_HOME", &pinned) };
+    let pinned = crate::test_home::isolated_home!();
 
     // 1. The resolver itself.
     let resolved = crate::aicx_home::resolve().expect("resolver should succeed");

@@ -9769,5 +9769,7 @@ fn write_text_output(path: &Path, content: &str, label: &str, force: bool) -> Re
 }
 
 #[cfg(test)]
+mod test_home;
+#[cfg(test)]
 #[path = "main/tests.rs"]
 mod tests;

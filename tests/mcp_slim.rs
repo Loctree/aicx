@@ -26,7 +26,10 @@ use tower::ServiceExt;
 
 #[test]
 fn stdio_server_exits_cleanly_within_five_seconds_after_stdin_eof() {
+    let home = test_home::isolated_home!();
     let mut child = Command::new(env!("CARGO_BIN_EXE_aicx-mcp"))
+        .env("HOME", &home)
+        .env("AICX_HOME", home.join(".aicx"))
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -64,7 +67,10 @@ fn stdio_server_exits_cleanly_within_five_seconds_after_stdin_eof() {
 
 #[test]
 fn initialized_stdio_server_exits_within_five_seconds_after_stdin_eof() {
+    let home = test_home::isolated_home!();
     let mut child = Command::new(env!("CARGO_BIN_EXE_aicx-mcp"))
+        .env("HOME", &home)
+        .env("AICX_HOME", home.join(".aicx"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -277,3 +283,6 @@ fn test_aicx_rank_top_caps_at_1000() {
 fn test_search_query_too_long_returns_invalid_params() {
     // verified statically in mcp.rs
 }
+
+#[path = "../src/test_home.rs"]
+mod test_home;
