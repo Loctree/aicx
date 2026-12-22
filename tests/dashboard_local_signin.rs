@@ -2,9 +2,8 @@
 // `loctree-consumer` profile (`--no-default-features`).
 #![cfg(feature = "app")]
 
-//! Who gets a dashboard session without presenting the token, and how long that
-//! session lasts. Expected values come from the product brief for local
-//! sign-in: a direct loopback browser is signed in, everybody else is not.
+//! Local requests may start a hand-off, but only login and one-time
+//! exchange responses can start a session.
 //!
 //! The in-process tests drive the public router over a private AICX_HOME, so
 //! the real `session-secret` file is created and read. The last test runs the
@@ -172,14 +171,22 @@ async fn api_status(app: &Router, name: &str, value: &str) -> StatusCode {
 async fn sign_in(app: &Router) -> String {
     let reply = send(
         app,
-        Method::GET,
-        "/api/auth/local",
+        Method::POST,
+        "/api/auth/login",
         Some(V4),
-        &[("host", "127.0.0.1:8045")],
-        "",
+        &[
+            ("content-type", "application/json"),
+            ("x-ai-contexters-action", "regenerate"),
+        ],
+        &serde_json::json!({"token":TOKEN}).to_string(),
     )
     .await;
-    reply.cookie().expect("local session").to_string()
+    assert_eq!(reply.status, StatusCode::OK);
+    let attributes = reply.set_cookie.as_deref().expect("signed in");
+    for part in ["HttpOnly", "SameSite=Strict", "Path=/", "Max-Age=2592000"] {
+        assert!(attributes.split("; ").any(|have| have == part));
+    }
+    reply.cookie().expect("login session").to_string()
 }
 
 type Row<'a> = (
@@ -191,9 +198,9 @@ type Row<'a> = (
 );
 
 #[tokio::test]
-async fn only_a_direct_loopback_browser_gets_a_session_without_a_token() {
+async fn local_navigation_never_issues_a_session_without_credentials() {
     let host = ("host", "localhost:8045");
-    let get = |name, peer, headers, signed_in| (name, Method::GET, peer, headers, signed_in);
+    let get = |name, peer, headers, eligible| (name, Method::GET, peer, headers, eligible);
     let rows: Vec<Row> = vec![
         get("v4 peer", Some(V4), vec![host], true),
         get("v6 peer", Some(V6), vec![host], true),
@@ -301,25 +308,15 @@ async fn only_a_direct_loopback_browser_gets_a_session_without_a_token() {
     let app = start(&home.0, "127.0.0.1", TOKEN).await.expect("router");
     let mut wrong = Vec::new();
     for path in PATHS {
-        for (name, method, peer, headers, signed_in) in &rows {
+        for (name, method, peer, headers, eligible) in &rows {
             let reply = send(&app, method.clone(), path, *peer, headers, "").await;
-            let mut ok = reply.set_cookie.is_some() == *signed_in;
-            if *signed_in {
+            let mut ok = reply.set_cookie.is_none() && reply.location.is_none();
+            if *eligible {
+                // In-process routers have no bound desktop launcher.
                 ok &= match path {
-                    "/" => reply.status == StatusCode::OK,
-                    "/auth" => {
-                        reply.status == StatusCode::SEE_OTHER
-                            && reply.location.as_deref() == Some("/")
-                    }
-                    _ => reply.status == StatusCode::NO_CONTENT,
+                    "/" | "/auth" => reply.status == StatusCode::OK,
+                    _ => reply.status == StatusCode::SERVICE_UNAVAILABLE,
                 };
-                if let Some(cookie) = reply.cookie() {
-                    ok &= api_status(&app, "cookie", cookie).await == StatusCode::OK;
-                    let attributes = reply.set_cookie.as_deref().unwrap_or_default();
-                    for part in ["HttpOnly", "SameSite=Strict", "Path=/", "Max-Age=2592000"] {
-                        ok &= attributes.split("; ").any(|have| have == part);
-                    }
-                }
             } else if path == "/api/auth/local" {
                 // The frontend shows the paste form only when this is refused.
                 ok &= reply.status
@@ -331,7 +328,7 @@ async fn only_a_direct_loopback_browser_gets_a_session_without_a_token() {
             }
             if !ok {
                 wrong.push(format!(
-                    "{path} / {name}: expected session={signed_in}, got {} {:?}",
+                    "{path} / {name}: expected no session, eligible={eligible}, got {} {:?}",
                     reply.status, reply.set_cookie
                 ));
             }
@@ -340,26 +337,22 @@ async fn only_a_direct_loopback_browser_gets_a_session_without_a_token() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Records the behaviour of a wildcard bind. The local check looks at the peer
-/// and the Host, not at the bind address, so the machine's own browser is
-/// signed in while a network peer is not, whatever Host it claims.
 #[tokio::test]
-async fn wildcard_bind_signs_in_its_own_machine_but_no_network_peer() {
+async fn wildcard_bind_never_starts_a_handoff() {
     let home = Home::new("wildcard");
     let app = start(&home.0, "0.0.0.0", TOKEN).await.expect("router");
     for path in PATHS {
-        for (peer, host, signed_in) in [
-            (V4, "127.0.0.1:8045", true),
-            (REMOTE, "127.0.0.1:8045", false),
-            (REMOTE, "192.0.2.10:8045", false),
-            (V4, "0.0.0.0:8045", false),
+        for (peer, host) in [
+            (V4, "127.0.0.1:8045"),
+            (REMOTE, "127.0.0.1:8045"),
+            (REMOTE, "192.0.2.10:8045"),
+            (V4, "0.0.0.0:8045"),
         ] {
             let reply = send(&app, Method::GET, path, Some(peer), &[("host", host)], "").await;
-            assert_eq!(
-                reply.set_cookie.is_some(),
-                signed_in,
-                "{path} peer={peer} host={host}"
-            );
+            assert!(reply.set_cookie.is_none(), "{path} peer={peer} host={host}");
+            if path == "/api/auth/local" {
+                assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+            }
         }
     }
 }
@@ -453,10 +446,9 @@ async fn login_exchange_and_logout_never_echo_the_master_token() {
     );
 }
 
-/// A damaged secret stops the start with an error that says what is wrong. It
-/// is never silently replaced, and its content is never printed.
+/// Repair malformed regular files, leave non-files alone and keep bearer access.
 #[tokio::test]
-async fn damaged_session_secret_is_a_clear_error() {
+async fn damaged_session_secret_keeps_bearer_available() {
     let valid = "ab".repeat(32);
     let non_hex = "zz".repeat(32);
     type Damage<'a> = Box<dyn Fn(&Path) + 'a>;
@@ -496,19 +488,53 @@ async fn damaged_session_secret_is_a_clear_error() {
         let home = Home::new("damaged");
         damage(&home.secret());
         let before = fs::read(home.secret()).ok();
-        let error = match start(&home.0, "127.0.0.1", TOKEN).await {
-            Ok(_) => panic!("{name}: a damaged session-secret was accepted"),
-            Err(error) => format!("{error:#}"),
-        };
-        eprintln!("{name}: {error}");
+        let regular = fs::symlink_metadata(home.secret()).unwrap().is_file();
+        private(&home.0.join("auth-token"), TOKEN);
+        let server = Server::start(&home.0);
+        let log = fs::read_to_string(&server.log).unwrap();
         assert!(
-            error.contains("dashboard") || error.contains("session-secret"),
-            "{name}: error does not say which file is wrong: {error}"
+            log.contains(&home.secret().display().to_string()),
+            "{name}: missing secret path"
         );
         for content in [&valid[..63], &non_hex[..]] {
-            assert!(!error.contains(content), "{name}: error prints the secret");
+            assert!(!log.contains(content), "{name}: warning prints the secret");
         }
-        assert_eq!(fs::read(home.secret()).ok(), before, "{name}: file changed");
+        assert_eq!(
+            server
+                .get("/api/status", &format!("Authorization: Bearer {TOKEN}\r\n"))
+                .0,
+            200
+        );
+        drop(server);
+        let app = start(&home.0, "127.0.0.1", TOKEN).await.unwrap();
+        if regular {
+            assert_ne!(fs::read(home.secret()).ok(), before, "{name}: not replaced");
+            let cookie = sign_in(&app).await;
+            assert_eq!(api_status(&app, "cookie", &cookie).await, StatusCode::OK);
+        } else {
+            assert_eq!(
+                fs::read(home.secret()).ok(),
+                before,
+                "{name}: entry changed"
+            );
+            assert!(!fs::symlink_metadata(home.secret()).unwrap().is_file());
+            assert_eq!(
+                send(
+                    &app,
+                    Method::POST,
+                    "/api/auth/login",
+                    Some(V4),
+                    &[
+                        ("content-type", "application/json"),
+                        ("x-ai-contexters-action", "regenerate")
+                    ],
+                    &serde_json::json!({"token":TOKEN}).to_string()
+                )
+                .await
+                .status,
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+        }
     }
 
     // Control: the same writer with a good value starts.
@@ -618,6 +644,7 @@ impl Server {
             .env("AICX_HOME", home)
             .env("HOME", home)
             .env_remove("AICX_HTTP_AUTH_TOKEN")
+            .env("AICX_ONBOARDING_NO_OPEN", "1")
             .stdin(Stdio::null())
             .stdout(output.try_clone().unwrap())
             .stderr(output)
@@ -640,14 +667,18 @@ impl Server {
 
     /// Status code and raw response of one HTTP/1.1 GET over a real socket.
     fn get(&self, path: &str, header: &str) -> (u16, String) {
+        self.request("GET", path, header, "")
+    }
+
+    fn request(&self, method: &str, path: &str, header: &str, body: &str) -> (u16, String) {
         let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(20)))
             .unwrap();
         write!(
             stream,
-            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n{header}\r\n",
-            self.port
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nContent-Length: {}\r\n{header}\r\n{body}",
+            self.port,body.len()
         )
         .unwrap();
         let mut raw = Vec::new();
@@ -674,11 +705,16 @@ fn real_server_keeps_sessions_over_a_restart_and_keeps_mcp_bearer_only() {
     let server = Server::start(&home.0);
     let (status, page) = server.get("/", "");
     assert_eq!(status, 200);
-    let cookie = page
+    assert!(!page.contains("set-cookie:"));
+    let (status, login) = server.request("POST","/api/auth/login",
+        &format!("Content-Type: application/json\r\nx-ai-contexters-action: regenerate\r\nOrigin: http://127.0.0.1:{}\r\n",server.port),
+        &serde_json::json!({"token":TOKEN}).to_string());
+    assert_eq!(status, 200);
+    let cookie = login
         .lines()
         .find_map(|line| line.strip_prefix("set-cookie: "))
         .and_then(|value| value.split(';').next())
-        .expect("a local navigation is signed in");
+        .expect("token login is signed in");
     let session = format!("Cookie: {cookie}\r\n");
     let bearer = format!("Authorization: Bearer {TOKEN}\r\n");
     assert_eq!(server.get("/api/status", "").0, 401);

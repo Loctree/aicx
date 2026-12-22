@@ -1002,7 +1002,7 @@ fn spawn_installer(
     }
 }
 
-fn gui_available() -> bool {
+pub(crate) fn gui_available() -> bool {
     if env_flag("AICX_ONBOARDING_NO_OPEN") || std::env::var_os("CI").is_some() {
         return false;
     }
@@ -3481,16 +3481,13 @@ fn env_flag(name: &str) -> bool {
     )
 }
 
-fn open_dashboard(url: &str) -> bool {
+pub(crate) fn open_dashboard(url: &str) -> bool {
     let mut command = if cfg!(target_os = "macos") {
         Command::new("open")
     } else if cfg!(target_os = "windows") {
         let mut command = Command::new("cmd");
-        command.args(["/C", "start", "", url]);
-        return command
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false);
+        command.args(["/C", "start", ""]);
+        command
     } else {
         Command::new("xdg-open")
     };
