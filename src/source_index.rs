@@ -537,11 +537,10 @@ struct SourceCoverageReceipt {
 type ActivitySpans = BTreeMap<String, ActivitySpan>;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub(crate) struct ActivitySpan {
-    pub first: String,
-    // Drift before parsing, or older omitted documents, have no observed
-    // last day. A date scope cannot rule those sources out by start alone.
-    pub last: Option<String>,
+struct ActivitySpan {
+    first: String,
+    // Keep an unobserved end distinct from a measured last signal day.
+    last: Option<String>,
 }
 
 impl ActivitySpan {
@@ -2051,6 +2050,7 @@ fn current_dense_stats() -> (String, usize) {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct SearchCoverageGeneration {
     activity: ActivitySpans,
+    publication_day: String,
     directory: PathBuf,
     generation_id: String,
     lexical_commit_id: String,
@@ -2068,6 +2068,7 @@ impl SearchCoverageGeneration {
         }
         Some(Self {
             activity: ActivitySpans::new(),
+            publication_day: manifest.build_completed_at.date_naive().to_string(),
             directory: directory.to_path_buf(),
             generation_id: manifest.generation_id.clone(),
             lexical_commit_id: manifest.lexical_commit_id.clone(),
@@ -2107,8 +2108,12 @@ impl SearchCoverageGeneration {
         Ok(())
     }
 
-    pub(crate) fn activity(&self, key: &str) -> Option<&ActivitySpan> {
-        self.activity.get(key)
+    /// Resolve unknown ends against the served generation, never the query
+    /// clock. Both stored spans and legacy reconstructions share this bound.
+    pub(crate) fn activity(&self, key: &str) -> Option<(&str, &str)> {
+        let span = self.activity.get(key)?;
+        let last = span.last.as_deref().unwrap_or(&self.publication_day);
+        Some((&span.first, last))
     }
 
     fn indexed_session_keys(&self) -> Result<HashSet<String>> {
