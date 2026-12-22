@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A single `search --date YYYY-MM-DD` now matches the same sessions as an
+  inclusive range with both endpoints set to that day.
+
 - Published search hits and coverage use inclusive UTC day overlap. A session
   spans its catalog day through its latest signal frame, including intervening
   days. Deferred sessions remain visible in coverage for that span.

@@ -1658,7 +1658,9 @@ fn try_lexical_search_native(
         frame_kind: frame_kind_filter,
         project: project_filter,
         agent: candidate_filters.and_then(|filters| filters.agent.as_deref()),
-        date: candidate_filters.and_then(candidate_exact_date),
+        // Even a single day is an overlap query. A scalar equality term
+        // rejects other date encodings and sessions spanning that day.
+        date: None,
         candidate_filters,
     };
     let filters = hybrid_filters(retrieval_filters);
@@ -2536,7 +2538,9 @@ fn try_semantic_search_native(
         frame_kind: frame_kind_filter,
         project: scope.retrieval_project_filter,
         agent: candidate_filters.and_then(|filters| filters.agent.as_deref()),
-        date: candidate_filters.and_then(candidate_exact_date),
+        // Even a single day is an overlap query. A scalar equality term
+        // rejects other date encodings and sessions spanning that day.
+        date: None,
         candidate_filters,
     };
 
@@ -3544,13 +3548,6 @@ fn supported_candidate_filter_active(filters: &SemanticSearchFilters) -> bool {
         || filters.date_lo.is_some()
         || filters.date_hi.is_some()
         || filters.hours_cutoff.is_some()
-}
-
-fn candidate_exact_date(filters: &SemanticSearchFilters) -> Option<&str> {
-    match (filters.date_lo.as_deref(), filters.date_hi.as_deref()) {
-        (Some(lo), Some(hi)) if lo == hi => Some(lo),
-        _ => None,
-    }
 }
 
 fn search_project_matches(stored: &str, project: &str) -> bool {
