@@ -427,9 +427,7 @@ pub(super) async fn post_auth_login(
     if let Some(response) = reject_mutation(&state, &headers) {
         return response;
     }
-    let Some(key) = &state.session_secret else {
-        return with_cookie(StatusCode::SERVICE_UNAVAILABLE.into_response(), None);
-    };
+    let key = &state.session_secret;
     let config = &state.config.auth;
     let accepted = match (&payload, config.token.as_deref()) {
         (Ok(Json(login)), Some(master))
@@ -544,9 +542,7 @@ async fn handoff(state: &DashboardServerState, request: axum::extract::Request) 
     if !eligible_for_handoff(state, &request) {
         return StatusCode::UNAUTHORIZED;
     }
-    let Some(key) = &state.session_secret else {
-        return StatusCode::SERVICE_UNAVAILABLE;
-    };
+    let key = &state.session_secret;
     if key.signed_in(&state.config.auth, request.headers()) {
         return StatusCode::NO_CONTENT;
     }
@@ -575,10 +571,6 @@ pub(super) async fn handoff_page(
             ));
         }
         StatusCode::ACCEPTED => ("Opening AICX in your browser…", "hidden"),
-        StatusCode::SERVICE_UNAVAILABLE if state.session_secret.is_none() => (
-            "Browser sessions are disabled. Ask the server owner to repair session-secret.",
-            "",
-        ),
         StatusCode::SERVICE_UNAVAILABLE => (
             "No desktop browser could be opened. Sign in with a token.",
             "",
@@ -589,14 +581,7 @@ pub(super) async fn handoff_page(
         .replace("<!--mark-->", crate::dashboard::AICX_MARK_SVG)
         .replace("<!--heading-->", heading)
         .replace("<!--hidden-->", hidden)
-        .replace(
-            "<!--login-->",
-            if state.session_secret.is_some() {
-                LOGIN_FORM_HTML
-            } else {
-                ""
-            },
-        )
+        .replace("<!--login-->", LOGIN_FORM_HTML)
         .replace("<!--wait-->", WAIT_SCRIPT);
     let mut response = with_cookie(Html(page).into_response(), None);
     response
@@ -634,8 +619,8 @@ pub(super) async fn get_auth_exchange(
         .filter(|_| state.config.auth.is_enforced());
     let redeemed =
         loopback_get(&request) && query.code.as_deref().is_some_and(auth::consume_login_nonce);
-    let (target, cookie) = match (session_master, &state.session_secret) {
-        (Some(master), Some(key)) if redeemed => ("/", Some(key.set_cookie(master))),
+    let (target, cookie) = match session_master {
+        Some(master) if redeemed => ("/", Some(state.session_secret.set_cookie(master))),
         _ => ("/auth", None),
     };
     let response = (

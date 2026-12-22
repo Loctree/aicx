@@ -9,8 +9,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Direct local dashboard visits open a one-time sign-in link in the server
   user's default browser. Remote and headless clients can sign in with a token.
-  Sessions survive restarts and browser closure, expire after 30 days, and
-  renew on use after 15 days.
+  Sessions expire after 30 days and renew on use after 15 days. They survive
+  restarts unless the server cannot store a private session key. In that case
+  the server warns once and asks you to sign in again after restart.
 
 ## [0.17.5] - 2026-12-22
 

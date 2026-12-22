@@ -230,7 +230,7 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
           if (response.status === 202) {
             return await waitForBrowser() ? null : 'No sign-in reached this browser within 10 seconds. Paste a token.';
           }
-          if (response.status === 503) return 'No desktop browser or cookie session is available. Sign in with a token.';
+          if (response.status === 503) return 'No desktop browser could be opened. Sign in with a token.';
           return response.ok ? null : 'Remote or proxied access or a missing local token requires token sign-in.';
         }).catch(() => 'Could not reach the local sign-in service. Try again.')
           .finally(() => { localRecovery = null; });

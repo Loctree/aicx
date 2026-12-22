@@ -518,22 +518,8 @@ async fn damaged_session_secret_keeps_bearer_available() {
                 "{name}: entry changed"
             );
             assert!(!fs::symlink_metadata(home.secret()).unwrap().is_file());
-            assert_eq!(
-                send(
-                    &app,
-                    Method::POST,
-                    "/api/auth/login",
-                    Some(V4),
-                    &[
-                        ("content-type", "application/json"),
-                        ("x-ai-contexters-action", "regenerate")
-                    ],
-                    &serde_json::json!({"token":TOKEN}).to_string()
-                )
-                .await
-                .status,
-                StatusCode::SERVICE_UNAVAILABLE
-            );
+            let cookie = sign_in(&app).await;
+            assert_eq!(api_status(&app, "cookie", &cookie).await, StatusCode::OK);
         }
     }
 
