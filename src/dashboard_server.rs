@@ -126,7 +126,7 @@ impl DashboardScanStatus {
 
 #[derive(Debug)]
 struct DashboardServerState {
-    session_secret: Option<auth::SessionSecret>,
+    session_secret: auth::SessionSecret,
     config: DashboardServerConfig,
     snapshot: RwLock<DashboardSnapshot>,
     rebuilding: AtomicBool,
@@ -332,7 +332,7 @@ pub async fn dashboard_router(
     };
     Ok(assemble_router(
         Arc::new(DashboardServerState {
-            session_secret: auth::SessionSecret::load(&config.aicx_home),
+            session_secret: auth::SessionSecret::load(&config.aicx_home)?,
             config,
             snapshot: RwLock::new(DashboardSnapshot::from_build(initial)),
             rebuilding: AtomicBool::new(false),
@@ -351,7 +351,7 @@ pub async fn dashboard_router_deferred(
 ) -> Result<Router> {
     let initial = DashboardSnapshot::deferred(&config);
     let state = Arc::new(DashboardServerState {
-        session_secret: auth::SessionSecret::load(&config.aicx_home),
+        session_secret: auth::SessionSecret::load(&config.aicx_home)?,
         config,
         snapshot: RwLock::new(initial),
         rebuilding: AtomicBool::new(false),
@@ -416,7 +416,7 @@ fn assemble_router(state: Arc<DashboardServerState>, mount_health: bool) -> Rout
     let api_router = auth::layer_auth(
         api_router,
         state.config.auth.clone(),
-        state.session_secret.as_ref(),
+        Some(&state.session_secret),
     );
 
     // Login and logout are the only unauthenticated POSTs. They sit outside the
@@ -483,7 +483,7 @@ fn test_server_state_at(
     };
     let initial = empty_build(&config);
     Arc::new(DashboardServerState {
-        session_secret: Some(auth::SessionSecret::fixture()),
+        session_secret: auth::SessionSecret::fixture(),
         config,
         snapshot: RwLock::new(DashboardSnapshot::from_build(initial)),
         rebuilding: AtomicBool::new(false),
