@@ -409,8 +409,17 @@ async fn login_exchange_and_logout_never_echo_the_master_token() {
     assert!(!launch.contains(TOKEN), "launch URL carries the token");
     let uri = launch.trim_start_matches("http://127.0.0.1:8045");
     let exchanged = send(&app, Method::GET, uri, Some(V4), &[], "").await;
-    assert_eq!(exchanged.location.as_deref(), Some("/"));
-    assert!(exchanged.cookie().is_some());
+    if cfg!(target_os = "linux") {
+        // The in-process router has no client socket whose UID can be verified.
+        assert_eq!(exchanged.location.as_deref(), Some("/auth"));
+        assert!(exchanged.cookie().is_none());
+        assert!(aicx::auth::consume_login_nonce(
+            uri.split_once("code=").unwrap().1
+        ));
+    } else {
+        assert_eq!(exchanged.location.as_deref(), Some("/"));
+        assert!(exchanged.cookie().is_some());
+    }
 
     let json = ("content-type", "application/json");
     for (token, expected) in [(TOKEN, StatusCode::OK), ("wrong", StatusCode::UNAUTHORIZED)] {
