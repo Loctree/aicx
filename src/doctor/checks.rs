@@ -2233,58 +2233,28 @@ pub(crate) async fn check_steer_lance(base: &Path) -> CheckResult {
 }
 
 pub(crate) fn check_steer_bm25(base: &Path) -> CheckResult {
-    let generation = current_hybrid_generation_at(base);
-    let manifest_path = generation.join("manifest.json");
-    if !manifest_path.is_file() {
-        return CheckResult {
-            name: "steer_current_lexical".to_string(),
-            severity: Severity::NotConfigured,
-            detail: format!(
-                "published CURRENT lexical index is not built at {}",
-                manifest_path.display()
-            ),
-            recommendation: Some("Build it with `aicx index`".to_string()),
-        };
-    }
+    use crate::search_engine::{SemanticError, open_current_lexical_generation};
 
-    let manifest = match aicx_retrieve::Manifest::read_from_path(&manifest_path) {
-        Ok(manifest) => manifest,
-        Err(error) => {
-            return CheckResult {
-                name: "steer_current_lexical".to_string(),
-                severity: Severity::Critical,
-                detail: format!("published CURRENT manifest is unreadable: {error}"),
-                recommendation: Some("Rebuild CURRENT with `aicx index`".to_string()),
-            };
-        }
-    };
-    let tantivy_meta = generation
-        .join(aicx_retrieve::TANTIVY_INDEX_DIR)
-        .join("meta.json");
-    let compatible = manifest
-        .lexical_commit_id
-        .starts_with(aicx_retrieve::TANTIVY_SCHEMA_VERSION);
-    if !compatible || !tantivy_meta.is_file() {
-        return CheckResult {
+    match open_current_lexical_generation(base) {
+        Ok((_, manifest, _)) => CheckResult {
             name: "steer_current_lexical".to_string(),
-            severity: Severity::Critical,
+            severity: Severity::Green,
             detail: format!(
-                "published CURRENT lexical artifact is incompatible or incomplete (commit={}, meta={})",
-                manifest.lexical_commit_id,
-                tantivy_meta.display()
+                "published CURRENT lexical artifact is compatible (commit={})",
+                manifest.lexical_commit_id
             ),
-            recommendation: Some("Rebuild CURRENT with `aicx index`".to_string()),
-        };
-    }
-
-    CheckResult {
-        name: "steer_current_lexical".to_string(),
-        severity: Severity::Green,
-        detail: format!(
-            "published CURRENT lexical artifact is compatible (commit={})",
-            manifest.lexical_commit_id
-        ),
-        recommendation: None,
+            recommendation: None,
+        },
+        Err(error) => CheckResult {
+            name: "steer_current_lexical".to_string(),
+            severity: if matches!(error, SemanticError::IndexNotBuilt { .. }) {
+                Severity::NotConfigured
+            } else {
+                Severity::Critical
+            },
+            detail: error.reason().to_string(),
+            recommendation: Some(error.recommendation().to_string()),
+        },
     }
 }
 
