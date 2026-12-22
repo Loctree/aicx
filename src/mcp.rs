@@ -3726,8 +3726,10 @@ mod tests {
                 .unwrap();
             let html = String::from_utf8(bytes.to_vec()).unwrap();
             assert!(html.contains("id=\"ctx-onboarding\""));
-            assert!(html.contains(">Save</button>"));
-            assert!(html.contains("Type the phrases you actually use"));
+            assert!(html.contains("id=\"ctx-open-onboarding-studio\""));
+            assert!(html.contains("id=\"ctx-ob-save-phrases\""));
+            assert!(html.contains("id=\"ctx-ob-save-with-service\""));
+            assert!(!html.contains("id=\"ctx-onboarding-save\""));
             assert!(!html.contains("intent_phrases.toml"));
 
             let mut unauth_status = axum::http::Request::builder()

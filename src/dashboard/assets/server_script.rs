@@ -32,10 +32,14 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     if (!data) return;
     if (data.scan_status) state.scanStatus = data.scan_status;
     if (typeof data.survey_required === 'boolean') {
-      setOnboardingReadiness(data.survey_required);
       if (setupHash() || (data.survey_required === true && !onboarding.autoOpened)) {
         onboarding.autoOpened = true;
         showSetup();
+      } else {
+        // A saved survey can still be missing its sources or index.
+        loadOnboardingState().then(scheduleOnboardingPoll).catch(() => {
+          obBadge('ctx-ob-readiness', 'Check setup', 'attention');
+        });
       }
     }
     if (data.scan_status === 'not_scanned') {
@@ -702,14 +706,6 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     const node = $(id);
     if (node) { node.textContent = label; node.dataset.tone = tone || ''; }
   };
-  const setOnboardingReadiness = (required) => {
-    obBadge('ctx-ob-readiness', required ? 'Setup needed' : 'Configured', required ? 'attention' : 'ready');
-    const survey = $('ctx-onboarding');
-    if (survey) {
-      if (required && survey.hidden) survey.open = true;
-      survey.hidden = !required;
-    }
-  };
   const studioPanel = $('ctx-onboarding-studio');
   const tabs = Array.from(studioPanel.querySelectorAll('[role=tab]'));
   const setupHash = () => /^#setup(?:\/|$)/.test(location.hash);
@@ -742,7 +738,7 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
   };
   const updateSteps = () => {
     const data = onboarding.data;
-    if (!data || state.view !== 'setup') return;
+    if (!data) return;
     const done = value => value ? 'Done' : 'Needs action';
     const index = data.index || {};
     const states = [
@@ -760,6 +756,20 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     });
     obText('ctx-ob-total', String(index.indexed_documents || 0));
     const first = states.findIndex(status => status !== 'Done');
+    const hint = $('ctx-onboarding');
+    obBadge('ctx-ob-readiness', first < 0 ? 'Configured' : 'Setup needed', first < 0 ? 'ready' : 'attention');
+    if (hint) {
+      hint.hidden = first < 0;
+      if (first >= 0) {
+        const missing = ['No sessions', 'Phrases not saved', 'Search not set', 'MCP not set up', 'Index missing'];
+        const tab = tabs[first];
+        const action = states[first] === 'Error' ? 'Check ' + tab.id.slice(4)
+          : states[first] === 'Running' ? 'Checking ' + tab.id.slice(4) : missing[first];
+        obText('ctx-setup-missing', action);
+        $('ctx-open-onboarding-studio').setAttribute('href', '#setup/' + tab.id.slice(4));
+      }
+    }
+    if (state.view !== 'setup') return;
     if (onboarding.step == null || (onboarding.step < 0 && first >= 0)) {
       const linked = stepFromHash();
       selectStep(linked >= 0 ? linked : first);
@@ -815,17 +825,13 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
   const personalPhrases = () => {
     const payload = {};
     Object.keys(phraseFields).forEach((key) => { payload[key] = phraseLines(phraseFields[key]); });
-    const quick = $('ctx-onboarding-phrases');
-    payload.phrases = quick ? phraseLines('ctx-onboarding-phrases') : [];
     return payload;
   };
   const updateOnboardingButtons = () => {
-    ['ctx-ob-complete-btn', 'ctx-ob-save-phrases'].forEach((id) => {
+    ['ctx-ob-complete-btn', 'ctx-ob-save-phrases', 'ctx-ob-save-with-service'].forEach((id) => {
       const button = $(id);
       if (button) button.disabled = !onboarding.data || onboarding.busy || onboarding.building;
     });
-    const quick = $('ctx-onboarding-save');
-    if (quick) quick.disabled = onboarding.busy || onboarding.building;
     const index = $('ctx-index');
     if (index) index.disabled = onboarding.busy || onboarding.building;
     updateSteps();
@@ -867,7 +873,7 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
   const renderOnboardingState = (data) => {
     onboarding.data = data;
     onboarding.building = data.rebuilding === true;
-    setOnboardingReadiness(data.survey_required);
+    $('ctx-ob-save-with-service').hidden = data.service_configured;
     obText('ctx-ob-home', data.home_dir || 'Not reported');
     obText('ctx-ob-phrases-path', data.phrases_path || 'Not reported');
     obText('ctx-ob-config-path', data.config_path || 'Not reported');
@@ -907,7 +913,7 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     updateEmbedderFields();
     updateOnboardingButtons();
     obText('ctx-ob-status', data.rebuilding ? 'Building your corpus. You can keep reading setup while it runs.'
-      : (data.ready ? 'This machine is configured. Review or update your setup below.' : 'Review the five pillars, then complete setup.'));
+      : (data.ready ? 'This machine is configured. Review or update your setup below.' : 'Review your settings, then build the index.'));
     if (data.rebuilding) {
       obText('ctx-ob-finish-status', 'Building catalog and index… ' + (index.catalog_sessions || 0) + ' sessions · ' + (index.indexed_documents || 0) + ' indexed documents.');
     } else if (onboarding.indexError || index.last_error) {
@@ -1010,17 +1016,35 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
       obText('ctx-ob-status', 'Setup status unavailable: ' + error.message + '. Refresh setup status to retry.');
     });
   };
-  const savePersonalPhrases = async () => {
+  // The sidebar edits the whole file. Keep wizard additions visible there
+  // without replacing a draft that someone is still editing.
+  const refreshPhraseEditor = async () => {
+    const editor = $('ctx-phrases');
+    if (!editor) return;
+    try {
+      const response = await apiFetch('/api/phrases');
+      if (!response.ok) throw await responseError(response);
+      const text = await response.text();
+      if (editor.value === editor.defaultValue) {
+        editor.defaultValue = editor.value = text;
+      } else if (editor.defaultValue !== text) {
+        obText('ctx-phrases-status', 'Phrases changed in Setup. Review your draft before replacing the file.');
+      }
+    } catch (error) { obText('ctx-phrases-status', 'Could not load phrases: ' + error.message); }
+  };
+  const savePersonalPhrases = async (installService) => {
     if (!onboarding.data || onboarding.busy || onboarding.building) return;
     onboarding.busy = true; updateOnboardingButtons();
     obText('ctx-ob-phrase-status', 'Saving personal phrases…');
     try {
-      await onboardingJson('/api/onboarding', Object.assign(personalPhrases(), {
-        install_services: false, install_reindex_schedule: false, wire_mcp_clients: false,
+      const result = await onboardingJson('/api/onboarding', Object.assign(personalPhrases(), {
+        install_services: installService, install_reindex_schedule: false, wire_mcp_clients: false,
         selected_mcp_clients: [], build_initial_index: false,
       }));
+      refreshPhraseEditor();
       onboarding.phraseError = false;
-      obText('ctx-ob-phrase-status', 'Personal phrases saved. Preview now uses your additions.');
+      obText('ctx-ob-phrase-status', 'Personal phrases saved. ' + (installService
+        ? 'MCP service: ' + result.service : 'Preview now uses your additions.'));
       await loadOnboardingState();
     } catch (error) { onboarding.phraseError = true; obText('ctx-ob-phrase-status', 'Could not save phrases: ' + error.message); }
     finally { onboarding.busy = false; updateOnboardingButtons(); }
@@ -1047,6 +1071,7 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
       // Drain any earlier status read so it cannot settle this new build.
       if (onboarding.loading) await onboarding.loading;
       const result = await onboardingJson('/api/onboarding', payload);
+      refreshPhraseEditor();
       if (!result.index_started) throw new Error('HTTP 200 · ' + ((result.warnings || []).join(' · ') || 'Settings saved, but the index build was not started'));
       onboarding.indexError = null;
       obText('ctx-index-status', '');
@@ -1099,10 +1124,9 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
       if (setupHash()) showSetup();
       else if (state.view === 'setup') showSessions();
     });
-    const openStudio = $('ctx-open-onboarding-studio');
-    if (openStudio) openStudio.addEventListener('click', showSetup);
     $('ctx-ob-discover-phrases').addEventListener('click', () => loadPhraseSuggestions(true));
-    $('ctx-ob-save-phrases').addEventListener('click', savePersonalPhrases);
+    $('ctx-ob-save-phrases').addEventListener('click', () => savePersonalPhrases(false));
+    $('ctx-ob-save-with-service').addEventListener('click', () => savePersonalPhrases(true));
     $('ctx-ob-preview-btn').addEventListener('click', previewOnboardingPhrases);
     $('ctx-ob-complete-btn').addEventListener('click', completeOnboarding);
     $('ctx-ob-backend').addEventListener('change', updateEmbedderFields);
@@ -1115,33 +1139,22 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
         obText('ctx-ob-status', 'Setup status unavailable: ' + error.message);
       });
     });
-    const onboard = $('ctx-onboarding');
-    const survey = $('ctx-onboarding-phrases');
-    const surveySave = $('ctx-onboarding-save');
-    const surveyStatus = $('ctx-onboarding-status');
-    if (surveySave && survey) surveySave.addEventListener('click', async () => {
-      if (onboarding.busy || onboarding.building) return;
-      const phrases = survey.value.split(/\n/).map((line) => line.trim()).filter(Boolean);
-      onboarding.busy = true; updateOnboardingButtons();
-      try {
-        const body = await onboardingJson('/api/onboarding', { phrases: phrases });
-        const service = body.service ? ' Background service: ' + body.service + '.' : '';
-        if (surveyStatus) surveyStatus.textContent = 'Saved on this machine.' + service;
-        if (onboard) onboard.open = false;
-        loadOnboardingState().then(scheduleOnboardingPoll).catch(() => {});
-      } catch (error) { if (surveyStatus) surveyStatus.textContent = 'Not saved: ' + error.message; }
-      finally { onboarding.busy = false; updateOnboardingButtons(); }
-    });
     const phrases = $('ctx-phrases');
     const phraseStatus = $('ctx-phrases-status');
     const phraseSave = $('ctx-phrases-save');
-    if (phrases) {
-      apiFetch('/api/phrases').then((r) => r.text()).then((text) => { phrases.value = text; }).catch(() => {});
-    }
+    refreshPhraseEditor();
     if (phraseSave && phrases) phraseSave.addEventListener('click', () => {
-      apiFetch('/api/phrases', { method: 'PUT', body: phrases.value, headers: { 'content-type': 'text/plain', 'x-ai-contexters-action': 'regenerate' } })
+      const submitted = phrases.value;
+      apiFetch('/api/phrases', { method: 'PUT', body: submitted, headers: { 'content-type': 'text/plain', 'x-ai-contexters-action': 'regenerate' } })
         .then((r) => r.json())
-        .then((body) => { if (phraseStatus) phraseStatus.textContent = body.ok ? 'Saved.' : (body.detail || 'Not saved.'); })
+        .then((body) => {
+          if (phraseStatus) phraseStatus.textContent = body.ok ? 'Saved.' : (body.detail || 'Not saved.');
+          if (!body.ok) return;
+          phrases.defaultValue = submitted;
+          loadOnboardingState().then(scheduleOnboardingPoll).catch(() => {
+            obBadge('ctx-ob-readiness', 'Check setup', 'attention');
+          });
+        })
         .catch(() => { if (phraseStatus) phraseStatus.textContent = 'Not saved.'; });
     });
     const indexBtn = $('ctx-index');

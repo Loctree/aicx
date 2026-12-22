@@ -910,7 +910,17 @@ mark.hl-fuzzy {
 /* Full-stage setup shares the corpus studio's ink, bone and green palette. */
 .onboarding-studio[hidden], .onboarding-studio [hidden] { display: none; }
 .onboarding-studio { width: 100%; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 16px; padding: 16px 18px; }
-.setup-view .stage-top, .setup-view .summary-row, .setup-view .rail-filters { display: none; }
+.setup-view .stage-top, .setup-view .summary-row,
+.setup-view .rail-scroll, .setup-view .rail > .studio-index { display: none; }
+.setup-hint { margin: 0; font-size: .84rem; color: var(--muted); }
+.setup-hint a { float: right; color: var(--accent-2); }
+.rail > .studio-index { flex: none; padding: 10px 12px; }
+.rail > .studio-index .meta { max-height: 6rem; overflow: auto; font-size: .82rem; }
+.rail > .studio-index .meta:empty { display: none; }
+@media (max-width: 860px), (max-height: 580px) {
+  .rail:has(> .studio-index) { overflow-y: auto; }
+  .rail:has(> .studio-index) .rail-scroll { flex: none; }
+}
 .ob-welcome button { float: right; }
 .ob-welcome h1 { font: 400 clamp(1.65rem, 3vw, 2.6rem)/1.12 var(--font-display); margin: 0; }
 .ob-welcome p { color: var(--muted); margin: 6px 0 0; }
@@ -958,7 +968,6 @@ mark.hl-fuzzy {
 .ob-counts strong { font: 400 2rem var(--font-display); margin-right: 6px; }
 #ctx-ob-progress { display: block; width: 100%; margin-top: 18px; accent-color: var(--accent); }
 #ctx-ob-progress[hidden] { display: none; }
-#ctx-open-onboarding-studio { height: auto; margin-top: 8px; padding: 8px 12px; white-space: normal; text-align: left; }
 @media (max-width: 1150px) {
   .ob-tabs { grid-template-columns: repeat(5, minmax(130px, 1fr)); overflow-x: auto; flex-shrink: 0; }
   .ob-fields { grid-template-columns: minmax(0, 1fr); }
@@ -967,7 +976,6 @@ mark.hl-fuzzy {
   .ob-pillar-card { padding: 16px; }
   .ob-source-list { grid-template-columns: minmax(0, 1fr); }
   .setup-view .rail { max-height: none; }
-  .setup-view .rail-scroll { display: none; }
   .setup-view .rail-nav { flex-direction: row; flex-wrap: wrap; }
   .setup-view .rail-nav-item { width: auto; flex: 1 1 auto; font-size: .84rem; }
 }
