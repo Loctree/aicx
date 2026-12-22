@@ -4404,23 +4404,9 @@ pub(crate) fn generation_freshness_observation(
     }
 }
 
-pub(crate) fn verify_generation_policy(manifest: &aicx_retrieve::Manifest) -> Result<()> {
-    manifest
-        .validate_against(manifest)
-        .context("invalid generation contract; stored text cannot be served")?;
-    if let Some(expected) = &manifest.source_policy_fingerprint {
-        anyhow::ensure!(
-            *expected == current_policy_fingerprint()?,
-            "privacy policy changed since this generation; rebuild with aicx index --semantic before serving its stored text"
-        );
-    }
-    Ok(())
-}
-
-pub(crate) fn current_policy_fingerprint() -> Result<String> {
-    let home = crate::aicx_home::resolve()?;
-    let user_home = crate::os_user_home().unwrap_or_else(|| home.clone());
-    Ok(crate::legacy_archive::load_repo_path_ignore(&home, &user_home)?.fingerprint())
+pub(crate) fn current_policy_fingerprint(home: &Path) -> Result<String> {
+    let user_home = crate::os_user_home().unwrap_or_else(|| home.to_path_buf());
+    Ok(crate::legacy_archive::load_repo_path_ignore(home, &user_home)?.fingerprint())
 }
 
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]

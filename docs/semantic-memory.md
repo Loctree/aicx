@@ -53,6 +53,15 @@ Removed inputs disappear from that generation and its compacted current cache.
 Historical generations, model-specific caches and explicitly preserved legacy
 checkpoints are retention artifacts, not an automatic secure-erasure service.
 
+When upgrading an index built with the v4 checkout policy to the v5 matcher,
+`aicx doctor` reports a critical fingerprint mismatch and `aicx search` refuses
+stored text. Review `.aicxignore`, then run `aicx index` for lexical CURRENT or
+`aicx index --semantic` for a generation with vectors. The v5 matcher recognizes
+additional Windows path spellings even when their logs are read on other systems.
+AICX must recheck the original frame and tool workdirs before admitting text
+under v5. Existing vectors can be reused for identical admitted passages under
+the same embedding contract.
+
 Passage generations use manifest schema 3.0. Upgrade every index writer before
 building the first passage generation, and keep scheduled writers paused until
 that is verified. Older readers reject this schema; older running writers cannot
