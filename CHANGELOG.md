@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
+### Fixed
+
+- Doctor warns when CURRENT contains deferred sources and reports how many
+  still use a prior extract. It lists size and parse failures separately.
+  Search coverage reports deferrals for the requested projects, agents and dates.
+- Store-dependent tests run with isolated homes so parallel runs cannot
+  redirect each other to the operator’s store.
+
 ### Changed
 
 - Search reports coverage for the generation that returned the results.
