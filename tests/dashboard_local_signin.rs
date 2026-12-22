@@ -455,6 +455,129 @@ async fn login_exchange_and_logout_never_echo_the_master_token() {
     );
 }
 
+/// The exchange refuses a request it cannot place on this machine, and the
+/// refusal leaves the code for the owner. The listener never sees such a peer
+/// on a loopback bind, so this is checked on the router.
+#[tokio::test]
+async fn a_refused_exchange_leaves_the_code_usable() {
+    let home = Home::new("refused");
+    let app = start(&home.0, "127.0.0.1", TOKEN).await.expect("router");
+    for (method, peer) in [
+        (Method::GET, Some(REMOTE)),
+        (Method::GET, None),
+        (Method::HEAD, Some(V4)),
+    ] {
+        let launch = login_url("127.0.0.1".parse().unwrap(), PORT, &auth_config(TOKEN));
+        let uri = launch.trim_start_matches("http://127.0.0.1:8045");
+        let reply = send(&app, method.clone(), uri, peer, &[], "").await;
+        assert!(reply.set_cookie.is_none(), "{method} from {peer:?}");
+        assert_ne!(reply.location.as_deref(), Some("/"));
+        let code = uri.split_once("code=").unwrap().1;
+        assert!(
+            aicx::auth::consume_login_nonce(code),
+            "{method} from {peer:?} used up the code"
+        );
+    }
+}
+
+/// A session value for `issued`, signed the way the server signs it.
+fn session_cookie(secret: &Path, token: &str, issued: i64) -> String {
+    use sha2::Digest;
+    let mut key = [0; 32];
+    let hex = fs::read_to_string(secret).unwrap();
+    hex::decode_to_slice(hex.trim(), &mut key).unwrap();
+    let mut mac = blake3::Hasher::new_keyed(&key);
+    mac.update(b"aicx-dashboard-session-v2");
+    mac.update(&sha2::Sha256::digest(token.as_bytes()));
+    mac.update(&issued.to_be_bytes());
+    format!("aicx_session={issued}.{}", mac.finalize().to_hex())
+}
+
+/// Each age has a minute of slack, and passing time only moves it further into
+/// the asserted side, except for the "just under" rows.
+#[tokio::test]
+async fn a_session_renews_after_fifteen_days_and_ends_after_thirty() {
+    const DAY: i64 = 24 * 60 * 60;
+    let home = Home::new("ages");
+    let app = start(&home.0, "127.0.0.1", TOKEN).await.expect("router");
+    let craft = |issued| session_cookie(&home.secret(), TOKEN, issued);
+
+    // The crafted value is the server's own value, not a lookalike.
+    let issued = sign_in(&app).await;
+    let stamp = issued.trim_start_matches("aicx_session=");
+    let stamp = stamp.split_once('.').unwrap().0.parse().unwrap();
+    assert_eq!(craft(stamp), issued);
+
+    let now = chrono::Utc::now().timestamp();
+    let visit = async |cookie: &str, method| {
+        let headers = [("cookie", cookie)];
+        send(&app, method, "/api/status", Some(V4), &headers, "").await
+    };
+    for (name, age, valid, renewed) in [
+        ("new", 0, true, false),
+        ("just under 15 days", 15 * DAY - 60, true, false),
+        ("just over 15 days", 15 * DAY + 60, true, true),
+        ("just under 30 days", 30 * DAY - 60, true, true),
+        ("30 days", 30 * DAY, false, false),
+        ("from the future", -60, false, false),
+    ] {
+        let cookie = craft(now - age);
+        let reply = visit(&cookie, Method::GET).await;
+        assert_eq!(reply.status == StatusCode::OK, valid, "{name}");
+        assert_eq!(reply.set_cookie.is_some(), renewed, "{name}: renewal");
+        if let Some(fresh) = reply.cookie() {
+            assert_ne!(fresh, cookie, "{name}");
+            let again = visit(fresh, Method::GET).await;
+            assert_eq!(again.status, StatusCode::OK, "{name}: renewed session");
+            assert!(again.set_cookie.is_none(), "{name}: renewed twice");
+        }
+    }
+
+    // An old session cannot be made younger without the key.
+    let old = craft(now - 31 * DAY);
+    let mac = old.split_once('.').unwrap().1;
+    let valid = craft(now);
+    let flipped = if valid.ends_with('0') { "1" } else { "0" };
+    for (name, cookie) in [
+        ("altered time", format!("aicx_session={now}.{mac}")),
+        (
+            "altered MAC",
+            format!("{}{flipped}", &valid[..valid.len() - 1]),
+        ),
+        ("short MAC", valid[..valid.len() - 1].to_string()),
+        ("no MAC", format!("aicx_session={now}")),
+        ("other token", session_cookie(&home.secret(), "other", now)),
+    ] {
+        let reply = visit(&cookie, Method::GET).await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{name}");
+        assert!(reply.set_cookie.is_none(), "{name}");
+    }
+}
+
+/// Servers that start together must agree on one token and one secret, both
+/// when nothing exists yet and when a damaged secret has to be replaced.
+#[test]
+fn servers_started_together_share_one_token_and_one_secret() {
+    for damaged in [false, true] {
+        let home = Home::new("together");
+        if damaged {
+            private(&home.0.join("auth-token"), TOKEN);
+            private(&home.secret(), "damaged");
+        }
+        let starting: Vec<_> = (0..12).map(|_| Server::spawn(&home.0)).collect();
+        let servers: Vec<_> = starting.into_iter().map(Server::ready).collect();
+        let token = fs::read_to_string(home.0.join("auth-token")).unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let cookie = session_cookie(&home.secret(), token.trim(), now);
+        for (index, server) in servers.iter().enumerate() {
+            let bearer = format!("Authorization: Bearer {}\r\n", token.trim());
+            assert_eq!(server.get("/api/status", &bearer).0, 200, "token {index}");
+            let session = format!("Cookie: {cookie}\r\n");
+            assert_eq!(server.get("/api/status", &session).0, 200, "secret {index}");
+        }
+    }
+}
+
 /// Repair malformed regular files, leave non-files alone and keep bearer access.
 #[tokio::test]
 async fn damaged_session_secret_keeps_bearer_available() {
@@ -514,6 +637,17 @@ async fn damaged_session_secret_keeps_bearer_available() {
                 .0,
             200
         );
+        let bearer = format!("Authorization: Bearer {TOKEN}\r\n");
+        assert_ne!(server.get("/mcp", &bearer).0, 401, "{name}: MCP");
+        let cookie = server.login();
+        let session = format!("Cookie: {cookie}\r\n");
+        assert_eq!(server.get("/api/status", &session).0, 200, "{name}");
+        // A key that others could read or place there must not sign sessions.
+        let now = chrono::Utc::now().timestamp();
+        private(&home.0.join("known"), &valid);
+        let forged = session_cookie(&home.0.join("known"), TOKEN, now);
+        let forged = format!("Cookie: {forged}\r\n");
+        assert_eq!(server.get("/api/status", &forged).0, 401, "{name}: old key");
         drop(server);
         let app = start(&home.0, "127.0.0.1", TOKEN).await.unwrap();
         if regular {
@@ -550,14 +684,29 @@ async fn frontend_recovers_locally_before_it_shows_the_paste_form() {
         .await
         .unwrap();
     let page = String::from_utf8(bytes.to_vec()).unwrap();
-    let start = page.find("let localRecovery").expect("recovery state");
-    let length = page[start..].find("\n  };\n").expect("end of apiFetch") + 6;
+    let start = page.find("const waitForBrowser").expect("recovery state");
+    let call = page[start..].find("const apiFetch").expect("apiFetch");
+    let length = call
+        + page[start + call..]
+            .find("\n  };\n")
+            .expect("end of apiFetch")
+        + 6;
     let script = format!(
         r#"{}
-        let calls, shown, session, local;
+        let calls, shown, session, local, checks;
+        globalThis.document = {{ createElement: () => ({{ style: {{}}, remove() {{}} }}), body: {{ appendChild() {{}} }} }};
+        const timer = setTimeout;
+        globalThis.setTimeout = (f, ms) => timer(f, ms / 20);
+        AbortSignal.timeout = ms => {{ const c = new AbortController(); timer(() => c.abort(), ms / 20); return c.signal; }};
         const showLogin = text => shown.push(text);
         globalThis.fetch = async url => {{
             calls.push(url);
+            if (url === '/api/auth/session') {{
+                if (local === 'opens' && ++checks === 3) session = true;
+                return {{ ok: session }};
+            }}
+            if (url === '/api/auth/local' && ['opens', 'opens elsewhere'].includes(local)) return {{ status: 202 }};
+            if (url === '/api/auth/local' && local === 'no desktop') return {{ status: 503 }};
             if (url === '/api/auth/local') {{
                 if (local === 'grants') session = true;
                 return {{ ok: local !== 'refuses', status: local === 'refuses' ? 401 : 204 }};
@@ -565,7 +714,7 @@ async fn frontend_recovers_locally_before_it_shows_the_paste_form() {
             return {{ status: session ? 200 : 401 }};
         }};
         const run = async (mode, signedIn, urls) => {{
-            calls = []; shown = []; session = signedIn; local = mode;
+            calls = []; shown = []; checks = 0; session = signedIn; local = mode;
             const done = await Promise.allSettled(urls.map(url => apiFetch(url)));
             return [done.map(d => d.value ? d.value.status : d.reason.status),
                 calls.filter(url => url === '/api/auth/local').length, shown.length,
@@ -577,10 +726,14 @@ async fn frontend_recovers_locally_before_it_shows_the_paste_form() {
             console.log(await run('grants', false, ['/a', '/b', '/c']));
             console.log(await run('refuses', false, ['/a']));
             console.log(await run('cookie-blocked', false, ['/a']));
+            console.log(await run('opens', false, ['/a', '/b']));
+            console.log(`${{await run('opens elsewhere', false, ['/a'])}} ${{/10 seconds/.test(shown[0])}}`);
+            console.log(`${{await run('no desktop', false, ['/a'])}} ${{/No desktop/.test(shown[0])}}`);
         }})();"#,
         &page[start..start + length]
     );
     let Ok(output) = Command::new("node").arg("-e").arg(script).output() else {
+        assert!(std::env::var_os("GITHUB_ACTIONS").is_none(), "CI has node");
         eprintln!("[skip] frontend recovery test: `node` not on PATH");
         return;
     };
@@ -601,6 +754,9 @@ async fn frontend_recovers_locally_before_it_shows_the_paste_form() {
             "200,200,200 1 0 false",
             "401 1 1 false",
             "401 1 1 false",
+            "200,200 1 0 false",
+            "401 1 1 false true",
+            "401 1 1 false true",
         ]
     );
 }
@@ -623,6 +779,10 @@ struct Server {
 
 impl Server {
     fn start(home: &Path) -> Self {
+        Self::spawn(home).ready()
+    }
+
+    fn spawn(home: &Path) -> Self {
         // Free at this moment; a lost port shows up as a failed start below.
         let port = TcpListener::bind("127.0.0.1:0")
             .and_then(|listener| listener.local_addr())
@@ -634,7 +794,7 @@ impl Server {
             .append(true)
             .open(&log)
             .unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_aicx-mcp"))
+        let child = Command::new(env!("CARGO_BIN_EXE_aicx-mcp"))
             .args(["--transport", "http", "--port", &port.to_string()])
             .env("AICX_HOME", home)
             .env("HOME", home)
@@ -645,19 +805,37 @@ impl Server {
             .stderr(output)
             .spawn()
             .expect("start aicx-mcp");
+        Self { child, port, log }
+    }
+
+    fn ready(mut self) -> Self {
         let deadline = Instant::now() + Duration::from_secs(60);
-        while TcpStream::connect(("127.0.0.1", port)).is_err() {
-            let exited = child.try_wait().unwrap();
-            if exited.is_some() || Instant::now() > deadline {
-                let _ = child.kill();
-                panic!(
-                    "aicx-mcp did not listen ({exited:?}): {}",
-                    fs::read_to_string(&log).unwrap_or_default()
-                );
-            }
+        while TcpStream::connect(("127.0.0.1", self.port)).is_err() {
+            let exited = self.child.try_wait().unwrap();
+            assert!(
+                exited.is_none() && Instant::now() < deadline,
+                "aicx-mcp did not listen ({exited:?}): {}",
+                fs::read_to_string(&self.log).unwrap_or_default()
+            );
             std::thread::sleep(Duration::from_millis(25));
         }
-        Self { child, port, log }
+        self
+    }
+
+    fn login(&self) -> String {
+        let headers = format!(
+            "Content-Type: application/json\r\nx-ai-contexters-action: regenerate\r\nOrigin: http://127.0.0.1:{}\r\n",
+            self.port
+        );
+        let body = serde_json::json!({ "token": TOKEN }).to_string();
+        let (status, reply) = self.request("POST", "/api/auth/login", &headers, &body);
+        assert_eq!(status, 200);
+        reply
+            .lines()
+            .find_map(|line| line.strip_prefix("set-cookie: "))
+            .and_then(|value| value.split(';').next())
+            .expect("token login is signed in")
+            .to_string()
     }
 
     /// Status code and raw response of one HTTP/1.1 GET over a real socket.
@@ -701,15 +879,7 @@ fn real_server_keeps_sessions_over_a_restart_and_keeps_mcp_bearer_only() {
     let (status, page) = server.get("/", "");
     assert_eq!(status, 200);
     assert!(!page.contains("set-cookie:"));
-    let (status, login) = server.request("POST","/api/auth/login",
-        &format!("Content-Type: application/json\r\nx-ai-contexters-action: regenerate\r\nOrigin: http://127.0.0.1:{}\r\n",server.port),
-        &serde_json::json!({"token":TOKEN}).to_string());
-    assert_eq!(status, 200);
-    let cookie = login
-        .lines()
-        .find_map(|line| line.strip_prefix("set-cookie: "))
-        .and_then(|value| value.split(';').next())
-        .expect("token login is signed in");
+    let cookie = server.login();
     let session = format!("Cookie: {cookie}\r\n");
     let bearer = format!("Authorization: Bearer {TOKEN}\r\n");
     assert_eq!(server.get("/api/status", "").0, 401);
