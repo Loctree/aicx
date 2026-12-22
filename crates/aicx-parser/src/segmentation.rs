@@ -493,8 +493,43 @@ pub(crate) fn discover_git_root(path: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+const GIT_LOCAL_ENV_VARS: &[&str] = &[
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_CONFIG",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_DIR",
+    "GIT_GRAFT_FILE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_NAMESPACE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_QUARANTINE_PATH",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_SHALLOW_FILE",
+    "GIT_SUPER_PREFIX",
+    "GIT_WORK_TREE",
+];
+
+fn isolated_git_command() -> Command {
+    let mut cmd = Command::new("git");
+    for var in GIT_LOCAL_ENV_VARS {
+        cmd.env_remove(var);
+    }
+    for (key, _) in std::env::vars_os() {
+        let name = key.to_string_lossy();
+        if name.starts_with("GIT_CONFIG_KEY_") || name.starts_with("GIT_CONFIG_VALUE_") {
+            cmd.env_remove(&key);
+        }
+    }
+    cmd
+}
+
 fn infer_repo_identity_from_git_remote(repo_root: &Path) -> Option<RepoIdentity> {
-    let output = Command::new("git")
+    let output = isolated_git_command()
         .arg("-C")
         .arg(repo_root)
         .args(["remote", "get-url", "origin"])
@@ -761,7 +796,7 @@ mod tests {
         let repo_b = root.join("hosted").join("Loctree").join("loctree");
         for r in [&repo_a, &repo_b] {
             fs::create_dir_all(r).unwrap();
-            Command::new("git").arg("init").arg(r).output().unwrap();
+            isolated_git_command().arg("init").arg(r).output().unwrap();
         }
 
         let cwd_a = repo_a.to_string_lossy().to_string();
@@ -815,7 +850,11 @@ mod tests {
         let root = mk_tmp_dir("unknown-prefix-then-cwd");
         let repo = root.join("hosted").join("Vetcoders").join("ai-contexters");
         fs::create_dir_all(&repo).unwrap();
-        Command::new("git").arg("init").arg(&repo).output().unwrap();
+        isolated_git_command()
+            .arg("init")
+            .arg(&repo)
+            .output()
+            .unwrap();
 
         let cwd = repo.to_string_lossy().to_string();
         let entries = vec![
@@ -873,12 +912,12 @@ mod tests {
         let repo = root.join("hosted").join("Vetcoders").join("ai-contexters");
         fs::create_dir_all(&repo).unwrap();
 
-        Command::new("git")
+        isolated_git_command()
             .arg("init")
             .arg(&repo)
             .output()
             .expect("git init should run");
-        Command::new("git")
+        isolated_git_command()
             .arg("-C")
             .arg(&repo)
             .args([
@@ -918,7 +957,7 @@ mod tests {
         let repo = root.join("Git").join("vista");
         fs::create_dir_all(&repo).unwrap();
 
-        Command::new("git")
+        isolated_git_command()
             .arg("init")
             .arg(&repo)
             .output()
@@ -1020,12 +1059,12 @@ mod tests {
         let repo = root.join("hosted").join("Vetcoders").join("loctree");
         fs::create_dir_all(&repo).unwrap();
 
-        Command::new("git")
+        isolated_git_command()
             .arg("init")
             .arg(&repo)
             .output()
             .expect("git init");
-        Command::new("git")
+        isolated_git_command()
             .arg("-C")
             .arg(&repo)
             .args([
@@ -1093,12 +1132,12 @@ mod tests {
         let repo = root.join("hosted").join("Vetcoders").join("ai-contexters");
         fs::create_dir_all(&repo).unwrap();
 
-        Command::new("git")
+        isolated_git_command()
             .arg("init")
             .arg(&repo)
             .output()
             .expect("git init");
-        Command::new("git")
+        isolated_git_command()
             .arg("-C")
             .arg(&repo)
             .args([
@@ -1172,7 +1211,11 @@ mod tests {
         let root = mk_tmp_dir("segments-carry-tier");
         let repo = root.join("hosted").join("Vetcoders").join("ai-contexters");
         fs::create_dir_all(&repo).unwrap();
-        Command::new("git").arg("init").arg(&repo).output().unwrap();
+        isolated_git_command()
+            .arg("init")
+            .arg(&repo)
+            .output()
+            .unwrap();
 
         let cwd = repo.to_string_lossy().to_string();
         let entries = vec![
@@ -1239,12 +1282,12 @@ mod tests {
         let repo = root.join("hosted").join("Vetcoders").join("ai-contexters");
         fs::create_dir_all(&repo).unwrap();
 
-        Command::new("git")
+        isolated_git_command()
             .arg("init")
             .arg(&repo)
             .output()
             .expect("git init");
-        Command::new("git")
+        isolated_git_command()
             .arg("-C")
             .arg(&repo)
             .args([
@@ -1416,12 +1459,12 @@ mod tests {
         let root = mk_tmp_dir("text-path-no-leak");
         let real_git_repo = root.join("hosted").join("EvilOrg").join("evil-repo");
         fs::create_dir_all(&real_git_repo).unwrap();
-        Command::new("git")
+        isolated_git_command()
             .arg("init")
             .arg(&real_git_repo)
             .output()
             .expect("git init");
-        Command::new("git")
+        isolated_git_command()
             .arg("-C")
             .arg(&real_git_repo)
             .args([
@@ -1498,8 +1541,12 @@ mod tests {
         let root = mk_tmp_dir("segment-no-split-on-url");
         let repo = root.join("Git").join("Vetcoders").join("vista");
         fs::create_dir_all(&repo).unwrap();
-        Command::new("git").arg("init").arg(&repo).output().unwrap();
-        Command::new("git")
+        isolated_git_command()
+            .arg("init")
+            .arg(&repo)
+            .output()
+            .unwrap();
+        isolated_git_command()
             .arg("-C")
             .arg(&repo)
             .args([
@@ -1585,7 +1632,7 @@ mod tests {
         let root = mk_tmp_dir("segment-text-only");
         let real_git_repo = root.join("Git").join("OrgX").join("repo-y");
         fs::create_dir_all(&real_git_repo).unwrap();
-        Command::new("git")
+        isolated_git_command()
             .arg("init")
             .arg(&real_git_repo)
             .output()

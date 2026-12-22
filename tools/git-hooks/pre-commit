@@ -15,11 +15,27 @@ fi
 
 echo "=== Pre-commit (fast checks) ==="
 
+run_without_git_local_env() (
+  if [ -n "${GIT_CONFIG_COUNT:-}" ]; then
+    _aicx_cfg_i=0
+    while [ "$_aicx_cfg_i" -lt "$GIT_CONFIG_COUNT" ] 2>/dev/null; do
+      unset "GIT_CONFIG_KEY_$_aicx_cfg_i" "GIT_CONFIG_VALUE_$_aicx_cfg_i"
+      _aicx_cfg_i=$((_aicx_cfg_i + 1))
+    done
+    unset _aicx_cfg_i
+  fi
+  for _aicx_git_var in $(git rev-parse --local-env-vars 2>/dev/null) GIT_NAMESPACE GIT_QUARANTINE_PATH GIT_SUPER_PREFIX; do
+    unset "$_aicx_git_var"
+  done
+  unset _aicx_git_var
+  exec "$@"
+)
+
 STAGED_RS=$(git diff --cached --name-only --diff-filter=ACM | grep '\.rs$' || true)
 
 if [ -n "$STAGED_RS" ]; then
   echo "Running cargo fmt (auto-fix)..."
-  cargo fmt --all
+  run_without_git_local_env cargo fmt --all
 
   echo "$STAGED_RS" | xargs -I {} git add "{}" 2>/dev/null || true
 
@@ -27,7 +43,7 @@ if [ -n "$STAGED_RS" ]; then
     echo "Compile embargo active: cargo check deferred; fmt remains enforced."
   else
     echo "Running cargo check..."
-    cargo check --quiet || {
+    run_without_git_local_env cargo check --quiet || {
       echo "Compilation errors. Fix before committing."
       exit 1
     }

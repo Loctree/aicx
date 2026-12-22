@@ -22,13 +22,48 @@ class LegacyError(RuntimeError):
     pass
 
 
+GIT_LOCAL_ENV_VARS = frozenset(
+    {
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_CONFIG",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_DIR",
+        "GIT_GRAFT_FILE",
+        "GIT_IMPLICIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_NAMESPACE",
+        "GIT_NO_REPLACE_OBJECTS",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_PREFIX",
+        "GIT_QUARANTINE_PATH",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_SHALLOW_FILE",
+        "GIT_SUPER_PREFIX",
+        "GIT_WORK_TREE",
+    }
+)
+GIT_LOCAL_ENV_PREFIXES = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
+
+
+def sanitized_git_env(env: dict[str, str] | None = None) -> dict[str, str]:
+    source = os.environ if env is None else env
+    return {
+        key: value
+        for key, value in source.items()
+        if key not in GIT_LOCAL_ENV_VARS
+        and not key.startswith(GIT_LOCAL_ENV_PREFIXES)
+    }
+
+
 def git(repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
     result = subprocess.run(
         ["git", "-C", str(repo), *args],
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        env=env,
+        env=sanitized_git_env(env),
         check=False,
     )
     if result.returncode != 0:
@@ -151,9 +186,20 @@ def verify(
 
 def self_test() -> None:
     with tempfile.TemporaryDirectory(prefix="aicx-no-legacy-") as tmp:
-        repo = Path(tmp)
-        git(repo, "init", "-q")
-        env = os.environ.copy()
+        tmp_root = Path(tmp)
+        caller_repo = tmp_root / "caller"
+        caller_repo.mkdir()
+        git(caller_repo, "init", "-q")
+        git(caller_repo, "config", "core.bare", "false")
+
+        repo = tmp_root / "fixture"
+        repo.mkdir()
+        poisoned_env = sanitized_git_env()
+        poisoned_env["GIT_DIR"] = str(caller_repo / ".git")
+        git(repo, "init", "-q", env=poisoned_env)
+        if git(caller_repo, "config", "--bool", "--get", "core.bare").strip() != "false":
+            raise LegacyError("caller core.bare mutated by nested git init")
+        env = sanitized_git_env()
         env.update(
             {
                 "GIT_AUTHOR_NAME": "legacy-self-test",

@@ -1,6 +1,13 @@
 # AICX Build System
 # Local developer flow + release/readiness helpers
 
+# Git hooks and wrappers invoke Make with repository-local Git variables
+# (e.g. GIT_DIR without GIT_WORK_TREE). Clear them before every recipe so
+# fixture tests calling `git init` in tempdirs cannot mutate the caller's
+# .git/config (such as flipping core.bare = true).
+AICX_GIT_LOCAL_ENV_VARS := $(strip $(shell git rev-parse --local-env-vars 2>/dev/null))
+unexport $(AICX_GIT_LOCAL_ENV_VARS) GIT_NAMESPACE GIT_QUARANTINE_PATH GIT_SUPER_PREFIX
+
 # --- Cargo PATH discovery ---------------------------------------------------
 # Surface cargo from ~/.cargo/bin when the calling shell (uv-run, sh -c,
 # CI runners that strip PATH) didn't source ~/.cargo/env. Idempotent —
@@ -151,6 +158,7 @@ git-hooks:
 
 hooks-test:
 	@bash ./tools/git-hooks/commit-msg-selftest.sh
+	@sh ./tools/git-hooks/selftest.sh
 
 precheck:
 	cargo check --locked -p aicx --all-targets

@@ -128,6 +128,22 @@ else
   fi
 fi
 
+# Clear repository-local Git environment variables (e.g. GIT_DIR exported by
+# `git push` without GIT_WORK_TREE in linked worktrees) before running gates
+# so nested fixture `git init` calls cannot rewrite the caller's .git/config.
+if [ -n "${GIT_CONFIG_COUNT:-}" ]; then
+  _aicx_cfg_i=0
+  while [ "$_aicx_cfg_i" -lt "$GIT_CONFIG_COUNT" ] 2>/dev/null; do
+    unset "GIT_CONFIG_KEY_$_aicx_cfg_i" "GIT_CONFIG_VALUE_$_aicx_cfg_i"
+    _aicx_cfg_i=$((_aicx_cfg_i + 1))
+  done
+  unset _aicx_cfg_i
+fi
+for _aicx_git_var in $(git rev-parse --local-env-vars 2>/dev/null) GIT_NAMESPACE GIT_QUARANTINE_PATH GIT_SUPER_PREFIX; do
+  unset "$_aicx_git_var"
+done
+unset _aicx_git_var
+
 echo ""
 echo "[1/5] Manifest portability..."
 python3 - <<'PY'

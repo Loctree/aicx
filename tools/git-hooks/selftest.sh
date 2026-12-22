@@ -2,6 +2,10 @@
 set -eu
 
 source_root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+for _aicx_git_var in $(git rev-parse --local-env-vars 2>/dev/null) GIT_NAMESPACE GIT_QUARANTINE_PATH GIT_SUPER_PREFIX; do
+  unset "$_aicx_git_var"
+done
+unset _aicx_git_var
 test_root=$(mktemp -d "${TMPDIR:-/tmp}/aicx-embargo-selftest.XXXXXX")
 trap 'rm -rf "$test_root"' EXIT HUP INT TERM
 
@@ -92,5 +96,50 @@ new_repo "$install_repo"
 (cd "$install_repo" && tools/git-hooks/install.sh >/dev/null && tools/git-hooks/install.sh >/dev/null)
 [ "$(git -C "$install_repo" config --get core.hooksPath)" = "tools/git-hooks" ]
 echo "ok install: idempotent core.hooksPath configuration"
+
+parent_repo="$test_root/worktree-parent"
+linked_wt="$test_root/worktree-linked"
+fixture_dir="$test_root/unisolated-fixture"
+new_repo "$parent_repo"
+(
+  cd "$parent_repo"
+  git config core.bare false
+  printf '%s\n' 'fn main() {}' >src/main.rs
+  git add src/main.rs
+  git commit -q --no-verify -m "initial parent commit"
+  git worktree add -q -b fix/worktree-git-dir-leak "$linked_wt"
+)
+base_sha=$(git -C "$parent_repo" rev-parse HEAD)
+(
+  cd "$linked_wt"
+  printf '%s\n' 'fn main() { println!("touched"); }' >src/main.rs
+  {
+    printf 'fmt-check:\n\t@true\n'
+    printf 'clippy:\n\t@true\n'
+    printf 'semgrep:\n\t@true\n'
+    printf 'test:\n\t@mkdir -p "%s" && (cd "%s" && git init -q)\n' "$fixture_dir" "$fixture_dir"
+  } >Makefile
+  git add Makefile src/main.rs
+  git commit -q --no-verify -m "touch rust file in linked worktree"
+)
+wt_sha=$(git -C "$linked_wt" rev-parse HEAD)
+wt_git_dir=$(cd "$linked_wt" && cd "$(git rev-parse --git-dir)" && pwd)
+printf 'refs/heads/fix/worktree-git-dir-leak %s refs/heads/fix/worktree-git-dir-leak %s\n' "$wt_sha" "$base_sha" |
+  (
+    cd "$linked_wt"
+    GIT_DIR="$wt_git_dir"
+    export GIT_DIR
+    unset GIT_WORK_TREE
+    tools/git-hooks/pre-push origin example.invalid >/dev/null
+  )
+[ -d "$fixture_dir/.git" ] || {
+  echo "FAIL worktree pre-push isolation: nested fixture git init did not create $fixture_dir/.git" >&2
+  exit 1
+}
+[ "$(git -C "$parent_repo" config --bool --get core.bare)" = "false" ] || {
+  echo "FAIL worktree pre-push isolation: parent core.bare mutated from false" >&2
+  exit 1
+}
+echo "ok worktree pre-push isolation: nested git init keeps parent core.bare=false"
 
 echo "git-hooks selftest: all scenarios passed"
