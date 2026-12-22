@@ -92,21 +92,24 @@ pub(super) async fn post_index(
         return response;
     }
     let home = state.config.aicx_home.clone();
-    if spawn_index_operation(state, move || {
+    if let Err((status, detail)) = start_index(state, move || {
         let reporter = crate::progress::select_reporter(true);
-        if let Err(error) =
-            crate::source_index::build_with_reporter(&home, &[], false, false, true, reporter)
-        {
-            tracing::error!(%error, "dashboard index build failed");
-        }
+        crate::onboarding::track_index_result(&home, || {
+            crate::source_index::build_with_reporter(&home, &[], false, false, true, reporter)?;
+            Ok(())
+        });
     })
-    .is_none()
+    .await
     {
         return (
-            StatusCode::CONFLICT,
+            status,
             redacted_json(JsonError {
-                error: "operation_in_progress",
-                detail: "A dashboard scan or index build is already in progress.".to_string(),
+                error: if status == StatusCode::CONFLICT {
+                    "operation_in_progress"
+                } else {
+                    "index_failed"
+                },
+                detail,
             }),
         )
             .into_response();
@@ -119,6 +122,45 @@ pub(super) async fn post_index(
         }),
     )
         .into_response()
+}
+
+/// Acknowledge only once the blocking worker holds both the dashboard
+/// reservation and the same writer lock used by CLI maintenance.
+async fn start_index(
+    state: Arc<DashboardServerState>,
+    build: impl FnOnce() + Send + 'static,
+) -> Result<(), (StatusCode, String)> {
+    let home = state.config.aicx_home.clone();
+    let (started, result) = tokio::sync::oneshot::channel();
+    spawn_index_operation(state, move || {
+        let _writer = match crate::locks::try_index_writer(&home) {
+            Ok(lock) => lock,
+            Err(error) => {
+                let detail = error.to_string();
+                let status = if error.kind() == std::io::ErrorKind::WouldBlock {
+                    StatusCode::CONFLICT
+                } else {
+                    StatusCode::INTERNAL_SERVER_ERROR
+                };
+                let _ = started.send(Err((status, detail)));
+                return;
+            }
+        };
+        let _ = started.send(Ok(()));
+        build();
+    })
+    .ok_or_else(|| {
+        (
+            StatusCode::CONFLICT,
+            "A dashboard scan or index build is already in progress.".to_string(),
+        )
+    })?;
+    result.await.unwrap_or_else(|_| {
+        Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Index worker stopped before startup.".to_string(),
+        ))
+    })
 }
 
 struct IndexOperationGuard(Arc<DashboardServerState>);
@@ -167,7 +209,25 @@ pub(super) async fn get_auth_page(
     Html(page.replace("<!--login-->", login)).into_response()
 }
 
-/// The six onboarding pillars, read from this machine.
+/// Only the Sources tab requests the full walk. Keep concurrent scans bounded.
+pub(super) async fn get_source_counts(State(state): State<Arc<DashboardServerState>>) -> Response {
+    static WALK: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let Ok(permit) = WALK.try_acquire() else {
+        return (StatusCode::TOO_MANY_REQUESTS, "Source scan in progress").into_response();
+    };
+    let user_home = crate::os_user_home().unwrap_or_else(|| state.config.aicx_home.clone());
+    match tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        crate::onboarding::source_counts(&user_home, false)
+    })
+    .await
+    {
+        Ok(rows) => redacted_json(rows).into_response(),
+        Err(err) => inspection_failed(err),
+    }
+}
+
+/// The onboarding pillars, read from this machine.
 pub(super) async fn get_onboarding_state(
     State(state): State<Arc<DashboardServerState>>,
 ) -> Response {
@@ -343,12 +403,13 @@ pub(super) async fn post_onboarding(
             warnings.push("index not started: no session files on this machine yet".to_string());
         } else {
             let home = state.config.aicx_home.clone();
-            index_started = spawn_index_operation(state.clone(), move || {
+            match start_index(state.clone(), move || {
                 crate::onboarding::run_onboarding_index_job(&home);
             })
-            .is_some();
-            if !index_started {
-                warnings.push("index not started: a build is already running".to_string());
+            .await
+            {
+                Ok(()) => index_started = true,
+                Err((_, detail)) => warnings.push(format!("index not started: {detail}")),
             }
         }
     }

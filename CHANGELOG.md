@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
+### Changed
+
+- Dashboard Setup now guides you through five keyboard-accessible tabs with
+  progress badges and direct links. Sources marks capped counts while fetching
+  totals. Setup and Build index share failure details and retry guidance.
+
 ### Fixed
 
 - A single `search --date YYYY-MM-DD` now matches the same sessions as an
