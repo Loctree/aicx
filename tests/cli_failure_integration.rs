@@ -101,8 +101,11 @@ fn assert_structured_text(
 
 #[test]
 fn ingest_no_source_emits_structured_failure() {
+    let home = test_home::isolated_home!();
     let bin = ensure_aicx_binary_exists();
     let output = Command::new(&bin)
+        .env("HOME", &home)
+        .env("AICX_HOME", home.join(".aicx"))
         .arg("ingest")
         .output()
         .expect("run aicx ingest");
@@ -128,8 +131,11 @@ fn ingest_no_source_emits_structured_failure() {
 
 #[test]
 fn ingest_no_source_json_envelope() {
+    let home = test_home::isolated_home!();
     let bin = ensure_aicx_binary_exists();
     let output = Command::new(&bin)
+        .env("HOME", &home)
+        .env("AICX_HOME", home.join(".aicx"))
         .env("AICX_JSON", "1")
         .arg("ingest")
         .output()
@@ -155,8 +161,11 @@ fn ingest_no_source_json_envelope() {
 
 #[test]
 fn conversations_no_out_dir_emits_structured_failure() {
+    let home = test_home::isolated_home!();
     let bin = ensure_aicx_binary_exists();
     let output = Command::new(&bin)
+        .env("HOME", &home)
+        .env("AICX_HOME", home.join(".aicx"))
         .arg("conversations")
         .output()
         .expect("run aicx conversations");
@@ -178,8 +187,11 @@ fn conversations_no_out_dir_emits_structured_failure() {
 
 #[test]
 fn sources_no_subcommand_emits_structured_failure() {
+    let home = test_home::isolated_home!();
     let bin = ensure_aicx_binary_exists();
     let output = Command::new(&bin)
+        .env("HOME", &home)
+        .env("AICX_HOME", home.join(".aicx"))
         .arg("sources")
         .output()
         .expect("run aicx sources");
@@ -201,11 +213,14 @@ fn sources_no_subcommand_emits_structured_failure() {
 
 #[test]
 fn sources_protect_path_still_works() {
+    let home = test_home::isolated_home!();
     // Intercept must NOT eat the legitimate `aicx sources protect` path
     // (we just check help — `protect` itself requires --root, which is
     // a separate clap surface we deliberately leave alone in D2).
     let bin = ensure_aicx_binary_exists();
     let output = Command::new(&bin)
+        .env("HOME", &home)
+        .env("AICX_HOME", home.join(".aicx"))
         .args(["sources", "protect", "--help"])
         .output()
         .expect("run aicx sources protect --help");
@@ -219,8 +234,11 @@ fn sources_protect_path_still_works() {
 
 #[test]
 fn extract_without_agent_subcommand_emits_structured_failure() {
+    let home = test_home::isolated_home!();
     let bin = ensure_aicx_binary_exists();
     let output = Command::new(&bin)
+        .env("HOME", &home)
+        .env("AICX_HOME", home.join(".aicx"))
         .arg("extract")
         .output()
         .expect("run aicx extract");
@@ -244,10 +262,13 @@ fn extract_without_agent_subcommand_emits_structured_failure() {
 
 #[test]
 fn extract_legacy_format_flag_emits_structured_migration_hint() {
+    let home = test_home::isolated_home!();
     // `--agent` is an accepted deprecated alias since 2026-07-16; the hard
     // rejection path is exercised by the still-removed `--format` grammar.
     let bin = ensure_aicx_binary_exists();
     let output = Command::new(&bin)
+        .env("HOME", &home)
+        .env("AICX_HOME", home.join(".aicx"))
         .args(["extract", "--format", "codex", "--session", "abc12345"])
         .output()
         .expect("run legacy extract flag grammar rejection case");
@@ -269,8 +290,11 @@ fn extract_legacy_format_flag_emits_structured_migration_hint() {
 
 #[test]
 fn extract_without_agent_subcommand_json_envelope() {
+    let home = test_home::isolated_home!();
     let bin = ensure_aicx_binary_exists();
     let output = Command::new(&bin)
+        .env("HOME", &home)
+        .env("AICX_HOME", home.join(".aicx"))
         .env("AICX_JSON", "1")
         .arg("extract")
         .output()
@@ -292,8 +316,11 @@ fn extract_without_agent_subcommand_json_envelope() {
 
 #[test]
 fn ingest_loct_context_pack_no_dir_emits_structured_failure() {
+    let home = test_home::isolated_home!();
     let bin = ensure_aicx_binary_exists();
     let output = Command::new(&bin)
+        .env("HOME", &home)
+        .env("AICX_HOME", home.join(".aicx"))
         .args(["ingest", "--source", "loct-context-pack"])
         .output()
         .expect("run aicx ingest --source loct-context-pack");
@@ -315,6 +342,7 @@ fn ingest_loct_context_pack_no_dir_emits_structured_failure() {
 
 #[test]
 fn intercept_does_not_swallow_help_flag() {
+    let home = test_home::isolated_home!();
     // `--help` and `-h` must keep clap's native help rendering — the
     // pre-parse interceptor must short-circuit on those.
     let bin = ensure_aicx_binary_exists();
@@ -324,6 +352,8 @@ fn intercept_does_not_swallow_help_flag() {
         vec!["sources", "--help"],
     ] {
         let output = Command::new(&bin)
+            .env("HOME", &home)
+            .env("AICX_HOME", home.join(".aicx"))
             .args(&args)
             .output()
             .unwrap_or_else(|e| panic!("run aicx {args:?}: {e}"));
@@ -340,3 +370,6 @@ fn intercept_does_not_swallow_help_flag() {
         );
     }
 }
+
+#[path = "../src/test_home.rs"]
+mod test_home;

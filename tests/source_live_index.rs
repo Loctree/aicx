@@ -51,6 +51,7 @@ impl Reporter for AtPublish {
 
 #[test]
 fn live_sources_are_deferred_then_indexed_and_policy_changes_refuse_publication() {
+    test_home::isolated_home!();
     let _guard = SERIAL.lock().unwrap();
     let root = std::env::temp_dir().join(format!(
         "aicx-live-index-{}-{}",
@@ -243,6 +244,7 @@ fn restore_aicx_home(root: &Path, previous: Option<std::ffi::OsString>) {
 
 #[test]
 fn deferred_session_keeps_last_complete_version_then_reparses() {
+    test_home::isolated_home!();
     let _guard = SERIAL.lock().unwrap();
     let _hook = ClearSourceHook;
     let (root, previous) = temp_aicx_home("carry-forward");
@@ -292,6 +294,7 @@ fn deferred_session_keeps_last_complete_version_then_reparses() {
 
 #[test]
 fn deferred_session_without_a_prior_record_is_absent() {
+    test_home::isolated_home!();
     let _guard = SERIAL.lock().unwrap();
     let _hook = ClearSourceHook;
     let (root, previous) = temp_aicx_home("carry-absent");
@@ -317,3 +320,6 @@ fn deferred_session_without_a_prior_record_is_absent() {
     );
     restore_aicx_home(&root, previous);
 }
+
+#[path = "../src/test_home.rs"]
+mod test_home;

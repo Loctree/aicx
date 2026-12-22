@@ -292,6 +292,7 @@ fn check_canonical_store_warns_when_missing() {
 
 #[test]
 fn check_aicx_home_is_green_without_legacy_archive() {
+    crate::test_home::isolated_home!();
     let tmp = unique_test_dir("home-present");
     std::fs::create_dir_all(&tmp).unwrap();
     let result = check_aicx_home(&tmp);
@@ -304,6 +305,7 @@ fn check_aicx_home_is_green_without_legacy_archive() {
 
 #[test]
 fn check_aicx_home_warns_and_advises_when_home_missing() {
+    crate::test_home::isolated_home!();
     let tmp = unique_test_dir("home-missing");
     let _ = std::fs::remove_dir_all(&tmp);
     let result = check_aicx_home(&tmp);
@@ -321,6 +323,7 @@ fn check_aicx_home_warns_and_advises_when_home_missing() {
 
 #[test]
 fn check_http_auth_token_is_informational_and_never_leaks_value() {
+    crate::test_home::isolated_home!();
     let clean_home = unique_test_dir("auth-token-clean-home");
     let _ = std::fs::remove_dir_all(&clean_home);
     std::fs::create_dir_all(&clean_home).unwrap();
@@ -560,6 +563,7 @@ fn empty_body_chunks_red_when_over_threshold_and_script_is_reviewable() {
 
 #[test]
 fn migrate_identities_dry_run_reports_plan_without_touching_store() {
+    crate::test_home::isolated_home!();
     // SYNTHETIC store shaped after the persisted-casing drift documented in
     // ~/.aicx/aicx-problems.md (2026-07-17 15:18 UTC).
     let tmp = unique_test_dir("migrate-identities-dry-run");
@@ -605,6 +609,7 @@ fn migrate_identities_dry_run_reports_plan_without_touching_store() {
 
 #[test]
 fn apply_prune_empty_bodies_moves_chunks_to_quarantine_and_rechecks() {
+    crate::test_home::isolated_home!();
     let tmp = unique_test_dir("apply-empty-bodies");
     let dir = tmp
         .join("store")
@@ -694,6 +699,7 @@ fn apply_prune_empty_bodies_moves_chunks_to_quarantine_and_rechecks() {
 
 #[test]
 fn test_doctor_sidecars_and_coverage_share_check_result() {
+    crate::test_home::isolated_home!();
     let tmp = unique_test_dir("sidecars-shared-result");
     let dir = tmp
         .join("store")
@@ -1056,6 +1062,7 @@ fn canonical_store_check_reports_dead_projection_stage_in_fast_inventory() {
 #[cfg(unix)]
 #[test]
 fn fix_buckets_quarantines_dead_projection_stage_and_second_pass_is_noop() {
+    crate::test_home::isolated_home!();
     let tmp = unique_test_dir("stage-quarantine");
     let store_root = tmp.join("store");
     std::fs::create_dir_all(&store_root).unwrap();
@@ -1139,6 +1146,7 @@ fn fix_buckets_quarantines_dead_projection_stage_and_second_pass_is_noop() {
 #[cfg(unix)]
 #[test]
 fn fix_buckets_leaves_unproven_ownership_stage_in_place() {
+    crate::test_home::isolated_home!();
     use crate::legacy_archive::canonical_projection::{
         PROJECTION_STAGE_IDENTITY_UNVERIFIABLE, PROJECTION_STAGE_META_FILENAME,
         PROJECTION_STAGE_SCHEMA, ProjectionStageLease,

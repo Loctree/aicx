@@ -133,6 +133,8 @@ pub mod state;
 pub mod steer_index;
 #[cfg(feature = "app")]
 mod steer_index_contract;
+#[cfg(test)]
+mod test_home;
 #[cfg(feature = "app")]
 pub mod utterances;
 mod uuid_shape;

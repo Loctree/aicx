@@ -4,7 +4,6 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static TEST_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
-static AICX_HOME_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
 fn cosine_orthogonal_vectors_are_zero() {
@@ -564,8 +563,7 @@ fn index_path_uses_all_bucket_for_no_project_filter() {
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
 #[test]
 fn derive_project_index_from_all_streams_matching_rows_only() {
-    let home = tempdir_for_test();
-    let _guard = ScopedAicxHome::set(&home);
+    let home = crate::test_home::isolated_home!();
     std::fs::create_dir_all(home.join("locks")).expect("create locks dir");
 
     let all_index = index_path(None).expect("all index path");
@@ -627,8 +625,7 @@ fn derive_project_index_from_all_streams_matching_rows_only() {
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
 #[test]
 fn derive_project_indexes_from_all_materializes_every_project_in_one_call() {
-    let home = tempdir_for_test();
-    let _guard = ScopedAicxHome::set(&home);
+    let home = crate::test_home::isolated_home!();
     std::fs::create_dir_all(home.join("locks")).expect("create locks dir");
 
     let all_index = index_path(None).expect("all index path");
@@ -704,52 +701,6 @@ fn tempdir_for_test() -> std::path::PathBuf {
     ));
     std::fs::create_dir_all(&p).unwrap();
     p
-}
-
-/// RAII guard that scopes `AICX_HOME` to a test tempdir so that paths
-/// derived from `aicx_home::ensure()` (lock paths, index paths) stay
-/// isolated from any concurrently running aicx process on the host.
-///
-/// On drop, restores the previous value of `AICX_HOME` (or unsets it).
-/// Required for tests that exercise code paths inside
-/// `query_index_with_embedding` etc., which acquire the canonical
-/// `lance.lock` derived from `AICX_HOME`.
-pub(super) struct ScopedAicxHome {
-    previous: Option<std::ffi::OsString>,
-    _guard: std::sync::MutexGuard<'static, ()>,
-}
-
-impl ScopedAicxHome {
-    pub(super) fn set(home: &std::path::Path) -> Self {
-        // A panic under the guard poisons the mutex; recover the inner guard
-        // so one genuine failure does not cascade into phantom PoisonErrors
-        // across every later AICX_HOME-scoped test.
-        let guard = AICX_HOME_ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let previous = std::env::var_os("AICX_HOME");
-        // SAFETY: env mutation is single-threaded within this test scope;
-        // the RAII guard restores prior state on drop.
-        unsafe {
-            std::env::set_var("AICX_HOME", home);
-        }
-        Self {
-            previous,
-            _guard: guard,
-        }
-    }
-}
-
-impl Drop for ScopedAicxHome {
-    fn drop(&mut self) {
-        // SAFETY: env restore is single-threaded within the test scope.
-        unsafe {
-            match &self.previous {
-                Some(value) => std::env::set_var("AICX_HOME", value),
-                None => std::env::remove_var("AICX_HOME"),
-            }
-        }
-    }
 }
 
 /// Build a synthetic NDJSON data-line for an `IndexEntry`. Mirrors the
@@ -900,7 +851,7 @@ fn query_index_recovery_hint_uses_full_rescan_not_fresh() {
     // Bug #33 regression. Exercise the same post-embedder query helper
     // that opens the on-disk index, scans NDJSON data rows, and surfaces
     // the operator-facing recovery hint when corruption exceeds policy.
-    let root = tempdir_for_test();
+    let root = crate::test_home::isolated_home!();
     let path = index_path_for(&root, Some("recovery-hint"));
     std::fs::create_dir_all(path.parent().expect("index parent")).unwrap();
 
@@ -922,13 +873,6 @@ fn query_index_recovery_hint_uses_full_rescan_not_fresh() {
     body.push_str("{still not valid json\n");
     std::fs::write(&path, body).expect("write corrupt fixture index");
 
-    // Isolate lance.lock to the test tempdir so the assertion exercises the
-    // recovery-hint path even when a real `aicx index` is running on the
-    // host machine. Without this scope, the test contends on
-    // `~/.aicx/locks/lance.lock` against any active indexer and surfaces a
-    // lock-timeout error rather than the integrity-failure recovery hint
-    // that the regression guard cares about.
-    let _aicx_home_guard = ScopedAicxHome::set(&root);
     let err = query_index_with_embedding(&path, &[1.0, 0.0], 10, None, None)
         .expect_err("corrupt fixture should fail-fast");
     let message = format!("{err:#}");
@@ -949,8 +893,7 @@ fn query_index_recovery_hint_uses_full_rescan_not_fresh() {
 fn incremental_materialize_hybrid_refreshes_persisted_artifacts() {
     use aicx_retrieve::{Distance, HybridIndex, ReciprocalRankFusion, TantivyAdapter};
 
-    let root = tempdir_for_test();
-    let _aicx_home_guard = ScopedAicxHome::set(&root);
+    let root = crate::test_home::isolated_home!();
     let project = "vetcoders/example-app";
     let semantic_index = index_path_for(&root, Some(project));
     std::fs::create_dir_all(semantic_index.parent().expect("semantic parent")).unwrap();
@@ -1157,8 +1100,7 @@ fn incremental_materialize_hybrid_refreshes_persisted_artifacts() {
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
 #[test]
 fn materialize_hybrid_index_skips_missing_source_rows() {
-    let root = tempdir_for_test();
-    let _aicx_home_guard = ScopedAicxHome::set(&root);
+    let root = crate::test_home::isolated_home!();
     let project = "vetcoders/example-app";
     let semantic_index = index_path_for(&root, Some(project));
     std::fs::create_dir_all(semantic_index.parent().expect("semantic parent")).unwrap();
@@ -1223,8 +1165,7 @@ fn materialize_hybrid_index_skips_missing_source_rows() {
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
 #[test]
 fn incremental_baseline_detects_hybrid_manifest_stale_against_committed_source() {
-    let root = tempdir_for_test();
-    let _aicx_home_guard = ScopedAicxHome::set(&root);
+    let root = crate::test_home::isolated_home!();
     let project = "vetcoders/example-app";
     let semantic_index = index_path_for(&root, Some(project));
     std::fs::create_dir_all(semantic_index.parent().expect("semantic parent")).unwrap();
@@ -1307,8 +1248,7 @@ fn incremental_baseline_detects_hybrid_manifest_stale_against_committed_source()
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
 #[test]
 fn no_op_incremental_preserves_skip_against_pre_commit_source() {
-    let root = tempdir_for_test();
-    let _aicx_home_guard = ScopedAicxHome::set(&root);
+    let root = crate::test_home::isolated_home!();
     let project = "vetcoders/example-app";
     let semantic_index = index_path_for(&root, Some(project));
     std::fs::create_dir_all(semantic_index.parent().expect("semantic parent")).unwrap();
@@ -1409,8 +1349,7 @@ fn no_op_incremental_preserves_skip_against_pre_commit_source() {
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
 #[test]
 fn existing_hybrid_artifacts_require_lexical_tantivy_meta() {
-    let root = tempdir_for_test();
-    let _aicx_home_guard = ScopedAicxHome::set(&root);
+    let root = crate::test_home::isolated_home!();
     let project = "vetcoders/example-app";
     let semantic_index = index_path_for(&root, Some(project));
     std::fs::create_dir_all(semantic_index.parent().expect("semantic parent")).unwrap();
@@ -1864,8 +1803,7 @@ fn source_publish_failure_cleans_unadmitted_generation() {
     use aicx_retrieve::{ChunkRef, DenseChunkRef, EmbedderFingerprint};
     use serde_json::json;
 
-    let root = tempdir_for_test();
-    let _home = ScopedAicxHome::set(&root);
+    let root = crate::test_home::isolated_home!();
     let chunks = ["one", "two"].map(|id| ChunkRef {
         id: id.into(),
         source_path: format!("{id}.md"),

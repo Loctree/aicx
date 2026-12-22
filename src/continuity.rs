@@ -2560,6 +2560,7 @@ mod tests {
 
     #[test]
     fn continuity_pack_renders_all_sections_deterministically() {
+        crate::test_home::isolated_home!();
         let (root, source) = write_continuity_real_path_home("sections");
         let projects = vec!["Loctree/aicx".to_string()];
         let now = Utc::now();
@@ -2636,6 +2637,7 @@ mod tests {
 
     #[test]
     fn continuity_build_prints_census_from_real_path() {
+        crate::test_home::isolated_home!();
         let (root, _source) = write_continuity_real_path_home("census");
         let projects = vec!["Loctree/aicx".to_string()];
         let pack = build(&root, &projects, 24).expect("build pack");
@@ -3118,6 +3120,7 @@ mod tests {
     /// whose NOW read as a quiet window — over sources it never read.
     #[test]
     fn a_window_with_nothing_read_refuses_instead_of_reading_as_quiet() {
+        crate::test_home::isolated_home!();
         let (root, source) = write_continuity_real_path_home("unread");
         fs::remove_file(&source).expect("drop the cataloged source");
         let projects = vec!["Loctree/aicx".to_string()];
@@ -3145,6 +3148,7 @@ mod tests {
     }
     #[test]
     fn continuity_contract_unrelated_outcome_does_not_close_intents() {
+        crate::test_home::isolated_home!();
         let (root, _) = write_continuity_real_path_home("outcome-contract");
         let mut pack = build(&root, &["Loctree/aicx".into()], 24).unwrap();
         let mut record = pack.records[0].clone();
@@ -3161,6 +3165,7 @@ mod tests {
     }
     #[test]
     fn continuity_contract_unicode_injection_never_panics() {
+        crate::test_home::isolated_home!();
         let (root, _) = write_continuity_real_path_home("unicode-contract");
         let mut pack = build(&root, &["Loctree/aicx".into()], 24).unwrap();
         // Exercise every byte alignment, rather than relying on one accidental boundary.

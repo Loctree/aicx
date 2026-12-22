@@ -210,6 +210,7 @@ fn create_test_session(root: &Path, n: usize) -> (String, PathBuf) {
 
 #[test]
 fn test_dense_checkpoint_resumes_interrupted_run_and_avoids_reembed() {
+    test_home::isolated_home!();
     let _guard = SERIAL.lock().unwrap();
     let root = std::env::temp_dir().join(format!(
         "aicx-dense-checkpoint-resume-{}-{}",
@@ -314,6 +315,7 @@ fn test_dense_checkpoint_resumes_interrupted_run_and_avoids_reembed() {
 
 #[test]
 fn test_lexical_generation_reuse_skips_reparse_when_dense_missing() {
+    test_home::isolated_home!();
     let _guard = SERIAL.lock().unwrap();
     let root = std::env::temp_dir().join(format!(
         "aicx-lexical-reuse-{}-{}",
@@ -387,6 +389,7 @@ fn test_lexical_generation_reuse_skips_reparse_when_dense_missing() {
 
 #[test]
 fn test_checkpoint_truncated_tail_repaired() {
+    test_home::isolated_home!();
     let _guard = SERIAL.lock().unwrap();
     let root = std::env::temp_dir().join(format!(
         "aicx-checkpoint-tail-{}-{}",
@@ -478,6 +481,7 @@ fn test_checkpoint_truncated_tail_repaired() {
 
 #[test]
 fn test_lance_lock_free_during_embedding() {
+    test_home::isolated_home!();
     let _guard = SERIAL.lock().unwrap();
     let root = std::env::temp_dir().join(format!(
         "aicx-lance-lock-free-{}-{}",
@@ -546,6 +550,7 @@ fn test_lance_lock_free_during_embedding() {
 
 #[test]
 fn test_deep_search_cli_uses_published_source_generation_without_ndjson() {
+    test_home::isolated_home!();
     let _guard = SERIAL.lock().unwrap();
     let root = std::env::temp_dir().join(format!(
         "aicx-deep-current-{}-{}",
@@ -772,6 +777,7 @@ fn catalog_members(root: &Path, members: &[usize]) {
 
 #[test]
 fn semantic_reuses_after_publish_add_edit_delete_and_model_change() {
+    test_home::isolated_home!();
     let _guard = SERIAL.lock().unwrap();
     let (fixture, server) = contract_fixture();
     let root = &fixture.root;
@@ -855,6 +861,7 @@ fn semantic_reuses_after_publish_add_edit_delete_and_model_change() {
 
 #[test]
 fn interrupted_semantic_work_survives_catalog_drift() {
+    test_home::isolated_home!();
     let _guard = SERIAL.lock().unwrap();
     let (fixture, server) = contract_fixture();
     let root = &fixture.root;
@@ -869,6 +876,7 @@ fn interrupted_semantic_work_survives_catalog_drift() {
 
 #[test]
 fn semantic_embeds_tail_after_8192_and_detects_cache_vector_mutation() {
+    test_home::isolated_home!();
     let _guard = SERIAL.lock().unwrap();
     let (fixture, server) = contract_fixture();
     let root = &fixture.root;
@@ -917,6 +925,7 @@ fn semantic_embeds_tail_after_8192_and_detects_cache_vector_mutation() {
 
 #[test]
 fn privacy_change_refuses_old_evidence_then_publishes_only_visible_sessions() {
+    test_home::isolated_home!();
     let _guard = SERIAL.lock().unwrap();
     let (fixture, server) = contract_fixture();
     let root = &fixture.root;
@@ -1051,6 +1060,7 @@ impl Reporter for MutateAfterEmbedding {
 
 #[test]
 fn maintenance_cannot_overwrite_a_model_switch_during_embedding() {
+    test_home::isolated_home!();
     let _guard = SERIAL.lock().unwrap();
     let (fixture, _server) = contract_fixture();
     let root = &fixture.root;
@@ -1089,6 +1099,7 @@ fn maintenance_cannot_overwrite_a_model_switch_during_embedding() {
 
 #[test]
 fn source_drift_during_embedding_defers_changed_session_and_retries_it() {
+    test_home::isolated_home!();
     let _guard = SERIAL.lock().unwrap();
     let (fixture, _server) = contract_fixture();
     let root = &fixture.root;
@@ -1142,6 +1153,7 @@ fn source_drift_during_embedding_defers_changed_session_and_retries_it() {
 
 #[test]
 fn admitted_dense_mutation_is_rejected_and_cache_restores_without_reembedding() {
+    test_home::isolated_home!();
     use std::io::{Seek, SeekFrom};
     let _guard = SERIAL.lock().unwrap();
     let (fixture, server) = contract_fixture();
@@ -1196,6 +1208,7 @@ fn admitted_dense_mutation_is_rejected_and_cache_restores_without_reembedding() 
 
 #[test]
 fn future_semantic_contract_cannot_be_overwritten_by_lexical_writer() {
+    test_home::isolated_home!();
     let _guard = SERIAL.lock().unwrap();
     let (fixture, _server) = contract_fixture();
     let root = &fixture.root;
@@ -1216,6 +1229,7 @@ fn future_semantic_contract_cannot_be_overwritten_by_lexical_writer() {
 
 #[test]
 fn lexical_admission_cannot_stamp_a_new_policy_over_old_content() {
+    test_home::isolated_home!();
     let _guard = SERIAL.lock().unwrap();
     let (fixture, _server) = contract_fixture();
     let root = &fixture.root;
@@ -1250,6 +1264,7 @@ fn lexical_admission_cannot_stamp_a_new_policy_over_old_content() {
 
 #[test]
 fn malformed_or_future_manifest_cannot_serve_lexical_text() {
+    test_home::isolated_home!();
     let _guard = SERIAL.lock().unwrap();
     let (fixture, _server) = contract_fixture();
     let root = &fixture.root;
@@ -1317,6 +1332,7 @@ impl Reporter for AppendBeforeParse {
 
 #[test]
 fn deferred_session_keeps_cached_passages_across_runs_and_append() {
+    test_home::isolated_home!();
     let _guard = SERIAL.lock().unwrap();
     let (fixture, _server) = contract_fixture();
     let root = &fixture.root;
@@ -1366,3 +1382,6 @@ fn deferred_session_keeps_cached_passages_across_runs_and_append() {
         "new message must produce new embedding work"
     );
 }
+
+#[path = "../src/test_home.rs"]
+mod test_home;

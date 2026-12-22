@@ -1319,6 +1319,7 @@ mod tests {
 
     #[test]
     fn list_exact_project_is_loud_empty_not_foreign_sessions() {
+        crate::test_home::isolated_home!();
         let home = temp_home("list");
         let aicx_home = home.join(".aicx");
         fs::create_dir_all(&aicx_home).expect("aicx home");
@@ -1410,6 +1411,7 @@ mod tests {
 
     #[test]
     fn list_percent_encoded_grok_matches_cross_org_repo_filter() {
+        crate::test_home::isolated_home!();
         let home = temp_home("grok-filter");
         let aicx_home = home.join(".aicx");
         fs::create_dir_all(&aicx_home).expect("aicx home");
@@ -1625,6 +1627,7 @@ mod tests {
     /// `distill_mixed`, and no surface forwarded it — MCP hardcoded `false`.
     #[test]
     fn continuity_pack_distills_a_mixed_only_window_on_request() {
+        crate::test_home::isolated_home!();
         let (home, aicx_home) = write_mixed_only_continuity_home("continuity-mixed");
         let until: DateTime<Utc> = "2026-01-01T12:00:00Z".parse().expect("until");
         let hours = 24;
@@ -1714,6 +1717,7 @@ mod tests {
 
     #[test]
     fn list_sessions_matches_nested_checkout_alias_and_case_folds_worktree_identities() {
+        crate::test_home::isolated_home!();
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
