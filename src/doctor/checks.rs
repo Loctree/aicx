@@ -2206,7 +2206,8 @@ pub(crate) async fn check_steer_lance(base: &Path) -> CheckResult {
         };
     }
 
-    match aicx_retrieve::TantivyAdapter::open_existing(generation) {
+    let warning = crate::source_index::source_coverage_warning(base, &generation);
+    let mut result = match aicx_retrieve::TantivyAdapter::open_existing(generation) {
         Ok(count) => CheckResult {
             name: "steer_current_metadata".to_string(),
             severity: Severity::Green,
@@ -2229,7 +2230,15 @@ pub(crate) async fn check_steer_lance(base: &Path) -> CheckResult {
                 recommendation: Some(recommendation.to_string()),
             }
         }
+    };
+    if let Some(warning) = warning {
+        result.detail.push_str(&format!("; {warning}"));
+        if result.severity == Severity::Green {
+            result.severity = Severity::Warning;
+            result.recommendation = Some("Maintenance retries changed sources. Check skipped sources and run `aicx index` after correcting them.".into());
+        }
     }
+    result
 }
 
 pub(crate) fn check_steer_bm25(base: &Path) -> CheckResult {
