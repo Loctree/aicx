@@ -289,6 +289,7 @@ pub struct SearchCoverage {
     pub scanned_sessions: usize,
     pub total_sessions: usize,
     pub skipped: BTreeMap<String, usize>,
+    deferred: Option<BTreeMap<String, usize>>,
     backend: Option<&'static str>,
     generation_id: Option<String>,
     scanned_files: Option<usize>,
@@ -344,6 +345,13 @@ impl Serialize for SearchCoverage {
                 "available": limit.filter(|_| pool.is_none()).map(|limit| limit.eligible),
             },
         });
+        // Absence of a receipt is not evidence that zero sources were deferred.
+        if let Some(deferred) = &self.deferred {
+            value["deferred_sources"] = serde_json::json!({
+                "count": deferred.values().sum::<usize>(),
+                "reasons": deferred,
+            });
+        }
         if let Some(backend) = self.backend {
             value["backend"] = serde_json::json!(backend);
         }
@@ -420,6 +428,7 @@ impl SearchCoverage {
 
     fn status(&self) -> &'static str {
         if self.skipped.is_empty()
+            && self.deferred.as_ref().is_none_or(BTreeMap::is_empty)
             && self.details == CoverageDetails::default()
             && self.candidate_pool.is_none()
         {
@@ -476,6 +485,13 @@ impl SearchCoverage {
             counts(&self.details.truncated),
             counts(&self.details.uncertain),
         );
+        if let Some(deferred) = self.deferred.as_ref().filter(|counts| !counts.is_empty()) {
+            line.push_str(&format!(
+                "; deferred sources: {} ({})",
+                deferred.values().sum::<usize>(),
+                counts(deferred)
+            ));
+        }
         if let Some(backend) = self.backend {
             line.push_str(&format!("; backend: {backend}"));
         }
@@ -512,6 +528,66 @@ struct SourceCoverageReceipt {
     omitted: BTreeMap<String, String>,
     empty: BTreeSet<String>,
     details: BTreeMap<String, CoverageDetails>,
+}
+
+const CHANGED: &str = "source_changed_during_read";
+const CARRIED: &str = "source_changed_using_prior_extract";
+
+impl SourceCoverageReceipt {
+    // These are two outcomes of the same retryable source drift. An older
+    // extract is still searchable, so it must not count as a skipped session.
+    fn deferrals(&self, in_scope: impl Fn(&str) -> bool) -> BTreeMap<String, usize> {
+        let omitted = self
+            .omitted
+            .iter()
+            .filter(|(key, reason)| reason.as_str() == CHANGED && in_scope(key))
+            .count();
+        let carried = self
+            .details
+            .iter()
+            .filter(|(key, details)| details.uncertain.contains_key(CARRIED) && in_scope(key))
+            .count();
+        [(CHANGED, omitted), (CARRIED, carried)]
+            .into_iter()
+            .filter(|(_, count)| *count != 0)
+            .map(|(reason, count)| (reason.to_owned(), count))
+            .collect()
+    }
+}
+
+/// Read the receipt from the directory already selected by the doctor probe.
+/// Report skipped sources separately from retryable source drift.
+pub(crate) fn source_coverage_warning(home: &Path, generation: &Path) -> Option<String> {
+    let Some(receipt) = read_coverage_receipt(home, generation) else {
+        return generation
+            .join(COVERAGE_RECEIPT)
+            .exists()
+            .then(|| "source coverage receipt unreadable".into());
+    };
+    let deferred = receipt.deferrals(|_| true);
+    let mut skipped = BTreeMap::new();
+    for reason in receipt.omitted.values() {
+        let category = match reason.as_str() {
+            CHANGED => continue,
+            "source_reader_limit" => "size limit",
+            "branch_topology_limit" => "branch topology limit",
+            "source_unreadable" => "unreadable",
+            _ => "read or parse failure",
+        };
+        *skipped.entry(category).or_insert(0usize) += 1;
+    }
+    let mut findings = Vec::new();
+    if !deferred.is_empty() {
+        findings.push(format!(
+            "deferred sources: {} (changed during indexing, {} using prior extracts)",
+            deferred.values().sum::<usize>(),
+            deferred.get(CARRIED).copied().unwrap_or_default()
+        ));
+    }
+    for (reason, count) in skipped {
+        findings.push(format!("skipped sources ({reason}): {count}"));
+    }
+    (!findings.is_empty()).then(|| findings.join("; "))
 }
 
 fn read_coverage_receipt(aicx_home: &Path, generation: &Path) -> Option<SourceCoverageReceipt> {
@@ -1516,9 +1592,7 @@ pub fn build_with_mode(
                             if !carried.contains(key) {
                                 receipt.empty.remove(key);
                                 receipt.details.remove(key);
-                                receipt
-                                    .omitted
-                                    .insert(key.clone(), "source_changed_during_read".into());
+                                receipt.omitted.insert(key.clone(), CHANGED.into());
                             }
                         }
                         for chunk in &chunks {
@@ -1537,7 +1611,7 @@ pub fn build_with_mode(
                                     .entry(chunk.id.clone())
                                     .or_default()
                                     .uncertain
-                                    .insert("source_changed_using_prior_extract".into(), 1);
+                                    .insert(CARRIED.into(), 1);
                             }
                         }
                         write_if_changed(
@@ -1955,6 +2029,7 @@ pub(crate) fn search_coverage_for_generation(
     aicx_home: &Path,
     generation: &SearchCoverageGeneration,
     backend: &'static str,
+    scope: Option<&crate::search_engine::PublishedSearch>,
 ) -> SearchCoverage {
     let mut coverage = SearchCoverage {
         backend: Some(backend),
@@ -1987,8 +2062,14 @@ pub(crate) fn search_coverage_for_generation(
     );
 
     let mut catalog_keys = HashSet::with_capacity(entries.len());
+    let mut excluded = HashSet::new();
     for entry in &entries {
         let key = session_state_key(&entry.agent, &entry.session_id);
+        if scope.is_some_and(|scope| !scope.covers_entry(entry)) {
+            coverage.total_sessions -= 1;
+            excluded.insert(key);
+            continue;
+        }
         if indexed.contains(&key) {
             coverage.scanned_sessions += 1;
             let source = receipt
@@ -2034,6 +2115,25 @@ pub(crate) fn search_coverage_for_generation(
                 .or_default() += 1;
         }
         catalog_keys.insert(key);
+    }
+    if let Some(receipt) = &receipt {
+        coverage.deferred =
+            Some(receipt.deferrals(|key| scope.is_none() || catalog_keys.contains(key)));
+    }
+    // Orphans have no catalog metadata to establish project, agent or date.
+    if scope.is_some() {
+        let missing = |key: &String| !catalog_keys.contains(key) && !excluded.contains(key);
+        if indexed.iter().any(missing)
+            || receipt
+                .as_ref()
+                .is_some_and(|r| r.omitted.keys().any(missing))
+        {
+            coverage
+                .details
+                .uncertain
+                .insert("source_scope_unknown".into(), 1);
+        }
+        return coverage;
     }
     // A catalog update can remove a source before the response is rendered.
     // Keep omissions from the served generation visible in that response.

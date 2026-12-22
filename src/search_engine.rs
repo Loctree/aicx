@@ -1722,14 +1722,7 @@ fn try_lexical_search_native(
             hit.metadata
                 .get("project")
                 .and_then(serde_json::Value::as_str)
-                .is_some_and(|stored| {
-                    stored.eq_ignore_ascii_case(project)
-                        || crate::legacy_archive::project_filter_matches(
-                            stored.split_once('/').map(|(o, _)| o).unwrap_or(""),
-                            stored.split_once('/').map(|(_, r)| r).unwrap_or(stored),
-                            project,
-                        )
-                })
+                .is_some_and(|stored| search_project_matches(stored, project))
         });
     }
 
@@ -3555,13 +3548,31 @@ fn candidate_exact_date(filters: &SemanticSearchFilters) -> Option<&str> {
     }
 }
 
+fn search_project_matches(stored: &str, project: &str) -> bool {
+    let (org, repo) = stored.split_once('/').unwrap_or(("", stored));
+    stored.eq_ignore_ascii_case(project)
+        || crate::legacy_archive::project_filter_matches(org, repo, project)
+}
+
 fn semantic_candidate_metadata_matches(
     metadata: &serde_json::Value,
     filters: &SemanticSearchFilters,
 ) -> bool {
+    candidate_scope_matches(
+        metadata.get("agent").and_then(serde_json::Value::as_str),
+        metadata.get("date").and_then(serde_json::Value::as_str),
+        filters,
+    )
+}
+
+fn candidate_scope_matches(
+    stored_agent: Option<&str>,
+    stored_date: Option<&str>,
+    filters: &SemanticSearchFilters,
+) -> bool {
     if let Some(agent) = filters.agent.as_deref() {
         let canonical = canonical_agent_slug(agent);
-        if metadata.get("agent").and_then(serde_json::Value::as_str) != Some(canonical.as_str()) {
+        if stored_agent != Some(canonical.as_str()) {
             return false;
         }
     }
@@ -3571,7 +3582,7 @@ fn semantic_candidate_metadata_matches(
     if !date_filter_active {
         return true;
     }
-    let Some(raw_date) = metadata.get("date").and_then(serde_json::Value::as_str) else {
+    let Some(raw_date) = stored_date else {
         return false;
     };
     let date = raw_date.replace('-', "");
@@ -3631,6 +3642,7 @@ pub struct PublishedSearch {
 }
 
 pub struct PublishedHits {
+    coverage_scope: Option<PublishedSearch>,
     pub filtered: FilteredSemanticOutcome,
     pub dense_failure: Option<&'static str>,
     coverage_generation: Option<SearchCoverageGeneration>,
@@ -3647,7 +3659,12 @@ impl PublishedHits {
         }
         let backend = self.filtered.outcome.backend_label;
         match &self.coverage_generation {
-            Some(generation) => search_coverage_for_generation(aicx_home, generation, backend),
+            Some(generation) => search_coverage_for_generation(
+                aicx_home,
+                generation,
+                backend,
+                self.coverage_scope.as_ref(),
+            ),
             None => SearchCoverage::unbound(backend),
         }
     }
@@ -3662,6 +3679,21 @@ impl PublishedHits {
 }
 
 impl PublishedSearch {
+    // A missing session has no score or frame to filter. Only apply the
+    // request predicates that can be established from the catalog.
+    pub(crate) fn covers_entry(&self, entry: &crate::catalog::CatalogEntry) -> bool {
+        candidate_scope_matches(Some(&entry.agent), entry.date.as_deref(), &self.filters)
+            && (self.projects.is_empty()
+                || self.projects.iter().any(|project| {
+                    project.as_deref().is_none_or(|filter| {
+                        entry
+                            .project
+                            .as_deref()
+                            .is_some_and(|stored| search_project_matches(stored, filter))
+                    })
+                }))
+    }
+
     pub fn retrieve(&self, query: &str) -> Result<PublishedHits, SemanticError> {
         validate_search_frame_kind(self.frame)?;
         if query.trim().is_empty() || query.contains('\0') {
@@ -3684,6 +3716,9 @@ impl PublishedSearch {
                 filtered.outcome.results.retain(|hit| hit.kind == kind);
             }
             Ok::<_, SemanticError>(PublishedHits {
+                coverage_scope: (supported_candidate_filter_active(filters)
+                    || self.projects.iter().any(Option::is_some))
+                .then(|| self.clone()),
                 filtered,
                 dense_failure: None,
                 coverage_generation,
