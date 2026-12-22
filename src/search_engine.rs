@@ -5664,6 +5664,286 @@ mod tests {
         }
     }
 
+    fn coverage_test_chunk(id: &str, session_id: &str, text: &str) -> aicx_retrieve::ChunkRef {
+        aicx_retrieve::ChunkRef {
+            // Coverage keys are `<agent>:<session_id>`, while retrieval ids are
+            // otherwise opaque. Keeping them equal proves the coverage census
+            // belongs to the generation that served this fixture hit.
+            id: id.to_string(),
+            source_path: format!("/synthetic/{session_id}.jsonl"),
+            text: text.to_string(),
+            metadata: serde_json::json!({
+                "agent": "codex",
+                "date": "20261222",
+                "project": "loctree/aicx",
+                "kind": "conversations",
+                "session_id": session_id,
+                "preview_lines": [text],
+            }),
+        }
+    }
+
+    fn write_coverage_test_catalog(home: &Path) {
+        let entry = crate::catalog::CatalogEntry {
+            schema: crate::catalog::CATALOG_SCHEMA.to_string(),
+            session_id: "captured-a".to_string(),
+            agent: "codex".to_string(),
+            project: Some("loctree/aicx".to_string()),
+            date: Some("2026-12-22".to_string()),
+            cwd: None,
+            source_path: "/synthetic/captured-a.jsonl".to_string(),
+            source_len: None,
+            source_mtime_ns: None,
+            source_bundle_fingerprint: None,
+            title: None,
+            machine: None,
+            logical_session_id: None,
+            session_kind: None,
+        };
+        let path = crate::catalog::sessions_path_for(home);
+        fs::create_dir_all(path.parent().expect("catalog parent"))
+            .expect("create isolated catalog directory");
+        fs::write(
+            path,
+            format!(
+                "{}\n",
+                serde_json::to_string(&entry).expect("serialize synthetic catalog entry")
+            ),
+        )
+        .expect("write isolated catalog");
+    }
+
+    #[test]
+    fn coverage_stays_bound_to_retrieved_generation_during_current_switch() {
+        const CHILD_MARKER: &str = "AICX_COVERAGE_SWITCH_CHILD";
+        const CHILD_MARKER_VALUE: &str = "1";
+        const CHILD_RECEIPT: &str = "child-assertions-complete";
+
+        match std::env::var(CHILD_MARKER) {
+            Ok(value) => {
+                assert_eq!(
+                    value, CHILD_MARKER_VALUE,
+                    "coverage child marker must be the exact expected value"
+                );
+                coverage_stays_bound_to_retrieved_generation_in_child(CHILD_RECEIPT);
+                return;
+            }
+            Err(std::env::VarError::NotPresent) => {}
+            Err(error) => panic!("read coverage child marker: {error}"),
+        }
+
+        // `publish_source_lexical_generation` intentionally resolves its
+        // home from the process environment. Changing AICX_HOME in this
+        // process races the default parallel test harness (and poisons its
+        // mutex after a panic), so keep that mutation inside a one-test child.
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock before unix epoch")
+            .as_nanos();
+        let home = std::env::temp_dir().join(format!(
+            "aicx-coverage-switch-child-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir(&home).expect("atomically create isolated child fixture root");
+        let receipt = home.join(CHILD_RECEIPT);
+        let status = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .arg("search_engine::tests::coverage_stays_bound_to_retrieved_generation_during_current_switch")
+            .arg("--exact")
+            .arg("--nocapture")
+            .env(CHILD_MARKER, CHILD_MARKER_VALUE)
+            .env("AICX_HOME", &home)
+            // Scoped to the disposable child only: its explicit AICX_HOME is
+            // the fixture root and publication needs a temporary CURRENT file.
+            .env("AICX_ALLOW_TMP", "1")
+            .status();
+        let child_completed_assertions = receipt.is_file();
+        fs::remove_dir_all(&home).expect("remove parent-created child fixture root");
+        let status = status.expect("start isolated coverage test child");
+        assert!(
+            status.success(),
+            "isolated coverage test child failed with {status}"
+        );
+        assert!(
+            child_completed_assertions,
+            "isolated coverage child exited successfully without completing its assertions"
+        );
+    }
+
+    fn coverage_stays_bound_to_retrieved_generation_in_child(receipt_name: &str) {
+        use std::sync::mpsc;
+
+        const TIMEOUT: Duration = Duration::from_secs(15);
+
+        let home = PathBuf::from(
+            std::env::var_os("AICX_HOME").expect("isolated child requires explicit AICX_HOME"),
+        );
+        let temp_root = std::env::temp_dir();
+        assert!(home.is_absolute(), "fixture home must be absolute");
+        assert!(
+            home.parent() == Some(temp_root.as_path()),
+            "fixture home must be directly under the system temp root: {}",
+            home.display()
+        );
+        assert!(
+            home.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("aicx-coverage-switch-child-")),
+            "fixture home must have the parent-created coverage prefix: {}",
+            home.display()
+        );
+        assert!(home.is_dir(), "parent must create the child fixture root");
+        write_coverage_test_catalog(&home);
+
+        let a = crate::vector_index::publish_source_lexical_generation(
+            &[coverage_test_chunk(
+                "codex:captured-a",
+                "captured-a",
+                "captured generation A marker",
+            )],
+            "coverage-generation-A",
+        )
+        .expect("publish captured generation A");
+        let captured_dir = crate::vector_index::hybrid_index_dir(None)
+            .expect("resolve captured generation A directory");
+        assert!(
+            captured_dir.is_dir(),
+            "generation A must exist before retrieval"
+        );
+
+        let request = PublishedSearch {
+            home: home.clone(),
+            projects: vec![None],
+            limit: 10,
+            kind: None,
+            frame: None,
+            filters: SemanticSearchFilters::default(),
+            embedder_cached_unavailable: false,
+        };
+        let (arrived_tx, arrived_rx) = mpsc::sync_channel(0);
+        let (release_tx, release_rx) = mpsc::sync_channel(0);
+        let writer = std::thread::spawn(move || {
+            arrived_rx
+                .recv_timeout(TIMEOUT)
+                .expect("retrieval did not reach the post-retrieval hook");
+            let published = crate::vector_index::publish_source_lexical_generation(
+                &[
+                    coverage_test_chunk(
+                        "codex:current-b-1",
+                        "current-b-1",
+                        "new CURRENT generation B first marker",
+                    ),
+                    coverage_test_chunk(
+                        "codex:current-b-2",
+                        "current-b-2",
+                        "new CURRENT generation B second marker",
+                    ),
+                ],
+                "coverage-generation-B",
+            )
+            .expect("publish distinguishable generation B");
+            release_tx
+                .send(())
+                .expect("search coverage hook stopped waiting");
+            published
+        });
+
+        set_before_search_coverage_hook(
+            home.clone(),
+            Box::new(move || {
+                arrived_tx
+                    .send(())
+                    .expect("coverage writer stopped before hook arrival");
+                release_rx
+                    .recv_timeout(TIMEOUT)
+                    .expect("coverage writer did not publish B in time");
+            }),
+        );
+
+        let hits = request
+            .retrieve("captured generation A")
+            .expect("retrieve fixture A before hook");
+        assert!(
+            hits.filtered
+                .outcome
+                .results
+                .iter()
+                .any(|hit| hit.session_id.as_deref() == Some("captured-a")),
+            "the captured result set must contain A before CURRENT changes"
+        );
+        let served_backend = hits.filtered.outcome.backend_label;
+        let coverage = hits.search_coverage(&home);
+        let b = writer.join().expect("generation B writer panicked");
+
+        let current = aicx_retrieve::Manifest::read_from_path(
+            &crate::vector_index::hybrid_index_dir(None)
+                .expect("resolve CURRENT after writer publication")
+                .join("manifest.json"),
+        )
+        .expect("read generation B manifest from CURRENT");
+        assert_eq!(current.generation_id, b.generation_id);
+        assert_eq!(
+            crate::vector_index::current_lexical_doc_count().expect("read CURRENT doc count"),
+            Some(2),
+            "CURRENT must now describe B's two documents, not captured A's one"
+        );
+
+        let coverage_json = serde_json::to_value(&coverage).expect("serialize coverage");
+        assert_eq!(coverage_json["backend"], served_backend);
+        assert_eq!(coverage_json["generation_id"], a.generation_id);
+        assert_eq!(coverage_json["total_sessions"], 1);
+        assert_eq!(coverage_json["scanned_sessions"], 1);
+
+        // A later publish prunes A (retention is CURRENT plus one previous
+        // generation). The captured result remains representable, but its
+        // coverage must become explicitly unavailable rather than borrow B.
+        let c = crate::vector_index::publish_source_lexical_generation(
+            &[coverage_test_chunk(
+                "codex:current-c",
+                "current-c",
+                "later CURRENT generation C marker",
+            )],
+            "coverage-generation-C",
+        )
+        .expect("publish generation C to prune captured A");
+        assert!(
+            !captured_dir.exists(),
+            "A must be pruned before exercising unavailable captured coverage"
+        );
+        let current = aicx_retrieve::Manifest::read_from_path(
+            &crate::vector_index::hybrid_index_dir(None)
+                .expect("resolve CURRENT after C")
+                .join("manifest.json"),
+        )
+        .expect("read generation C manifest from CURRENT");
+        assert_eq!(current.generation_id, c.generation_id);
+
+        let unavailable = serde_json::to_value(hits.search_coverage(&home))
+            .expect("serialize unavailable captured coverage");
+        assert_eq!(unavailable["generation_id"], a.generation_id);
+        assert_eq!(unavailable["backend"], served_backend);
+        assert_eq!(
+            unavailable["uncertain"]["result_generation_unavailable"], 1,
+            "pruned A must not substitute CURRENT C coverage"
+        );
+        fs::write(
+            home.join(receipt_name),
+            b"coverage child assertions completed\n",
+        )
+        .expect("record completed child assertions");
+    }
+
+    #[test]
+    fn filesystem_fuzzy_coverage_reports_its_own_scanned_count_without_generation() {
+        let coverage = serde_json::to_value(SearchCoverage::filesystem_fuzzy(17))
+            .expect("serialize filesystem fallback coverage");
+        assert_eq!(coverage["backend"], "filesystem_fuzzy");
+        assert_eq!(coverage["scanned_files"], 17);
+        assert!(
+            coverage.get("generation_id").is_none(),
+            "filesystem fallback must not borrow a generation from CURRENT"
+        );
+    }
+
     #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
     fn test_semantic_filters<'a>(project: Option<&'a str>) -> SemanticRetrievalFilters<'a> {
         SemanticRetrievalFilters {
