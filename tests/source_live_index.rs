@@ -487,6 +487,10 @@ fn doctor_warns_about_one_deferred_source_with_and_without_a_prior_extract() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "NTFS does not keep the 2 GiB source sparse; the case takes 14 minutes there"
+)]
 fn doctor_separates_size_and_parse_skips_from_drift_and_keeps_critical() {
     let home = test_home::isolated_home!();
     let store = private_store(&home);
