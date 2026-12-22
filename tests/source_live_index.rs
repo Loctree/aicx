@@ -221,6 +221,41 @@ fn write_codex_session(root: &Path, n: u32, message: &str) -> PathBuf {
     path
 }
 
+/// A catalog date can be compact while the source frames retain their dashed
+/// ISO days. Keep both encodings in this fixture because published search
+/// must scope by the session's whole activity interval, not exact metadata.
+fn write_codex_session_with_activity(
+    root: &Path,
+    n: u32,
+    catalog_date: &str,
+    activity: &[(&str, &str)],
+) -> String {
+    assert!(!activity.is_empty());
+    let cwd = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let sid = format!("00000000-0000-4000-8000-{n:012}");
+    let path = root.join(format!("{sid}.jsonl"));
+    let first_day = activity[0].0;
+    let mut rows = vec![
+        json!({"timestamp":format!("{first_day}T10:00:00Z"),"type":"session_meta","payload":{"id":sid,"cwd":cwd,"timestamp":format!("{first_day}T10:00:00Z")}}),
+        json!({"timestamp":format!("{first_day}T10:00:01Z"),"type":"turn_context","payload":{"turn_id":"t1","cwd":cwd}}),
+    ];
+    for (offset, (day, message)) in activity.iter().enumerate() {
+        rows.push(json!({"timestamp":format!("{day}T10:00:{:02}Z", offset + 2),"type":"event_msg","payload":{"type":"user_message","message":message}}));
+    }
+    std::fs::write(
+        &path,
+        rows.iter()
+            .map(|row| format!("{row}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+    catalog_session(
+        root,
+        json!({"schema":"aicx.catalog.session.v1","agent":"codex","session_id":sid,"source_path":path,"project":"loctree/aicx","cwd":cwd,"date":catalog_date}),
+    );
+    sid
+}
+
 /// A Claude session of another project and a later day than the Codex ones.
 fn write_claude_session(root: &Path, n: u32, message: &str) -> PathBuf {
     let cwd = "/synthetic/fixture/other";
@@ -665,11 +700,21 @@ fn search_mcp(store: &Path, query: &str, scope: Value) -> Value {
 }
 
 /// The same scope through both surfaces.
-fn search_both(store: &Path, cli: &[&str], mcp: Value) -> [(&'static str, Value); 2] {
+fn search_both_for(
+    store: &Path,
+    query: &str,
+    cli: &[&str],
+    mcp: Value,
+) -> [(&'static str, Value); 2] {
     [
-        ("CLI", search_cli(store, "telescope", cli)),
-        ("MCP", search_mcp(store, "telescope", mcp)),
+        ("CLI", search_cli(store, query, cli)),
+        ("MCP", search_mcp(store, query, mcp)),
     ]
+}
+
+/// The same `telescope` scope used by the deferral coverage cases.
+fn search_both(store: &Path, cli: &[&str], mcp: Value) -> [(&'static str, Value); 2] {
+    search_both_for(store, "telescope", cli, mcp)
 }
 
 #[test]
@@ -756,6 +801,93 @@ fn search_reports_a_deferral_only_inside_the_requested_scope() {
                 assert_eq!(coverage["total_sessions"], 1, "{surface} {scope}");
                 assert_eq!(found["results"], 1, "{surface} {scope}: {found}");
             }
+        }
+    }
+}
+
+#[test]
+fn single_day_date_scope_returns_all_sessions_active_that_day_via_cli_and_mcp() {
+    let home = test_home::isolated_home!();
+    let store = private_store(&home);
+    let marker = "telescope";
+    let first = write_codex_session_with_activity(
+        &store,
+        101,
+        "20261001",
+        &[(
+            "2026-10-01",
+            "Stable telescope records the first full observation.",
+        )],
+    );
+    let spanning = write_codex_session_with_activity(
+        &store,
+        102,
+        "2026-10-01",
+        &[
+            (
+                "2026-10-01",
+                "The telescope records the first day of a full observation.",
+            ),
+            (
+                "2026-10-20",
+                "The telescope records the next full observation.",
+            ),
+        ],
+    );
+    let _later = write_codex_session_with_activity(
+        &store,
+        103,
+        "2026-10-21",
+        &[(
+            "2026-10-21",
+            "The telescope records a later full observation.",
+        )],
+    );
+    aicx::source_index::build(&store, &[], false, false, false).unwrap();
+
+    let mut expected = vec![first, spanning];
+    expected.sort_unstable();
+    for (scope, cli, mcp) in [
+        (
+            "single day",
+            vec!["--date", "2026-10-01"],
+            json!({"date":"2026-10-01"}),
+        ),
+        (
+            "single-day range",
+            vec!["--date", "2026-10-01..2026-10-01"],
+            json!({"date":"2026-10-01..2026-10-01"}),
+        ),
+    ] {
+        for (surface, found) in search_both_for(&store, marker, &cli, mcp) {
+            assert_eq!(found["results"], 2, "{surface} {scope}: {found}");
+            let mut ids = found["items"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{surface} {scope}: {found}"))
+                .iter()
+                .map(|item| {
+                    item["session_id"]
+                        .as_str()
+                        .unwrap_or_else(|| panic!("{surface} {scope}: {item}"))
+                        .to_owned()
+                })
+                .collect::<Vec<_>>();
+            ids.sort_unstable();
+            assert_eq!(ids, expected, "{surface} {scope}: {found}");
+
+            let coverage = &found["coverage"];
+            assert_eq!(
+                coverage["scanned_sessions"], 2,
+                "{surface} {scope}: {coverage}"
+            );
+            assert_eq!(
+                coverage["total_sessions"], 2,
+                "{surface} {scope}: {coverage}"
+            );
+            assert_eq!(
+                coverage["status"], "complete",
+                "{surface} {scope}: {coverage}"
+            );
         }
     }
 }
