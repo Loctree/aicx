@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
+## [0.17.5] - 2026-12-22
+
+### Upgrade
+
+- **Breaking MCP change** ([#124](https://github.com/Loctree/aicx/pull/124), 919c34f).
+  In `aicx_search`, `since` is the inclusive lower bound and `until` is the
+  inclusive upper bound. Replace `since: "2026-12-21"` with `date: "2026-12-21"`
+  to keep selecting one day.
+- The v5 privacy policy fingerprint is unchanged from 0.17.4. No migration
+  is needed for a current v5 index. For older v4 indexes, run `aicx index --semantic`.
+
 ### Fixed
 
 - A single `search --date YYYY-MM-DD` now matches the same sessions as an
@@ -27,10 +38,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Search reports coverage for the generation that returned the results.
   Large session files are processed incrementally ([#124](https://github.com/Loctree/aicx/pull/124)).
 
-- **BREAKING** for MCP `aicx_search` clients using `since: "YYYY-MM-DD"`.
-  The value is now an inclusive lower date bound, matching CLI `aicx search
-  --since`. Use `date: "YYYY-MM-DD"` to select one day or combine `since`
-  with `until` for a closed range.
+- CLI and MCP search distinguish zero matches from skipped, partial or
+  deferred coverage. Streaming keeps sessions searchable past the 64 MiB
+  full-parse threshold and lets `utterances` read beyond 32 MiB.
+- [#127](https://github.com/Loctree/aicx/pull/127) reports reasons for
+  deferred CURRENT sources in doctor and search. Scheduled maintenance
+  retries deferred sources. Unknown session ends are bounded by the UTC
+  day of the served generation’s `build_completed_at`.
 
 ## [0.17.4] - 2026-12-22
 
