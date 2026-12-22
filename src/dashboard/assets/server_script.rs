@@ -199,6 +199,25 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     if (el) el.style.display = 'flex';
     if (tok) { tok.value = ''; setTimeout(function() { tok.focus(); }, 0); }
   };
+  const waitForBrowser = async () => {
+    const waiting = document.createElement('div');
+    waiting.className = 'aicx-auth-overlay';
+    waiting.textContent = 'Opening AICX in your browser…';
+    waiting.style.display = 'flex';
+    document.body.appendChild(waiting);
+    const timeout = AbortSignal.timeout(10000);
+    try {
+      while (!timeout.aborted) {
+        await new Promise(resolve => setTimeout(resolve, 500));
+        const check = await fetch('/api/auth/session', {
+          credentials: 'same-origin', cache: 'no-store', signal: timeout
+        });
+        if (check.ok) return true;
+      }
+    } catch { /* Fall back to the form. */ }
+    finally { waiting.remove(); }
+    return false;
+  };
   let localRecovery = null;
   const apiFetch = (url, opts) => {
     opts = Object.assign({}, opts || {}, { credentials: 'same-origin' });
@@ -207,13 +226,21 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
       if (!localRecovery) {
         localRecovery = fetch('/api/auth/local', {
           mode: 'same-origin', credentials: 'same-origin', cache: 'no-store'
-        }).then(response => response.ok).finally(() => { localRecovery = null; });
+        }).then(async response => {
+          if (response.status === 202) {
+            return await waitForBrowser() ? null : 'No sign-in reached this browser within 10 seconds. Paste a token.';
+          }
+          if (response.status === 503) return 'No desktop browser or cookie session is available. Sign in with a token.';
+          return response.ok ? null : 'Remote or proxied access or a missing local token requires token sign-in.';
+        }).catch(() => 'Could not reach the local sign-in service. Try again.')
+          .finally(() => { localRecovery = null; });
       }
-      if (await localRecovery) {
+      const reason = await localRecovery;
+      if (!reason) {
         const retry = await fetch(url, opts);
         if (retry.status !== 401) return retry;
       }
-      showLogin('Remote or proxied access, a missing local token, or blocked cookies require sign-in. Paste a valid token.');
+      showLogin(reason || 'The browser did not accept the sign-in cookie. Allow cookies and try again.');
       const err = new Error('unauthorized');
       err.status = 401;
       throw err;

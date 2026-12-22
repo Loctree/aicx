@@ -126,7 +126,7 @@ impl DashboardScanStatus {
 
 #[derive(Debug)]
 struct DashboardServerState {
-    session_secret: auth::SessionSecret,
+    session_secret: Option<auth::SessionSecret>,
     config: DashboardServerConfig,
     snapshot: RwLock<DashboardSnapshot>,
     rebuilding: AtomicBool,
@@ -217,6 +217,18 @@ impl Drop for RebuildFlagGuard<'_> {
 
 /// Run dashboard server and block until process is terminated.
 pub async fn run_dashboard_server(config: DashboardServerConfig) -> Result<()> {
+    run_dashboard_server_with_browser(config, false).await
+}
+
+/// Only a real listener can request a desktop hand-off. Never construct the
+/// destination from a request header or launch before a successful bind.
+#[derive(Clone, Copy)]
+pub(crate) struct DashboardListener(pub SocketAddr);
+
+pub async fn run_dashboard_server_with_browser(
+    config: DashboardServerConfig,
+    open: bool,
+) -> Result<()> {
     validate_dashboard_host_policy(config.host, &config.cors_policy, true, &config.auth)?;
 
     let app = dashboard_router(config.clone(), true, false).await?;
@@ -260,12 +272,21 @@ pub async fn run_dashboard_server(config: DashboardServerConfig) -> Result<()> {
         eprintln!("  ⚠ Rate-limit (proxy): {msg}");
     }
 
+    let bound = DashboardListener(listener.local_addr()?);
+    let app = app.layer(axum::Extension(bound));
+    if open && config.auth.is_enforced() && config.host.is_loopback() {
+        tokio::spawn(operator::launch_browser(bound));
+    }
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .await
     .context("Dashboard server runtime terminated unexpectedly")
+}
+
+fn exchange_url(addr: SocketAddr, code: &str) -> String {
+    format!("http://{addr}/auth/exchange?code={code}")
 }
 
 /// Browser launch URL.
@@ -282,7 +303,7 @@ pub fn login_url(host: IpAddr, port: u16, auth: &AuthConfig) -> String {
         && host.is_loopback()
         && let Some(code) = auth::issue_login_nonce()
     {
-        format!("http://{addr}/auth/exchange?code={code}")
+        exchange_url(addr, &code)
     } else {
         format!("http://{addr}/")
     }
@@ -311,7 +332,7 @@ pub async fn dashboard_router(
     };
     Ok(assemble_router(
         Arc::new(DashboardServerState {
-            session_secret: auth::SessionSecret::load(&config.aicx_home)?,
+            session_secret: auth::SessionSecret::load(&config.aicx_home),
             config,
             snapshot: RwLock::new(DashboardSnapshot::from_build(initial)),
             rebuilding: AtomicBool::new(false),
@@ -330,7 +351,7 @@ pub async fn dashboard_router_deferred(
 ) -> Result<Router> {
     let initial = DashboardSnapshot::deferred(&config);
     let state = Arc::new(DashboardServerState {
-        session_secret: auth::SessionSecret::load(&config.aicx_home)?,
+        session_secret: auth::SessionSecret::load(&config.aicx_home),
         config,
         snapshot: RwLock::new(initial),
         rebuilding: AtomicBool::new(false),
@@ -362,6 +383,10 @@ fn assemble_router(state: Arc<DashboardServerState>, mount_health: bool) -> Rout
 
     let api_router: Router<Arc<DashboardServerState>> = Router::new()
         .route("/api/status", get(get_status))
+        .route(
+            "/api/auth/session",
+            get(|| async { StatusCode::NO_CONTENT }),
+        )
         .route("/api/browse", get(get_browse_on_demand))
         .route("/api/intents", get(intents::get_intents))
         .route("/api/detail", get(browse::get_detail))
@@ -391,7 +416,7 @@ fn assemble_router(state: Arc<DashboardServerState>, mount_health: bool) -> Rout
     let api_router = auth::layer_auth(
         api_router,
         state.config.auth.clone(),
-        Some(&state.session_secret),
+        state.session_secret.as_ref(),
     );
 
     // Login and logout are the only unauthenticated POSTs. They sit outside the
@@ -458,7 +483,7 @@ fn test_server_state_at(
     };
     let initial = empty_build(&config);
     Arc::new(DashboardServerState {
-        session_secret: auth::SessionSecret::fixture(),
+        session_secret: Some(auth::SessionSecret::fixture()),
         config,
         snapshot: RwLock::new(DashboardSnapshot::from_build(initial)),
         rebuilding: AtomicBool::new(false),
@@ -469,6 +494,9 @@ async fn get_dashboard_html(
     State(state): State<Arc<DashboardServerState>>,
     request: axum::extract::Request,
 ) -> impl IntoResponse {
+    if let Some(response) = operator::handoff_page(&state, request).await {
+        return response;
+    }
     let shell_html = dashboard::render_server_shell_html_for(&state.config.title, false, true);
     let mut headers = HeaderMap::new();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -482,10 +510,7 @@ async fn get_dashboard_html(
         "permissions-policy",
         HeaderValue::from_static("interest-cohort=()"),
     );
-    operator::with_cookie(
-        (headers, Html(shell_html)).into_response(),
-        operator::local_cookie(&state, &request).as_deref(),
-    )
+    (headers, Html(shell_html)).into_response()
 }
 
 async fn get_health() -> Json<serde_json::Value> {
