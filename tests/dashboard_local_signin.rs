@@ -466,8 +466,8 @@ async fn damaged_session_secret_is_a_clear_error() {
         ("too short", write(valid[..63].to_string())),
         ("too long", write(format!("{valid}a"))),
         ("not hex", write(non_hex.clone())),
-        ("directory", Box::new(|path| fs::create_dir(path).unwrap())),
     ];
+    cases.push(("directory", Box::new(|path| fs::create_dir(path).unwrap())));
     #[cfg(unix)]
     {
         use std::os::unix::fs::{PermissionsExt, symlink};
