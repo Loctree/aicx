@@ -577,6 +577,7 @@ mod tests {
 
     #[test]
     fn empty_query_does_not_panic() {
+        crate::test_home::isolated_home!();
         let mut screen = SearchScreen::default();
         screen.run_search();
         assert!(screen.hits.is_empty());

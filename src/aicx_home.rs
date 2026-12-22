@@ -27,14 +27,33 @@ pub(crate) fn resolve_from(
     home_dir: Option<&Path>,
 ) -> Result<PathBuf> {
     if let Some(value) = env_value.filter(|value| !value.is_empty()) {
-        return Ok(PathBuf::from(value));
+        let path = PathBuf::from(value);
+        #[cfg(test)]
+        assert_test_home(&path);
+        return Ok(path);
     }
     let home_dir = home_dir.context("No home directory")?;
     let default_home = home_dir.join(DEFAULT_AICX_DIRNAME);
+    // Refuse the bootstrap read itself, even if it would redirect elsewhere.
+    #[cfg(test)]
+    assert_test_home(&default_home);
     if let Some(configured) = configured_home_from_bootstrap_config(home_dir, &default_home)? {
+        #[cfg(test)]
+        assert_test_home(&configured);
         return Ok(configured);
     }
     Ok(default_home)
+}
+
+#[cfg(test)]
+fn assert_test_home(path: &Path) {
+    if let Some(real) = crate::os_user_home() {
+        assert!(
+            path != real && !path.starts_with(real.join(DEFAULT_AICX_DIRNAME)),
+            "test {} attempted to resolve the real AICX home",
+            std::thread::current().name().unwrap_or("<unnamed>")
+        );
+    }
 }
 
 fn configured_home_from_bootstrap_config(
@@ -120,6 +139,12 @@ pub fn ensure() -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[should_panic(expected = "test aicx_home::tests::rejects_operator_store")]
+    fn rejects_operator_store() {
+        resolve_from(None, crate::os_user_home().as_deref()).unwrap();
+    }
 
     #[test]
     fn explicit_aicx_home_works_without_os_home() {

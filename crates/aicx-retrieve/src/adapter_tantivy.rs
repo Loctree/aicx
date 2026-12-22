@@ -494,6 +494,37 @@ impl TantivyAdapter {
         Ok(ids)
     }
 
+    /// Join the ID and date dictionaries for generations predating session
+    /// spans. Never decompress whole session bodies to reconstruct dates.
+    pub fn scan_chunk_dates(&self) -> Result<HashMap<String, String>> {
+        use tantivy::{DocSet, TERMINATED};
+        let reader = self.index.reader()?;
+        let searcher = reader.searcher();
+        let mut dates = HashMap::with_capacity(self.doc_count);
+        for segment in searcher.segment_readers() {
+            let Some(column) = segment.fast_fields().str("date")? else {
+                continue;
+            };
+            let ids = segment.inverted_index(self.fields.id)?;
+            let mut terms = ids.terms().stream()?;
+            while terms.advance() {
+                let postings =
+                    ids.read_postings_from_terminfo(terms.value(), IndexRecordOption::Basic)?;
+                let doc = postings.doc();
+                if doc != TERMINATED
+                    && !segment.is_deleted(doc)
+                    && let Some(ord) = column.term_ords(doc).next()
+                {
+                    let mut day = String::new();
+                    if column.ord_to_str(ord, &mut day)? && !day.is_empty() {
+                        dates.insert(std::str::from_utf8(terms.key())?.to_owned(), day);
+                    }
+                }
+            }
+        }
+        Ok(dates)
+    }
+
     /// Stored metadata for specific chunk ids. Each hit still decompresses
     /// that document's store block, so callers must pass a small set (index
     /// rows missing from the catalog), never the whole term dictionary.

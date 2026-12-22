@@ -73,6 +73,7 @@ impl Drop for HomeGuard<'_> {
 
 #[test]
 fn indexed_old_session_keeps_fresh_utterance_and_drops_old_utterance() {
+    test_home::isolated_home!();
     let root = unique_root("old-session-new-utterance");
     let _guard = HomeGuard::set(&root);
     let repo = root.join("workspaces/aicx");
@@ -233,6 +234,7 @@ fn indexed_old_session_keeps_fresh_utterance_and_drops_old_utterance() {
 
 #[test]
 fn indexed_bounded_projection_serves_visible_claim_but_marks_incomplete() {
+    test_home::isolated_home!();
     let root = unique_root("bounded-projection");
     let _guard = HomeGuard::set(&root);
     let repo = root.join("workspaces/aicx");
@@ -338,6 +340,7 @@ fn indexed_bounded_projection_serves_visible_claim_but_marks_incomplete() {
 
 #[test]
 fn maintenance_republishes_legacy_unknown_then_reparses_modern_physical_drift() {
+    test_home::isolated_home!();
     let root = unique_root("maintenance-proof");
     let _guard = HomeGuard::set(&root);
     let repo = root.join("workspaces/aicx");
@@ -615,3 +618,6 @@ fn maintenance_republishes_legacy_unknown_then_reparses_modern_physical_drift() 
     drop(_guard);
     let _ = fs::remove_dir_all(root);
 }
+
+#[path = "../src/test_home.rs"]
+mod test_home;

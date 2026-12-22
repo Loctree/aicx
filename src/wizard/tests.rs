@@ -6,6 +6,7 @@ use super::{App, Screen, ui};
 
 #[test]
 fn wizard_q_quits_when_idle() {
+    crate::test_home::isolated_home!();
     let mut app = App::new();
     app.handle_key(KeyCode::Char('q'));
     assert!(app.should_quit);
@@ -13,6 +14,7 @@ fn wizard_q_quits_when_idle() {
 
 #[test]
 fn wizard_switches_between_five_screens() {
+    crate::test_home::isolated_home!();
     let mut app = App::new();
     app.handle_key(KeyCode::Char('2'));
     assert_eq!(app.active, Screen::Doctor);
@@ -28,6 +30,7 @@ fn wizard_switches_between_five_screens() {
 
 #[test]
 fn wizard_slash_from_any_screen_lands_on_search() {
+    crate::test_home::isolated_home!();
     let mut app = App::new();
     app.handle_key(KeyCode::Char('2'));
     app.handle_key(KeyCode::Char('/'));
@@ -37,6 +40,7 @@ fn wizard_slash_from_any_screen_lands_on_search() {
 
 #[test]
 fn wizard_view_search_launch_without_query_opens_input() {
+    crate::test_home::isolated_home!();
     use super::app::WizardLaunch;
     let app = App::with_launch(WizardLaunch {
         view: Some(Screen::Search),
@@ -57,6 +61,7 @@ fn screen_parse_accepts_search_aliases() {
 
 #[test]
 fn wizard_store_range_cycles_without_starting_run() {
+    crate::test_home::isolated_home!();
     let mut app = App::new();
     app.handle_key(KeyCode::Char('4'));
     assert_eq!(app.rebuild.hours, 48);
@@ -67,6 +72,7 @@ fn wizard_store_range_cycles_without_starting_run() {
 
 #[test]
 fn wizard_renders_to_test_backend() {
+    crate::test_home::isolated_home!();
     let app = App::new();
     let backend = TestBackend::new(100, 32);
     let mut terminal = Terminal::new(backend).expect("terminal");
@@ -77,6 +83,7 @@ fn wizard_renders_to_test_backend() {
 
 #[test]
 fn test_paste_in_search_mode_appends_text_verbatim() {
+    crate::test_home::isolated_home!();
     let mut app = App::new();
     app.handle_key(KeyCode::Char('/'));
     app.search_input.clear(); // just to be sure
@@ -86,6 +93,7 @@ fn test_paste_in_search_mode_appends_text_verbatim() {
 
 #[test]
 fn test_paste_with_q_does_not_quit() {
+    crate::test_home::isolated_home!();
     let mut app = App::new();
     app.handle_key(KeyCode::Char('/'));
     app.search_input.clear();
@@ -96,6 +104,7 @@ fn test_paste_with_q_does_not_quit() {
 
 #[test]
 fn test_paste_outside_search_mode_does_not_trigger_quit() {
+    crate::test_home::isolated_home!();
     let mut app = App::new();
     app.search_mode = false;
     app.handle_paste("q".to_string());
@@ -104,6 +113,7 @@ fn test_paste_outside_search_mode_does_not_trigger_quit() {
 
 #[test]
 fn test_paste_with_crlf_normalizes_to_lf() {
+    crate::test_home::isolated_home!();
     let mut app = App::new();
     app.handle_key(KeyCode::Char('/'));
     app.search_input.clear();
@@ -213,6 +223,7 @@ fn truncate_at_boundary_keeps_whole_tokens() {
 
 #[test]
 fn test_paste_with_ansi_escape_treated_as_text() {
+    crate::test_home::isolated_home!();
     let mut app = App::new();
     app.handle_key(KeyCode::Char('/'));
     app.search_input.clear();

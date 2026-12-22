@@ -697,6 +697,7 @@ fn markdown_separates_live_open_claims_from_closed_timeline() {
 #[test]
 #[cfg(feature = "app")]
 fn live_window_rejects_stale_dated_touched_files_and_keeps_unadmitted() {
+    crate::test_home::isolated_home!();
     let root = migration_test_root("live-window");
     let _ = fs::remove_dir_all(&root);
 

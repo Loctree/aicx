@@ -1651,12 +1651,16 @@ fn try_lexical_search_native(
 
     let (gen_dir, manifest, lexical) = open_current_lexical_generation(store_root)?;
 
+    let mut coverage_generation = SearchCoverageGeneration::new(&gen_dir, &manifest);
+    load_search_activity(store_root, &mut coverage_generation, candidate_filters)?;
     let retrieval_filters = SemanticRetrievalFilters {
         kind: kind_filter,
         frame_kind: frame_kind_filter,
         project: project_filter,
         agent: candidate_filters.and_then(|filters| filters.agent.as_deref()),
-        date: candidate_filters.and_then(candidate_exact_date),
+        // Even a single day is an overlap query. A scalar equality term
+        // rejects other date encodings and sessions spanning that day.
+        date: None,
         candidate_filters,
     };
     let filters = hybrid_filters(retrieval_filters);
@@ -1709,8 +1713,9 @@ fn try_lexical_search_native(
         .into_iter()
         .filter(|hit| {
             metadata_matches_filters(&hit.metadata, &filters)
-                && candidate_filters
-                    .is_none_or(|f| semantic_candidate_metadata_matches(&hit.metadata, f))
+                && candidate_filters.is_none_or(|f| {
+                    published_candidate_matches(&hit.metadata, f, coverage_generation.as_ref())
+                })
         })
         .collect();
 
@@ -1722,14 +1727,7 @@ fn try_lexical_search_native(
             hit.metadata
                 .get("project")
                 .and_then(serde_json::Value::as_str)
-                .is_some_and(|stored| {
-                    stored.eq_ignore_ascii_case(project)
-                        || crate::legacy_archive::project_filter_matches(
-                            stored.split_once('/').map(|(o, _)| o).unwrap_or(""),
-                            stored.split_once('/').map(|(_, r)| r).unwrap_or(stored),
-                            project,
-                        )
-                })
+                .is_some_and(|stored| search_project_matches(stored, project))
         });
     }
 
@@ -1863,7 +1861,7 @@ fn try_lexical_search_native(
             retrieval_status,
         },
         boundary,
-        coverage_generation: SearchCoverageGeneration::new(&gen_dir, &manifest),
+        coverage_generation,
     })
 }
 
@@ -2540,7 +2538,9 @@ fn try_semantic_search_native(
         frame_kind: frame_kind_filter,
         project: scope.retrieval_project_filter,
         agent: candidate_filters.and_then(|filters| filters.agent.as_deref()),
-        date: candidate_filters.and_then(candidate_exact_date),
+        // Even a single day is an overlap query. A scalar equality term
+        // rejects other date encodings and sessions spanning that day.
+        date: None,
         candidate_filters,
     };
 
@@ -2614,6 +2614,15 @@ fn try_semantic_search_native(
             }
         }
     }
+    // The global source publisher writes the catalog coverage receipt.
+    let mut coverage_generation = if scope.index_project.is_none() {
+        manifest
+            .as_ref()
+            .and_then(|manifest| SearchCoverageGeneration::new(path.parent()?, manifest))
+    } else {
+        None
+    };
+    load_search_activity(store_root, &mut coverage_generation, candidate_filters)?;
     let filters = hybrid_filters(retrieval_filters);
     let extra_filter_active = candidate_filters.is_some_and(supported_candidate_filter_active);
     let query_result = match hybrid.query_hybrid_with_budget_and_filter(
@@ -2626,8 +2635,9 @@ fn try_semantic_search_native(
         aicx_retrieve::DEFAULT_FILTER_REFILL_BUDGET,
         extra_filter_active,
         |metadata| {
-            candidate_filters
-                .is_none_or(|filters| semantic_candidate_metadata_matches(metadata, filters))
+            candidate_filters.is_none_or(|filters| {
+                published_candidate_matches(metadata, filters, coverage_generation.as_ref())
+            })
         },
     ) {
         Ok(result) => result,
@@ -2666,14 +2676,6 @@ fn try_semantic_search_native(
     };
 
     let retrieval_status = manifest.as_ref().map(HybridRetrievalStatus::from);
-    // The global source publisher writes the catalog coverage receipt.
-    let coverage_generation = if scope.index_project.is_none() {
-        manifest
-            .as_ref()
-            .and_then(|manifest| SearchCoverageGeneration::new(path.parent()?, manifest))
-    } else {
-        None
-    };
     let scanned = boundary.examined;
     let mut results: Vec<FuzzyResult> = hits
         .into_iter()
@@ -3548,20 +3550,68 @@ fn supported_candidate_filter_active(filters: &SemanticSearchFilters) -> bool {
         || filters.hours_cutoff.is_some()
 }
 
-fn candidate_exact_date(filters: &SemanticSearchFilters) -> Option<&str> {
-    match (filters.date_lo.as_deref(), filters.date_hi.as_deref()) {
-        (Some(lo), Some(hi)) if lo == hi => Some(lo),
-        _ => None,
+fn search_project_matches(stored: &str, project: &str) -> bool {
+    let (org, repo) = stored.split_once('/').unwrap_or(("", stored));
+    stored.eq_ignore_ascii_case(project)
+        || crate::legacy_archive::project_filter_matches(org, repo, project)
+}
+
+fn load_search_activity(
+    home: &Path,
+    generation: &mut Option<SearchCoverageGeneration>,
+    filters: Option<&SemanticSearchFilters>,
+) -> Result<(), SemanticError> {
+    if let Some(generation) = generation
+        && filters
+            .is_some_and(|f| f.date_lo.is_some() || f.date_hi.is_some() || f.hours_cutoff.is_some())
+    {
+        generation
+            .load_activity(home)
+            .map_err(|error| index_query_error(home, error))?;
     }
+    Ok(())
+}
+
+fn published_candidate_matches(
+    metadata: &serde_json::Value,
+    filters: &SemanticSearchFilters,
+    generation: Option<&SearchCoverageGeneration>,
+) -> bool {
+    let agent = metadata.get("agent").and_then(serde_json::Value::as_str);
+    if let (Some(generation), Some(agent), Some(session)) = (
+        generation,
+        agent,
+        metadata
+            .get("session_id")
+            .and_then(serde_json::Value::as_str),
+    ) && let Some(span) = generation.activity(&format!("{agent}:{session}"))
+    {
+        return candidate_scope_matches(Some(agent), None, Some(span), filters);
+    }
+    semantic_candidate_metadata_matches(metadata, filters)
 }
 
 fn semantic_candidate_metadata_matches(
     metadata: &serde_json::Value,
     filters: &SemanticSearchFilters,
 ) -> bool {
+    candidate_scope_matches(
+        metadata.get("agent").and_then(serde_json::Value::as_str),
+        metadata.get("date").and_then(serde_json::Value::as_str),
+        None,
+        filters,
+    )
+}
+
+fn candidate_scope_matches(
+    stored_agent: Option<&str>,
+    stored_date: Option<&str>,
+    span: Option<(&str, &str)>,
+    filters: &SemanticSearchFilters,
+) -> bool {
     if let Some(agent) = filters.agent.as_deref() {
         let canonical = canonical_agent_slug(agent);
-        if metadata.get("agent").and_then(serde_json::Value::as_str) != Some(canonical.as_str()) {
+        if stored_agent != Some(canonical.as_str()) {
             return false;
         }
     }
@@ -3571,26 +3621,30 @@ fn semantic_candidate_metadata_matches(
     if !date_filter_active {
         return true;
     }
-    let Some(raw_date) = metadata.get("date").and_then(serde_json::Value::as_str) else {
+    // Closed UTC day intervals overlap iff neither ends before the other starts.
+    let Some((first, last)) = span.or_else(|| stored_date.map(|day| (day, day))) else {
         return false;
     };
-    let date = raw_date.replace('-', "");
+    // A catalog start after the publication bound leaves no covered days.
+    if first > last {
+        return false;
+    }
     let normalize = |value: &str| value.replace('-', "");
 
     if filters.date_lo.is_some() || filters.date_hi.is_some() {
         filters
             .date_lo
             .as_deref()
-            .is_none_or(|lo| date >= normalize(lo))
+            .is_none_or(|lo| normalize(last) >= normalize(lo))
             && filters
                 .date_hi
                 .as_deref()
-                .is_none_or(|hi| date <= normalize(hi))
+                .is_none_or(|hi| normalize(first) <= normalize(hi))
     } else {
         filters
             .hours_cutoff
             .as_deref()
-            .is_none_or(|cutoff| date >= normalize(cutoff))
+            .is_none_or(|cutoff| normalize(last) >= normalize(cutoff))
     }
 }
 
@@ -3631,6 +3685,7 @@ pub struct PublishedSearch {
 }
 
 pub struct PublishedHits {
+    coverage_scope: Option<PublishedSearch>,
     pub filtered: FilteredSemanticOutcome,
     pub dense_failure: Option<&'static str>,
     coverage_generation: Option<SearchCoverageGeneration>,
@@ -3647,7 +3702,12 @@ impl PublishedHits {
         }
         let backend = self.filtered.outcome.backend_label;
         match &self.coverage_generation {
-            Some(generation) => search_coverage_for_generation(aicx_home, generation, backend),
+            Some(generation) => search_coverage_for_generation(
+                aicx_home,
+                generation,
+                backend,
+                self.coverage_scope.as_ref(),
+            ),
             None => SearchCoverage::unbound(backend),
         }
     }
@@ -3662,6 +3722,29 @@ impl PublishedHits {
 }
 
 impl PublishedSearch {
+    // A missing session has no score or frame to filter. Only apply the
+    // request predicates that can be established from the catalog.
+    pub(crate) fn covers_entry(
+        &self,
+        entry: &crate::catalog::CatalogEntry,
+        span: Option<(&str, &str)>,
+    ) -> bool {
+        candidate_scope_matches(
+            Some(&entry.agent),
+            entry.date.as_deref(),
+            span,
+            &self.filters,
+        ) && (self.projects.is_empty()
+            || self.projects.iter().any(|project| {
+                project.as_deref().is_none_or(|filter| {
+                    entry
+                        .project
+                        .as_deref()
+                        .is_some_and(|stored| search_project_matches(stored, filter))
+                })
+            }))
+    }
+
     pub fn retrieve(&self, query: &str) -> Result<PublishedHits, SemanticError> {
         validate_search_frame_kind(self.frame)?;
         if query.trim().is_empty() || query.contains('\0') {
@@ -3684,6 +3767,9 @@ impl PublishedSearch {
                 filtered.outcome.results.retain(|hit| hit.kind == kind);
             }
             Ok::<_, SemanticError>(PublishedHits {
+                coverage_scope: (supported_candidate_filter_active(filters)
+                    || self.projects.iter().any(Option::is_some))
+                .then(|| self.clone()),
                 filtered,
                 dense_failure: None,
                 coverage_generation,
@@ -3906,7 +3992,15 @@ fn search_filtered_with_generation(
 
     let examined = results.len();
     let quality_filtered = apply_default_semantic_quality(results, query, frame_kind_filter);
-    let filtered = apply_semantic_post_filters(quality_filtered, post_filters);
+    // Both candidate paths already checked activity. Reapplying date bounds
+    // to the single display date would discard overlapping sessions.
+    let filtered = apply_semantic_post_filters(
+        quality_filtered,
+        &SemanticSearchFilters {
+            score_min: post_filters.score_min,
+            ..Default::default()
+        },
+    );
     let matched = filtered.len();
     let diagnostic = partial_pushdown_diagnostic(
         post_filters.is_active() || default_search_quality_active(frame_kind_filter),
@@ -4747,7 +4841,6 @@ fn inject_index_snapshot_observation(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::OsString;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
@@ -5637,60 +5730,7 @@ mod tests {
     }
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::sync::{Mutex, MutexGuard, OnceLock};
     use std::time::{SystemTime, UNIX_EPOCH};
-
-    static SEARCH_TEST_AICX_HOME_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-
-    struct SearchTestAicxHomeGuard {
-        previous: Option<OsString>,
-        dir: PathBuf,
-        _guard: MutexGuard<'static, ()>,
-    }
-
-    impl Drop for SearchTestAicxHomeGuard {
-        fn drop(&mut self) {
-            match &self.previous {
-                Some(previous) => {
-                    // SAFETY: tests that mutate AICX_HOME are serialized by
-                    // SEARCH_TEST_AICX_HOME_LOCK for the guard lifetime.
-                    unsafe { std::env::set_var("AICX_HOME", previous) };
-                }
-                None => {
-                    // SAFETY: tests that mutate AICX_HOME are serialized by
-                    // SEARCH_TEST_AICX_HOME_LOCK for the guard lifetime.
-                    unsafe { std::env::remove_var("AICX_HOME") };
-                }
-            }
-            let _ = fs::remove_dir_all(&self.dir);
-        }
-    }
-
-    fn set_search_test_aicx_home(label: &str) -> SearchTestAicxHomeGuard {
-        let guard = SEARCH_TEST_AICX_HOME_LOCK
-            .get_or_init(|| Mutex::new(()))
-            .lock()
-            .expect("search AICX_HOME test lock");
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system clock before unix epoch")
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "aicx-search-engine-{label}-{}-{nanos}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create isolated search AICX_HOME");
-        let previous = std::env::var_os("AICX_HOME");
-        // SAFETY: guarded by SEARCH_TEST_AICX_HOME_LOCK for the full
-        // lifetime of the returned guard.
-        unsafe { std::env::set_var("AICX_HOME", &dir) };
-        SearchTestAicxHomeGuard {
-            previous,
-            dir,
-            _guard: guard,
-        }
-    }
 
     fn coverage_test_chunk(id: &str, session_id: &str, text: &str) -> aicx_retrieve::ChunkRef {
         aicx_retrieve::ChunkRef {
@@ -6005,13 +6045,13 @@ mod tests {
 
     #[test]
     fn fail_fast_carries_actionable_recommendation() {
-        let home = set_search_test_aicx_home("fail-fast");
+        let home = crate::test_home::isolated_home!();
         // In any test environment we either lack the feature flag, lack a
         // hydrated embedder, or lack a built index. The function must
         // never panic, and the typed error must carry both a non-empty
         // `reason` AND a non-empty `recommendation` so the operator
         // knows what to do next.
-        let result = try_semantic_search(&home.dir, "any query", 10, &[None], None, None);
+        let result = try_semantic_search(&home, "any query", 10, &[None], None, None);
 
         match result {
             Err(err) => {
@@ -6044,6 +6084,7 @@ mod tests {
 
     #[test]
     fn lock_timeout_is_index_busy_not_corrupt() {
+        crate::test_home::isolated_home!();
         let err = index_query_error(
             Path::new("/tmp/aicx/indexed/_all/embeddings.ndjson"),
             anyhow::anyhow!("timed out acquiring shared lock: /tmp/aicx/locks/lance.lock"),

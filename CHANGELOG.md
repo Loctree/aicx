@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
+### Fixed
+
+- A single `search --date YYYY-MM-DD` now matches the same sessions as an
+  inclusive range with both endpoints set to that day.
+
+- Published search hits and coverage use inclusive UTC day overlap. A session
+  spans its catalog day through its latest signal frame, including intervening
+  days. Compact and dashed dates count equally, including in older indexes.
+  If a deferred session has no known last day, coverage includes it from
+  its start through the index generation's UTC publication day, inclusive.
+
+- Doctor warns when CURRENT contains deferred sources and reports how many
+  still use a prior extract. It lists size and parse failures separately.
+  Search coverage reports deferrals for the requested projects, agents and dates.
+- Store-dependent tests run with isolated homes so parallel runs cannot
+  redirect each other to the operator’s store.
+
 ### Changed
 
 - Search reports coverage for the generation that returned the results.

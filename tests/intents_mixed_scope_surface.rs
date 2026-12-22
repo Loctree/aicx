@@ -195,6 +195,7 @@ fn extract(root: &Path, frame_kind: aicx::timeline::FrameKind) -> IntentExtracti
 /// file runs against an empty result — green logic, silent fixture.
 #[test]
 fn fixture_paths_are_json_escaped() {
+    test_home::isolated_home!();
     let windows_like = Path::new(r"C:\Users\user\workspaces\olive");
     let escaped = json_path(windows_like);
     assert_eq!(escaped, r"C:\\Users\\user\\workspaces\\olive");
@@ -221,6 +222,7 @@ fn fixture_paths_are_json_escaped() {
 
 #[test]
 fn mixed_session_fleet_turns_never_leak_into_olive_intents() {
+    test_home::isolated_home!();
     let root = unique_root("mixed");
     let _guard = HomeGuard::set(&root);
     let olive = make_repo(&root, "olive");
@@ -349,6 +351,7 @@ fn write_plain_wrapper_rollout(root: &Path, olive: &Path) -> String {
 /// operator utterance (regression R4).
 #[test]
 fn guardian_wrapper_prompts_produce_no_operator_intents() {
+    test_home::isolated_home!();
     let root = unique_root("guardian");
     let _guard = HomeGuard::set(&root);
     let olive = make_repo(&root, "olive");
@@ -402,6 +405,7 @@ fn guardian_wrapper_prompts_produce_no_operator_intents() {
 /// forces the census path with `hours: 0`) cannot see.
 #[test]
 fn index_lane_falls_back_to_census_for_mixed_and_drops_guardian() {
+    test_home::isolated_home!();
     let root = unique_root("indexlane");
     let _guard = HomeGuard::set(&root);
     let olive = make_repo(&root, "olive");
@@ -541,6 +545,7 @@ fn write_unresolved_foreign_rollout(root: &Path, olive: &Path) -> String {
 /// session must not be over-convicted as mixed either.
 #[test]
 fn unresolved_foreign_window_inherits_nothing_in_any_lane() {
+    test_home::isolated_home!();
     let root = unique_root("unresolved");
     let _guard = HomeGuard::set(&root);
     let olive = make_repo(&root, "olive");
@@ -684,6 +689,7 @@ fn write_unplaced_only_rollout(root: &Path, olive: &Path) -> String {
 /// now named, the answer is not complete, and `continuity` refuses.
 #[test]
 fn a_window_of_only_unplaced_work_is_reported_and_refused() {
+    test_home::isolated_home!();
     let root = unique_root("unplacedonly");
     let _guard = HomeGuard::set(&root);
     let olive = make_repo(&root, "olive");
@@ -789,6 +795,7 @@ fn rewrite_catalog_rows(aicx_home: &Path, mut transform: impl FnMut(&mut serde_j
 /// The lanes that open the rollout must establish provenance themselves.
 #[test]
 fn cold_catalog_rows_still_exclude_guardian_sessions_in_both_lanes() {
+    test_home::isolated_home!();
     let root = unique_root("coldguardian");
     let _guard = HomeGuard::set(&root);
     let olive = make_repo(&root, "olive");
@@ -883,6 +890,7 @@ fn cold_catalog_rows_still_exclude_guardian_sessions_in_both_lanes() {
 /// that leaves none of its frames to carry the provenance.
 #[test]
 fn source_resolved_guardians_stay_out_of_mixed_scope_telemetry() {
+    test_home::isolated_home!();
     let root = unique_root("guardianscope");
     let _guard = HomeGuard::set(&root);
     let olive = make_repo(&root, "olive");
@@ -947,6 +955,7 @@ fn source_resolved_guardians_stay_out_of_mixed_scope_telemetry() {
 /// answer while a whole session had silently vanished from it.
 #[test]
 fn index_lane_reports_sessions_it_could_not_re_source() {
+    test_home::isolated_home!();
     let root = unique_root("resourcefail");
     let _guard = HomeGuard::set(&root);
     let olive = make_repo(&root, "olive");
@@ -1006,6 +1015,7 @@ fn index_lane_reports_sessions_it_could_not_re_source() {
 /// index was built carries another repo's frames into the answer.
 #[test]
 fn index_lane_re_source_reapplies_the_project_filter() {
+    test_home::isolated_home!();
     let root = unique_root("resourceproject");
     let _guard = HomeGuard::set(&root);
     let olive = make_repo(&root, "olive");
@@ -1073,6 +1083,7 @@ fn index_lane_re_source_reapplies_the_project_filter() {
 /// inheriting the catalog project on evidence that had been filtered away.
 #[test]
 fn whole_session_scope_is_judged_before_the_frame_kind_filter() {
+    test_home::isolated_home!();
     let root = unique_root("scopebeforekind");
     let _guard = HomeGuard::set(&root);
     let olive = make_repo(&root, "olive");
@@ -1107,6 +1118,7 @@ fn whole_session_scope_is_judged_before_the_frame_kind_filter() {
 /// frames inherit the cataloged project on evidence nobody can see.
 #[test]
 fn a_hidden_baseline_cannot_silence_mixed_scope() {
+    test_home::isolated_home!();
     let root = unique_root("hiddenbaseline");
     let _guard = HomeGuard::set(&root);
     let olive = make_repo(&root, "olive");
@@ -1161,6 +1173,7 @@ fn a_hidden_baseline_cannot_silence_mixed_scope() {
 /// has to say so.
 #[test]
 fn index_lane_counts_flagged_chunks_with_no_catalog_row() {
+    test_home::isolated_home!();
     let root = unique_root("resourceunmatched");
     let _guard = HomeGuard::set(&root);
     let olive = make_repo(&root, "olive");
@@ -1301,6 +1314,7 @@ fn write_foreign_only_rollout(root: &Path, olive: &Path, fleet: &Path) -> String
 /// serve whole, in every lane, and without publishing the cataloged path.
 #[test]
 fn a_session_rescoped_wholesale_to_one_foreign_checkout_is_reported() {
+    test_home::isolated_home!();
     let root = unique_root("foreignonly");
     let _guard = HomeGuard::set(&root);
     let olive = make_repo(&root, "olive");
@@ -1446,3 +1460,6 @@ fn a_session_rescoped_wholesale_to_one_foreign_checkout_is_reported() {
     drop(_guard);
     let _ = fs::remove_dir_all(&root);
 }
+
+#[path = "../src/test_home.rs"]
+mod test_home;

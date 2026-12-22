@@ -2206,7 +2206,8 @@ pub(crate) async fn check_steer_lance(base: &Path) -> CheckResult {
         };
     }
 
-    match aicx_retrieve::TantivyAdapter::open_existing(generation) {
+    let warning = crate::source_index::source_coverage_warning(base, &generation);
+    let mut result = match aicx_retrieve::TantivyAdapter::open_existing(generation) {
         Ok(count) => CheckResult {
             name: "steer_current_metadata".to_string(),
             severity: Severity::Green,
@@ -2229,7 +2230,15 @@ pub(crate) async fn check_steer_lance(base: &Path) -> CheckResult {
                 recommendation: Some(recommendation.to_string()),
             }
         }
+    };
+    if let Some(warning) = warning {
+        result.detail.push_str(&format!("; {warning}"));
+        if result.severity == Severity::Green {
+            result.severity = Severity::Warning;
+            result.recommendation = Some("Maintenance retries changed sources. Check skipped sources and run `aicx index` after correcting them.".into());
+        }
     }
+    result
 }
 
 pub(crate) fn check_steer_bm25(base: &Path) -> CheckResult {
@@ -2760,6 +2769,7 @@ mod fast_health_budget_tests {
 
     #[test]
     fn fast_pass_respects_the_fs_call_budget_and_degrades_to_unknown() {
+        crate::test_home::isolated_home!();
         // red-first instrumentation: with a budget far below the tree
         // size the fast pass must stop traversing (bounded call count) and
         // refuse to certify — unknown, never a silent full scan.
@@ -2795,6 +2805,7 @@ mod fast_health_budget_tests {
 
     #[test]
     fn fast_pass_fully_verifies_small_stores_within_budget() {
+        crate::test_home::isolated_home!();
         let base = fixture("small", 2, 3);
         let mut budget = FsBudget::new(FAST_HEALTH_FS_BUDGET);
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -2816,6 +2827,7 @@ mod fast_health_budget_tests {
 
     #[test]
     fn fast_pass_missing_sampled_sidecar_fails_closed_to_warning() {
+        crate::test_home::isolated_home!();
         let base = fixture("missing-sidecar", 1, 3);
         // Remove one sidecar: the sampled invariant must degrade, not shrug.
         let victim = base
