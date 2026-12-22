@@ -511,7 +511,7 @@ pub fn index_path(project: Option<&str>) -> Result<PathBuf> {
     Ok(index_path_for(&base, project))
 }
 
-fn index_path_for(base: &Path, project: Option<&str>) -> PathBuf {
+pub(crate) fn index_path_for(base: &Path, project: Option<&str>) -> PathBuf {
     // Keep the vector index inside the operator-owned AICX home so build,
     // status, and search all agree.
     let index_root = base.join(INDEX_DIR_NAME);
@@ -538,7 +538,7 @@ pub fn index_bucket_name(project: Option<&str>) -> String {
 }
 
 /// Subdirectory of the hybrid root holding one directory per build generation.
-const HYBRID_GENERATIONS_DIR_NAME: &str = "generations";
+pub(crate) const HYBRID_GENERATIONS_DIR_NAME: &str = "generations";
 /// Pointer file at the hybrid root naming the published generation directory.
 /// Written last (tmp + atomic rename), so an interrupted build never becomes
 /// current — see [`resolve_hybrid_generation_dir`].
@@ -966,7 +966,7 @@ pub fn publish_source_lexical_generation_with_policy(
         chunks,
         source_fingerprint,
         policy_fingerprint,
-        |manifest| {
+        |(manifest, _)| {
             if policy_fingerprint.is_some() {
                 anyhow::ensure!(
                     crate::source_index::generation_freshness(manifest) == "current",
@@ -982,7 +982,7 @@ pub(crate) fn publish_source_lexical_generation_checked(
     chunks: &[aicx_retrieve::ChunkRef],
     source_fingerprint: &str,
     policy_fingerprint: Option<&str>,
-    validate: impl FnOnce(&aicx_retrieve::Manifest) -> Result<()>,
+    validate: impl FnOnce((&aicx_retrieve::Manifest, &Path)) -> Result<()>,
 ) -> Result<aicx_retrieve::Manifest> {
     use aicx_retrieve::{LexicalIndex, Manifest, TantivyAdapter};
 
@@ -1046,7 +1046,7 @@ pub(crate) fn publish_source_lexical_generation_checked(
     };
     carry_forward_dense_artifacts(&previous_dir, &generation_dir, &mut manifest);
     manifest.write_to_path(&generation_dir.join("manifest.json"))?;
-    validate(&manifest)?;
+    validate((&manifest, &generation_dir))?;
     publish_hybrid_generation(&hybrid_root, &generation_dir)?;
     Ok(manifest)
 }
@@ -1086,7 +1086,7 @@ pub fn publish_source_hybrid_generation_with_contract(
         fingerprint,
         input_contract,
         policy_fingerprint,
-        |manifest| {
+        |(manifest, _)| {
             if input_contract.is_some() {
                 anyhow::ensure!(
                     crate::source_index::generation_freshness(manifest) == "current",
@@ -1107,7 +1107,7 @@ pub(crate) fn publish_source_hybrid_generation_checked<
     fingerprint: &aicx_retrieve::EmbedderFingerprint,
     input_contract: Option<&str>,
     policy_fingerprint: Option<&str>,
-    validate: impl FnOnce(&aicx_retrieve::Manifest) -> Result<()>,
+    validate: impl FnOnce((&aicx_retrieve::Manifest, &Path)) -> Result<()>,
 ) -> Result<aicx_retrieve::Manifest> {
     use aicx_retrieve::{
         HybridIndex, Manifest, MmapDenseAdapter, ReciprocalRankFusion, TantivyAdapter,
@@ -1191,7 +1191,7 @@ pub(crate) fn publish_source_hybrid_generation_checked<
             manifest.schema_version = "3.0".into();
         }
         manifest.write_to_path(&generation_dir.join("manifest.json"))?;
-        validate(&manifest)?;
+        validate((&manifest, &generation_dir))?;
         Ok(manifest)
     })();
     let manifest = manifest.inspect_err(|_| {

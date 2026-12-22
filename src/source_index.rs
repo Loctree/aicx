@@ -28,6 +28,7 @@ use crate::catalog::CatalogEntry;
 use crate::progress::{Heartbeat, NoopReporter, Phase, Reporter};
 use crate::timeline::{FrameKind, TimelineEntry};
 
+mod bounded;
 mod semantic;
 use semantic::embed_chunks_for_semantic;
 pub use semantic::{
@@ -95,6 +96,10 @@ const PARSE_STATE_RELPATH: &str = "indexed/_all/source_parse_state.v1.json";
 /// partial reads and time-dependent timestamp inference are never cacheable.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) enum ConversationCoverage {
+    WithDetails {
+        base: Box<ConversationCoverage>,
+        details: CoverageDetails,
+    },
     CompleteVisible,
     BoundedProjection {
         skipped_records: usize,
@@ -107,7 +112,70 @@ pub(crate) enum ConversationCoverage {
 
 impl ConversationCoverage {
     pub(crate) fn cacheable(&self) -> bool {
-        matches!(self, Self::CompleteVisible | Self::BoundedProjection { .. })
+        matches!(
+            self.base(),
+            Self::CompleteVisible | Self::BoundedProjection { .. }
+        )
+    }
+
+    pub(crate) fn base(&self) -> &Self {
+        match self {
+            Self::WithDetails { base, .. } => base,
+            state => state,
+        }
+    }
+
+    fn with_details(self, extra: CoverageDetails) -> Self {
+        if extra == CoverageDetails::default() {
+            return self;
+        }
+        let (base, mut details) = match self {
+            Self::WithDetails { base, details } => (base, details),
+            state => {
+                let prior = state.details();
+                (Box::new(state), prior)
+            }
+        };
+        details.merge(&extra);
+        Self::WithDetails { base, details }
+    }
+
+    fn recorded(self) -> Self {
+        if matches!(self, Self::WithDetails { .. }) {
+            self
+        } else {
+            let details = self.details();
+            Self::WithDetails {
+                base: Box::new(self),
+                details,
+            }
+        }
+    }
+
+    fn published_details(&self) -> CoverageDetails {
+        match self {
+            Self::CompleteVisible => CoverageDetails::uncertain("legacy_text_coverage"),
+            _ => self.details(),
+        }
+    }
+
+    pub(crate) fn details(&self) -> CoverageDetails {
+        match self {
+            Self::WithDetails { details, .. } => details.clone(),
+            Self::BoundedProjection { skipped_records } => CoverageDetails {
+                partial_records: BTreeMap::from([(
+                    "record_limit_or_legacy_projection".into(),
+                    *skipped_records,
+                )])
+                .into_iter()
+                .filter(|(_, count)| *count != 0)
+                .collect(),
+                ..CoverageDetails::default()
+            },
+            Self::LegacyUnknown => CoverageDetails::uncertain("legacy_coverage"),
+            Self::Uncacheable => CoverageDetails::uncertain("incomplete_or_unstable_parse"),
+            Self::CompleteVisible => CoverageDetails::default(),
+        }
     }
 
     fn with_omitted_frames(self, omitted_frames: usize) -> Self {
@@ -115,6 +183,11 @@ impl ConversationCoverage {
             return self;
         }
         let skipped_records = match self {
+            Self::WithDetails { base, details } => {
+                return base
+                    .with_omitted_frames(omitted_frames)
+                    .with_details(details);
+            }
             Self::CompleteVisible => omitted_frames,
             Self::BoundedProjection { skipped_records } => {
                 skipped_records.saturating_add(omitted_frames)
@@ -125,7 +198,8 @@ impl ConversationCoverage {
     }
 
     pub(crate) fn receipt_label(&self) -> String {
-        match self {
+        match self.base() {
+            Self::WithDetails { .. } => unreachable!("base coverage"),
             Self::CompleteVisible => "complete_visible".to_string(),
             Self::BoundedProjection { skipped_records } => {
                 format!("bounded_projection:skipped_records={skipped_records}")
@@ -180,20 +254,152 @@ pub struct SourceIndexReport {
     pub skipped_by_agent: BTreeMap<String, usize>,
 }
 
-/// Honest corpus coverage attached to every CLI search surface.
-///
-/// `scanned_sessions` is the number of catalog sessions present in the
-/// published CURRENT lexical generation. `total_sessions` is the durable
-/// catalog size. Missing rows are grouped by extractor so an empty result
-/// cannot silently hide an unreadable agent source.
-#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+/// Counts only. The coverage payload never carries session text or paths.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct CoverageDetails {
+    pub(crate) partial_records: BTreeMap<String, usize>,
+    pub(crate) truncated: BTreeMap<String, usize>,
+    pub(crate) uncertain: BTreeMap<String, usize>,
+}
+
+impl CoverageDetails {
+    fn uncertain(reason: &str) -> Self {
+        Self {
+            uncertain: BTreeMap::from([(reason.to_string(), 1)]),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn merge(&mut self, other: &Self) {
+        for (target, source) in [
+            (&mut self.partial_records, &other.partial_records),
+            (&mut self.truncated, &other.truncated),
+            (&mut self.uncertain, &other.uncertain),
+        ] {
+            for (reason, count) in source {
+                *target.entry(reason.clone()).or_default() += count;
+            }
+        }
+    }
+}
+
+/// Corpus and retrieval coverage shared by the search surfaces.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SearchCoverage {
     pub scanned_sessions: usize,
     pub total_sessions: usize,
     pub skipped: BTreeMap<String, usize>,
+    backend: Option<&'static str>,
+    generation_id: Option<String>,
+    scanned_files: Option<usize>,
+    details: CoverageDetails,
+    partial_sessions: usize,
+    empty_sessions: usize,
+    candidate_pool: Option<crate::search_engine::FilterPushdownDiagnostic>,
+    result_limit: Option<ResultLimitCoverage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResultLimitCoverage {
+    requested: usize,
+    eligible: usize,
+}
+
+impl Serialize for SearchCoverage {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        let pool = self.candidate_pool.as_ref();
+        let limit = self.result_limit.as_ref();
+        let mut value = serde_json::json!({
+            "scanned_sessions": self.scanned_sessions,
+            "total_sessions": self.total_sessions,
+            "skipped": self.skipped,
+            "status": self.status(),
+            "empty_sessions": self.empty_sessions,
+            "skipped_sources": {
+                "count": self.skipped.values().sum::<usize>(),
+                "reasons": self.skipped,
+            },
+            "partial_reads": {
+                "count": self.partial_sessions,
+                "skipped_records": self.details.partial_records.values().sum::<usize>(),
+                "reasons": self.details.partial_records,
+            },
+            "truncations": {
+                "count": self.details.truncated.values().sum::<usize>(),
+                "reasons": self.details.truncated,
+            },
+            "uncertain": self.details.uncertain,
+            "candidate_pool": {
+                "bounded": pool.is_some(),
+                "examined": pool.map_or(0, |pool| pool.examined),
+                "cap": pool.map(|pool| pool.examined),
+                "reason": pool.map(|pool| pool.kind),
+            },
+            "result_limit": {
+                "limit": limit.map_or(0, |limit| limit.requested),
+                "applied": limit.is_some_and(|limit| limit.eligible > limit.requested),
+                "available": limit.filter(|_| pool.is_none()).map(|limit| limit.eligible),
+            },
+        });
+        if let Some(backend) = self.backend {
+            value["backend"] = serde_json::json!(backend);
+        }
+        if let Some(generation_id) = &self.generation_id {
+            value["generation_id"] = serde_json::json!(generation_id);
+        }
+        if let Some(scanned_files) = self.scanned_files {
+            value["scanned_files"] = serde_json::json!(scanned_files);
+        }
+        value.serialize(serializer)
+    }
 }
 
 impl SearchCoverage {
+    pub(crate) fn unbound(backend: &'static str) -> Self {
+        Self {
+            backend: Some(backend),
+            details: CoverageDetails::uncertain("coverage_not_bound_to_result"),
+            ..Self::default()
+        }
+    }
+
+    pub fn filesystem_fuzzy(scanned_files: usize) -> Self {
+        Self {
+            backend: Some("filesystem_fuzzy"),
+            scanned_files: Some(scanned_files),
+            details: CoverageDetails::uncertain("filesystem_session_coverage_unavailable"),
+            ..Self::default()
+        }
+    }
+
+    /// Explain an IndexNotBuilt error using only the catalog and the failed
+    /// retrieval attempt. A concurrent publication cannot supply coverage.
+    pub fn missing_published_index(aicx_home: &Path) -> Self {
+        let mut coverage = Self {
+            details: CoverageDetails::uncertain("published_index_unavailable"),
+            ..Self::default()
+        };
+        match crate::catalog::read_entries_at(aicx_home) {
+            Ok(entries) => {
+                coverage.total_sessions = entries.len();
+                for entry in entries {
+                    let agent = coverage_agent_key(&entry.agent);
+                    *coverage
+                        .skipped
+                        .entry(format!("{agent}_unindexed"))
+                        .or_default() += 1;
+                }
+            }
+            Err(_) => {
+                coverage.skipped.insert("catalog_unreadable".into(), 1);
+            }
+        }
+        coverage
+    }
+
     pub fn single_session(scanned: bool, agent: &str) -> Self {
         let mut skipped = BTreeMap::new();
         if !scanned {
@@ -203,24 +409,115 @@ impl SearchCoverage {
             scanned_sessions: usize::from(scanned),
             total_sessions: 1,
             skipped,
+            ..Self::default()
         }
     }
 
-    pub fn render_line(&self) -> String {
-        let skipped = if self.skipped.is_empty() {
-            "none".to_string()
+    pub(crate) fn merge_source_details(&mut self, details: &CoverageDetails) {
+        self.partial_sessions += usize::from(!details.partial_records.is_empty());
+        self.details.merge(details);
+    }
+
+    fn status(&self) -> &'static str {
+        if self.skipped.is_empty()
+            && self.details == CoverageDetails::default()
+            && self.candidate_pool.is_none()
+        {
+            "complete"
         } else {
-            self.skipped
+            "incomplete"
+        }
+    }
+
+    pub fn record_query(
+        &mut self,
+        candidate_pool: Option<&crate::search_engine::FilterPushdownDiagnostic>,
+        requested: usize,
+        eligible: usize,
+    ) {
+        self.candidate_pool = candidate_pool.cloned();
+        self.result_limit = Some(ResultLimitCoverage {
+            requested,
+            eligible,
+        });
+    }
+
+    pub fn attach(&self, payload: &str) -> serde_json::Result<String> {
+        let mut value: serde_json::Value = serde_json::from_str(payload)?;
+        value["coverage"] = serde_json::to_value(self)?;
+        serde_json::to_string(&value)
+    }
+
+    pub fn render_line(&self) -> String {
+        fn counts(values: &BTreeMap<String, usize>) -> String {
+            if values.is_empty() {
+                return "none".into();
+            }
+            values
                 .iter()
                 .map(|(reason, count)| format!("{reason}={count}"))
                 .collect::<Vec<_>>()
                 .join(", ")
-        };
-        format!(
-            "scanned {} of {} sessions; skipped: {}",
-            self.scanned_sessions, self.total_sessions, skipped
-        )
+        }
+        let scanned = self.scanned_files.map_or_else(
+            || {
+                format!(
+                    "scanned {} of {} sessions",
+                    self.scanned_sessions, self.total_sessions
+                )
+            },
+            |files| format!("scanned {files} stored files"),
+        );
+        let mut line = format!(
+            "{scanned}; skipped: {}; coverage: {}; partial records: {}; truncated: {}; unknown coverage: {}",
+            counts(&self.skipped),
+            self.status(),
+            counts(&self.details.partial_records),
+            counts(&self.details.truncated),
+            counts(&self.details.uncertain),
+        );
+        if let Some(backend) = self.backend {
+            line.push_str(&format!("; backend: {backend}"));
+        }
+        if let Some(generation_id) = &self.generation_id {
+            line.push_str(&format!("; generation: {generation_id}"));
+        }
+        if self.empty_sessions != 0 {
+            line.push_str(&format!(
+                "; read without searchable text: {}",
+                self.empty_sessions
+            ));
+        }
+        if let Some(pool) = &self.candidate_pool {
+            line.push_str(&format!(
+                "; candidate pool: {} examined={} matched={}",
+                pool.kind, pool.examined, pool.matched
+            ));
+        }
+        if let Some(limit) = &self.result_limit {
+            line.push_str(&format!(
+                "; result limit: requested={} omitted={}",
+                limit.requested,
+                limit.eligible.saturating_sub(limit.requested)
+            ));
+        }
+        line
     }
+}
+
+const COVERAGE_RECEIPT: &str = "source-coverage.v1.json";
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct SourceCoverageReceipt {
+    omitted: BTreeMap<String, String>,
+    empty: BTreeSet<String>,
+    details: BTreeMap<String, CoverageDetails>,
+}
+
+fn read_coverage_receipt(aicx_home: &Path, generation: &Path) -> Option<SourceCoverageReceipt> {
+    let path = generation.join(COVERAGE_RECEIPT);
+    let bytes = crate::source_path::read_bytes_under_aicx_home(aicx_home, &path).ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 /// One stable, source-ordered passage from a catalog session.
@@ -258,6 +555,7 @@ struct SessionDocument {
     source_path: String,
     document_path: PathBuf,
     cache_hit: bool,
+    details: CoverageDetails,
 }
 
 /// Durable per-session parse ledger for true incremental index builds.
@@ -275,6 +573,52 @@ struct SourceParseState {
     #[serde(default)]
     repo_path_ignore_fingerprint: String,
     sessions: BTreeMap<String, SessionParseRecord>,
+}
+
+mod parse_state_coverage {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::{ConversationCoverage, CoverageDetails};
+
+    // Keep the existing ledger field readable by older binaries and clients.
+    // The counters travel in an additive field alongside that receipt.
+    #[derive(Serialize, Deserialize)]
+    struct Fields {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        coverage: Option<ConversationCoverage>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_coverage: Option<CoverageDetails>,
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        coverage: &Option<ConversationCoverage>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let fields = match coverage {
+            Some(ConversationCoverage::WithDetails { base, details }) => Fields {
+                coverage: Some(base.as_ref().clone()),
+                source_coverage: Some(details.clone()),
+            },
+            _ => Fields {
+                coverage: coverage.clone(),
+                source_coverage: None,
+            },
+        };
+        fields.serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<ConversationCoverage>, D::Error> {
+        let fields = Fields::deserialize(deserializer)?;
+        Ok(match (fields.coverage, fields.source_coverage) {
+            (Some(base), Some(details)) => Some(ConversationCoverage::WithDetails {
+                base: Box::new(base),
+                details,
+            }),
+            (coverage, _) => coverage,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -337,7 +681,7 @@ struct SessionParseRecord {
     scope_paths: Vec<String>,
     /// Parser/extract coverage behind the published body. Old ledgers carry no
     /// receipt and therefore cannot authorize a complete indexed answer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(flatten, with = "parse_state_coverage")]
     coverage: Option<ConversationCoverage>,
     /// Whole-session scope report, built before signal projection. Index bodies
     /// cannot reconstruct branches, hidden scopes, or removed tool-call paths.
@@ -815,6 +1159,7 @@ pub fn build_with_mode(
     let mut extracts_written = 0usize;
     let mut distill_docs = 0usize;
     let mut skipped_by_agent = BTreeMap::new();
+    let mut coverage_receipt = SourceCoverageReceipt::default();
     let mut next_state = SourceParseState {
         schema: PARSE_STATE_SCHEMA.to_string(),
         signal_filter_version: SIGNAL_FILTER_VERSION.to_string(),
@@ -849,6 +1194,10 @@ pub fn build_with_mode(
 
     if let Some(loaded) = reused_from_current {
         chunks = loaded;
+        let generation = crate::vector_index::resolve_hybrid_generation_dir(
+            &crate::vector_index::hybrid_root_dir_at(aicx_home, None)?,
+        );
+        coverage_receipt = read_coverage_receipt(aicx_home, &generation).unwrap_or_default();
         sources_reused = selected.len();
         next_state = prior_state;
         for record in next_state.sessions.values() {
@@ -920,6 +1269,9 @@ pub fn build_with_mode(
                         "source_index_skip agent={} session_id={} path={} error={error:#}",
                         entry.agent, entry.session_id, entry.source_path
                     ));
+                    coverage_receipt
+                        .omitted
+                        .insert(session_key, "source_unreadable".into());
                     sources_skipped += 1;
                     *skipped_by_agent.entry(entry.agent.clone()).or_default() += 1;
                     continue;
@@ -935,6 +1287,9 @@ pub fn build_with_mode(
                             entry.session_id,
                             source_path.display()
                         ));
+                        coverage_receipt
+                            .omitted
+                            .insert(session_key, source_failure_reason(&error).into());
                         sources_skipped += 1;
                         *skipped_by_agent.entry(entry.agent.clone()).or_default() += 1;
                         continue;
@@ -963,6 +1318,13 @@ pub fn build_with_mode(
             chunks.extend(indexed.chunk);
             if let Some(record) = indexed.record {
                 next_state.sessions.insert(session_key, record);
+            } else {
+                coverage_receipt.empty.insert(session_key.clone());
+                if indexed.empty_details != CoverageDetails::default() {
+                    coverage_receipt
+                        .details
+                        .insert(session_key, indexed.empty_details);
+                }
             }
         }
         // Parse-time defers are not in `chunks` yet. Put a reusable prior
@@ -1114,53 +1476,90 @@ pub fn build_with_mode(
                 // A partial generation must not match the live corpus digest.
                 format!("deferred:{}", source_fingerprint)
             };
-            let validate_admission = |_: &aicx_retrieve::Manifest| -> Result<()> {
-                // Also exposes this final boundary to progress consumers.
-                let phase = Phase::start(reporter.clone(), "index_admission", None);
-                let checked = (|| -> Result<()> {
-                    let live_ignore =
-                        crate::legacy_archive::load_repo_path_ignore(aicx_home, &user_home)?;
-                    anyhow::ensure!(
-                        live_ignore.fingerprint() == repo_path_ignore_fingerprint,
-                        "privacy policy changed before generation admission; CURRENT retained; retry index"
-                    );
-                    anyhow::ensure!(
-                        crate::source_path::read_bytes_under_aicx_home(aicx_home, &catalog_path)?
-                            == catalog_snapshot,
-                        "source catalog changed before generation admission; CURRENT retained; retry index"
-                    );
-                    anyhow::ensure!(
-                        ScopeLayoutProbe::default().ledger_is_current(&next_state),
-                        "repository scope layout changed before generation admission; CURRENT retained; retry index"
-                    );
-                    let changed: Vec<_> = selected
-                        .iter()
-                        .zip(&source_snapshot)
-                        .filter_map(|(entry, observed)| {
-                            let key = session_state_key(&entry.agent, &entry.session_id);
-                            (!deferred.contains(&key)
-                                && source_observation(entry, &source_allow) != *observed)
-                                .then_some(key)
-                        })
-                        .collect();
-                    if !changed.is_empty() {
-                        return Err(AdmissionSourceDrift(changed).into());
+            let validate_admission =
+                |(_, generation): (&aicx_retrieve::Manifest, &Path)| -> Result<()> {
+                    // Also exposes this final boundary to progress consumers.
+                    let phase = Phase::start(reporter.clone(), "index_admission", None);
+                    let checked = (|| -> Result<()> {
+                        let live_ignore =
+                            crate::legacy_archive::load_repo_path_ignore(aicx_home, &user_home)?;
+                        anyhow::ensure!(
+                            live_ignore.fingerprint() == repo_path_ignore_fingerprint,
+                            "privacy policy changed before generation admission; CURRENT retained; retry index"
+                        );
+                        anyhow::ensure!(
+                            crate::source_path::read_bytes_under_aicx_home(
+                                aicx_home,
+                                &catalog_path
+                            )? == catalog_snapshot,
+                            "source catalog changed before generation admission; CURRENT retained; retry index"
+                        );
+                        anyhow::ensure!(
+                            ScopeLayoutProbe::default().ledger_is_current(&next_state),
+                            "repository scope layout changed before generation admission; CURRENT retained; retry index"
+                        );
+                        let changed: Vec<_> = selected
+                            .iter()
+                            .zip(&source_snapshot)
+                            .filter_map(|(entry, observed)| {
+                                let key = session_state_key(&entry.agent, &entry.session_id);
+                                (!deferred.contains(&key)
+                                    && source_observation(entry, &source_allow) != *observed)
+                                    .then_some(key)
+                            })
+                            .collect();
+                        if !changed.is_empty() {
+                            return Err(AdmissionSourceDrift(changed).into());
+                        }
+                        let mut receipt = coverage_receipt.clone();
+                        for key in &deferred {
+                            if !carried.contains(key) {
+                                receipt.empty.remove(key);
+                                receipt.details.remove(key);
+                                receipt
+                                    .omitted
+                                    .insert(key.clone(), "source_changed_during_read".into());
+                            }
+                        }
+                        for chunk in &chunks {
+                            let details = chunk
+                                .metadata
+                                .get("source_coverage")
+                                .cloned()
+                                .and_then(|value| {
+                                    serde_json::from_value::<CoverageDetails>(value).ok()
+                                })
+                                .unwrap_or_else(|| CoverageDetails::uncertain("legacy_coverage"));
+                            receipt.details.insert(chunk.id.clone(), details);
+                            if carried.contains(&chunk.id) {
+                                receipt
+                                    .details
+                                    .entry(chunk.id.clone())
+                                    .or_default()
+                                    .uncertain
+                                    .insert("source_changed_using_prior_extract".into(), 1);
+                            }
+                        }
+                        write_if_changed(
+                            aicx_home,
+                            &generation.join(COVERAGE_RECEIPT),
+                            &serde_json::to_vec(&receipt)?,
+                        )?;
+                        Ok(())
+                    })();
+                    match &checked {
+                        Ok(()) => {
+                            phase.finish_ok("source snapshot validated");
+                        }
+                        Err(error) if error.downcast_ref::<AdmissionSourceDrift>().is_some() => {
+                            phase.finish_ok("source changes deferred; retrying admission");
+                        }
+                        Err(error) => {
+                            phase.finish_err(error, None);
+                        }
                     }
-                    Ok(())
-                })();
-                match &checked {
-                    Ok(()) => {
-                        phase.finish_ok("source snapshot validated");
-                    }
-                    Err(error) if error.downcast_ref::<AdmissionSourceDrift>().is_some() => {
-                        phase.finish_ok("source changes deferred; retrying admission");
-                    }
-                    Err(error) => {
-                        phase.finish_err(error, None);
-                    }
-                }
-                checked
-            };
+                    checked
+                };
             let candidate = if semantic {
                 let payload = semantic_payload
                     .as_ref()
@@ -1284,6 +1683,7 @@ struct IndexedSession {
     extract_written: bool,
     /// The chunk carries the card.v3 distill block.
     distilled: bool,
+    empty_details: CoverageDetails,
 }
 
 /// Reduce one freshly parsed catalog session to its signal frames, write its
@@ -1318,7 +1718,9 @@ fn index_parsed_session(
         scope,
         unattributed: session_unattributed,
         recency,
+        details,
     } = signal_session(frames, ignore);
+    coverage = coverage.with_details(details);
     let mut indexed = IndexedSession {
         chunk: None,
         record: None,
@@ -1327,9 +1729,11 @@ fn index_parsed_session(
         filtered_frames: raw_frames.saturating_sub(frames.len()),
         extract_written: false,
         distilled: false,
+        empty_details: CoverageDetails::default(),
     };
     // No signal and nothing hidden: no document, nothing to account for.
     if frames.is_empty() && scope.hidden_scopes == 0 {
+        indexed.empty_details = coverage.details();
         return Ok(indexed);
     }
     // Whole-session chunks cannot express per-frame scope, so this flag
@@ -1354,9 +1758,10 @@ fn index_parsed_session(
         None
     } else {
         let rendered = render_extract(entry, &frames);
-        coverage = coverage.with_omitted_frames(rendered.omitted_frames);
+        coverage = extract_coverage(coverage, rendered.omitted_frames);
         let extract = rendered.body;
         if extract.trim().is_empty() {
+            indexed.empty_details = coverage.details();
             return Ok(indexed);
         }
         let extract_path = extract_path_for(aicx_home, &entry.agent, &entry.session_id);
@@ -1395,7 +1800,8 @@ fn index_parsed_session(
             "scope_conflict": session_mixed,
             "scope_unattributed": session_unattributed,
             "session_kind": resolved_kind.clone(),
-            "conversation_coverage": coverage.clone(),
+            "conversation_coverage": coverage.base(),
+            "source_coverage": coverage.details(),
         });
         if let Some(distill) = &distill {
             // card.v3: distill block + flat filter scalars. Reused
@@ -1452,7 +1858,7 @@ fn index_parsed_session(
         session_kind: resolved_kind,
         scope_environment: layout.fingerprint(entry.cwd.as_deref(), &recorded_workdirs),
         scope_paths: recorded_workdirs,
-        coverage: Some(coverage),
+        coverage: Some(coverage.recorded()),
         scope: Some(scope),
         withheld,
         recency,
@@ -1498,42 +1904,81 @@ fn current_dense_stats() -> (String, usize) {
     }
 }
 
-/// Compare the durable catalog with the document identities actually committed
-/// to CURRENT. This intentionally scans the exact id term dictionary rather
-/// than trusting only the manifest count: the count alone cannot say which
-/// extractor has holes.
-pub fn current_search_coverage(aicx_home: &Path) -> SearchCoverage {
+/// Identity of the immutable generation directory used by retrieval.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct SearchCoverageGeneration {
+    directory: PathBuf,
+    generation_id: String,
+    lexical_commit_id: String,
+    lexical_doc_count: usize,
+}
+
+impl SearchCoverageGeneration {
+    pub(crate) fn new(directory: &Path, manifest: &aicx_retrieve::Manifest) -> Option<Self> {
+        // The pre-CURRENT layout stores its artifacts in a mutable root.
+        // Only versioned publication directories bind coverage to retrieval.
+        if directory.parent().and_then(Path::file_name)?
+            != crate::vector_index::HYBRID_GENERATIONS_DIR_NAME
+        {
+            return None;
+        }
+        Some(Self {
+            directory: directory.to_path_buf(),
+            generation_id: manifest.generation_id.clone(),
+            lexical_commit_id: manifest.lexical_commit_id.clone(),
+            lexical_doc_count: manifest.lexical_doc_count,
+        })
+    }
+
+    fn indexed_session_keys(&self) -> Result<HashSet<String>> {
+        use aicx_retrieve::LexicalIndex;
+
+        let manifest =
+            aicx_retrieve::Manifest::read_from_path(&self.directory.join("manifest.json"))?;
+        anyhow::ensure!(
+            manifest.generation_id == self.generation_id,
+            "search generation changed"
+        );
+        let lexical = aicx_retrieve::TantivyAdapter::open_existing(self.directory.clone())?;
+        anyhow::ensure!(
+            lexical.commit_id().0 == self.lexical_commit_id
+                && lexical.doc_count() == self.lexical_doc_count,
+            "search generation lexical index changed"
+        );
+        Ok(lexical.scan_chunk_ids()?.into_iter().collect())
+    }
+}
+
+/// Compare the live catalog with the committed document identities and source
+/// receipt from the generation that served the query.
+pub(crate) fn search_coverage_for_generation(
+    aicx_home: &Path,
+    generation: &SearchCoverageGeneration,
+    backend: &'static str,
+) -> SearchCoverage {
+    let mut coverage = SearchCoverage {
+        backend: Some(backend),
+        generation_id: Some(generation.generation_id.clone()),
+        ..SearchCoverage::default()
+    };
     let entries = match crate::catalog::read_entries_at(aicx_home) {
         Ok(entries) => entries,
         Err(_) => {
-            return SearchCoverage {
-                skipped: BTreeMap::from([("catalog_unreadable".to_string(), 1)]),
-                ..SearchCoverage::default()
-            };
+            coverage.skipped.insert("catalog_unreadable".into(), 1);
+            return coverage;
         }
     };
-    let total_sessions = entries.len();
-    let indexed = match current_indexed_session_keys() {
-        Ok(indexed) => indexed,
-        Err(_) => {
-            let mut skipped = BTreeMap::new();
-            for entry in &entries {
-                *skipped
-                    .entry(format!(
-                        "{}_index_unreadable",
-                        coverage_agent_key(entry.agent.as_str())
-                    ))
-                    .or_default() += 1;
-            }
-            return SearchCoverage {
-                scanned_sessions: 0,
-                total_sessions,
-                skipped,
-            };
-        }
+    let Ok(indexed) = generation.indexed_session_keys() else {
+        // Publication can prune the generation after retrieval. There is no
+        // safe substitute for its coverage evidence.
+        coverage.details = CoverageDetails::uncertain("result_generation_unavailable");
+        return coverage;
     };
-    let mut skipped = BTreeMap::new();
-    let mut scanned_sessions = 0usize;
+    coverage.total_sessions = entries.len();
+    let receipt = read_coverage_receipt(aicx_home, &generation.directory);
+    if receipt.is_none() {
+        coverage.details = CoverageDetails::uncertain("result_generation_receipt_unavailable");
+    }
     let withheld = withheld_sessions(
         aicx_home,
         entries
@@ -1541,33 +1986,73 @@ pub fn current_search_coverage(aicx_home: &Path) -> SearchCoverage {
             .filter(|entry| !indexed.contains(&session_state_key(&entry.agent, &entry.session_id))),
     );
 
+    let mut catalog_keys = HashSet::with_capacity(entries.len());
     for entry in &entries {
         let key = session_state_key(&entry.agent, &entry.session_id);
         if indexed.contains(&key) {
-            scanned_sessions += 1;
+            coverage.scanned_sessions += 1;
+            let source = receipt
+                .as_ref()
+                .and_then(|receipt| receipt.details.get(&key));
+            if let Some(source) = source {
+                coverage.merge_source_details(source);
+            } else {
+                *coverage
+                    .details
+                    .uncertain
+                    .entry("legacy_coverage".into())
+                    .or_default() += 1;
+            }
+        } else if let Some(reason) = receipt
+            .as_ref()
+            .and_then(|receipt| receipt.omitted.get(&key))
+        {
+            *coverage.skipped.entry(reason.clone()).or_default() += 1;
+        } else if receipt
+            .as_ref()
+            .is_some_and(|receipt| receipt.empty.contains(&key))
+        {
+            coverage.empty_sessions += 1;
+            if let Some(source) = receipt
+                .as_ref()
+                .and_then(|receipt| receipt.details.get(&key))
+            {
+                coverage.merge_source_details(source);
+            }
         } else if withheld.contains(&key) {
-            *skipped
+            *coverage
+                .skipped
                 .entry("aicxignore_withheld".to_string())
                 .or_default() += 1;
         } else {
-            *skipped
+            *coverage
+                .skipped
                 .entry(format!(
                     "{}_unindexed",
                     coverage_agent_key(entry.agent.as_str())
                 ))
                 .or_default() += 1;
         }
+        catalog_keys.insert(key);
     }
-    let indexed_orphans = indexed.len().saturating_sub(scanned_sessions);
+    // A catalog update can remove a source before the response is rendered.
+    // Keep omissions from the served generation visible in that response.
+    if let Some(receipt) = &receipt {
+        for (key, reason) in &receipt.omitted {
+            if !catalog_keys.contains(key) && !indexed.contains(key) {
+                coverage.total_sessions += 1;
+                *coverage.skipped.entry(reason.clone()).or_default() += 1;
+            }
+        }
+    }
+    let indexed_orphans = indexed.len().saturating_sub(coverage.scanned_sessions);
     if indexed_orphans > 0 {
-        skipped.insert("index_orphaned".to_string(), indexed_orphans);
+        coverage
+            .skipped
+            .insert("index_orphaned".to_string(), indexed_orphans);
     }
 
-    SearchCoverage {
-        scanned_sessions,
-        total_sessions,
-        skipped,
-    }
+    coverage
 }
 
 /// The sessions among `entries` that `.aicxignore` withheld whole, as the
@@ -1612,16 +2097,6 @@ fn withheld_sessions<'a>(
             .then_some(key)
         })
         .collect()
-}
-
-fn current_indexed_session_keys() -> Result<HashSet<String>> {
-    let hybrid_root = crate::vector_index::hybrid_root_dir(None)?;
-    let generation = crate::vector_index::resolve_hybrid_generation_dir(&hybrid_root);
-    if !generation.join("manifest.json").is_file() {
-        return Ok(HashSet::new());
-    }
-    let lexical = aicx_retrieve::TantivyAdapter::open_existing(generation)?;
-    Ok(lexical.scan_chunk_ids()?.into_iter().collect())
 }
 
 fn coverage_agent_key(agent: &str) -> String {
@@ -1682,6 +2157,8 @@ pub fn search_session_passages(
         })
         .collect();
 
+    let mut coverage = SearchCoverage::single_session(true, &entry.agent);
+    coverage.merge_source_details(&document.details);
     Ok(SessionPassageReport {
         session_id: entry.session_id,
         agent: entry.agent.clone(),
@@ -1690,7 +2167,7 @@ pub fn search_session_passages(
         context,
         cache_hit: document.cache_hit,
         passages,
-        coverage: SearchCoverage::single_session(true, &entry.agent),
+        coverage,
     })
 }
 
@@ -1793,6 +2270,12 @@ fn read_session_document(aicx_home: &Path, entry: &CatalogEntry) -> Result<Sessi
             source_path: entry.source_path.clone(),
             document_path: cache_path,
             cache_hit: true,
+            details: chunk
+                .metadata
+                .get("source_coverage")
+                .cloned()
+                .and_then(|value| serde_json::from_value(value).ok())
+                .unwrap_or_else(|| CoverageDetails::uncertain("legacy_coverage")),
         });
     }
     let source_path = source_allow
@@ -1803,14 +2286,19 @@ fn read_session_document(aicx_home: &Path, entry: &CatalogEntry) -> Result<Sessi
                 entry.agent, entry.session_id
             )
         })?;
-    let frames = parse_catalog_source(entry, &source_path, &source_allow)?.frames;
-    let SignalSession { frames, .. } = signal_session(frames, &ignore);
-    let body = render_extract(entry, &frames).body;
+    let (parsed, coverage) = parse_catalog_source_checked(entry, &source_path, &source_allow)?;
+    let SignalSession {
+        frames, details, ..
+    } = signal_session(parsed.frames, &ignore);
+    let rendered = render_extract(entry, &frames);
+    let details =
+        extract_coverage(coverage.with_details(details), rendered.omitted_frames).details();
     Ok(SessionDocument {
-        body,
+        body: rendered.body,
         source_path: entry.source_path.clone(),
         document_path: source_path,
         cache_hit: false,
+        details,
     })
 }
 
@@ -1889,9 +2377,14 @@ pub(crate) fn validated_cached_extracts_at(
             .then_some(ConversationCoverage::LegacyUnknown)
             .or_else(|| record.coverage.clone())
             .unwrap_or(ConversationCoverage::LegacyUnknown);
-        if matches!(&coverage, ConversationCoverage::Uncacheable) {
+        if matches!(coverage.base(), ConversationCoverage::Uncacheable) {
             continue;
         }
+        let coverage = if coverage.details() == CoverageDetails::default() {
+            coverage.base().clone()
+        } else {
+            coverage
+        };
         validated.insert(
             (entry.agent.clone(), entry.session_id.clone()),
             ValidatedSourceExtract {
@@ -2029,6 +2522,7 @@ fn model_recorded_workdirs(model: &aicx_parser::engine::SessionModel) -> Vec<Str
     paths.into_iter().collect()
 }
 
+#[cfg(test)]
 fn parse_catalog_source(
     entry: &CatalogEntry,
     path: &Path,
@@ -2037,10 +2531,53 @@ fn parse_catalog_source(
     Ok(parse_catalog_source_checked(entry, path, allow)?.0)
 }
 
+#[derive(Debug)]
+struct SourceOpenFailure;
+
+impl std::fmt::Display for SourceOpenFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("open catalog source")
+    }
+}
+
+pub(crate) fn source_failure_reason(error: &anyhow::Error) -> &'static str {
+    if error.is::<SourceOpenFailure>() {
+        return "source_unreadable";
+    }
+    if error.is::<bounded::ProjectionTopologyLimit>() {
+        return "branch_topology_limit";
+    }
+    use aicx_parser::engine::EngineError;
+    use aicx_parser::engine::ReaderError;
+    let reader =
+        error
+            .downcast_ref::<ReaderError>()
+            .or_else(|| match error.downcast_ref::<EngineError>() {
+                Some(EngineError::Reader(reader)) => Some(reader),
+                _ => None,
+            });
+    match reader {
+        Some(ReaderError::SourceTooLarge { .. } | ReaderError::ArtifactTooLarge { .. }) => {
+            "source_reader_limit"
+        }
+        Some(ReaderError::Open { .. } | ReaderError::Read { .. }) => "source_unreadable",
+        _ => "source_unreadable_or_unparseable",
+    }
+}
+
 fn parse_catalog_source_checked(
     entry: &CatalogEntry,
     path: &Path,
     allow: &crate::source_path::SourceAllowlist,
+) -> Result<(ParsedCatalogSource, ConversationCoverage)> {
+    parse_catalog_source_with_budget(entry, path, allow, MAX_FULL_PARSE_BYTES)
+}
+
+fn parse_catalog_source_with_budget(
+    entry: &CatalogEntry,
+    path: &Path,
+    allow: &crate::source_path::SourceAllowlist,
+    full_parse_budget: u64,
 ) -> Result<(ParsedCatalogSource, ConversationCoverage)> {
     // Canonicalize + prove containment under approved source roots before any open.
     let path = allow
@@ -2053,13 +2590,32 @@ fn parse_catalog_source_checked(
         crate::sessions::resolve_session_kind(&entry.agent, entry.session_kind.as_deref(), &path);
 
     if entry.agent == "vibecrafted" {
-        let body = allow
-            .read_to_string(&path)
-            .with_context(|| format!("read runtime transcript {}", path.display()))?;
+        let mut details = CoverageDetails::default();
+        let file = allow
+            .open_file(&path)
+            .with_context(|| format!("open runtime transcript {}", path.display()))?;
+        let message = if file.metadata()?.len() > full_parse_budget {
+            read_bounded_runtime_transcript(BufReader::new(file), &mut details)?
+        } else {
+            use std::io::Read;
+            let mut body = String::new();
+            file.take(full_parse_budget + 1).read_to_string(&mut body)?;
+            if body.len() as u64 > full_parse_budget {
+                read_bounded_runtime_transcript(
+                    BufReader::new(allow.open_file(&path)?),
+                    &mut details,
+                )?
+            } else {
+                let mut visible = RuntimeTranscript::default();
+                for line in body.lines() {
+                    visible.push(line);
+                }
+                clean_message_with_coverage(&visible.body, &mut details)
+            }
+        };
         // Token-stream runtime_runs logs interleave thought fragments with
         // visible text. Indexing the raw body made search surface
         // `{"type":"thought","data":"The"}` spam over real operator answers.
-        let message = vibecrafted_signal_body(&body);
         if message.trim().is_empty() {
             return Ok((
                 ParsedCatalogSource {
@@ -2068,7 +2624,7 @@ fn parse_catalog_source_checked(
                     recorded_workdirs: Vec::new(),
                     scope_windows_closed: true,
                 },
-                ConversationCoverage::CompleteVisible,
+                ConversationCoverage::CompleteVisible.with_details(details),
             ));
         }
         let modified = fs::metadata(&path)
@@ -2102,7 +2658,7 @@ fn parse_catalog_source_checked(
                     source_line_span: None,
                 }],
             },
-            coverage,
+            coverage.with_details(details),
         ));
     }
 
@@ -2111,24 +2667,6 @@ fn parse_catalog_source_checked(
             return parse_codescribe_bus_source(entry, &path, allow, session_kind);
         }
         return parse_codescribe_transcript_source(entry, &path, session_kind);
-    }
-
-    let source_bytes = fs::metadata(&path)
-        .with_context(|| format!("stat source {}", path.display()))?
-        .len();
-    if entry.agent == "codex" && source_bytes > MAX_FULL_PARSE_BYTES {
-        return parse_large_codex_signal_checked(entry, &path, allow, session_kind.as_deref());
-    }
-    let is_agy = matches!(
-        entry.agent.as_str(),
-        "agy" | "antigravity" | "antigravity-cli"
-    );
-    if !is_agy && source_bytes > MAX_FULL_PARSE_BYTES {
-        anyhow::bail!(
-            "source is {} bytes (bounded full-parser limit is {} bytes)",
-            source_bytes,
-            MAX_FULL_PARSE_BYTES
-        );
     }
 
     let agent = match entry.agent.as_str() {
@@ -2144,13 +2682,43 @@ fn parse_catalog_source_checked(
         "agy" | "antigravity" | "antigravity-cli" => aicx_parser::engine::AgentKind::Agy,
         other => anyhow::bail!("unsupported catalog agent `{other}`"),
     };
+    let source_bytes = fs::metadata(&path)
+        .with_context(|| format!("stat source {}", path.display()))?
+        .len();
+    if source_bytes > full_parse_budget && agent != aicx_parser::engine::AgentKind::Agy {
+        return if agent == aicx_parser::engine::AgentKind::Codex {
+            let (source, coverage) =
+                parse_large_codex_signal_checked(entry, &path, allow, session_kind.as_deref())?;
+            let mut details = coverage.details();
+            if let Some(count) = details
+                .partial_records
+                .remove("record_limit_or_legacy_projection")
+            {
+                details
+                    .partial_records
+                    .insert("oversized_codex_record".into(), count);
+                Ok((
+                    source,
+                    ConversationCoverage::WithDetails {
+                        base: Box::new(coverage.base().clone()),
+                        details,
+                    },
+                ))
+            } else {
+                Ok((source, coverage))
+            }
+        } else {
+            bounded::project(entry, &path, allow, agent, session_kind.as_deref())
+        };
+    }
     let parsed = crate::parser_dispatch::parse_file(
         agent,
         &entry.session_id,
         entry.logical_session_id.clone(),
         &path,
     )?;
-    let coverage = model_conversation_coverage(parsed.model());
+    let model = parsed.model();
+    let coverage = coverage_from_model(model);
     let distillates = crate::extraction::distill::materialize::session_distillates(parsed.model());
     let distill = Some(crate::extraction::distill::materialize::index_metadata(
         &distillates,
@@ -2173,6 +2741,26 @@ fn parse_catalog_source_checked(
         },
         coverage,
     ))
+}
+
+fn coverage_from_model(model: &aicx_parser::engine::SessionModel) -> ConversationCoverage {
+    let mut details = CoverageDetails::default();
+    for skipped in &model.coverage.skipped {
+        use aicx_parser::engine::SkippedReason;
+        if !skipped.reason.is_known_content()
+            && (skipped.visible
+                || matches!(
+                    skipped.reason,
+                    SkippedReason::Oversized | SkippedReason::Malformed
+                ))
+        {
+            *details
+                .partial_records
+                .entry(skipped.reason.as_str().into())
+                .or_default() += 1;
+        }
+    }
+    model_conversation_coverage(model).with_details(details)
 }
 
 fn model_conversation_coverage(model: &aicx_parser::engine::SessionModel) -> ConversationCoverage {
@@ -2296,22 +2884,37 @@ pub(crate) fn read_catalog_conversation_checked_with_scope_receipt_at(
     ConversationCoverage,
     ConversationScopeReceipt,
 )> {
+    read_conversation_with_budget(aicx_home, entry, MAX_FULL_PARSE_BYTES)
+}
+
+pub(crate) fn read_conversation_with_budget(
+    aicx_home: &Path,
+    entry: &CatalogEntry,
+    full_parse_budget: u64,
+) -> Result<(
+    PathBuf,
+    Vec<TimelineEntry>,
+    crate::extraction::conversation::ScopeReport,
+    ConversationCoverage,
+    ConversationScopeReceipt,
+)> {
     let user_home = crate::os_user_home().unwrap_or_else(|| aicx_home.to_path_buf());
     let source_allow = crate::source_path::SourceAllowlist::for_operator(&user_home, aicx_home);
     let source_path = source_allow
         .resolve_file(entry.source_path.as_str())
-        .with_context(|| {
-            format!(
-                "resolve catalog source agent={} session_id={}",
-                entry.agent, entry.session_id
-            )
-        })?;
+        .context(SourceOpenFailure)?;
     let (parsed_source, coverage) =
-        parse_catalog_source_checked(entry, &source_path, &source_allow)?;
+        parse_catalog_source_with_budget(entry, &source_path, &source_allow, full_parse_budget)?;
     let scope_windows_closed = parsed_source.scope_windows_closed;
     let recorded_workdirs = parsed_source.recorded_workdirs.clone();
     let ignore = crate::legacy_archive::load_repo_path_ignore(aicx_home, &user_home)?;
-    let SignalSession { frames, scope, .. } = signal_session(parsed_source.frames, &ignore);
+    let SignalSession {
+        frames,
+        scope,
+        details,
+        ..
+    } = signal_session(parsed_source.frames, &ignore);
+    let coverage = coverage.with_details(details);
     let scope_environment =
         ScopeLayoutProbe::default().fingerprint(entry.cwd.as_deref(), &recorded_workdirs);
     Ok((
@@ -2339,6 +2942,7 @@ struct SignalSession {
     /// withheld any: the session's own recency, which dates a flagged chunk
     /// ([`chunk_date`]).
     recency: Option<chrono::DateTime<chrono::Utc>>,
+    details: CoverageDetails,
 }
 
 /// Sort a parsed session, judge its scope and privacy, then project it onto
@@ -2362,9 +2966,25 @@ fn signal_session(
         .map(|frame| frame.timestamp);
     let scope = scope_report_excluding_ignored(&mut frames, ignore);
     let unattributed = frames.iter().any(|frame| frame.scope_unattributed);
-    frames.retain(is_signal_frame);
+    let mut details = CoverageDetails::default();
+    frames.retain(|frame| {
+        if is_signal_frame(frame) {
+            return true;
+        }
+        if matches!(
+            frame.frame_kind,
+            Some(FrameKind::UserMsg | FrameKind::AgentReply)
+        ) && looks_like_binary_payload(&frame.message)
+        {
+            *details
+                .truncated
+                .entry("binary_or_unbroken_token".into())
+                .or_default() += 1;
+        }
+        false
+    });
     for frame in &mut frames {
-        frame.message = clean_message(&frame.message);
+        frame.message = clean_message_with_coverage(&frame.message, &mut details);
     }
     frames.retain(|frame| !frame.message.trim().is_empty());
     SignalSession {
@@ -2372,6 +2992,7 @@ fn signal_session(
         scope,
         unattributed,
         recency,
+        details,
     }
 }
 
@@ -2509,6 +3130,12 @@ fn parse_large_codex_signal_checked(
     let mut frames = Vec::new();
     let mut line_no = 0u64;
     let mut skipped_records = 0usize;
+    let mut malformed_records = 0usize;
+    let mut truncated = CoverageDetails::default();
+    let mut retained_bytes = 0usize;
+    let mut retained_omissions = 0usize;
+    let mut response_chat = false;
+    let mut response_agent_message = false;
     // Turn-window effective scope: message frames buffer per window between
     // `turn_context` records; explicit tool-call workdirs collected inside the
     // window can re-scope the whole window (never per-frame flip-flop).
@@ -2567,9 +3194,21 @@ fn parse_large_codex_signal_checked(
             .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
             .map(|timestamp| timestamp.with_timezone(&chrono::Utc))
     };
-    while let Some(record) = crate::sanitize::read_line_capped(&mut reader, MAX_JSONL_RECORD_BYTES)?
-    {
+    loop {
         line_no += 1;
+        let record = match crate::sanitize::read_line_capped(&mut reader, MAX_JSONL_RECORD_BYTES) {
+            Ok(Some(record)) => record,
+            Ok(None) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                malformed_records += 1;
+                stable = false;
+                if !window_workdirs.contains(&WorkdirEvidence::Opaque) {
+                    window_workdirs.push(WorkdirEvidence::Opaque);
+                }
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
         if record.exceeded {
             skipped_records += 1;
             // An over-cap record is drained, never parsed. When its visible
@@ -2586,6 +3225,7 @@ fn parse_large_codex_signal_checked(
             continue;
         }
         let Ok(value) = serde_json::from_str::<serde_json::Value>(&record.line) else {
+            malformed_records += 1;
             stable = false;
             // A malformed record never becomes a value either, so its workdir
             // is just as invisible: the full adapter treats both alike.
@@ -2653,37 +3293,70 @@ fn parse_large_codex_signal_checked(
             });
             continue;
         }
-        // Only `response_item.message` carries chat text in this reader; the
-        // `event_msg` envelope is footprint (the dual-envelope rule the Codex
-        // adapter applies) and would double every turn.
-        if record_type != Some("response_item") || payload_type != Some("message") {
-            continue;
-        }
-        let Some(role) = payload.get("role").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        let frame_kind = match role {
-            "user" => FrameKind::UserMsg,
-            "assistant" => FrameKind::AgentReply,
+        let (role, fallback) = match (record_type, payload_type) {
+            (Some("response_item"), Some("message")) => {
+                let Some(role @ ("user" | "assistant")) =
+                    payload.get("role").and_then(serde_json::Value::as_str)
+                else {
+                    continue;
+                };
+                response_chat = true;
+                (role, false)
+            }
+            (Some("response_item"), Some("agent_message")) => {
+                response_agent_message = true;
+                // Inter-agent envelopes are control traffic, never human speech.
+                continue;
+            }
+            (Some("event_msg"), Some("user_message")) if !response_chat => ("user", true),
+            (Some("event_msg"), Some("agent_message"))
+                if !response_chat && !response_agent_message =>
+            {
+                ("assistant", true)
+            }
             _ => continue,
         };
-        let message = payload
-            .get("content")
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|item| {
-                let kind = item.get("type")?.as_str()?;
-                if !matches!(kind, "input_text" | "output_text" | "text") {
-                    return None;
-                }
-                item.get("text")?.as_str()
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+        let frame_kind = if role == "user" {
+            FrameKind::UserMsg
+        } else {
+            FrameKind::AgentReply
+        };
+        let message = if fallback {
+            payload
+                .get("message")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        } else {
+            payload
+                .get("content")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|item| {
+                    let kind = item.get("type")?.as_str()?;
+                    if !matches!(kind, "input_text" | "output_text" | "text") {
+                        return None;
+                    }
+                    item.get("text")?.as_str()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
         if message.trim().is_empty() {
             continue;
         }
+        let message = clean_message_with_coverage(&message, &mut truncated);
+        let size = std::mem::size_of::<TimelineEntry>()
+            + message.len()
+            + entry.source_path.len()
+            + entry.session_id.len()
+            + baseline_cwd.as_ref().map_or(0, String::len);
+        if retained_bytes.saturating_add(size) > crate::utterances::SESSION_BYTE_BUDGET as usize {
+            retained_omissions += 1;
+            continue;
+        }
+        retained_bytes += size;
         let recorded_time = record_timestamp(&value);
         let timestamp = recorded_time.unwrap_or_else(|| {
             stable = false;
@@ -2697,9 +3370,15 @@ fn parse_large_codex_signal_checked(
             line_no,
             baseline_cwd.clone(),
         );
-        if recorded_time.is_none() {
-            message_frame.timestamp_source = Some("unknown".to_string());
-        }
+        message_frame.timestamp_source = Some(
+            match (fallback, recorded_time.is_some()) {
+                (true, true) => "stream_fallback_record",
+                (true, false) => "stream_fallback_unknown",
+                (false, true) => "record",
+                (false, false) => "unknown",
+            }
+            .to_owned(),
+        );
         window_frames.push(message_frame);
     }
     // The final flush drains the window that a `turn_context` never closed.
@@ -2716,6 +3395,30 @@ fn parse_large_codex_signal_checked(
         &mut frames,
         &mut recorded_workdirs,
     );
+    // Native Codex suppresses the event envelopes only if a canonical chat
+    // envelope was actually present somewhere in the source.
+    frames.retain_mut(|frame| {
+        let source = frame.timestamp_source.as_deref();
+        if matches!(
+            source,
+            Some("stream_fallback_record" | "stream_fallback_unknown")
+        ) {
+            if response_chat || (frame.role == "assistant" && response_agent_message) {
+                return false;
+            }
+            frame.timestamp_source = Some(if source == Some("stream_fallback_record") {
+                "record".to_owned()
+            } else {
+                "unknown".to_owned()
+            });
+        }
+        true
+    });
+    if retained_omissions > 0 {
+        truncated
+            .truncated
+            .insert("retained_projection_limit".into(), retained_omissions);
+    }
     Ok((
         ParsedCatalogSource {
             frames,
@@ -2724,9 +3427,26 @@ fn parse_large_codex_signal_checked(
             scope_windows_closed,
         },
         if stable {
-            ConversationCoverage::BoundedProjection { skipped_records }
+            ConversationCoverage::BoundedProjection { skipped_records }.with_details(truncated)
         } else {
-            ConversationCoverage::Uncacheable
+            let mut details = CoverageDetails::default();
+            if skipped_records > 0 {
+                details
+                    .partial_records
+                    .insert("record_limit_or_legacy_projection".into(), skipped_records);
+            }
+            if malformed_records > 0 {
+                details
+                    .partial_records
+                    .insert("malformed".into(), malformed_records);
+            }
+            details.merge(&truncated);
+            // Keep the previous uncacheable state if no countable records were lost.
+            if details == CoverageDetails::default() {
+                ConversationCoverage::Uncacheable
+            } else {
+                ConversationCoverage::Uncacheable.with_details(details)
+            }
         },
     ))
 }
@@ -2913,30 +3633,43 @@ fn parse_codescribe_transcript_source(
 /// Keeps visible `text` tokens and nested `agent_message` bodies; drops pure
 /// `thought` token streams. Non-JSON lines (plain markdown transcripts) pass
 /// through unchanged.
+#[cfg(test)]
 fn vibecrafted_signal_body(body: &str) -> String {
-    let mut out = String::new();
-    let mut saw_json_line = false;
+    let mut visible = RuntimeTranscript::default();
     for line in body.lines() {
+        visible.push(line);
+    }
+    clean_message(&visible.body)
+}
+
+#[derive(Default)]
+struct RuntimeTranscript {
+    body: String,
+    saw_json_line: bool,
+}
+
+impl RuntimeTranscript {
+    fn push(&mut self, line: &str) {
         let trimmed = line.trim();
         if trimmed.is_empty() {
-            continue;
+            return;
         }
         let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
-            if !saw_json_line {
-                out.push_str(line);
-                out.push('\n');
+            if !self.saw_json_line {
+                self.body.push_str(line);
+                self.body.push('\n');
             }
-            continue;
+            return;
         };
-        saw_json_line = true;
+        self.saw_json_line = true;
         let Some(ty) = value.get("type").and_then(serde_json::Value::as_str) else {
-            continue;
+            return;
         };
         match ty {
-            "thought" => continue,
+            "thought" => (),
             "text" => {
                 if let Some(data) = value.get("data").and_then(serde_json::Value::as_str) {
-                    out.push_str(data);
+                    self.body.push_str(data);
                 }
             }
             "item.completed" => {
@@ -2945,27 +3678,63 @@ fn vibecrafted_signal_body(body: &str) -> String {
                     if matches!(item_ty, Some("agent_message") | Some("message"))
                         && let Some(text) = item.get("text").and_then(serde_json::Value::as_str)
                     {
-                        if !out.is_empty() && !out.ends_with('\n') {
-                            out.push('\n');
+                        if !self.body.is_empty() && !self.body.ends_with('\n') {
+                            self.body.push('\n');
                         }
-                        out.push_str(text);
-                        out.push('\n');
+                        self.body.push_str(text);
+                        self.body.push('\n');
                     }
                 }
             }
             "agent_message" | "message" => {
                 if let Some(text) = value.get("text").and_then(serde_json::Value::as_str) {
-                    if !out.is_empty() && !out.ends_with('\n') {
-                        out.push('\n');
+                    if !self.body.is_empty() && !self.body.ends_with('\n') {
+                        self.body.push('\n');
                     }
-                    out.push_str(text);
-                    out.push('\n');
+                    self.body.push_str(text);
+                    self.body.push('\n');
                 }
             }
             _ => {}
         }
     }
-    clean_message(&out)
+}
+
+fn read_bounded_runtime_transcript(
+    mut reader: impl std::io::BufRead,
+    details: &mut CoverageDetails,
+) -> Result<String> {
+    let mut visible = RuntimeTranscript::default();
+    loop {
+        match crate::sanitize::read_line_capped(&mut reader, MAX_JSONL_RECORD_BYTES) {
+            Ok(Some(record)) if record.exceeded => {
+                *details
+                    .partial_records
+                    .entry("oversized_runtime_record".into())
+                    .or_default() += 1;
+            }
+            Ok(Some(record)) => {
+                let before = visible.body.len();
+                visible.push(record.line.trim_end_matches(['\r', '\n']));
+                if visible.body.len() > crate::utterances::SESSION_BYTE_BUDGET as usize {
+                    visible.body.truncate(before);
+                    *details
+                        .truncated
+                        .entry("retained_projection_limit".into())
+                        .or_default() += 1;
+                }
+            }
+            Ok(None) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                *details
+                    .partial_records
+                    .entry("malformed".into())
+                    .or_default() += 1;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(clean_message_with_coverage(&visible.body, details))
 }
 
 fn looks_like_binary_payload(message: &str) -> bool {
@@ -2983,21 +3752,34 @@ fn looks_like_binary_payload(message: &str) -> bool {
 /// `aicx extract` uses: multi-line key blocks need the full text, and nothing
 /// downstream (extract cache, Tantivy, embeddings, previews) may see raw
 /// credentials.
+#[cfg(test)]
 fn clean_message(message: &str) -> String {
+    clean_message_with_coverage(message, &mut CoverageDetails::default())
+}
+
+fn clean_message_with_coverage(message: &str, coverage: &mut CoverageDetails) -> String {
     let stripped = strip_known_harness_blocks(message);
     let message = crate::redact::redact_secrets(&stripped);
     let mut cleaned = String::new();
+    let mut chars = 0;
     for line in message.lines() {
-        if line.chars().count() > MAX_UNBROKEN_TOKEN_CHARS
+        let line_chars = line.chars().count();
+        if line_chars > MAX_UNBROKEN_TOKEN_CHARS
             || (line.to_ascii_lowercase().contains("base64")
-                && line.chars().count() > MAX_UNBROKEN_TOKEN_CHARS / 2)
+                && line_chars > MAX_UNBROKEN_TOKEN_CHARS / 2)
         {
+            *coverage.truncated.entry("line_limit".into()).or_default() += 1;
             continue;
         }
-        if cleaned.chars().count() + line.chars().count() + 1 > MAX_MESSAGE_CHARS {
+        if chars + line_chars + 1 > MAX_MESSAGE_CHARS {
+            *coverage
+                .truncated
+                .entry("message_limit".into())
+                .or_default() += 1;
             cleaned.push_str("\n[message truncated by source index]\n");
             break;
         }
+        chars += line_chars + 1;
         cleaned.push_str(line);
         cleaned.push('\n');
     }
@@ -3021,6 +3803,19 @@ fn strip_known_harness_blocks(message: &str) -> String {
     cleaned
 }
 
+fn extract_coverage(coverage: ConversationCoverage, omitted: usize) -> ConversationCoverage {
+    if omitted == 0 {
+        return coverage;
+    }
+    let mut details = coverage.details();
+    details.truncated.insert("extract_limit".into(), omitted);
+    let base = coverage.base().clone().with_omitted_frames(omitted);
+    ConversationCoverage::WithDetails {
+        base: Box::new(base),
+        details,
+    }
+}
+
 struct RenderedExtract {
     body: String,
     omitted_frames: usize,
@@ -3038,6 +3833,7 @@ fn render_extract(entry: &CatalogEntry, frames: &[TimelineEntry]) -> RenderedExt
         entry.source_path
     );
     let mut rendered_frames = 0usize;
+    let mut chars = out.chars().count();
     for frame in frames {
         let role = if frame.role == "user" {
             "user"
@@ -3065,15 +3861,15 @@ fn render_extract(entry: &CatalogEntry, frames: &[TimelineEntry]) -> RenderedExt
             }
             message.push_str(line);
         }
-        if out.chars().count() + header.chars().count() + message.chars().count()
-            > MAX_EXTRACT_CHARS
-        {
+        let frame_chars = header.chars().count() + message.chars().count();
+        if chars + frame_chars > MAX_EXTRACT_CHARS {
             out.push_str("\n[session extract truncated by source index]\n");
             break;
         }
         out.push_str(&header);
         out.push_str(&message);
         out.push_str("\n\n");
+        chars += frame_chars + 2;
         rendered_frames += 1;
     }
     RenderedExtract {
@@ -3341,7 +4137,8 @@ fn cached_chunk(
         "scope_conflict": record.scope_conflict,
         "scope_unattributed": record.scope_unattributed,
         "session_kind": record.session_kind.clone().or_else(|| entry.session_kind.clone()),
-        "conversation_coverage": record.coverage.clone(),
+        "conversation_coverage": record.coverage.as_ref().map(ConversationCoverage::base),
+        "source_coverage": record.coverage.as_ref().unwrap_or(&ConversationCoverage::LegacyUnknown).published_details(),
     });
     Some(aicx_retrieve::ChunkRef {
         id: format!("{}:{}", entry.agent, entry.session_id),
@@ -3382,6 +4179,7 @@ fn normalize_legacy_coverage(
         record.coverage = None;
         if let Some(metadata) = chunk.and_then(|chunk| chunk.metadata.as_object_mut()) {
             metadata.insert("conversation_coverage".to_string(), serde_json::Value::Null);
+            metadata.remove("source_coverage");
         }
     }
 }

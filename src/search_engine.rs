@@ -36,6 +36,9 @@ use aicx_retrieve::{
 use crate::extraction::projection::{ProjectionKind, ProjectionSpec, ProjectionWindow, ResultBody};
 use crate::rank::FuzzyResult;
 use crate::sanitize::normalize_query;
+use crate::source_index::{
+    SearchCoverage, SearchCoverageGeneration, search_coverage_for_generation,
+};
 use crate::timeline::FrameKind;
 
 /// Search options that control rendering. Limits, sorting and retrieval
@@ -187,6 +190,23 @@ pub struct SemanticSearchOutcome {
     pub retrieval_status: Option<HybridRetrievalStatus>,
 }
 
+#[cfg(test)]
+type BeforeSearchCoverage = Box<dyn FnOnce() + Send>;
+
+#[cfg(test)]
+static BEFORE_SEARCH_COVERAGE: LazyLock<Mutex<HashMap<PathBuf, BeforeSearchCoverage>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Run a one-shot callback after retrieval and before reading its coverage.
+/// Keyed by the isolated fixture home so it also works on MCP blocking workers.
+#[cfg(test)]
+pub fn set_before_search_coverage_hook(aicx_home: PathBuf, hook: BeforeSearchCoverage) {
+    BEFORE_SEARCH_COVERAGE
+        .lock()
+        .unwrap()
+        .insert(aicx_home, hook);
+}
+
 /// Result of a semantic search call.
 pub type SemanticOutcome = SemanticSearchOutcome;
 
@@ -194,6 +214,13 @@ pub type SemanticOutcome = SemanticSearchOutcome;
 struct CandidateBoundary {
     examined: usize,
     saturated: bool,
+}
+
+#[derive(Debug)]
+struct SearchCandidates {
+    outcome: SemanticOutcome,
+    boundary: CandidateBoundary,
+    coverage_generation: Option<SearchCoverageGeneration>,
 }
 
 const BACKEND_HYBRID_RRF: &str = "hybrid_rrf";
@@ -1170,7 +1197,7 @@ pub fn try_semantic_search(
         kind_filter,
         None,
     )
-    .map(|(outcome, _)| outcome)
+    .map(|candidates| candidates.outcome)
 }
 
 fn try_semantic_search_with_boundary(
@@ -1181,7 +1208,7 @@ fn try_semantic_search_with_boundary(
     frame_kind_filter: Option<FrameKind>,
     kind_filter: Option<&str>,
     candidate_filters: Option<&SemanticSearchFilters>,
-) -> std::result::Result<(SemanticOutcome, CandidateBoundary), SemanticError> {
+) -> Result<SearchCandidates, SemanticError> {
     validate_search_frame_kind(frame_kind_filter)?;
     // Doctrine (2026-07-23): always query the published `_all` hybrid
     // CURRENT generation once. Project is a metadata filter, never a
@@ -1206,9 +1233,15 @@ fn try_semantic_search_with_boundary(
     let mut any_lexical = false;
     let mut any_global_project_scope = false;
     let mut boundary = CandidateBoundary::default();
-    for scope in scopes {
-        let (mut outcome, scope_boundary) = if deep || legacy_dense {
+    let mut coverage_generation = None;
+    for (index, scope) in scopes.into_iter().enumerate() {
+        let SearchCandidates {
+            mut outcome,
+            boundary: scope_boundary,
+            coverage_generation: scope_generation,
+        } = if deep || legacy_dense {
             try_semantic_search_native(
+                store_root,
                 query,
                 per_scope_limit,
                 scope,
@@ -1255,6 +1288,11 @@ fn try_semantic_search_with_boundary(
         if let Some(status) = outcome.retrieval_status.clone() {
             hybrid_statuses.push(status);
         }
+        if index == 0 {
+            coverage_generation = scope_generation;
+        } else if coverage_generation != scope_generation {
+            coverage_generation = None;
+        }
         merged_results.append(&mut outcome.results);
     }
     apply_recency_prior(&mut merged_results);
@@ -1274,8 +1312,8 @@ fn try_semantic_search_with_boundary(
             *line = crate::redact::redact_secrets(line);
         }
     }
-    Ok((
-        SemanticOutcome {
+    Ok(SearchCandidates {
+        outcome: SemanticOutcome {
             results: merged_results,
             scanned,
             backend_label: if any_legacy_dense && any_global_project_scope {
@@ -1299,7 +1337,8 @@ fn try_semantic_search_with_boundary(
             retrieval_status: merge_hybrid_statuses(&hybrid_statuses),
         },
         boundary,
-    ))
+        coverage_generation,
+    })
 }
 
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
@@ -1598,7 +1637,7 @@ fn try_lexical_search_native(
     frame_kind_filter: Option<FrameKind>,
     kind_filter: Option<&str>,
     candidate_filters: Option<&SemanticSearchFilters>,
-) -> std::result::Result<(SemanticOutcome, CandidateBoundary), SemanticError> {
+) -> Result<SearchCandidates, SemanticError> {
     if query.trim().is_empty() {
         return Err(SemanticError::NoResults {
             path: std::path::PathBuf::new(),
@@ -1815,8 +1854,8 @@ fn try_lexical_search_native(
         saturated: examined >= window && results.len() < limit,
     };
 
-    Ok((
-        SemanticOutcome {
+    Ok(SearchCandidates {
+        outcome: SemanticOutcome {
             results,
             scanned: examined,
             backend_label,
@@ -1824,7 +1863,8 @@ fn try_lexical_search_native(
             retrieval_status,
         },
         boundary,
-    ))
+        coverage_generation: SearchCoverageGeneration::new(&gen_dir, &manifest),
+    })
 }
 
 fn metadata_matches_filters(
@@ -2346,13 +2386,14 @@ fn thought_token_preview_ratio(result: &FuzzyResult) -> f32 {
 
 #[cfg(not(any(feature = "native-embedder", feature = "cloud-embedder")))]
 fn try_semantic_search_native(
+    _store_root: &Path,
     _query: &str,
     _limit: usize,
     _project: Option<&str>,
     _frame: Option<FrameKind>,
     _kind: Option<&str>,
     _filters: Option<&SemanticSearchFilters>,
-) -> Result<(SemanticOutcome, CandidateBoundary), SemanticError> {
+) -> Result<SearchCandidates, SemanticError> {
     Err(SemanticError::EmbedderFeatureMissing {
         reason: "no embedder feature in this binary".into(),
         recommendation: "use lexical retrieval or install a release with an embedder".into(),
@@ -2361,13 +2402,14 @@ fn try_semantic_search_native(
 
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
 fn try_semantic_search_native(
+    store_root: &Path,
     query: &str,
     limit: usize,
     project_filter: Option<&str>,
     frame_kind_filter: Option<FrameKind>,
     kind_filter: Option<&str>,
     candidate_filters: Option<&SemanticSearchFilters>,
-) -> std::result::Result<(SemanticOutcome, CandidateBoundary), SemanticError> {
+) -> Result<SearchCandidates, SemanticError> {
     // Resolve + verify the committed index FIRST, BEFORE paying the
     // (potentially heavy) embedder bootstrap. On a host with no local index
     // (e.g. a read mirror, which serves semantic from a remote mesh host and
@@ -2380,10 +2422,14 @@ fn try_semantic_search_native(
     let legacy_dense = candidate_filters.is_some_and(|filters| filters.legacy_dense);
     // The source publisher commits a manifest + mmap generation, without a
     // primary NDJSON. Only explicit legacy recovery may require that old file.
-    let resolve_path = if legacy_dense {
-        crate::vector_index::index_path
-    } else {
-        crate::vector_index::hybrid_manifest_path
+    let resolve_path = |project| {
+        if legacy_dense {
+            Ok(crate::vector_index::index_path_for(store_root, project))
+        } else {
+            crate::vector_index::hybrid_root_dir_at(store_root, project).map(|root| {
+                crate::vector_index::resolve_hybrid_generation_dir(&root).join("manifest.json")
+            })
+        }
     };
     let project_index_path =
         resolve_path(project_filter).map_err(|err| SemanticError::IndexNotBuilt {
@@ -2516,12 +2562,16 @@ fn try_semantic_search_native(
             &info.model_id,
             backend_label,
         )
-        .map(|outcome| (outcome, CandidateBoundary::default()));
+        .map(|outcome| SearchCandidates {
+            outcome,
+            boundary: CandidateBoundary::default(),
+            coverage_generation: None,
+        });
     }
 
     // The selected published manifest is authoritative. Never silently query
     // an old NDJSON when the generation is absent, stale, or corrupt.
-    let hybrid = load_hybrid_index(scope.index_project, &path, &info, &path)?;
+    let hybrid = load_hybrid_index(&path, &info)?;
     let manifest = hybrid.manifest().cloned();
     if let Some(ref manifest) = manifest {
         let home =
@@ -2616,6 +2666,14 @@ fn try_semantic_search_native(
     };
 
     let retrieval_status = manifest.as_ref().map(HybridRetrievalStatus::from);
+    // The global source publisher writes the catalog coverage receipt.
+    let coverage_generation = if scope.index_project.is_none() {
+        manifest
+            .as_ref()
+            .and_then(|manifest| SearchCoverageGeneration::new(path.parent()?, manifest))
+    } else {
+        None
+    };
     let scanned = boundary.examined;
     let mut results: Vec<FuzzyResult> = hits
         .into_iter()
@@ -2668,8 +2726,8 @@ fn try_semantic_search_native(
         }
     }
 
-    Ok((
-        SemanticOutcome {
+    Ok(SearchCandidates {
+        outcome: SemanticOutcome {
             results,
             scanned,
             backend_label: if scope.used_global_project_scope {
@@ -2681,15 +2739,14 @@ fn try_semantic_search_native(
             retrieval_status,
         },
         boundary,
-    ))
+        coverage_generation,
+    })
 }
 
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
 fn load_hybrid_index(
-    project_filter: Option<&str>,
-    source_index_path: &std::path::Path,
+    manifest_path: &Path,
     info: &crate::embedder::EmbeddingModelInfo,
-    manifest_path: &std::path::Path,
 ) -> std::result::Result<aicx_retrieve::HybridIndex, SemanticError> {
     // The published manifest is the sole adapter resolver. Parse it before
     // opening either payload so malformed metadata cannot make readers touch
@@ -2704,23 +2761,24 @@ fn load_hybrid_index(
     manifest
         .ensure_lexical_schema_supported(aicx_retrieve::TANTIVY_SCHEMA_VERSION)
         .map_err(|err| lexical_schema_conflict_error(manifest_path, &err))?;
-    let manifest_dir = crate::vector_index::hybrid_index_dir(project_filter).map_err(|err| {
-        SemanticError::RetrievalManifestStale {
-            path: manifest_path.to_path_buf(),
-            reason: format!("could not resolve hybrid index dir: {err}"),
-            recommendation: "run `aicx index` to rebuild the hybrid retrieval bucket".to_string(),
-        }
-    })?;
+    let manifest_dir =
+        manifest_path
+            .parent()
+            .ok_or_else(|| SemanticError::RetrievalManifestStale {
+                path: manifest_path.to_path_buf(),
+                reason: "published manifest has no generation directory".into(),
+                recommendation: "run `aicx index` to rebuild the hybrid retrieval bucket"
+                    .to_string(),
+            })?;
     // Do NOT re-hash the multi-GB primary NDJSON on the search hot path —
     // that alone made global search hang for tens of seconds. Generation
     // bindings (lexical commit, dense count/kind, embedder fingerprint)
     // still validate the published CURRENT generation.
-    let _ = source_index_path;
-    let lexical = Box::new(open_published_lexical(&manifest_dir, &manifest)?);
+    let lexical = Box::new(open_published_lexical(manifest_dir, &manifest)?);
 
     let dense: Box<dyn aicx_retrieve::DenseIndex> = match manifest.dense_kind.as_str() {
         aicx_retrieve::MMAP_DENSE_KIND => {
-            Box::new(manifest.open_dense_payload(&manifest_dir).map_err(|err| {
+            Box::new(manifest.open_dense_payload(manifest_dir).map_err(|err| {
                 SemanticError::RetrievalManifestStale {
                     path: manifest_path.to_path_buf(),
                     reason: format!("could not open hybrid dense mmap artifact: {err:#}"),
@@ -3575,9 +3633,25 @@ pub struct PublishedSearch {
 pub struct PublishedHits {
     pub filtered: FilteredSemanticOutcome,
     pub dense_failure: Option<&'static str>,
+    coverage_generation: Option<SearchCoverageGeneration>,
 }
 
 impl PublishedHits {
+    pub fn search_coverage(&self, aicx_home: &Path) -> SearchCoverage {
+        #[cfg(test)]
+        {
+            let hook = BEFORE_SEARCH_COVERAGE.lock().unwrap().remove(aicx_home);
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        let backend = self.filtered.outcome.backend_label;
+        match &self.coverage_generation {
+            Some(generation) => search_coverage_for_generation(aicx_home, generation, backend),
+            None => SearchCoverage::unbound(backend),
+        }
+    }
+
     pub fn used_semantic(&self) -> bool {
         !self
             .filtered
@@ -3602,14 +3676,18 @@ impl PublishedSearch {
             .map(Option::as_deref)
             .collect::<Vec<_>>();
         let retrieve = |filters: &SemanticSearchFilters| {
-            let mut result = try_semantic_search_filtered(
+            let (mut filtered, coverage_generation) = search_filtered_with_generation(
                 &self.home, query, self.limit, &scopes, self.frame, self.kind, filters,
             )?;
             // The distill axis is an indexed scalar, already enforced by retrieval.
             if let Some(kind) = self.kind.filter(|kind| *kind != "distill:decision") {
-                result.outcome.results.retain(|hit| hit.kind == kind);
+                filtered.outcome.results.retain(|hit| hit.kind == kind);
             }
-            Ok::<_, SemanticError>(result)
+            Ok::<_, SemanticError>(PublishedHits {
+                filtered,
+                dense_failure: None,
+                coverage_generation,
+            })
         };
         // Explicit primary-index recovery works even when CURRENT is absent or
         // invalid. Normal hybrid requests still validate the lexical floor.
@@ -3620,10 +3698,7 @@ impl PublishedSearch {
                     recommendation: "retry after the provider recovers".into(),
                 });
             }
-            return retrieve(&self.filters).map(|filtered| PublishedHits {
-                filtered,
-                dense_failure: None,
-            });
+            return retrieve(&self.filters);
         }
         let lexical = SemanticSearchFilters {
             deep: false,
@@ -3633,37 +3708,35 @@ impl PublishedSearch {
         // Capture a validated, usable floor before attempting any optional
         // model work. A failed enhancement must not require another read of a
         // generation that might have changed in the meantime.
-        let base = retrieve(&lexical)?;
+        let mut base = retrieve(&lexical)?;
         if !self.filters.deep {
-            return Ok(PublishedHits {
-                filtered: base,
-                dense_failure: None,
-            });
+            return Ok(base);
         }
         let failure = if self.embedder_cached_unavailable {
             "embedder_negative_cache"
         } else {
             match retrieve(&self.filters) {
-                Ok(mut filtered) => {
+                Ok(mut hybrid) => {
                     // Semantic retrieval augments the validated lexical pool;
                     // it must not hide a strong Tantivy answer from reranking.
                     merge_lexical_candidates(
                         query,
-                        &base.outcome.results,
-                        &mut filtered.outcome.results,
+                        &base.filtered.outcome.results,
+                        &mut hybrid.filtered.outcome.results,
                     );
-                    return Ok(PublishedHits {
-                        filtered,
-                        dense_failure: None,
-                    });
+                    // The lexical floor and dense pass can observe different
+                    // generations during publication. Their merged results
+                    // cannot inherit either generation's coverage in that case.
+                    if hybrid.coverage_generation != base.coverage_generation {
+                        hybrid.coverage_generation = None;
+                    }
+                    return Ok(hybrid);
                 }
                 Err(err) => err.kind(),
             }
         };
-        Ok(PublishedHits {
-            filtered: base,
-            dense_failure: Some(failure),
-        })
+        base.dense_failure = Some(failure);
+        Ok(base)
     }
 }
 
@@ -3786,9 +3859,34 @@ pub fn try_semantic_search_filtered(
     kind_filter: Option<&str>,
     post_filters: &SemanticSearchFilters,
 ) -> std::result::Result<FilteredSemanticOutcome, SemanticError> {
+    search_filtered_with_generation(
+        aicx_home,
+        query,
+        user_limit,
+        project_filters,
+        frame_kind_filter,
+        kind_filter,
+        post_filters,
+    )
+    .map(|(filtered, _)| filtered)
+}
+
+fn search_filtered_with_generation(
+    aicx_home: &Path,
+    query: &str,
+    user_limit: usize,
+    project_filters: &[Option<&str>],
+    frame_kind_filter: Option<FrameKind>,
+    kind_filter: Option<&str>,
+    post_filters: &SemanticSearchFilters,
+) -> Result<(FilteredSemanticOutcome, Option<SearchCoverageGeneration>), SemanticError> {
     let fetch_limit = semantic_fetch_limit(user_limit, frame_kind_filter, post_filters);
 
-    let (outcome, candidate_boundary) = try_semantic_search_with_boundary(
+    let SearchCandidates {
+        outcome,
+        boundary: candidate_boundary,
+        coverage_generation,
+    } = try_semantic_search_with_boundary(
         aicx_home,
         query,
         fetch_limit,
@@ -3829,7 +3927,7 @@ pub fn try_semantic_search_filtered(
             })
     });
 
-    Ok(FilteredSemanticOutcome {
+    let filtered = FilteredSemanticOutcome {
         outcome: SemanticSearchOutcome {
             results: filtered,
             scanned,
@@ -3838,7 +3936,8 @@ pub fn try_semantic_search_filtered(
             retrieval_status,
         },
         diagnostic,
-    })
+    };
+    Ok((filtered, coverage_generation))
 }
 
 fn apply_default_semantic_quality(
@@ -4507,17 +4606,48 @@ pub fn fuzzy_search_with_post_filters(
     frame_kind: Option<FrameKind>,
     post_filters: &SemanticSearchFilters,
 ) -> anyhow::Result<(Vec<crate::rank::FuzzyResult>, usize)> {
+    let (results, scanned, _) = fuzzy_search_with_coverage(
+        aicx_home,
+        query,
+        limit,
+        project_scopes,
+        frame_kind,
+        post_filters,
+    )?;
+    Ok((results, scanned))
+}
+
+pub fn fuzzy_search_with_coverage(
+    aicx_home: &Path,
+    query: &str,
+    limit: usize,
+    project_scopes: &[Option<&str>],
+    frame_kind: Option<FrameKind>,
+    post_filters: &SemanticSearchFilters,
+) -> anyhow::Result<(
+    Vec<crate::rank::FuzzyResult>,
+    usize,
+    Option<FilterPushdownDiagnostic>,
+)> {
     let fetch_limit = fuzzy_fetch_limit(limit, post_filters.is_active());
     let (mut results, scanned) =
         crate::rank::fuzzy_search_store(aicx_home, query, fetch_limit, project_scopes, frame_kind)?;
+    let examined = results.len();
     apply_fuzzy_post_filters(&mut results, post_filters);
+    let diagnostic = partial_pushdown_diagnostic(
+        post_filters.is_active(),
+        examined,
+        results.len(),
+        limit,
+        fetch_limit,
+    );
     // Doctrine 2026-07-23: filesystem-fuzzy is the last resort when no
     // hybrid index exists. Recency-ranked literal — not letter-soup of
     // stale cards burying a same-day plan (operator repro: 2026-03 over
     // 2026-07-22).
     apply_recency_prior(&mut results);
     results.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| b.date.cmp(&a.date)));
-    Ok((results, scanned))
+    Ok((results, scanned, diagnostic))
 }
 
 /// Shared "finalize" step for fuzzy/semantic result sets: optional kind retain,
@@ -5562,6 +5692,286 @@ mod tests {
         }
     }
 
+    fn coverage_test_chunk(id: &str, session_id: &str, text: &str) -> aicx_retrieve::ChunkRef {
+        aicx_retrieve::ChunkRef {
+            // Coverage keys are `<agent>:<session_id>`, while retrieval ids are
+            // otherwise opaque. Keeping them equal proves the coverage census
+            // belongs to the generation that served this fixture hit.
+            id: id.to_string(),
+            source_path: format!("/synthetic/{session_id}.jsonl"),
+            text: text.to_string(),
+            metadata: serde_json::json!({
+                "agent": "codex",
+                "date": "20261222",
+                "project": "loctree/aicx",
+                "kind": "conversations",
+                "session_id": session_id,
+                "preview_lines": [text],
+            }),
+        }
+    }
+
+    fn write_coverage_test_catalog(home: &Path) {
+        let entry = crate::catalog::CatalogEntry {
+            schema: crate::catalog::CATALOG_SCHEMA.to_string(),
+            session_id: "captured-a".to_string(),
+            agent: "codex".to_string(),
+            project: Some("loctree/aicx".to_string()),
+            date: Some("2026-12-22".to_string()),
+            cwd: None,
+            source_path: "/synthetic/captured-a.jsonl".to_string(),
+            source_len: None,
+            source_mtime_ns: None,
+            source_bundle_fingerprint: None,
+            title: None,
+            machine: None,
+            logical_session_id: None,
+            session_kind: None,
+        };
+        let path = crate::catalog::sessions_path_for(home);
+        fs::create_dir_all(path.parent().expect("catalog parent"))
+            .expect("create isolated catalog directory");
+        fs::write(
+            path,
+            format!(
+                "{}\n",
+                serde_json::to_string(&entry).expect("serialize synthetic catalog entry")
+            ),
+        )
+        .expect("write isolated catalog");
+    }
+
+    #[test]
+    fn coverage_stays_bound_to_retrieved_generation_during_current_switch() {
+        const CHILD_MARKER: &str = "AICX_COVERAGE_SWITCH_CHILD";
+        const CHILD_MARKER_VALUE: &str = "1";
+        const CHILD_RECEIPT: &str = "child-assertions-complete";
+
+        match std::env::var(CHILD_MARKER) {
+            Ok(value) => {
+                assert_eq!(
+                    value, CHILD_MARKER_VALUE,
+                    "coverage child marker must be the exact expected value"
+                );
+                coverage_stays_bound_to_retrieved_generation_in_child(CHILD_RECEIPT);
+                return;
+            }
+            Err(std::env::VarError::NotPresent) => {}
+            Err(error) => panic!("read coverage child marker: {error}"),
+        }
+
+        // `publish_source_lexical_generation` intentionally resolves its
+        // home from the process environment. Changing AICX_HOME in this
+        // process races the default parallel test harness (and poisons its
+        // mutex after a panic), so keep that mutation inside a one-test child.
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock before unix epoch")
+            .as_nanos();
+        let home = std::env::temp_dir().join(format!(
+            "aicx-coverage-switch-child-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir(&home).expect("atomically create isolated child fixture root");
+        let receipt = home.join(CHILD_RECEIPT);
+        let status = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .arg("search_engine::tests::coverage_stays_bound_to_retrieved_generation_during_current_switch")
+            .arg("--exact")
+            .arg("--nocapture")
+            .env(CHILD_MARKER, CHILD_MARKER_VALUE)
+            .env("AICX_HOME", &home)
+            // Scoped to the disposable child only: its explicit AICX_HOME is
+            // the fixture root and publication needs a temporary CURRENT file.
+            .env("AICX_ALLOW_TMP", "1")
+            .status();
+        let child_completed_assertions = receipt.is_file();
+        fs::remove_dir_all(&home).expect("remove parent-created child fixture root");
+        let status = status.expect("start isolated coverage test child");
+        assert!(
+            status.success(),
+            "isolated coverage test child failed with {status}"
+        );
+        assert!(
+            child_completed_assertions,
+            "isolated coverage child exited successfully without completing its assertions"
+        );
+    }
+
+    fn coverage_stays_bound_to_retrieved_generation_in_child(receipt_name: &str) {
+        use std::sync::mpsc;
+
+        const TIMEOUT: Duration = Duration::from_secs(15);
+
+        let home = PathBuf::from(
+            std::env::var_os("AICX_HOME").expect("isolated child requires explicit AICX_HOME"),
+        );
+        let temp_root = std::env::temp_dir();
+        assert!(home.is_absolute(), "fixture home must be absolute");
+        assert!(
+            home.parent() == Some(temp_root.as_path()),
+            "fixture home must be directly under the system temp root: {}",
+            home.display()
+        );
+        assert!(
+            home.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("aicx-coverage-switch-child-")),
+            "fixture home must have the parent-created coverage prefix: {}",
+            home.display()
+        );
+        assert!(home.is_dir(), "parent must create the child fixture root");
+        write_coverage_test_catalog(&home);
+
+        let a = crate::vector_index::publish_source_lexical_generation(
+            &[coverage_test_chunk(
+                "codex:captured-a",
+                "captured-a",
+                "captured generation A marker",
+            )],
+            "coverage-generation-A",
+        )
+        .expect("publish captured generation A");
+        let captured_dir = crate::vector_index::hybrid_index_dir(None)
+            .expect("resolve captured generation A directory");
+        assert!(
+            captured_dir.is_dir(),
+            "generation A must exist before retrieval"
+        );
+
+        let request = PublishedSearch {
+            home: home.clone(),
+            projects: vec![None],
+            limit: 10,
+            kind: None,
+            frame: None,
+            filters: SemanticSearchFilters::default(),
+            embedder_cached_unavailable: false,
+        };
+        let (arrived_tx, arrived_rx) = mpsc::sync_channel(0);
+        let (release_tx, release_rx) = mpsc::sync_channel(0);
+        let writer = std::thread::spawn(move || {
+            arrived_rx
+                .recv_timeout(TIMEOUT)
+                .expect("retrieval did not reach the post-retrieval hook");
+            let published = crate::vector_index::publish_source_lexical_generation(
+                &[
+                    coverage_test_chunk(
+                        "codex:current-b-1",
+                        "current-b-1",
+                        "new CURRENT generation B first marker",
+                    ),
+                    coverage_test_chunk(
+                        "codex:current-b-2",
+                        "current-b-2",
+                        "new CURRENT generation B second marker",
+                    ),
+                ],
+                "coverage-generation-B",
+            )
+            .expect("publish distinguishable generation B");
+            release_tx
+                .send(())
+                .expect("search coverage hook stopped waiting");
+            published
+        });
+
+        set_before_search_coverage_hook(
+            home.clone(),
+            Box::new(move || {
+                arrived_tx
+                    .send(())
+                    .expect("coverage writer stopped before hook arrival");
+                release_rx
+                    .recv_timeout(TIMEOUT)
+                    .expect("coverage writer did not publish B in time");
+            }),
+        );
+
+        let hits = request
+            .retrieve("captured generation A")
+            .expect("retrieve fixture A before hook");
+        assert!(
+            hits.filtered
+                .outcome
+                .results
+                .iter()
+                .any(|hit| hit.session_id.as_deref() == Some("captured-a")),
+            "the captured result set must contain A before CURRENT changes"
+        );
+        let served_backend = hits.filtered.outcome.backend_label;
+        let coverage = hits.search_coverage(&home);
+        let b = writer.join().expect("generation B writer panicked");
+
+        let current = aicx_retrieve::Manifest::read_from_path(
+            &crate::vector_index::hybrid_index_dir(None)
+                .expect("resolve CURRENT after writer publication")
+                .join("manifest.json"),
+        )
+        .expect("read generation B manifest from CURRENT");
+        assert_eq!(current.generation_id, b.generation_id);
+        assert_eq!(
+            crate::vector_index::current_lexical_doc_count().expect("read CURRENT doc count"),
+            Some(2),
+            "CURRENT must now describe B's two documents, not captured A's one"
+        );
+
+        let coverage_json = serde_json::to_value(&coverage).expect("serialize coverage");
+        assert_eq!(coverage_json["backend"], served_backend);
+        assert_eq!(coverage_json["generation_id"], a.generation_id);
+        assert_eq!(coverage_json["total_sessions"], 1);
+        assert_eq!(coverage_json["scanned_sessions"], 1);
+
+        // A later publish prunes A (retention is CURRENT plus one previous
+        // generation). The captured result remains representable, but its
+        // coverage must become explicitly unavailable rather than borrow B.
+        let c = crate::vector_index::publish_source_lexical_generation(
+            &[coverage_test_chunk(
+                "codex:current-c",
+                "current-c",
+                "later CURRENT generation C marker",
+            )],
+            "coverage-generation-C",
+        )
+        .expect("publish generation C to prune captured A");
+        assert!(
+            !captured_dir.exists(),
+            "A must be pruned before exercising unavailable captured coverage"
+        );
+        let current = aicx_retrieve::Manifest::read_from_path(
+            &crate::vector_index::hybrid_index_dir(None)
+                .expect("resolve CURRENT after C")
+                .join("manifest.json"),
+        )
+        .expect("read generation C manifest from CURRENT");
+        assert_eq!(current.generation_id, c.generation_id);
+
+        let unavailable = serde_json::to_value(hits.search_coverage(&home))
+            .expect("serialize unavailable captured coverage");
+        assert_eq!(unavailable["generation_id"], a.generation_id);
+        assert_eq!(unavailable["backend"], served_backend);
+        assert_eq!(
+            unavailable["uncertain"]["result_generation_unavailable"], 1,
+            "pruned A must not substitute CURRENT C coverage"
+        );
+        fs::write(
+            home.join(receipt_name),
+            b"coverage child assertions completed\n",
+        )
+        .expect("record completed child assertions");
+    }
+
+    #[test]
+    fn filesystem_fuzzy_coverage_reports_its_own_scanned_count_without_generation() {
+        let coverage = serde_json::to_value(SearchCoverage::filesystem_fuzzy(17))
+            .expect("serialize filesystem fallback coverage");
+        assert_eq!(coverage["backend"], "filesystem_fuzzy");
+        assert_eq!(coverage["scanned_files"], 17);
+        assert!(
+            coverage.get("generation_id").is_none(),
+            "filesystem fallback must not borrow a generation from CURRENT"
+        );
+    }
+
     #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
     fn test_semantic_filters<'a>(project: Option<&'a str>) -> SemanticRetrievalFilters<'a> {
         SemanticRetrievalFilters {
@@ -5809,7 +6219,9 @@ mod tests {
             }
         }
 
-        let (outcome, _) = search_res.expect("read-only published generation must be searchable");
+        let outcome = search_res
+            .expect("read-only published generation must be searchable")
+            .outcome;
         assert_eq!(outcome.results.len(), 1);
         assert!(
             !lock_created,
@@ -6175,7 +6587,7 @@ mod tests {
             source: aicx_embeddings::NativeEmbeddingSource::ExplicitPath(dir.join("model.gguf")),
         };
 
-        let err = load_hybrid_index(None, &dir.join("missing.ndjson"), &info, &manifest_path)
+        let err = load_hybrid_index(&manifest_path, &info)
             .expect_err("corrupt published manifest must fail closed");
         assert!(matches!(err, SemanticError::RetrievalManifestStale { .. }));
         assert!(err.reason().contains("could not read retrieval manifest"));
