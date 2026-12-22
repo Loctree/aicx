@@ -114,6 +114,8 @@ fn runtime_inspection_and_mcp_server_info_share_build_identity() {
     let payload = inspect(home.path(), None, None);
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_aicx-mcp"))
+        .env("HOME", home.path())
+        .env("AICX_HOME", home.path().join(".aicx"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

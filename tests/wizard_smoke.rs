@@ -2,8 +2,11 @@ use std::process::Command;
 
 #[test]
 fn wizard_smoke_boots_renders_and_quits() {
+    let home = test_home::isolated_home!();
     let bin = env!("CARGO_BIN_EXE_aicx");
     let output = Command::new(bin)
+        .env("HOME", &home)
+        .env("AICX_HOME", home.join(".aicx"))
         .arg("wizard")
         .arg("--smoke-test")
         .output()
@@ -21,3 +24,6 @@ fn wizard_smoke_boots_renders_and_quits() {
         String::from_utf8_lossy(&output.stdout)
     );
 }
+
+#[path = "../src/test_home.rs"]
+mod test_home;
