@@ -92,6 +92,7 @@ fn mk_state_with_origin_escape(
     allow_no_origin: bool,
 ) -> Arc<DashboardServerState> {
     Arc::new(DashboardServerState {
+        session_secret: auth::SessionSecret::fixture(),
         config: DashboardServerConfig {
             aicx_home: root,
             scope: DashboardScope::default(),

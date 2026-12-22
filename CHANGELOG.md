@@ -24,6 +24,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Direct loopback browsers sign in to the dashboard automatically. Sessions
+  survive server restarts and browser closure for 30 days. Remote and proxied
+  browsers still need to sign in.
+
 - Search reports coverage for the generation that returned the results.
   Large session files are processed incrementally ([#124](https://github.com/Loctree/aicx/pull/124)).
 
