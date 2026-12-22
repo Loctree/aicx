@@ -184,23 +184,15 @@ pub fn load_auth_config(cli_token: Option<&str>, require_auth: bool) -> Result<A
     }
 
     let path = default_token_path()?;
-    // Windows writers deny sharing until the complete file is closed. This
-    // also lets a read-only home use an existing token without a lock file.
-    #[cfg(windows)]
+    // Wait for any in-progress exclusive publication where locking works.
+    // A readable token does not require write access or lock support.
     let guard = credential_lock(&path);
-    #[cfg(not(windows))]
-    let _guard = credential_lock(&path)?;
-    if let Some(_metadata) = regular_metadata(&path)? {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            anyhow::ensure!(
-                _metadata.permissions().mode() & 0o077 == 0,
-                "Restrict {} to its owner before starting AICX",
-                path.display()
-            );
-        }
-        let content = read_token(&path)
+    if path.try_exists()? {
+        // Only this read may resolve an existing token symlink. Never use
+        // its target as the destination for creation or repair.
+        let resolved = crate::sanitize::validate_read_path(&path)?;
+        let content = open_credential(&resolved)
+            .and_then(|file| read_token(file, &path))
             .with_context(|| format!("Read auth token file {}", path.display()))?;
         let token = content.trim().to_string();
         if !token.is_empty() {
@@ -211,8 +203,8 @@ pub fn load_auth_config(cli_token: Option<&str>, require_auth: bool) -> Result<A
         }
     }
 
-    #[cfg(windows)]
-    let _guard = guard?;
+    let _guard = guard.context("Lock HTTP credentials before creating or repairing the token")?;
+    regular_metadata(&path)?;
     let token = generate_token().context("Generate HTTP auth token")?;
     match persist_token_file(&path, &token).context("Persist HTTP auth token to file")? {
         TokenPersistOutcome::Created | TokenPersistOutcome::Overwrote => Ok(AuthConfig {
@@ -328,13 +320,36 @@ fn open_credential(path: &Path) -> Result<std::fs::File> {
     Ok(file)
 }
 
-fn read_token(path: &Path) -> Result<String> {
+fn read_token(file: std::fs::File, path: &Path) -> Result<String> {
     use std::io::Read;
-    let file = open_credential(path)?;
     let mut content = String::new();
     let limit = crate::sanitize::MAX_VALIDATED_BYTES;
-    file.take(limit as u64 + 1).read_to_string(&mut content)?;
+    (&file)
+        .take(limit as u64 + 1)
+        .read_to_string(&mut content)?;
     anyhow::ensure!(content.len() <= limit, "Oversized token file");
+    if !content.trim().is_empty() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if file
+                .metadata()
+                .is_ok_and(|meta| meta.permissions().mode() & 0o044 != 0)
+            {
+                eprintln!(
+                    "Warning: other accounts may read {}. Restrict access with chmod 600.",
+                    path.display()
+                );
+            }
+        }
+        #[cfg(windows)]
+        if matches!(windows_acl::private_session_file(&file), Ok(false)) {
+            eprintln!(
+                "Warning: other accounts may read {}. Restrict its ACL to the owner and SYSTEM (equivalent to chmod 600).",
+                path.display()
+            );
+        }
+    }
     Ok(content)
 }
 
@@ -343,7 +358,7 @@ fn read_token(path: &Path) -> Result<String> {
 fn persist_token_file(path: &Path, token: &str) -> Result<TokenPersistOutcome> {
     let created = publish_private_file(path, token, false)?;
     regular_metadata(path)?.context("Missing published credential")?;
-    let existing = read_token(path)?;
+    let existing = read_token(open_credential(path)?, path)?;
     if existing.trim().is_empty() {
         publish_private_file(path, token, true)?;
         return Ok(TokenPersistOutcome::Overwrote);
