@@ -298,20 +298,15 @@ pub fn render_server_shell_html(title: &str) -> String {
     render_server_shell_html_for(title, false, true)
 }
 
-/// Include the optional onboarding card as hidden markup until authenticated status arrives.
+/// Keep the setup hint hidden until authenticated readiness arrives.
 pub fn render_server_shell_html_for(title: &str, _local_open: bool, show_survey: bool) -> String {
     let title = crate::redact::redact_secrets(title);
     let access_line = r#"<p class="meta"><span id="ctx-access">Bearer token required</span> · <a href="/auth">Sign in</a></p>"#;
     let onboarding_card = if show_survey {
-        r#"          <details class="studio-card" id="ctx-onboarding" hidden>
-            <summary>Start here</summary>
-            <p class="meta">Type the phrases you actually use, one per line. Save stores them on this machine. If the background service is missing, Save installs it.</p>
-            <label class="meta" for="ctx-onboarding-phrases">Phrases you type, one per line</label>
-            <textarea id="ctx-onboarding-phrases" rows="4" spellcheck="false" placeholder="I want this&#10;do not ship that"></textarea>
-            <button id="ctx-onboarding-save" type="button">Save</button>
-            <button id="ctx-open-onboarding-studio" type="button">Open wizard</button>
-            <p id="ctx-onboarding-status" class="meta" role="status" aria-live="polite"></p>
-          </details>
+        r#"          <p class="setup-hint" id="ctx-onboarding" hidden>
+            <span id="ctx-setup-missing"></span>
+            <a id="ctx-open-onboarding-studio" href='#setup'>Open wizard</a>
+          </p>
 "#
     } else {
         ""
@@ -406,11 +401,11 @@ pub fn render_server_shell_html_for(title: &str, _local_open: bool, show_survey:
             <button id="ctx-phrases-save" type="button">Save phrases</button>
             <p id="ctx-phrases-status" class="meta"></p>
           </details>
-          <div class="studio-card studio-index">
-            <button id="ctx-index" type="button">Build index</button>
-            <p id="ctx-index-status" class="meta"></p>
-          </div>
         </section>
+      </div>
+      <div class="studio-card studio-index">
+        <button id="ctx-index" type="button">Build index</button>
+        <p id="ctx-index-status" class="meta" role="status"></p>
       </div>
     </aside>
 
@@ -485,6 +480,7 @@ pub fn render_server_shell_html_for(title: &str, _local_open: bool, show_survey:
               <label for="ctx-ob-question-markers">Question markers<textarea id="ctx-ob-question-markers" rows="2" spellcheck="false"></textarea></label>
             </div>
             <button id="ctx-ob-save-phrases" type="button" disabled>Save personal phrases</button>
+            <button id="ctx-ob-save-with-service" type="button" disabled hidden>Save phrases and install MCP service</button>
             <p id="ctx-ob-phrase-status" class="meta" role="status" aria-live="polite"></p>
             <details><summary>Test phrases on sample lines</summary>
             <label for="ctx-ob-preview-input">Test phrases on sample lines<textarea id="ctx-ob-preview-input" rows="3" placeholder="Paste your own sample lines here"></textarea></label>

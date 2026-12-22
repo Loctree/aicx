@@ -3446,7 +3446,8 @@ fn build_initial_index(home: &Path, user_home: &Path) -> Result<()> {
         total_sessions > 0,
         "no agent sessions were found on this machine yet"
     );
-    let _lock = crate::locks::acquire_exclusive(crate::locks::lance_lock_path()?)?;
+    // The publisher acquires lance.lock itself. Holding it here would make
+    // this worker wait for its own non-reentrant lock.
     crate::source_index::build_with_reporter(
         home,
         &[],
