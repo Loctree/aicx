@@ -192,22 +192,27 @@ fn append_user_message(path: &Path, message: &str) {
     file.write_all(line.as_bytes()).unwrap();
 }
 
-fn write_codex_session(root: &Path, n: u32, message: &str) -> PathBuf {
+fn write_codex_source(path: &Path, sid: &str, message: &str) {
     let cwd = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let sid = format!("00000000-0000-4000-8000-{n:012}");
-    let path = root.join(format!("{sid}.jsonl"));
     let rows = [
         json!({"timestamp":"2026-10-01T10:00:00Z","type":"session_meta","payload":{"id":sid,"cwd":cwd,"timestamp":"2026-10-01T10:00:00Z"}}),
         json!({"timestamp":"2026-10-01T10:00:01Z","type":"turn_context","payload":{"turn_id":"t1","cwd":cwd}}),
         json!({"timestamp":"2026-10-01T10:00:02Z","type":"event_msg","payload":{"type":"user_message","message":message}}),
     ];
     std::fs::write(
-        &path,
+        path,
         rows.iter()
             .map(|row| format!("{row}\n"))
             .collect::<String>(),
     )
     .unwrap();
+}
+
+fn write_codex_session(root: &Path, n: u32, message: &str) -> PathBuf {
+    let cwd = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let sid = format!("00000000-0000-4000-8000-{n:012}");
+    let path = root.join(format!("{sid}.jsonl"));
+    write_codex_source(&path, &sid, message);
     catalog_session(
         root,
         json!({"schema":"aicx.catalog.session.v1","agent":"codex","session_id":sid,"source_path":path,"project":"loctree/aicx","cwd":cwd,"date":"2026-10-01"}),
@@ -528,6 +533,83 @@ fn doctor_separates_size_and_parse_skips_from_drift_and_keeps_critical() {
     assert!(meta.is_file(), "{}", meta.display());
     std::fs::write(meta, "{broken").unwrap();
     assert_findings("critical");
+}
+
+fn search_cli(store: &Path, query: &str, scope: &[&str]) -> Value {
+    let output = command(store, env!("CARGO_BIN_EXE_aicx"))
+        .args(["search", query, "--json"])
+        .args(scope)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn scheduled_pass_indexes_a_source_deferred_during_admission() {
+    let home = test_home::isolated_home!();
+    let store = private_store(&home);
+    // The scheduled pass refreshes the catalog itself, so the sessions live
+    // where discovery finds them.
+    let sessions = home.join(".codex/sessions/2026/10/01");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let [_stable, changing] = [(1, "Stable session"), (2, "Changing session")].map(|(n, text)| {
+        let sid = format!("00000000-0000-4000-8000-{n:012}");
+        let path = sessions.join(format!("rollout-2026-10-01T10-00-00-{sid}.jsonl"));
+        write_codex_source(&path, &sid, text);
+        path
+    });
+    aicx::catalog::rebuild(&store, &home).unwrap();
+
+    // The first deferral has no extract to fall back on, the second a stale one.
+    for (token, reason) in [
+        ("xylophone", "source_changed_during_read"),
+        ("zeppelin", "source_changed_using_prior_extract"),
+    ] {
+        let report = publish_with_admission_drift(&store, &changing, token);
+        assert_eq!(report.sources_deferred, 1, "{token}");
+        let deferred = search_cli(&store, token, &[]);
+        assert_eq!(deferred["results"], 0, "{token} is not indexed yet");
+        assert_eq!(
+            deferred["coverage"]["deferred_sources"],
+            json!({"count": 1, "reasons": {reason: 1}}),
+            "{token}: {}",
+            deferred["coverage"]
+        );
+
+        // The source is frozen from here on.
+        let output = command(&store, env!("CARGO_BIN_EXE_aicx"))
+            .args(["maintain", "--scheduled", "--json"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let pass: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(pass["catalog_rebuilt"], false, "{pass}");
+        assert_eq!(pass["index_unchanged"], false, "{pass}");
+
+        let retried = search_cli(&store, token, &[]);
+        assert_eq!(
+            retried["results"], 1,
+            "{token} must be searchable: {retried}"
+        );
+        assert_ne!(
+            retried["coverage"]["generation_id"],
+            deferred["coverage"]["generation_id"]
+        );
+        assert_eq!(
+            retried["coverage"]["deferred_sources"],
+            json!({"count": 0, "reasons": {}})
+        );
+        assert_eq!(retried["coverage"]["status"], "complete");
+    }
 }
 
 #[path = "../src/test_home.rs"]
