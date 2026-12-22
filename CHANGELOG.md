@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Published search hits and coverage use inclusive UTC day overlap. A session
+  spans its catalog day through its latest signal frame, including intervening
+  days. Deferred sessions remain visible in coverage for that span.
+
 - Doctor warns when CURRENT contains deferred sources and reports how many
   still use a prior extract. It lists size and parse failures separately.
   Search coverage reports deferrals for the requested projects, agents and dates.
