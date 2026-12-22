@@ -1,12 +1,13 @@
 //! Publication of stable sessions while other catalog sources change.
 #![cfg(feature = "app")]
 
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, mpsc};
+use std::time::Duration;
 
 use aicx::progress::{NoopReporter, Phase, PhaseOutcome, Reporter};
 use aicx::source_index::{SourceIndexMode, SourceIndexReport};
@@ -614,6 +615,214 @@ fn scheduled_pass_indexes_a_source_deferred_during_admission() {
         );
         assert_eq!(retried["coverage"]["status"], "complete");
     }
+}
+
+/// Call `aicx_search` through the real stdio server. `scope` adds to the query.
+fn search_mcp(store: &Path, query: &str, scope: Value) -> Value {
+    let mut arguments = json!({"query": query, "hours": 0});
+    arguments
+        .as_object_mut()
+        .unwrap()
+        .extend(scope.as_object().unwrap().clone());
+    let mut child = command(store, env!("CARGO_BIN_EXE_aicx-mcp"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Ok(message) = serde_json::from_str::<Value>(&line) {
+                let _ = sender.send(message);
+            }
+        }
+    });
+    let mut stdin = child.stdin.take().unwrap();
+    for message in [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"deferral-scope","version":"1"}}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aicx_search","arguments":arguments}}),
+    ] {
+        writeln!(stdin, "{message}").unwrap();
+    }
+    let response = loop {
+        match receiver.recv_timeout(Duration::from_secs(25)) {
+            Ok(message) if message["id"] == 2 => break Ok(message),
+            Ok(_) => continue,
+            Err(error) => break Err(error),
+        }
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    reader.join().unwrap();
+    let response = response.expect("MCP search response");
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{response}"));
+    serde_json::from_str(text).unwrap()
+}
+
+/// The same scope through both surfaces.
+fn search_both(store: &Path, cli: &[&str], mcp: Value) -> [(&'static str, Value); 2] {
+    [
+        ("CLI", search_cli(store, "telescope", cli)),
+        ("MCP", search_mcp(store, "telescope", mcp)),
+    ]
+}
+
+#[test]
+fn search_reports_a_deferral_only_inside_the_requested_scope() {
+    let home = test_home::isolated_home!();
+    let store = private_store(&home);
+    let _stable = write_codex_session(&store, 1, "Stable telescope");
+    let changing = write_codex_session(&store, 2, "Changing telescope");
+    let _foreign = write_claude_session(&store, 3, "Foreign telescope");
+
+    // (scope, CLI arguments, MCP arguments) for the drifted Codex session and
+    // for the settled Claude session.
+    let affected = [
+        (
+            "project",
+            vec!["-p", "loctree/aicx"],
+            json!({"project":"loctree/aicx"}),
+        ),
+        ("agent", vec!["--agent", "codex"], json!({"agent":"codex"})),
+        (
+            "date",
+            vec!["--date", "2026-09-30..2026-10-02"],
+            json!({"date":"2026-09-30..2026-10-02"}),
+        ),
+    ];
+    let unrelated = [
+        (
+            "project",
+            vec!["-p", "fixture/other"],
+            json!({"project":"fixture/other"}),
+        ),
+        (
+            "agent",
+            vec!["--agent", "claude"],
+            json!({"agent":"claude"}),
+        ),
+        (
+            "date",
+            vec!["--date", "2026-11-04..2026-11-06"],
+            json!({"date":"2026-11-04..2026-11-06"}),
+        ),
+    ];
+
+    for (carried, reason) in [
+        (false, "source_changed_during_read"),
+        (true, "source_changed_using_prior_extract"),
+    ] {
+        if carried {
+            aicx::source_index::build(&store, &[], false, false, false).unwrap();
+        }
+        let report = publish_with_admission_drift(&store, &changing, "Drift");
+        assert_eq!(
+            (report.sources_deferred, report.sources_carried_forward),
+            (1, usize::from(carried))
+        );
+        for (scope, cli, mcp) in &affected {
+            for (surface, found) in search_both(&store, cli, mcp.clone()) {
+                let coverage = &found["coverage"];
+                assert_eq!(
+                    coverage["deferred_sources"],
+                    json!({"count": 1, "reasons": {reason: 1}}),
+                    "{surface} {scope}: {coverage}"
+                );
+                assert_eq!(coverage["status"], "incomplete", "{surface} {scope}");
+                assert_eq!(coverage["total_sessions"], 2, "{surface} {scope}");
+                // A prior extract is stale but searchable, so nothing is skipped.
+                let (hits, skipped) = if carried { (2, 0) } else { (1, 1) };
+                assert_eq!(found["results"], hits, "{surface} {scope}: {found}");
+                assert_eq!(
+                    coverage["skipped_sources"]["count"], skipped,
+                    "{surface} {scope}: {coverage}"
+                );
+            }
+        }
+        for (scope, cli, mcp) in &unrelated {
+            for (surface, found) in search_both(&store, cli, mcp.clone()) {
+                let coverage = &found["coverage"];
+                assert_eq!(
+                    coverage["deferred_sources"],
+                    json!({"count": 0, "reasons": {}}),
+                    "{surface} {scope}: {coverage}"
+                );
+                assert_eq!(coverage["status"], "complete", "{surface} {scope}");
+                assert_eq!(coverage["total_sessions"], 1, "{surface} {scope}");
+                assert_eq!(found["results"], 1, "{surface} {scope}: {found}");
+            }
+        }
+    }
+}
+
+#[test]
+fn date_scope_reports_a_deferred_session_on_its_last_active_day() {
+    let home = test_home::isolated_home!();
+    let store = private_store(&home);
+    let _stable = write_codex_session(&store, 1, "Stable telescope");
+    let multiday = write_codex_session(&store, 2, "First day");
+    let later = |message: &str| {
+        format!(
+            "{}\n",
+            json!({"timestamp":"2026-10-20T10:00:00Z","type":"event_msg","payload":{"type":"user_message","message":message}})
+        )
+    };
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&multiday)
+        .unwrap();
+    file.write_all(later("Second day telescope").as_bytes())
+        .unwrap();
+    let scope = || {
+        search_both(
+            &store,
+            &["--date", "2026-10-19..2026-10-21"],
+            json!({"date":"2026-10-19..2026-10-21"}),
+        )
+    };
+
+    aicx::source_index::build(&store, &[], false, false, false).unwrap();
+    let mut problems = Vec::new();
+    for (surface, found) in scope() {
+        // The index dates the session by its last frame, so the hit is in range.
+        assert_eq!(found["results"], 1, "{surface}: {found}");
+        if found["coverage"]["total_sessions"] == 0 {
+            problems.push(format!(
+                "{surface} settled: 1 hit, coverage {}",
+                found["coverage"]
+            ));
+        }
+    }
+
+    std::fs::remove_dir_all(store.join("indexed")).unwrap();
+    std::fs::remove_dir_all(store.join("extracts")).unwrap();
+    let drift = Arc::new(AtPublish {
+        path: multiday.clone(),
+        phase: "index_admission",
+        replacement: false,
+        bytes: later("Drift").into_bytes(),
+        fired: AtomicBool::new(false),
+    });
+    let report =
+        aicx::source_index::build_with_reporter(&store, &[], false, true, false, drift).unwrap();
+    assert_eq!(
+        (report.sources_deferred, report.sources_carried_forward),
+        (1, 0)
+    );
+    for (surface, found) in scope() {
+        if found["coverage"]["status"] != "incomplete" {
+            problems.push(format!(
+                "{surface} deferred: coverage {}",
+                found["coverage"]
+            ));
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
 #[path = "../src/test_home.rs"]
