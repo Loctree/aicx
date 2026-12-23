@@ -161,7 +161,7 @@ pub(super) async fn get_auth_page(
     } else {
         REMOTE_NOTE_HTML
     };
-    sign_in_page("Sign in", login, false)
+    sign_in_page("Sign in", login, "")
 }
 
 /// The six onboarding pillars, read from this machine.
@@ -598,38 +598,48 @@ pub(super) async fn handoff_page(
     state: &DashboardServerState,
     request: axum::extract::Request,
 ) -> Option<Response> {
-    // Serving the dashboard shell here would let its automatic 401 recovery
-    // turn a cross-site navigation into a same-origin launch. Only a new
-    // navigation from the explicit button may request a hand-off.
-    if !automatic_visit(request.headers()) && local_visit(state, &request) {
-        let login = format!("{OPEN_IN_BROWSER}{LOGIN_FORM_HTML}");
-        return Some(sign_in_page("Sign in to AICX", &login, false));
-    }
     let on_auth_page = request.uri().path() == "/auth";
-    let (heading, waiting) = match handoff(state, request).await {
+    let status = if !automatic_visit(request.headers()) && local_visit(state, &request) {
+        // Strict cookies can be absent on the initial navigation. Check once
+        // before loading the shell, whose 401 recovery can launch a browser.
+        if !state
+            .session_secret
+            .signed_in(&state.config.auth, request.headers())
+        {
+            let login = format!("{OPEN_IN_BROWSER}{LOGIN_FORM_HTML}");
+            return Some(sign_in_page("Checking session…", &login, CHECK_SESSION));
+        }
+        StatusCode::NO_CONTENT
+    } else {
+        handoff(state, request).await
+    };
+    let (heading, script) = match status {
         StatusCode::NO_CONTENT if on_auth_page => {
             return Some(with_cookie(
                 axum::response::Redirect::to("/").into_response(),
                 None,
             ));
         }
-        StatusCode::ACCEPTED => ("Opening AICX in your browser…", true),
+        StatusCode::ACCEPTED => ("Opening AICX in your browser…", WAIT_SCRIPT),
         StatusCode::SERVICE_UNAVAILABLE => (
             "No desktop browser could be opened. Sign in with a token.",
-            false,
+            "",
         ),
         _ => return None,
     };
-    Some(sign_in_page(heading, LOGIN_FORM_HTML, waiting))
+    Some(sign_in_page(heading, LOGIN_FORM_HTML, script))
 }
 
-fn sign_in_page(heading: &str, login: &str, waiting: bool) -> Response {
+fn sign_in_page(heading: &str, login: &str, script: &str) -> Response {
     let page = AUTH_HTML
         .replace("<!--mark-->", crate::dashboard::AICX_MARK_SVG)
         .replace("<!--heading-->", heading)
-        .replace("<!--hidden-->", if waiting { "hidden" } else { "" })
+        .replace(
+            "<!--hidden-->",
+            if script.is_empty() { "" } else { "hidden" },
+        )
         .replace("<!--login-->", login)
-        .replace("<!--wait-->", if waiting { WAIT_SCRIPT } else { "" });
+        .replace("<!--wait-->", script);
     let mut response = with_cookie(Html(page).into_response(), None);
     response
         .headers_mut()
@@ -743,6 +753,20 @@ struct JsonOk {
     ok: bool,
     path: String,
 }
+
+const CHECK_SESSION: &str = r#"<script>
+(async () => {
+  try {
+    const session = await fetch("/api/auth/session", {
+      mode: "same-origin", credentials: "same-origin", cache: "no-store",
+      redirect: "error", signal: AbortSignal.timeout(5000)
+    });
+    if (session.status === 204) return location.replace("/");
+  } catch { /* Leave sign-in to the user. */ }
+  document.querySelector("h1").textContent = "Sign in to AICX";
+  document.querySelector("section").hidden = false;
+})();
+</script>"#;
 
 const WAIT_SCRIPT: &str = r#"<script>
 (async () => {
