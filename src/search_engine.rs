@@ -1560,7 +1560,14 @@ pub(crate) fn open_current_lexical_generation(
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
         Err(err) => return Err(map_fs_err(&current, err)),
     };
-    let gen_dir = crate::vector_index::resolve_hybrid_generation_dir(&hybrid_root);
+    let pinned = crate::vector_index::pin_current(&hybrid_root).map_err(|error| {
+        if aicx_retrieve::is_access_denied_error(&error) {
+            index_access_denied_error(&current, format_args!("{error:#}"))
+        } else {
+            corrupt(format!("{error:#}"))
+        }
+    })?;
+    let gen_dir = pinned.to_path_buf();
     if published && gen_dir == hybrid_root {
         return Err(corrupt(
             "published CURRENT pointer could not be resolved to a generation directory".into(),
@@ -2436,12 +2443,16 @@ fn try_semantic_search_native(
     let legacy_dense = candidate_filters.is_some_and(|filters| filters.legacy_dense);
     // The source publisher commits a manifest + mmap generation, without a
     // primary NDJSON. Only explicit legacy recovery may require that old file.
-    let resolve_path = |project| {
+    let mut pins = Vec::new();
+    let mut resolve_path = |project| {
         if legacy_dense {
             Ok(crate::vector_index::index_path_for(store_root, project))
         } else {
-            crate::vector_index::hybrid_root_dir_at(store_root, project).map(|root| {
-                crate::vector_index::resolve_hybrid_generation_dir(&root).join("manifest.json")
+            crate::vector_index::hybrid_root_dir_at(store_root, project).and_then(|root| {
+                let pinned = crate::vector_index::pin_current(&root)?;
+                let path = pinned.join("manifest.json");
+                pins.push(pinned);
+                Ok(path)
             })
         }
     };
@@ -2482,23 +2493,6 @@ fn try_semantic_search_native(
         });
     }
 
-    let _lease = if !legacy_dense
-        && let Some(dir) = path.parent()
-        && dir
-            .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|n| n == "generations")
-    {
-        Some(crate::vector_index::generations::pin(dir).map_err(|error| {
-            SemanticError::IndexCorrupt {
-                path: path.clone(),
-                reason: error.to_string(),
-                recommendation: "retry search against CURRENT".into(),
-            }
-        })?)
-    } else {
-        None
-    };
     // Index exists — NOW probe the embedder (the expensive bootstrap step).
     let mut engine = match crate::embedder::EmbeddingEngine::new() {
         Ok(engine) => engine,

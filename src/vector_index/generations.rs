@@ -38,6 +38,13 @@ fn lock_file(dir: &Path) -> Result<File> {
 }
 
 pub(crate) fn pin(dir: &Path) -> Result<File> {
+    // Older Windows generations have no lease file. Cleanup cannot obtain
+    // an exclusive lock on them, so they remain readable without migration.
+    #[cfg(not(unix))]
+    if !dir.join(".lease").try_exists()? {
+        check_path(dir)?;
+        return crate::sanitize::open_file_validated(&dir.join("manifest.json"));
+    }
     let file = lock_file(dir)?;
     file.try_lock_shared()
         .context("generation is being retired")?;

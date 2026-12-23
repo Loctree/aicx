@@ -2591,11 +2591,12 @@ pub(crate) fn index_succeeded(home: &Path) {
 pub(crate) fn inspect_index(home: &Path) -> OnboardingIndex {
     let catalog_exists = crate::catalog::sessions_path_for(home).is_file();
     let hybrid_root = home.join("indexed").join("_all").join("hybrid");
-    let manifest =
-        crate::vector_index::resolve_hybrid_generation_dir(&hybrid_root).join("manifest.json");
-    let indexed_documents = aicx_retrieve::Manifest::read_from_path(&manifest)
-        .map(|manifest| manifest.lexical_doc_count)
-        .unwrap_or(0);
+    let pinned = crate::vector_index::pin_current(&hybrid_root).ok();
+    let manifest = pinned.as_ref().map(|dir| dir.join("manifest.json"));
+    let indexed_documents = manifest
+        .as_ref()
+        .and_then(|path| aicx_retrieve::Manifest::read_from_path(path).ok())
+        .map_or(0, |manifest| manifest.lexical_doc_count);
     let usable = catalog_exists && indexed_documents > 0;
     // Older writers did not clear the error. Only a strictly newer published
     // generation supersedes it when inspecting a home from before the upgrade.
@@ -2605,7 +2606,7 @@ pub(crate) fn inspect_index(home: &Path) -> OnboardingIndex {
         .ok()
         .filter(|_| {
             indexed_documents == 0
-                || !matches!((modified(&manifest), modified(&path)),
+                || !matches!((manifest.as_deref().and_then(modified), modified(&path)),
                 (Some(published), Some(failed)) if published > failed)
         })
         .map(|text| text.trim().to_string())

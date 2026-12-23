@@ -2186,13 +2186,20 @@ pub(crate) fn check_canonical_store(base: &Path) -> CheckResult {
     }
 }
 
-fn current_hybrid_generation_at(base: &Path) -> PathBuf {
-    let hybrid_root = base.join("indexed").join("_all").join("hybrid");
-    crate::vector_index::resolve_hybrid_generation_dir(&hybrid_root)
-}
-
 pub(crate) async fn check_steer_lance(base: &Path) -> CheckResult {
-    let generation = current_hybrid_generation_at(base);
+    let generation = match crate::vector_index::pin_current(&base.join("indexed/_all/hybrid")) {
+        Ok(generation) => generation,
+        Err(error) => {
+            return CheckResult {
+                name: "steer_current_metadata".into(),
+                severity: Severity::Critical,
+                detail: format!("published CURRENT metadata probe failed: {error:#}"),
+                recommendation: Some(
+                    "Check CURRENT and the generation directory permissions".into(),
+                ),
+            };
+        }
+    };
     let manifest_path = generation.join("manifest.json");
     if !manifest_path.is_file() {
         return CheckResult {
@@ -2207,7 +2214,7 @@ pub(crate) async fn check_steer_lance(base: &Path) -> CheckResult {
     }
 
     let warning = crate::source_index::source_coverage_warning(base, &generation);
-    let mut result = match aicx_retrieve::TantivyAdapter::open_existing(generation) {
+    let mut result = match aicx_retrieve::TantivyAdapter::open_existing(generation.to_path_buf()) {
         Ok(count) => CheckResult {
             name: "steer_current_metadata".to_string(),
             severity: Severity::Green,

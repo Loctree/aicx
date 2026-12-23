@@ -1081,11 +1081,11 @@ pub enum SourceIndexMode {
 fn current_source_manifest() -> Result<Option<aicx_retrieve::Manifest>> {
     let root = crate::vector_index::hybrid_root_dir(None)?;
     let pointer = root.join("CURRENT");
-    let dir = crate::vector_index::resolve_hybrid_generation_dir(&root);
+    let dir = crate::vector_index::pin_current(&root)?;
     let path = dir.join("manifest.json");
     if pointer.is_symlink() || pointer.try_exists()? {
         anyhow::ensure!(
-            dir != root
+            *dir != root
                 && !pointer.is_symlink()
                 && !dir.is_symlink()
                 && !root.join("generations").is_symlink()
@@ -1241,9 +1241,7 @@ pub fn build_with_mode(
                     let engine = crate::embedder::EmbeddingEngine::new()?;
                     let matches =
                         crate::vector_index::hybrid_manifest_matches_embedder(None, engine.info())
-                            && crate::vector_index::hybrid_manifest_path(None)
-                                .ok()
-                                .and_then(|p| aicx_retrieve::Manifest::read_from_path(&p).ok())
+                            && current_source_manifest()?
                                 .and_then(|m| m.semantic_input_contract)
                                 .as_deref()
                                 == Some(semantic::input_contract(&engine)?.as_str());
@@ -1374,9 +1372,7 @@ pub fn build_with_mode(
 
     if let Some(loaded) = reused_from_current {
         chunks = loaded;
-        let generation = crate::vector_index::resolve_hybrid_generation_dir(
-            &crate::vector_index::hybrid_root_dir_at(aicx_home, None)?,
-        );
+        let generation = crate::vector_index::pin_current(&index_root)?;
         coverage_receipt = read_coverage_receipt(aicx_home, &generation).unwrap_or_default();
         sources_reused = selected.len();
         next_state = prior_state;
@@ -1552,8 +1548,9 @@ pub fn build_with_mode(
                         &repo_path_ignore_fingerprint,
                     );
                     let previous = previous_tails.get_or_insert_with(|| {
-                        let dir = crate::vector_index::resolve_hybrid_generation_dir(&index_root);
-                        read_coverage_receipt(aicx_home, &dir)
+                        crate::vector_index::pin_current(&index_root)
+                            .ok()
+                            .and_then(|dir| read_coverage_receipt(aicx_home, &dir))
                             .unwrap_or_default()
                             .unfinished_tails
                     });
@@ -2164,9 +2161,10 @@ fn chunk_date(
 }
 
 fn current_dense_stats() -> (String, usize) {
-    let Ok(path) = crate::vector_index::hybrid_manifest_path(None) else {
+    let Ok(generation) = crate::vector_index::pin_project(None) else {
         return ("missing".to_string(), 0);
     };
+    let path = generation.join("manifest.json");
     if !path.is_file() {
         return ("missing".to_string(), 0);
     }

@@ -586,20 +586,82 @@ pub fn hybrid_index_dir(project: Option<&str>) -> Result<PathBuf> {
 /// to the legacy root, so a failed or interrupted build can never alter
 /// current-generation resolution.
 pub fn resolve_hybrid_generation_dir(hybrid_root: &Path) -> PathBuf {
-    let pointer = hybrid_root.join(HYBRID_CURRENT_POINTER_FILE_NAME);
-    let Ok(raw) = std::fs::read_to_string(&pointer) else {
-        return hybrid_root.to_path_buf();
+    current_target(hybrid_root)
+        .ok()
+        .flatten()
+        .filter(|dir| dir.is_dir() && !dir.is_symlink())
+        .unwrap_or_else(|| hybrid_root.to_path_buf())
+}
+
+// Read the pointer independently of target existence. A retired target is
+// distinguishable from a missing pointer (the legacy unversioned layout).
+fn current_target(root: &Path) -> Result<Option<PathBuf>> {
+    let path = root.join(HYBRID_CURRENT_POINTER_FILE_NAME);
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
     };
-    let name = raw.trim();
-    if !is_valid_generation_dir_name(name) {
-        return hybrid_root.to_path_buf();
+    anyhow::ensure!(
+        meta.is_file() && meta.len() <= 129,
+        "damaged CURRENT pointer"
+    );
+    let raw = crate::sanitize::read_to_string_validated(&path)?;
+    let parent = root.join(HYBRID_GENERATIONS_DIR_NAME);
+    anyhow::ensure!(
+        is_valid_generation_dir_name(raw.trim()) && !parent.is_symlink(),
+        "damaged CURRENT pointer"
+    );
+    Ok(Some(parent.join(raw.trim())))
+}
+
+/// Holds the reader lease until all requested artifacts have been opened.
+/// A legacy root is never a cleanup candidate and needs no lock.
+#[derive(Debug)]
+pub struct PinnedGeneration {
+    directory: PathBuf,
+    _lease: Option<std::fs::File>,
+}
+
+impl std::ops::Deref for PinnedGeneration {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.directory
     }
-    let candidate = hybrid_root.join(HYBRID_GENERATIONS_DIR_NAME).join(name);
-    if candidate.is_dir() {
-        candidate
-    } else {
-        hybrid_root.to_path_buf()
+}
+
+/// Retry only if CURRENT changed while opening. A stable bad pointer is
+/// corruption and must never select an unrelated legacy store.
+pub fn pin_current(root: &Path) -> Result<PinnedGeneration> {
+    for _ in 0..8 {
+        let Some(directory) = current_target(root)? else {
+            return Ok(PinnedGeneration {
+                directory: root.to_owned(),
+                _lease: None,
+            });
+        };
+        match generations::pin(&directory) {
+            Ok(lease) => {
+                anyhow::ensure!(
+                    !directory.join("manifest.json").is_symlink(),
+                    "damaged CURRENT manifest"
+                );
+                return Ok(PinnedGeneration {
+                    directory,
+                    _lease: Some(lease),
+                });
+            }
+            Err(error) if current_target(root)?.as_ref() == Some(&directory) => {
+                return Err(error.context("damaged CURRENT generation"));
+            }
+            Err(_) => continue,
+        }
     }
+    anyhow::bail!("CURRENT changed repeatedly while acquiring a reader lease")
+}
+
+pub(crate) fn pin_project(project: Option<&str>) -> Result<PinnedGeneration> {
+    pin_current(&hybrid_root_dir(project)?)
 }
 
 fn is_valid_generation_dir_name(name: &str) -> bool {
@@ -799,7 +861,8 @@ fn carry_forward_dense_artifacts(
 pub fn source_lexical_generation_matches(source_fingerprint: &str) -> Result<bool> {
     use aicx_retrieve::LexicalIndex;
 
-    let path = hybrid_manifest_path(None)?;
+    let generation = pin_project(None)?;
+    let path = generation.join("manifest.json");
     if !path.is_file() {
         return Ok(false);
     }
@@ -839,7 +902,8 @@ pub fn source_lexical_generation_matches(source_fingerprint: &str) -> Result<boo
 }
 
 pub fn current_lexical_doc_count() -> Result<Option<usize>> {
-    let path = hybrid_manifest_path(None)?;
+    let generation = pin_project(None)?;
+    let path = generation.join("manifest.json");
     if !path.is_file() {
         return Ok(None);
     }
@@ -850,7 +914,8 @@ pub fn current_lexical_doc_count() -> Result<Option<usize>> {
 
 /// Read all committed lexical chunks directly from the CURRENT generation.
 pub fn current_lexical_chunks() -> Result<Vec<aicx_retrieve::ChunkRef>> {
-    let path = hybrid_manifest_path(None)?;
+    let generation = pin_project(None)?;
+    let path = generation.join("manifest.json");
     let Some(generation_dir) = path.parent() else {
         anyhow::bail!("no generation dir for manifest at {}", path.display());
     };
@@ -906,7 +971,7 @@ pub(crate) fn publish_source_lexical_generation_checked(
         anyhow::bail!("cannot publish an empty source lexical generation");
     }
     let hybrid_root = hybrid_root_dir(None)?;
-    let previous_dir = resolve_hybrid_generation_dir(&hybrid_root);
+    let previous_dir = pin_current(&hybrid_root)?;
     if let Ok(previous) = Manifest::read_from_path(&previous_dir.join("manifest.json"))
         && previous.open_dense_payload(&previous_dir).is_ok()
         && (previous.source_hash_blake3 != aicx_retrieve::source_hash_blake3(source_fingerprint)
@@ -962,6 +1027,7 @@ pub(crate) fn publish_source_lexical_generation_checked(
         fusion_k: aicx_retrieve::RRF_K_DEFAULT,
     };
     carry_forward_dense_artifacts(&previous_dir, &generation_dir, &mut manifest);
+    drop(previous_dir);
     manifest.write_to_path(&generation_dir.join("manifest.json"))?;
     validate((&manifest, &generation_dir))?;
     let freed = publish_hybrid_generation(&hybrid_root, &generation_dir)?;
@@ -1115,7 +1181,9 @@ pub(crate) fn publish_source_hybrid_generation_checked<
 
 /// True when CURRENT has no dense payload valid for its manifest.
 pub fn current_dense_not_built() -> Result<bool> {
-    Ok(manifest_dense_missing(&hybrid_manifest_path(None)?))
+    Ok(manifest_dense_missing(
+        &pin_project(None)?.join("manifest.json"),
+    ))
 }
 
 /// True when the published CURRENT generation under `base` has a readable dense payload.
@@ -1126,7 +1194,9 @@ pub(crate) fn dense_payload_built_at(base: &Path) -> bool {
     let Ok(hybrid_root) = hybrid_root_dir_at(base, None) else {
         return false;
     };
-    let generation_dir = resolve_hybrid_generation_dir(&hybrid_root);
+    let Ok(generation_dir) = pin_current(&hybrid_root) else {
+        return false;
+    };
     !manifest_dense_missing(&generation_dir.join("manifest.json"))
 }
 
@@ -1147,7 +1217,9 @@ pub(crate) fn dense_payload_inventory_at(base: &Path, full_validation: bool) -> 
     let Ok(hybrid_root) = hybrid_root_dir_at(base, None) else {
         return "not_built";
     };
-    let generation_dir = resolve_hybrid_generation_dir(&hybrid_root);
+    let Ok(generation_dir) = pin_current(&hybrid_root) else {
+        return "unknown";
+    };
     let manifest_path = generation_dir.join("manifest.json");
     if !manifest_path.is_file() {
         return "not_built";
@@ -1185,9 +1257,9 @@ pub fn hybrid_manifest_path(project: Option<&str>) -> Result<PathBuf> {
 
 /// Select fusion for ordinary searches when the published manifest advertises vectors.
 pub fn current_has_semantic_index() -> bool {
-    hybrid_manifest_path(None)
+    pin_project(None)
         .ok()
-        .and_then(|path| aicx_retrieve::Manifest::read_from_path(&path).ok())
+        .and_then(|dir| aicx_retrieve::Manifest::read_from_path(&dir.join("manifest.json")).ok())
         .is_some_and(|manifest| {
             manifest.dense_kind == aicx_retrieve::MMAP_DENSE_KIND && manifest.dense_count > 0
         })
@@ -2207,7 +2279,8 @@ fn incremental_materialize_hybrid(
         anyhow::bail!("incremental hybrid materialize requires at least one delta chunk");
     }
 
-    let generation_dir = hybrid_index_dir(project)?;
+    let pinned = pin_project(project)?;
+    let generation_dir = pinned.to_path_buf();
     let manifest_path = generation_dir.join("manifest.json");
     let dense_path = generation_dir.join(aicx_retrieve::MMAP_DENSE_PAYLOAD_FILE_NAME);
     let manifest = Manifest::read_from_path(&manifest_path)?;
@@ -2380,7 +2453,7 @@ pub(crate) fn should_skip_hybrid_rebuild(
 
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
 fn has_existing_hybrid_artifacts(project: Option<&str>) -> bool {
-    let Ok(hybrid_dir) = hybrid_index_dir(project) else {
+    let Ok(hybrid_dir) = pin_project(project) else {
         return false;
     };
     let manifest_path = hybrid_dir.join("manifest.json");
@@ -2407,9 +2480,10 @@ pub(crate) fn hybrid_manifest_matches_embedder(
     project: Option<&str>,
     info: &crate::embedder::EmbeddingModelInfo,
 ) -> bool {
-    let Ok(manifest_path) = hybrid_manifest_path(project) else {
+    let Ok(generation) = pin_project(project) else {
         return false;
     };
+    let manifest_path = generation.join("manifest.json");
     if !manifest_path.exists() {
         return false;
     }
@@ -3005,9 +3079,10 @@ fn hybrid_manifest_matches_committed_source(
     source_chunk_count: usize,
     source_hash_blake3: &str,
 ) -> bool {
-    let Ok(path) = hybrid_manifest_path(project) else {
+    let Ok(generation) = pin_project(project) else {
         return false;
     };
+    let path = generation.join("manifest.json");
     let Ok(manifest) = aicx_retrieve::Manifest::read_from_path(&path) else {
         return false;
     };

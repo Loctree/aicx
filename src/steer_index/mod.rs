@@ -40,7 +40,7 @@ pub(crate) fn open_current_adapter_at(
 fn open_current_adapter_in(
     hybrid_root: std::path::PathBuf,
 ) -> Result<aicx_retrieve::TantivyAdapter> {
-    let generation = crate::vector_index::resolve_hybrid_generation_dir(&hybrid_root);
+    let generation = crate::vector_index::pin_current(&hybrid_root)?;
     let manifest_path = generation.join("manifest.json");
     if !manifest_path.is_file() {
         bail!(
@@ -68,7 +68,7 @@ fn open_current_adapter_in(
             tantivy_meta.display()
         );
     }
-    aicx_retrieve::TantivyAdapter::open_existing(generation)
+    aicx_retrieve::TantivyAdapter::open_existing(generation.to_path_buf())
         .context("open CURRENT Tantivy metadata index")
 }
 

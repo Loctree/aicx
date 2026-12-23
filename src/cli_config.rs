@@ -858,22 +858,16 @@ fn sanitize_endpoint_origin(url: &str) -> Option<String> {
 
 fn inspect_index_generation(home: &Path) -> IndexGenerationInspection {
     let hybrid_root = home.join("indexed/_all/hybrid");
-    let current = hybrid_root.join("CURRENT");
-    let generation = fs::metadata(&current)
-        .ok()
-        .filter(|metadata| metadata.len() <= 129)
-        .and_then(|_| fs::read_to_string(&current).ok())
-        .map(|value| value.trim().to_string())
-        .filter(|name| valid_generation_name(name));
-    let generation_dir = generation
+    let pinned = aicx::vector_index::pin_current(&hybrid_root).ok();
+    let generation_dir = pinned.as_deref().filter(|dir| *dir != hybrid_root);
+    let generation = generation_dir
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .map(str::to_owned);
+    let manifest_path = generation_dir.unwrap_or(&hybrid_root).join("manifest.json");
+    let manifest = pinned
         .as_ref()
-        .map(|name| hybrid_root.join("generations").join(name))
-        .filter(|path| path.is_dir());
-    let manifest_path = generation_dir
-        .as_ref()
-        .unwrap_or(&hybrid_root)
-        .join("manifest.json");
-    let manifest = read_json_capped(&manifest_path, CONFIG_READ_LIMIT);
+        .and_then(|_| read_json_capped(&manifest_path, CONFIG_READ_LIMIT));
     let status = if generation.is_some() && generation_dir.is_some() && manifest.is_some() {
         "active"
     } else if manifest.is_some() {
@@ -898,15 +892,6 @@ fn inspect_index_generation(home: &Path) -> IndexGenerationInspection {
             .map(ToOwned::to_owned),
         status,
     }
-}
-
-fn valid_generation_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 128
-        && !name.starts_with('.')
-        && name
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
 }
 
 fn read_json_capped(path: &Path, limit: u64) -> Option<serde_json::Value> {
