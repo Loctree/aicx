@@ -98,6 +98,26 @@ fn generated(name: &str) -> bool {
         && chrono::NaiveDateTime::parse_from_str(date, "%Y-%m-%dT%H-%M-%SZ").is_ok()
 }
 
+// atomic_write_private creates .<target>.tmp.<pid>.<nanos>.<counter>.
+// Restrict the target as well as the suffix to files owned by this layout.
+fn atomic_temporary(name: &str) -> bool {
+    let Some((target, suffix)) = name.split_once(".tmp.") else {
+        return false;
+    };
+    if !matches!(
+        target,
+        "..lease" | ".manifest.json" | ".source-coverage.v1.json" | ".dense.exact_mmap_v1.bin"
+    ) {
+        return false;
+    }
+    let mut fields = suffix.split('.');
+    (0..3).all(|_| {
+        fields
+            .next()
+            .is_some_and(|field| !field.is_empty() && field.bytes().all(|b| b.is_ascii_digit()))
+    }) && fields.next().is_none()
+}
+
 fn inspect(dir: &Path, lexical: bool) -> Result<u64> {
     let mut bytes = 0u64;
     for entry in fs::read_dir(dir)? {
@@ -118,7 +138,10 @@ fn inspect(dir: &Path, lexical: bool) -> Result<u64> {
             matches!(
                 name.as_str(),
                 "meta.json" | ".managed.json" | ".tantivy-meta.lock" | ".tantivy-writer.lock"
-            ) || name.split_once('.').is_some_and(|(id, ext)| {
+            ) || name.strip_prefix(".tmp").is_some_and(|suffix| {
+                // Tantivy uses tempfile::Builder defaults for atomic writes.
+                suffix.len() == 6 && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+            }) || name.split_once('.').is_some_and(|(id, ext)| {
                 id.len() == 32
                     && id.bytes().all(|b| b.is_ascii_hexdigit())
                     && matches!(
@@ -130,10 +153,13 @@ fn inspect(dir: &Path, lexical: bool) -> Result<u64> {
             matches!(
                 name.as_str(),
                 "manifest.json"
+                    | "manifest.json.tmp"
                     | "source-coverage.v1.json"
+                    | "source-coverage.v1.md.tmp"
                     | ".lease"
                     | aicx_retrieve::MMAP_DENSE_PAYLOAD_FILE_NAME
-            )
+            ) || name.strip_suffix(".tmp") == Some(aicx_retrieve::MMAP_DENSE_PAYLOAD_FILE_NAME)
+                || atomic_temporary(&name)
         };
         ensure!(
             kind.is_file() && (known || name == ".DS_Store"),
@@ -209,71 +235,116 @@ fn remove(root: &Path, dir: &Path) -> Result<u64> {
     unreachable!()
 }
 
+// A manifest can outlive a damaged segment. Check the same reader and
+// committed count for CURRENT and every potential recovery copy.
+fn usable_generation(dir: &Path) -> Result<aicx_retrieve::Manifest> {
+    use aicx_retrieve::{LexicalIndex, Manifest, TantivyAdapter};
+    let start = std::time::Instant::now();
+    inspect(dir, false)?;
+    let manifest = Manifest::read_from_path(&dir.join("manifest.json"))?;
+    manifest.validate_against(&manifest)?;
+    let reader = TantivyAdapter::open_existing(dir.to_owned())?;
+    ensure!(
+        reader.doc_count() == manifest.lexical_doc_count,
+        "generation document count mismatch"
+    );
+    if manifest.dense_count > 0 {
+        manifest.open_dense_payload(dir)?;
+    }
+    tracing::debug!(
+        docs = reader.doc_count(),
+        elapsed_us = start.elapsed().as_micros(),
+        "validated recovery generation"
+    );
+    Ok(manifest)
+}
+
 pub(crate) fn prune(root: &Path) -> Result<u64> {
     let dirs = root.join(HYBRID_GENERATIONS_DIR_NAME);
     check_path(&dirs)?;
     if !dirs.try_exists()? {
         return Ok(0);
     }
-    let entries = fs::read_dir(&dirs)?
-        .map(|entry| entry.map(|e| e.path()))
-        .collect::<std::io::Result<Vec<_>>>()?;
     let current = super::pin_current(root)?;
-    let missing = &*current == root;
-    // A readable manifest alone cannot retire the last usable vector copy.
-    // Always validate the payload binding before trusting its replacement.
-    let need_dense = missing
-        || (entries.iter().any(|dir| dir != &*current) && !super::generation_has_dense(&current));
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(&dirs)? {
+        match entry {
+            Ok(entry) if entry.path() != *current => entries.push(entry.path()),
+            Ok(_) => {}
+            Err(error) => eprintln!("aicx: cannot inspect generation entry: {error}"),
+        }
+    }
+    if entries.is_empty() {
+        return Ok(0);
+    }
+    let live = if &*current == root {
+        None
+    } else {
+        usable_generation(&current)
+            .map_err(|error| {
+                eprintln!("aicx: CURRENT failed recovery validation: {error:#}");
+            })
+            .ok()
+    };
     let mut reserve = None;
     let mut dense_reserve = None;
     let mut protected = std::collections::BTreeSet::new();
-    if need_dense {
+    if live
+        .as_ref()
+        .is_none_or(|manifest| manifest.dense_count == 0)
+    {
         for dir in &entries {
-            if dir == &*current
-                || dir.is_symlink()
-                || !dir.is_dir()
-                || !dir
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(generated)
+            if !dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(generated)
             {
                 continue;
             }
-            let manifest = dir.join("manifest.json");
-            if !manifest.try_exists()? || manifest.is_symlink() {
-                continue;
-            }
-            // Never elect a build in progress as the sole recovery copy.
-            let lock = lock_file(dir)?;
-            if lock.try_lock().is_err() {
-                eprintln!("aicx: keeping busy generation {}", dir.display());
-                protected.insert(dir.clone());
-                continue;
-            }
-            if let Err(error) = inspect(dir, false) {
-                eprintln!("aicx: generation kept {}: {error:#}", dir.display());
-                protected.insert(dir.clone());
-                continue;
-            }
-            let published = aicx_retrieve::Manifest::read_from_path(&manifest)?;
-            published.validate_against(&published)?;
-            let candidate = (published.build_completed_at, dir.clone());
-            if published.dense_count > 0 {
-                if published.open_dense_payload(dir).is_err() {
+            // Never elect a live writer. Under the publication lock we can
+            // release this probe before the reader takes its own shared lease.
+            let probe = || -> Result<bool> {
+                let lock = lock_file(dir)?;
+                lock.try_lock().context("generation busy")?;
+                // An interrupted write may have only a manifest or only
+                // segments. Neither is a possible recovery copy. Do not follow
+                // links while distinguishing absence from an inspection error.
+                for name in ["manifest.json", aicx_retrieve::TANTIVY_INDEX_DIR] {
+                    match dir.join(name).symlink_metadata() {
+                        Ok(_) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+                Ok(true)
+            };
+            match probe() {
+                Ok(false) => continue,
+                Err(error) => {
+                    eprintln!("aicx: generation kept {}: {error:#}", dir.display());
+                    protected.insert(dir.clone());
                     continue;
                 }
+                Ok(true) => {}
+            }
+            let published = match usable_generation(dir) {
+                Ok(manifest) => manifest,
+                Err(error) => {
+                    // A broken manifest or index cannot serve as a reserve.
+                    // Retire it only with healthy CURRENT and a fresh layout
+                    // and lease check in remove. Otherwise retry after publish.
+                    eprintln!("aicx: unusable generation {}: {error:#}", dir.display());
+                    if live.is_none() {
+                        protected.insert(dir.clone());
+                    }
+                    continue;
+                }
+            };
+            let candidate = (published.build_completed_at, dir.clone());
+            if published.dense_count > 0 {
                 dense_reserve = dense_reserve.max(Some(candidate.clone()));
             }
-            if missing && dir.join("tantivy_lex/meta.json").try_exists()? {
-                // Pruning runs under the publication lock. Release our probe
-                // lock before the adapter takes its own read lease.
-                drop(lock);
-                use aicx_retrieve::LexicalIndex;
-                let reader = aicx_retrieve::TantivyAdapter::open_existing(dir.clone())?;
-                anyhow::ensure!(
-                    reader.doc_count() == published.lexical_doc_count,
-                    "recovery generation document count mismatch"
-                );
+            if live.is_none() {
                 reserve = reserve.max(Some(candidate));
             }
         }
@@ -283,21 +354,12 @@ pub(crate) fn prune(root: &Path) -> Result<u64> {
         if protected.contains(&dir) {
             continue;
         }
-        if reserve.as_ref().is_some_and(|(_, saved)| saved == &dir) {
-            eprintln!(
-                "aicx: CURRENT missing, keeping recovery generation {}",
-                dir.display()
-            );
-            continue;
-        }
-        if dense_reserve
-            .as_ref()
-            .is_some_and(|(_, saved)| saved == &dir)
+        if reserve.as_ref().is_some_and(|(_, saved)| saved == &dir)
+            || dense_reserve
+                .as_ref()
+                .is_some_and(|(_, saved)| saved == &dir)
         {
-            eprintln!(
-                "aicx: keeping last usable dense generation {}",
-                dir.display()
-            );
+            eprintln!("aicx: keeping recovery generation {}", dir.display());
             continue;
         }
         match remove(root, &dir) {
