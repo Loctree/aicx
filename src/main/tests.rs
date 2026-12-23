@@ -1416,7 +1416,7 @@ fn default_session_extract_path_oversized_session_is_length_capped() {
 fn default_session_extract_path_whitespace_only_uses_safe_fallback() {
     crate::test_home::isolated_home!();
     // Whitespace-only ids collapse to nothing safe → "session" stem + hash,
-    // never a filename made of spaces. Pass-6 (AUD-5) coverage gap.
+    // never a filename made of spaces.
     let file_name = default_session_extract_file_name("   ");
     assert!(
         file_name.starts_with("session-"),
@@ -3565,12 +3565,8 @@ fn test_dedup_keyed_per_canonical_repo() {
     );
 }
 
-/// PR #8 review regression guard (chatgpt-codex-connector P1):
-/// under `--full-rescan` the in-memory dedup state must be shared
-/// across all segments of the same canonical repo, not recreated
-/// per segment. Before the fix in this commit, two segments of the
-/// same repo carrying the same logical entry both survived dedup,
-/// regressing full_rescan to segment-local behavior.
+/// Full rescans must share deduplication state across segments for the
+/// same repository, matching incremental scans.
 #[test]
 fn test_full_rescan_dedups_across_segments_within_same_repo() {
     // Same content, same timestamp, same agent — both entries

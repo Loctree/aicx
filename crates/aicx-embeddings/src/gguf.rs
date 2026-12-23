@@ -105,7 +105,7 @@ impl LocalEmbeddingProvider for GgufEmbeddingProvider {
         let mut total_tokens = 0usize;
 
         for text in texts {
-            // D-9: enforce the embed input budget before paying the
+            // Enforce the embed input budget before paying the
             // tokenizer cost. A 100 MB string fed to llama.cpp would
             // allocate a multi-million token vector before any token
             // truncation kicks in.
@@ -216,7 +216,7 @@ fn resolve_model_path(
         ));
     }
 
-    // D-8: when the snapshot dir exists but the model file is missing,
+    // When the snapshot dir exists but the model file is missing,
     // truncated, or not a regular file, surface the exact failing path
     // instead of the bland "not hydrated" message.
     if config.model_path.is_none() {

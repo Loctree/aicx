@@ -8,18 +8,8 @@ use std::{env, fs};
 // ──────────────────────────────────────────────────────────────────
 // AICX-home / legacy archive / chunks-dir contract tests.
 //
-// The legacy tests asserted `path.contains(".aicx")` which was a
-// literal-pattern relic from before `$AICX_HOME` override existed.
-// Under any pinned `AICX_HOME` (e.g. the operator's
-// `AICX_HOME=/Users/user/aicx`) those asserts silently failed and
-// accumulated as "pre-existing baseline failures" — pass-4
-// operator-agent + operator agreed that is exactly the anti-pattern
-// we refuse to ship.
-//
-// Replacement strategy (pass-4):
-//   * `aicx_home::root_for` / `chunks_dir_for` / `state_path_for`
-//     are pure functions tested with explicit paths — parallel-safe,
-//     deterministic, no env touched.
+// Use explicit roots so a configured home need not contain a fixed directory
+// name and parallel tests do not mutate process-wide environment variables.
 #[test]
 fn test_aicx_home_root_for_is_identity_on_explicit_home() {
     let home = PathBuf::from("/tmp/test-aicx-base");

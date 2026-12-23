@@ -1,11 +1,8 @@
 //! Per-run diagnostic aggregation for extractor warnings.
 //!
-//! G-4: per-file extractor warnings used to spew directly to stderr — a
-//! 60-file Claude corpus would emit thousands of lines and drown real signal.
-//! This module gates per-file emission behind `--verbose` and emits a compact
-//! per-extractor SUMMARY (≤5 lines) at end of run. Full per-file detail is
-//! always written to `~/.aicx/state/diagnostics-<run-id>.log` for opt-in
-//! review without stderr noise.
+//! By default each extractor emits a short warning summary. Use `--verbose`
+//! for per-file messages. Full details are also written to
+//! `~/.aicx/state/diagnostics-<run-id>.log`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
@@ -854,7 +851,7 @@ mod tests {
     #[test]
     fn summary_aggregates_per_extractor() {
         let _serial = serial_guard();
-        // G-4 stores diagnostics in a process-global `Mutex<DiagnosticsState>`.
+        // The module stores diagnostics in a process-global `Mutex<DiagnosticsState>`.
         // Other tests can call production paths (extract_*_file) that record
         // into this same global. To make this test deterministic under
         // parallel `cargo test`, hold the lock for the entire test body and
@@ -930,8 +927,6 @@ mod tests {
     fn unknown_bucket_is_emitted_in_summary_lines() {
         // The catch-all `unknown` bucket must appear in the emitted SUMMARY,
         // not be silently dropped because it is absent from EXTRACTOR_ORDER.
-        // Regression guard for the "recorded-but-invisible" gap surfaced in
-        // pass-6 (AUD-2).
         let _serial = lock_test_init(false, None);
         let p = PathBuf::from("/tmp/test.jsonl");
         record("qwen", DiagnosticKind::FallbackTimestamp, 1, &p); // routes to "unknown"

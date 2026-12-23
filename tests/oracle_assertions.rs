@@ -779,7 +779,7 @@ fn oracle_assertions_against_production_extract() {
     rows.push(extra_dialog_seals(&home, &scratch));
     rows.push(extra_mixed_candidate());
 
-    print_table("oracle assertions (frozen + mission extras)", &rows);
+    print_table("oracle assertions and output checks", &rows);
 
     let hypothesis: Vec<&Eval> = rows.iter().filter(|r| r.hypothesis).collect();
     print_table(

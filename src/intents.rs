@@ -57,7 +57,7 @@ pub use self::schema::{
     generate_clarify, is_agent_role, is_user_role, verify_claims,
 };
 
-/// E.6: hard upper bound on per-extraction candidate vectors. A pathological
+/// Hard upper bound on per-extraction candidate vectors. A pathological
 /// input (huge transcript with many bullet lines) used to drag the whole
 /// pipeline down by piling up candidates that dedup would later collapse to a
 /// handful. Cap here so memory stays bounded; emit a diagnostic on stderr when
@@ -880,7 +880,7 @@ fn verify_stored_chunk_paths(files: &[StoredChunkFile]) -> bool {
     files.iter().all(|file| file.path.exists())
 }
 
-/// E.6: append `additions` into `target` until `target` reaches MAX_CANDIDATES.
+/// Append `additions` into `target` until `target` reaches MAX_CANDIDATES.
 /// Emits a single stderr diagnostic the first time a cap is hit per run.
 fn transcript_human_messages(entries: &[TranscriptEntry]) -> usize {
     entries
@@ -2740,7 +2740,7 @@ fn extract_signal_candidates(
     let mut task_events = Vec::new();
     let mut section = SignalSection::None;
     let mut in_skill_banner = false;
-    // E.8: track ``` fenced blocks within the signal section. Pasted markdown
+    // Track ``` fenced blocks within the signal section. Pasted markdown
     // snippets inside [signals] (e.g. example "- [ ] task" demonstrating
     // checklist syntax) must not be picked up as real tasks.
     let mut in_fence = false;
@@ -3350,7 +3350,7 @@ fn entry_type_to_timeline_kind(entry_type: EntryType) -> Option<IntentKind> {
 
 fn is_outcome_line(line: &str) -> bool {
     let lower = line.to_lowercase();
-    // E.10: bare-affirmation lines ("Zrobione", "Done", "Gotowe") carry no
+    // Bare-affirmation lines ("Zrobione", "Done", "Gotowe") carry no
     // information about WHAT was done; they're emotional ack from the
     // operator, not a reportable outcome. Allow them only with follow-on
     // context (colon + detail).
@@ -4517,7 +4517,7 @@ fn prefer_summary(existing: &str, incoming: &str) -> String {
 }
 
 fn merge_evidence(existing: &mut Vec<String>, additions: Vec<String>) {
-    // E.4: build the seen-set once per merge instead of rebuilding it on
+    // Build the seen-set once per merge instead of rebuilding it on
     // every `push_unique` call. The previous shape rebuilt the HashSet per
     // insert, making evidence appends O(N^2) over long accumulators.
     let mut seen: HashSet<String> = existing.iter().map(|item| normalize_key(item)).collect();
@@ -5193,7 +5193,7 @@ fn detect_supersedes(entries: &mut [IntentEntry]) {
 fn detect_contradicted_assumptions(entries: &mut [IntentEntry]) {
     let contradiction_words = ["fail", "broken", "wrong", "error", "invalid", "rejected"];
 
-    // E.5: precompute token sets once per entry, and pre-filter Results to
+    // Precompute token sets once per entry, and pre-filter Results to
     // those that actually carry a contradiction keyword. Then group those
     // Results by session_id so each Assumption only scans peers in its own
     // session (cross-session contradictions are not meaningful).

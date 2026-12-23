@@ -734,7 +734,7 @@ fn test_doctor_sidecars_and_coverage_share_check_result() {
 
 /// Bug #37: freshness must inspect the actual semantic index at
 /// `<base>/indexed/<bucket>/embeddings.ndjson` and recommend the
-/// post-A-1 canonical `--full-rescan` flag.
+/// canonical `--full-rescan` flag.
 #[test]
 fn index_freshness_reports_missing_when_chunks_exist_but_no_indexed_dir() {
     let tmp = unique_test_dir("freshness-missing");

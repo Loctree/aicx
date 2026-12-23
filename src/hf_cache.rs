@@ -94,7 +94,7 @@ fn find_snapshot_in_base(
         if !path.is_dir() {
             continue;
         }
-        // D-8: don't trust raw `exists()` — a zero-byte or non-regular file
+        // Don't trust raw `exists()` — a zero-byte or non-regular file
         // is a partial / truncated download, not a usable cache hit. Log
         // the exact path so an operator chasing a broken hydrate has a
         // clear lead instead of a silent miss.

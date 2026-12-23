@@ -3596,7 +3596,7 @@ Outcome:
         assert_eq!(initial_state(EntryType::Argue), EntryState::Active);
     }
 
-    // Area E.7: keyword classifier must respect word boundaries, negation,
+    // Keyword classifier must respect word boundaries, negation,
     // inline code spans, and fenced code blocks.
 
     #[test]
@@ -4387,7 +4387,7 @@ mod quality {
         assert!(!records[0].summary.contains("...[truncated]"));
     }
 
-    // Area E.3: dedup must scale linearly. The quadratic shape blew up on
+    // Dedup must scale linearly. The quadratic shape blew up on
     // 10k-record sessions (100M comparisons); the indexed version stays
     // O(N).
 
@@ -4514,7 +4514,7 @@ mod quality {
     }
 }
 
-// ── Area E.4 / E.9 / E.10 / E.11 regression coverage ────────────────
+// ── Signal filtering and merge regressions ────────────────
 
 #[cfg(test)]
 mod area_e_regressions {
@@ -4543,7 +4543,7 @@ mod area_e_regressions {
 
     #[test]
     fn dedup_intent_records_collapses_zero_width_variants() {
-        // "fix au\u{200B}th" must dedup against "fix auth" — E.11 + E.12.
+        // "fix au\u{200B}th" must dedup against "fix auth".
         let mut records = vec![
             make_record(IntentKind::Intent, "fix auth"),
             make_record(IntentKind::Intent, "fix au\u{200B}th"),
@@ -4574,7 +4574,7 @@ mod area_e_regressions {
 
     #[test]
     fn merge_evidence_deduplicates_without_quadratic_rebuild() {
-        // E.4: merge of large additions must succeed without exploding;
+        // Merge of large additions must succeed without exploding;
         // we cannot directly measure complexity but we can assert the
         // logical behavior — final vector has no normalized duplicates.
         let mut existing: Vec<String> = (0..200).map(|i| format!("evidence line {i}")).collect();
@@ -4594,7 +4594,7 @@ mod area_e_regressions {
 
     #[test]
     fn classify_line_entry_type_rejects_tests_meta_discussion() {
-        // E.9: bare "we need to write tests for the auth flow" — no digits,
+        // Bare "we need to write tests for the auth flow" — no digits,
         // no PASS/FAIL — must NOT classify as Result.
         let result = classify_line_entry_type("we need to write tests for the auth flow", false);
         assert!(
@@ -4605,7 +4605,7 @@ mod area_e_regressions {
 
     #[test]
     fn classify_line_entry_type_accepts_tests_with_shape() {
-        // E.9: same soft marker but with digits → Result is acceptable.
+        // Same soft marker but with digits → Result is acceptable.
         let result = classify_line_entry_type("tests 144/144 passed", false);
         assert!(
             matches!(result, Some((EntryType::Result, _))),
@@ -4625,7 +4625,7 @@ mod area_e_regressions {
 
     #[test]
     fn is_outcome_line_skips_bare_affirmation() {
-        // E.10: "Zrobione" alone is not an outcome.
+        // "Zrobione" alone is not an outcome.
         assert!(!is_outcome_line("Zrobione"));
         assert!(!is_outcome_line("- Done"));
         assert!(!is_outcome_line("Gotowe."));
@@ -4656,7 +4656,7 @@ mod area_e_regressions {
 
     #[test]
     fn detect_contradicted_assumptions_groups_by_session() {
-        // E.5: assumption + result in the SAME session should link;
+        // Assumption + result in the SAME session should link;
         // a result in a DIFFERENT session must not contradict.
         let mut entries = vec![
             make_entry(

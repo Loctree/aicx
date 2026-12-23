@@ -343,10 +343,8 @@ pub(crate) const CONFIG_FILE_MAX_BYTES: u64 = 1024 * 1024;
 ///
 /// `path` comes from `config_search_paths()` — an internal resolver that
 /// returns `$AICX_EMBEDDER_CONFIG`, effective-root config files, and the
-/// bootstrap `~/.aicx/config.toml` fallback. It is not user input in the
-/// path-traversal sense, but we still open via explicit
-/// `OpenOptions::new().read(true)` to match the codebase's
-/// pass-3 hardening pattern (see commits `9682007` and `095c988`).
+/// bootstrap `~/.aicx/config.toml` fallback. Open the file read-only and
+/// read one extra byte so oversized configurations can be rejected.
 pub(crate) fn read_config_file_capped(path: &Path, max_bytes: u64) -> io::Result<String> {
     let file = fs::OpenOptions::new().read(true).open(path)?;
     let mut bytes = Vec::new();

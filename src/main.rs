@@ -6294,10 +6294,8 @@ where
     // are deduplicated together, matching the incremental code path that
     // uses `state.is_new(&project_label, ...)` for the same purpose.
     //
-    // Before this fix, the HashSets were re-created per segment, so
-    // full_rescan saw segment-local dedup only — a regression vs the
-    // incremental path that prompted the chatgpt-codex-connector P1
-    // review comment on PR #8.
+    // Creating a fresh set for each segment would keep duplicate entries
+    // when a repository appears in several segments.
     let mut full_rescan_exact_seen: std::collections::HashMap<
         String,
         std::collections::HashSet<String>,

@@ -2537,7 +2537,7 @@ mod tests {
         assert!(!text.contains("Intent:"));
     }
 
-    // ── Area E.8 + E.12 regression coverage ─────────────────────────────
+    // ── Fenced input and Unicode regression coverage ─────────────────────────────
 
     #[test]
     fn test_normalize_key_strips_zero_width_chars() {

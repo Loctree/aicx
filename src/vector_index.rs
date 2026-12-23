@@ -1481,12 +1481,12 @@ pub fn write_index(project: Option<&str>, sample: usize) -> Result<IndexStats> {
     write_index_with_progress(project, sample, &|_| {})
 }
 
-/// G-3 build-mode options for [`write_index_with_options`].
+/// Build-mode options for [`write_index_with_options`].
 ///
 /// Default is incremental: only sidecars whose mtime is newer than the
 /// committed index `header.generated_at` are re-embedded, and their rows
 /// are appended to the existing `embeddings.ndjson`. `full_rescan: true`
-/// restores the pre-G-3 from-zero rebuild.
+/// restores the full rebuild.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct IndexBuildOptions {
     /// `true` to embed every chunk from scratch. `false` (default) to walk
@@ -1504,7 +1504,7 @@ pub struct IndexBuildOptions {
 /// callers) still call the thin [`write_index`] wrapper above and pay zero
 /// observability cost.
 ///
-/// Defaults to **incremental** since G-3 (only sidecars newer than the
+/// Defaults to **incremental** (only sidecars newer than the
 /// committed `header.generated_at` are re-embedded). Callers that need a
 /// from-zero rebuild use [`write_index_with_options`] with
 /// `full_rescan: true`.
@@ -1609,7 +1609,7 @@ pub fn write_index_with_options(
         None
     };
 
-    // G-3: decide build mode. `--full-rescan` always rebuilds from zero.
+    // Decide build mode. `--full-rescan` always rebuilds from zero.
     // `sample != 0` is a deterministic-subset diagnostic mode, also full.
     // A live resume checkpoint forces a full-build continuation, so the
     // incremental walk is suppressed. Otherwise look for a compatible
@@ -1643,7 +1643,7 @@ pub fn write_index_with_options(
     // Atomic-ish: write to `.tmp` then rename so a partial build cannot
     // poison subsequent queries. Three flows feed the same tmp file shape:
     //   1. Resumed full build → append onto the surviving `.tmp` checkpoint.
-    //   2. Incremental walk (G-3) → seed tmp with the committed body so the
+    //   2. Incremental walk → seed tmp with the committed body so the
     //      embed loop only writes the genuinely new rows.
     //   3. Fresh full build → empty tmp + placeholder header, embed loop
     //      writes every chunk.
@@ -1666,7 +1666,7 @@ pub fn write_index_with_options(
         );
         // Placeholder count is rewritten with the truthful `indexed` total
         // once the embed loop ends but before the atomic rename to the final
-        // committed path (see D-2 — `entry_count` is truthful for new builds).
+        // committed path (`entry_count` is truthful for new builds).
         // Streaming consumers that scan until EOF still work; readers that
         // want a constant-time count now have one.
         let header = IndexHeader {
@@ -1678,11 +1678,11 @@ pub fn write_index_with_options(
             entry_count: 0,
         };
         writeln!(writer, "{}", serde_json::to_string(&header)?)?;
-        // G-3: incremental seed — copy every data line from the committed
+        // Incremental seed — copy every data line from the committed
         // index into tmp before the embed loop appends new rows. The
         // truthful-header rewrite at commit time then sees existing-plus-new
         // and renames atomically onto the target. `stats.resumed_embeddings`
-        // doubles as the "already in the file" count so the D-2 entry_count
+        // doubles as the "already in the file" count so the entry_count
         // math below stays accurate.
         if incremental_baseline.is_some() {
             stats.resumed_embeddings = copy_committed_body_into(&mut writer, &target_path)
@@ -1908,7 +1908,7 @@ pub fn write_index_with_options(
     // event truthfully reflects "semantic index ready to query". The embed
     // loop is done at this point; the rest is filesystem commit.
 
-    // Primary commits FIRST (D-3). If the process crashes between primary
+    // Primary commits FIRST. If the process crashes between primary
     // and context-corpus, readers querying the primary index still get
     // correct semantics; an absent context-corpus is a graceful degrade,
     // never a stale-ahead-of-primary inconsistency.
@@ -1925,7 +1925,7 @@ pub fn write_index_with_options(
     }
     drop(writer);
 
-    // D-2: rewrite the placeholder header so `entry_count` reflects the
+    // Rewrite the placeholder header so `entry_count` reflects the
     // truthful row total before the atomic rename. Done by streaming the
     // tmp file into a fresh `commit-tmp` file (header swapped, entries
     // copied verbatim) so resumed checkpoints with the older placeholder
@@ -2953,7 +2953,7 @@ fn load_resume_tmp_index(
     }))
 }
 
-/// G-3 incremental baseline parsed from the existing committed index.
+/// Incremental baseline parsed from the existing committed index.
 ///
 /// `embedded_ids` captures the row IDs that already live in the
 /// committed file. A chunk whose id is already in the committed body
@@ -3160,11 +3160,11 @@ fn partition_incremental_files(
         .collect()
 }
 
-/// G-3 incremental seed: copy every data row from the committed index at
+/// Incremental seed: copy every data row from the committed index at
 /// `target_path` into the open tmp writer. Skips the header line because
 /// the caller has already written its own placeholder header into tmp.
 /// Returns the number of rows copied so the caller can fold it into
-/// `stats.resumed_embeddings` (the D-2 entry_count math relies on it).
+/// `stats.resumed_embeddings` (the entry_count math relies on it).
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
 fn copy_committed_body_into(
     writer: &mut std::io::BufWriter<std::fs::File>,
@@ -3299,7 +3299,7 @@ pub fn query_index(
         return Ok(Vec::new());
     }
 
-    // D-5: embedder init + query embed runs OUTSIDE the lance lock. A
+    // Embedder init + query embed runs OUTSIDE the lance lock. A
     // cloud-backend embed can take hundreds of ms on a slow link; a GGUF
     // init can take seconds on cold caches. Holding the shared lance lock
     // across that window blocks concurrent rebuilds (exclusive) and other

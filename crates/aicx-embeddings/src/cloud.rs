@@ -178,7 +178,7 @@ mod cloud_impl {
             if texts.is_empty() {
                 return Ok(Vec::new());
             }
-            // D-9: cap each input before serializing the HTTP body so a
+            // Cap each input before serializing the HTTP body so a
             // pathological caller cannot pin a remote endpoint with a 200 MB
             // POST. Whitespace-only inputs also fail-fast here.
             for (idx, text) in texts.iter().enumerate() {

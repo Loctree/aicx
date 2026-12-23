@@ -63,7 +63,7 @@ pub const MCP_AUTO_REFRESH_HOURS: u64 = 48;
 /// arenas. The next request follows the normal lazy-load path.
 pub const MCP_IDLE_MEMORY_DROP_AFTER: Duration = Duration::from_secs(15 * 60);
 
-/// D-6: once the embedder fails to load (model not hydrated, cloud creds
+/// Once the embedder fails to load (model not hydrated, cloud creds
 /// missing, ...) the MCP server short-circuits subsequent semantic search
 /// requests for this long so a flapping endpoint cannot retry-storm the
 /// embedder. 5 minutes balances "recover quickly when the operator fixes
@@ -1337,7 +1337,7 @@ impl AicxMcpServer {
         )
     }
 
-    /// D-6: returns remaining negative-cache TTL when the embedder was
+    /// Returns remaining negative-cache TTL when the embedder was
     /// flagged unavailable. Side effect: lazily clears the entry when it
     /// has expired so a subsequent retry hits the embedder again.
     fn embedder_negative_cache_remaining(&self, now: Instant) -> Option<Duration> {
@@ -1352,7 +1352,7 @@ impl AicxMcpServer {
         }
     }
 
-    /// D-6: arm the negative cache for `ttl` from `now`. Called after a
+    /// Arm the negative cache for `ttl` from `now`. Called after a
     /// real embedder failure so subsequent requests fail-fast.
     fn note_semantic_failure(&self, error: &crate::search_engine::SemanticError) {
         if error.kind() == "embedder_unavailable" {
@@ -3393,7 +3393,7 @@ mod tests {
 
     #[test]
     fn embedder_negative_ttl_is_five_minutes() {
-        // D-6: production TTL is five minutes; a regression to the test-only
+        // Production TTL is five minutes; a regression to the test-only
         // 30s value would let a flapping endpoint retry-storm an unhealthy
         // embedder six times faster than intended.
         assert_eq!(MCP_EMBEDDER_NEGATIVE_TTL, Duration::from_secs(5 * 60));
@@ -3445,7 +3445,7 @@ mod tests {
 
     #[test]
     fn mark_embedder_unavailable_arms_cache() {
-        // D-6: mark + check cycle works end-to-end without external state.
+        // Mark + check cycle works end-to-end without external state.
         let server = AicxMcpServer::new();
         let now = Instant::now();
         assert!(server.embedder_negative_cache_remaining(now).is_none());

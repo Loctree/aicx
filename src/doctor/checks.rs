@@ -1709,7 +1709,7 @@ pub(crate) fn list_indexed_buckets(indexed_root: &Path) -> Vec<String> {
 /// `steer_db` / `steer_bm25` mtimes (metadata steer indexes), so it
 /// reported "fresh" while the real semantic corpus was missing or stale.
 ///
-/// Recovery hint uses the post-A-1 canonical flag set: `aicx index` for
+/// Recovery hint uses the canonical flag set: `aicx index` for
 /// incremental refresh, `aicx index --full-rescan` for a from-zero
 /// rebuild. Path interpolation flows through `doctor_home_label` so the
 /// recommendation tracks `$AICX_HOME` like the other 8 doctor strings.

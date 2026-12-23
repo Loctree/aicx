@@ -32,7 +32,7 @@ pub(crate) struct Cli {
     /// Default behavior aggregates warnings into a per-extractor SUMMARY
     /// (≤5 lines) at end of run; structured per-run detail is always written
     /// to `~/.aicx/state/diagnostics-<run-id>.log`. Pass `--verbose` to
-    /// restore the pre-G-4 per-file echo for debugging individual sessions.
+    /// display each warning for debugging individual sessions.
     #[arg(long, short = 'v', global = true)]
     pub(crate) verbose: bool,
 

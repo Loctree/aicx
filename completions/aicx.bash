@@ -85,6 +85,9 @@ _aicx() {
             aicx,list)
                 cmd="aicx__subcmd__list"
                 ;;
+            aicx,maintain)
+                cmd="aicx__subcmd__maintain"
+                ;;
             aicx,migrate)
                 cmd="aicx__subcmd__migrate"
                 ;;
@@ -406,6 +409,9 @@ _aicx() {
             aicx__subcmd__help,list)
                 cmd="aicx__subcmd__help__subcmd__list"
                 ;;
+            aicx__subcmd__help,maintain)
+                cmd="aicx__subcmd__help__subcmd__maintain"
+                ;;
             aicx__subcmd__help,migrate)
                 cmd="aicx__subcmd__help__subcmd__migrate"
                 ;;
@@ -638,12 +644,16 @@ _aicx() {
 
     case "${cmd}" in
         aicx)
-            opts="-v -h -V --verbose --project-fuzzy --help-full --help --version completions overlay claude codex all extract conversations catalog store ingest list sources sessions claims results clarify wizard refs state dashboard reports corpus reports-extractor dashboard-serve utterances intents continuity tail serve init search eval index config read open steer migrate migrate-intent-schema doctor health warmup help"
+            opts="-v -h -V --verbose --project-fuzzy --source-root --help-full --help --version completions overlay claude codex all extract conversations catalog store ingest list sources sessions claims results clarify wizard refs state dashboard reports corpus reports-extractor dashboard-serve utterances intents continuity tail serve init search eval index maintain config read open steer migrate migrate-intent-schema doctor health warmup help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -652,7 +662,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__all)
-            opts="-p -H -o -v -h --no-redact-secrets --project --hours --output --append-to --rotate --full-rescan --incremental --user-only --include-assistant --loctree --project-root --force --emit --conversation --verbose --project-fuzzy --help"
+            opts="-p -H -o -v -h --no-redact-secrets --project --hours --output --append-to --rotate --full-rescan --incremental --user-only --include-assistant --loctree --project-root --force --emit --conversation --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -698,6 +708,10 @@ _aicx() {
                     COMPREPLY=($(compgen -W "paths json none" -- "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -706,12 +720,16 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__catalog)
-            opts="-v -h --verbose --project-fuzzy --help rebuild refresh status resolve help"
+            opts="-v -h --verbose --project-fuzzy --source-root --help rebuild refresh status resolve help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -804,12 +822,16 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__catalog__subcmd__rebuild)
-            opts="-v -h --json --with-chunks --verbose --project-fuzzy --help"
+            opts="-v -h --json --with-chunks --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -818,7 +840,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__catalog__subcmd__refresh)
-            opts="-H -v -h --hours --json --verbose --project-fuzzy --help"
+            opts="-H -v -h --hours --json --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -832,6 +854,10 @@ _aicx() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -840,12 +866,16 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__catalog__subcmd__resolve)
-            opts="-v -h --json --verbose --project-fuzzy --help"
+            opts="-v -h --json --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -854,12 +884,16 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__catalog__subcmd__status)
-            opts="-v -h --json --verbose --project-fuzzy --help"
+            opts="-v -h --json --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -868,12 +902,16 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__claims)
-            opts="-v -h --verbose --project-fuzzy --help extract help"
+            opts="-v -h --verbose --project-fuzzy --source-root --help extract help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -882,7 +920,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__claims__subcmd__extract)
-            opts="-v -h --session --agent --hours --format --verbose --project-fuzzy --help"
+            opts="-v -h --session --agent --hours --format --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -901,6 +939,10 @@ _aicx() {
                     return 0
                     ;;
                 --format)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --source-root)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -954,7 +996,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__clarify)
-            opts="-v -h --session --agent --hours --repo --max --format --verbose --project-fuzzy --help"
+            opts="-v -h --session --agent --hours --repo --max --format --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -984,6 +1026,10 @@ _aicx() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -992,7 +1038,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__claude)
-            opts="-p -H -o -f -v -h --no-redact-secrets --project --hours --output --format --append-to --rotate --full-rescan --incremental --user-only --include-assistant --loctree --project-root --force --emit --conversation --verbose --project-fuzzy --help"
+            opts="-p -H -o -f -v -h --no-redact-secrets --project --hours --output --format --append-to --rotate --full-rescan --incremental --user-only --include-assistant --loctree --project-root --force --emit --conversation --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1044,6 +1090,10 @@ _aicx() {
                     ;;
                 --emit)
                     COMPREPLY=($(compgen -W "paths json none" -- "${cur}"))
+                    return 0
+                    ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
                 *)
@@ -1054,7 +1104,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__codex)
-            opts="-p -H -o -f -v -h --no-redact-secrets --project --hours --output --format --append-to --rotate --full-rescan --incremental --user-only --include-assistant --loctree --project-root --force --emit --conversation --verbose --project-fuzzy --help"
+            opts="-p -H -o -f -v -h --no-redact-secrets --project --hours --output --format --append-to --rotate --full-rescan --incremental --user-only --include-assistant --loctree --project-root --force --emit --conversation --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1108,6 +1158,10 @@ _aicx() {
                     COMPREPLY=($(compgen -W "paths json none" -- "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1116,12 +1170,16 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__completions)
-            opts="-v -h --verbose --project-fuzzy --help bash elvish fish powershell zsh"
+            opts="-v -h --verbose --project-fuzzy --source-root --help bash elvish fish powershell zsh"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1130,12 +1188,16 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__config)
-            opts="-v -h --verbose --project-fuzzy --help init show inspect help"
+            opts="-v -h --verbose --project-fuzzy --source-root --help init show inspect help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1214,13 +1276,17 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__config__subcmd__init)
-            opts="-v -h --force --path --verbose --project-fuzzy --help"
+            opts="-v -h --force --path --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --path)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --source-root)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1232,13 +1298,17 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__config__subcmd__inspect)
-            opts="-j -v -h --json --mcp-config --verbose --project-fuzzy --help"
+            opts="-j -v -h --json --mcp-config --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --mcp-config)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --source-root)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1250,12 +1320,16 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__config__subcmd__show)
-            opts="-j -v -h --json --verbose --project-fuzzy --help"
+            opts="-j -v -h --json --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1264,12 +1338,16 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__continuity)
-            opts="-v -h --verbose --project-fuzzy --help show write help"
+            opts="-v -h --verbose --project-fuzzy --source-root --help show write help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1334,7 +1412,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__continuity__subcmd__show)
-            opts="-p -H -v -h --project --hours --until --for-inject --no-refresh --distill_mixed --distill-mixed --as --verbose --project-fuzzy --help"
+            opts="-p -H -v -h --project --hours --until --for --for-inject --no-refresh --distill_mixed --distill-mixed --as --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1360,7 +1438,15 @@ _aicx() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --for)
+                    COMPREPLY=($(compgen -W "pack inject handoff summary" -- "${cur}"))
+                    return 0
+                    ;;
                 --as)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --source-root)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1372,7 +1458,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__continuity__subcmd__write)
-            opts="-p -H -o -v -h --project --hours --until --output --no-refresh --distill_mixed --distill-mixed --as --verbose --project-fuzzy --help"
+            opts="-p -H -o -v -h --project --hours --until --for --for-inject --output --no-refresh --distill_mixed --distill-mixed --as --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1396,6 +1482,10 @@ _aicx() {
                     ;;
                 --until)
                     COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --for)
+                    COMPREPLY=($(compgen -W "pack inject handoff summary" -- "${cur}"))
                     return 0
                     ;;
                 --output)
@@ -1410,6 +1500,10 @@ _aicx() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1418,7 +1512,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__conversations)
-            opts="-p -H -v -h --no-redact-secrets --agent --project --hours --out-dir --limit --dry-run --verbose --project-fuzzy --help"
+            opts="-p -H -v -h --no-redact-secrets --agent --project --hours --out-dir --limit --dry-run --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1452,6 +1546,10 @@ _aicx() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1460,12 +1558,16 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__corpus)
-            opts="-v -h --verbose --project-fuzzy --help audit repair validate-cards help"
+            opts="-v -h --verbose --project-fuzzy --source-root --help audit repair validate-cards help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1474,7 +1576,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__corpus__subcmd__audit)
-            opts="-v -h --root --emit --verbose --project-fuzzy --help"
+            opts="-v -h --root --emit --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1486,6 +1588,10 @@ _aicx() {
                     ;;
                 --emit)
                     COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
                 *)
@@ -1566,7 +1672,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__corpus__subcmd__repair)
-            opts="-v -h --root --dry-run --apply --backup --manifest --emit --verbose --project-fuzzy --help"
+            opts="-v -h --root --dry-run --apply --backup --manifest --emit --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1584,6 +1690,10 @@ _aicx() {
                     COMPREPLY=($(compgen -W "text json" -- "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1592,12 +1702,16 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__corpus__subcmd__validate__subcmd__cards)
-            opts="-v -h --strict --json --verbose --project-fuzzy --help"
+            opts="-v -h --strict --json --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1606,7 +1720,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__dashboard)
-            opts="-p -H -o -v -h --serve --generate-html --aicx-home --project --hours --output --host --port --no-open --bg --allow-cors-origins --auth-token --require-auth --allow-no-origin --title --preview-chars --verbose --project-fuzzy --help"
+            opts="-p -H -o -v -h --serve --generate-html --aicx-home --project --hours --output --host --port --no-open --bg --allow-cors-origins --auth-token --require-auth --allow-no-origin --title --preview-chars --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1668,6 +1782,10 @@ _aicx() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1676,7 +1794,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__dashboard__subcmd__serve)
-            opts="-v -h --aicx-home --host --port --no-open --artifact --title --preview-chars --verbose --project-fuzzy --help"
+            opts="-v -h --aicx-home --host --port --no-open --artifact --title --preview-chars --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1706,6 +1824,10 @@ _aicx() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1714,7 +1836,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__doctor)
-            opts="-y -v -h --clean-retired-steer --fix-buckets --dry-run --rebuild-sidecars --prune-empty-bodies --migrate-identities --apply --restore-quarantine --yes --repair-runtime --force --check-dedup --verbose --smoke --deep --format --oracle --project-fuzzy --help"
+            opts="-y -v -h --clean-retired-steer --fix-buckets --dry-run --rebuild-sidecars --prune-empty-bodies --migrate-identities --apply --restore-quarantine --yes --repair-runtime --force --check-dedup --verbose --smoke --deep --format --oracle --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1728,6 +1850,10 @@ _aicx() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1736,12 +1862,16 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__eval)
-            opts="-v -h --verbose --project-fuzzy --help search-quality help"
+            opts="-v -h --verbose --project-fuzzy --source-root --help search-quality help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1792,7 +1922,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__eval__subcmd__search__subcmd__quality)
-            opts="-j -v -h --run --case --top --limit --seed --json --strict --aicx-bin --verbose --project-fuzzy --help"
+            opts="-j -v -h --run --case --top --limit --seed --json --strict --aicx-bin --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1818,6 +1948,10 @@ _aicx() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1826,12 +1960,56 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__extract)
-            opts="-v -h --verbose --project-fuzzy --help codex claude cursor gemini grok junie kimi copilot omp agy all help"
+            opts="-o -p -H -v -h --agent --format --session --output --project --hours --conversation --user-only --include-assistant --max-message-chars --verbose --project-fuzzy --source-root --help codex claude cursor gemini grok junie kimi copilot omp agy all help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --agent)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --format)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --session)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --output)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -o)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --project)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -p)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --hours)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -H)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --max-message-chars)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1840,7 +2018,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__extract__subcmd__agy)
-            opts="-o -p -H -v -h --no-redact-secrets --session --file --output --project --user-only --agent-only --user-commands --agent-commands --max-message-chars --conversation --hours --kind --dialog --brief --lineage --result --verbose --project-fuzzy --help"
+            opts="-o -p -H -v -h --no-redact-secrets --session --file --output --project --user-only --agent-only --user-commands --agent-commands --max-message-chars --conversation --hours --kind --dialog --brief --lineage --result --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1894,6 +2072,10 @@ _aicx() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1902,7 +2084,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__extract__subcmd__all)
-            opts="-p -H -o -v -h --no-redact-secrets --provider --project --hours --user-only --agent-only --user-commands --agent-commands --kind --result --conversation --max-message-chars --output --force --rebuild --dry-run --json --verbose --project-fuzzy --help"
+            opts="-p -H -o -v -h --no-redact-secrets --provider --project --hours --user-only --agent-only --user-commands --agent-commands --kind --result --conversation --max-message-chars --output --force --rebuild --dry-run --json --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1948,6 +2130,10 @@ _aicx() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1956,7 +2142,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__extract__subcmd__claude)
-            opts="-o -p -H -v -h --no-redact-secrets --session --file --output --project --user-only --agent-only --user-commands --agent-commands --max-message-chars --conversation --hours --kind --dialog --brief --lineage --result --verbose --project-fuzzy --help"
+            opts="-o -p -H -v -h --no-redact-secrets --session --file --output --project --user-only --agent-only --user-commands --agent-commands --max-message-chars --conversation --hours --kind --dialog --brief --lineage --result --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2007,6 +2193,10 @@ _aicx() {
                     return 0
                     ;;
                 --result)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --source-root)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -2018,7 +2208,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__extract__subcmd__codex)
-            opts="-o -p -H -v -h --no-redact-secrets --session --file --output --project --user-only --agent-only --user-commands --agent-commands --max-message-chars --conversation --hours --kind --dialog --brief --lineage --result --verbose --project-fuzzy --help"
+            opts="-o -p -H -v -h --no-redact-secrets --session --file --output --project --user-only --agent-only --user-commands --agent-commands --max-message-chars --conversation --hours --kind --dialog --brief --lineage --result --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2069,6 +2259,10 @@ _aicx() {
                     return 0
                     ;;
                 --result)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --source-root)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -2080,7 +2274,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__extract__subcmd__copilot)
-            opts="-o -p -H -v -h --no-redact-secrets --session --file --output --project --user-only --agent-only --user-commands --agent-commands --max-message-chars --conversation --hours --kind --dialog --brief --lineage --result --verbose --project-fuzzy --help"
+            opts="-o -p -H -v -h --no-redact-secrets --session --file --output --project --user-only --agent-only --user-commands --agent-commands --max-message-chars --conversation --hours --kind --dialog --brief --lineage --result --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2131,6 +2325,10 @@ _aicx() {
                     return 0
                     ;;
                 --result)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --source-root)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -2142,7 +2340,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__extract__subcmd__cursor)
-            opts="-o -p -H -v -h --no-redact-secrets --session --file --output --project --user-only --agent-only --user-commands --agent-commands --max-message-chars --conversation --hours --kind --dialog --brief --lineage --result --verbose --project-fuzzy --help"
+            opts="-o -p -H -v -h --no-redact-secrets --session --file --output --project --user-only --agent-only --user-commands --agent-commands --max-message-chars --conversation --hours --kind --dialog --brief --lineage --result --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2193,6 +2391,10 @@ _aicx() {
                     return 0
                     ;;
                 --result)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --source-root)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -2204,7 +2406,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__extract__subcmd__gemini)
-            opts="-o -p -H -v -h --no-redact-secrets --session --file --output --project --user-only --agent-only --user-commands --agent-commands --max-message-chars --conversation --hours --kind --dialog --brief --lineage --result --verbose --project-fuzzy --help"
+            opts="-o -p -H -v -h --no-redact-secrets --session --file --output --project --user-only --agent-only --user-commands --agent-commands --max-message-chars --conversation --hours --kind --dialog --brief --lineage --result --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2255,6 +2457,10 @@ _aicx() {
                     return 0
                     ;;
                 --result)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --source-root)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -2266,7 +2472,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__extract__subcmd__grok)
-            opts="-o -p -H -v -h --no-redact-secrets --session --file --output --project --user-only --agent-only --user-commands --agent-commands --max-message-chars --conversation --hours --kind --dialog --brief --lineage --result --verbose --project-fuzzy --help"
+            opts="-o -p -H -v -h --no-redact-secrets --session --file --output --project --user-only --agent-only --user-commands --agent-commands --max-message-chars --conversation --hours --kind --dialog --brief --lineage --result --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2317,6 +2523,10 @@ _aicx() {
                     return 0
                     ;;
                 --result)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --source-root)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -2510,7 +2720,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__extract__subcmd__junie)
-            opts="-o -p -H -v -h --no-redact-secrets --session --file --output --project --user-only --agent-only --user-commands --agent-commands --max-message-chars --conversation --hours --kind --dialog --brief --lineage --result --verbose --project-fuzzy --help"
+            opts="-o -p -H -v -h --no-redact-secrets --session --file --output --project --user-only --agent-only --user-commands --agent-commands --max-message-chars --conversation --hours --kind --dialog --brief --lineage --result --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2561,6 +2771,10 @@ _aicx() {
                     return 0
                     ;;
                 --result)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --source-root)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -2572,7 +2786,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__extract__subcmd__kimi)
-            opts="-o -p -H -v -h --no-redact-secrets --session --file --output --project --user-only --agent-only --user-commands --agent-commands --max-message-chars --conversation --hours --kind --dialog --brief --lineage --result --verbose --project-fuzzy --help"
+            opts="-o -p -H -v -h --no-redact-secrets --session --file --output --project --user-only --agent-only --user-commands --agent-commands --max-message-chars --conversation --hours --kind --dialog --brief --lineage --result --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2623,6 +2837,10 @@ _aicx() {
                     return 0
                     ;;
                 --result)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --source-root)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -2634,7 +2852,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__extract__subcmd__omp)
-            opts="-o -p -H -v -h --no-redact-secrets --session --file --output --project --user-only --agent-only --user-commands --agent-commands --max-message-chars --conversation --hours --kind --dialog --brief --lineage --result --verbose --project-fuzzy --help"
+            opts="-o -p -H -v -h --no-redact-secrets --session --file --output --project --user-only --agent-only --user-commands --agent-commands --max-message-chars --conversation --hours --kind --dialog --brief --lineage --result --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2688,6 +2906,10 @@ _aicx() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -2696,12 +2918,16 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__health)
-            opts="-v -h --verbose --project-fuzzy --help"
+            opts="-v -h --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -2710,7 +2936,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__help)
-            opts="completions overlay claude codex all extract conversations catalog ingest list sources sessions claims results clarify wizard refs state dashboard reports corpus reports-extractor dashboard-serve utterances intents continuity tail serve init search eval index config read steer migrate migrate-intent-schema doctor health warmup help"
+            opts="completions overlay claude codex all extract conversations catalog ingest list sources sessions claims results clarify wizard refs state dashboard reports corpus reports-extractor dashboard-serve utterances intents continuity tail serve init search eval index maintain config read steer migrate migrate-intent-schema doctor health warmup help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3423,6 +3649,20 @@ _aicx() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        aicx__subcmd__help__subcmd__maintain)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         aicx__subcmd__help__subcmd__migrate)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
@@ -3760,7 +4000,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__index)
-            opts="-p -j -v -h --project --sample --json --dry-run --full-rescan --cache-extracts --semantic --verbose --project-fuzzy --help status derive help"
+            opts="-p -j -v -h --project --sample --json --dry-run --full-rescan --cache-extracts --semantic --verbose --project-fuzzy --source-root --help status derive help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3782,6 +4022,10 @@ _aicx() {
                     COMPREPLY=($(compgen -W "true false" -- "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -3790,7 +4034,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__index__subcmd__derive)
-            opts="-p -j -v -h --project --all-projects --json --verbose --project-fuzzy --help"
+            opts="-p -j -v -h --project --all-projects --json --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3801,6 +4045,10 @@ _aicx() {
                     return 0
                     ;;
                 -p)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --source-root)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -3868,7 +4116,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__index__subcmd__status)
-            opts="-p -j -v -h --project --json --verbose --project-fuzzy --help"
+            opts="-p -j -v -h --project --json --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3882,6 +4130,10 @@ _aicx() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -3890,7 +4142,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__ingest)
-            opts="-p -H -v -h --no-redact-secrets --source --project --hours --since --full-rescan --no-noise-filter --emit --verbose --project-fuzzy --help"
+            opts="-p -H -v -h --no-redact-secrets --source --project --hours --since --full-rescan --no-noise-filter --emit --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3924,6 +4176,10 @@ _aicx() {
                     COMPREPLY=($(compgen -W "paths json none" -- "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -3932,7 +4188,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__init)
-            opts="-p -a -H -v -h --project --agent --model --hours --max-lines --user-only --include-assistant --action --agent-prompt --agent-prompt-file --no-run --no-confirm --no-gitignore --verbose --project-fuzzy --help"
+            opts="-p -a -H -v -h --project --agent --model --hours --max-lines --user-only --include-assistant --action --agent-prompt --agent-prompt-file --no-run --no-confirm --no-gitignore --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3982,6 +4238,10 @@ _aicx() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -3990,7 +4250,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__intents)
-            opts="-p -H -v -h --project --hours --limit --sort --score --agent --since --until --frame-kind --unresolved --unresolved-mode --collapse-session --emit --strict --min-confidence --kind --live --no-live --full-rescan --full --verbose --project-fuzzy --help"
+            opts="-p -H -v -h --project --hours --limit --sort --score --agent --since --until --frame-kind --unresolved --unresolved-mode --collapse-session --emit --strict --min-confidence --kind --live --no-live --full-rescan --full --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4056,6 +4316,10 @@ _aicx() {
                     COMPREPLY=($(compgen -W "decision intent outcome task" -- "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4064,12 +4328,34 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__list)
-            opts="-v -h --verbose --project-fuzzy --help"
+            opts="-v -h --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        aicx__subcmd__maintain)
+            opts="-j -v -h --scheduled --json --verbose --project-fuzzy --source-root --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4078,7 +4364,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__migrate)
-            opts="-v -h --dry-run --legacy-root --aicx-home --no-intent-schema --cards-v2 --apply --verbose --project-fuzzy --help"
+            opts="-v -h --dry-run --legacy-root --aicx-home --no-intent-schema --cards-v2 --apply --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4096,6 +4382,10 @@ _aicx() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4104,7 +4394,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__migrate__subcmd__intent__subcmd__schema)
-            opts="-p -v -h --project --aicx-home --dry-run --verbose --project-fuzzy --help"
+            opts="-p -v -h --project --aicx-home --dry-run --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4122,6 +4412,10 @@ _aicx() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4130,7 +4424,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__overlay)
-            opts="-v -h --repo --format --rebuild --verbose --project-fuzzy --help"
+            opts="-v -h --repo --format --rebuild --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4144,6 +4438,10 @@ _aicx() {
                     COMPREPLY=($(compgen -W "json" -- "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4152,13 +4450,17 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__read)
-            opts="-j -v -h --max-chars --json --verbose --project-fuzzy --help"
+            opts="-j -v -h --max-chars --json --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --max-chars)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --source-root)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -4170,7 +4472,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__refs)
-            opts="-H -p -s -v -h --hours --project --emit --summary --strict --verbose --project-fuzzy --help"
+            opts="-H -p -s -v -h --hours --project --emit --summary --strict --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4196,6 +4498,10 @@ _aicx() {
                     COMPREPLY=($(compgen -W "summary paths" -- "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4204,7 +4510,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__reports)
-            opts="-o -v -h --artifacts-root --org --repo --workflow --date-from --date-to --output --bundle-output --force --deterministic --title --preview-chars --verbose --project-fuzzy --help"
+            opts="-o -v -h --artifacts-root --org --repo --workflow --date-from --date-to --output --bundle-output --force --deterministic --title --preview-chars --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4251,6 +4557,10 @@ _aicx() {
                     return 0
                     ;;
                 --preview-chars)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --source-root)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -4262,7 +4572,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__reports__subcmd__extractor)
-            opts="-o -v -h --artifacts-root --org --repo --workflow --date-from --date-to --output --bundle-output --force --deterministic --title --preview-chars --verbose --project-fuzzy --help"
+            opts="-o -v -h --artifacts-root --org --repo --workflow --date-from --date-to --output --bundle-output --force --deterministic --title --preview-chars --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4312,6 +4622,10 @@ _aicx() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4320,12 +4634,16 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__results)
-            opts="-v -h --verbose --project-fuzzy --help collect help"
+            opts="-v -h --verbose --project-fuzzy --source-root --help collect help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4334,7 +4652,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__results__subcmd__collect)
-            opts="-v -h --session --agent --hours --repo --format --verbose --project-fuzzy --help"
+            opts="-v -h --session --agent --hours --repo --format --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4357,6 +4675,10 @@ _aicx() {
                     return 0
                     ;;
                 --format)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --source-root)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -4410,7 +4732,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__search)
-            opts="-p -H -d -j -v -h --project --hours --date --limit --sort --score --agent --since --until --frame-kind --kind --session --literal --context --no-semantic --evidence --json --legacy-dense --deep --dialog --result --lineage --verbose --project-fuzzy --help"
+            opts="-p -H -d -j -v -h --project --hours --date --limit --sort --score --agent --since --until --frame-kind --kind --session --literal --context --no-semantic --evidence --json --legacy-dense --deep --rerank --decide --dialog --result --lineage --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4488,6 +4810,10 @@ _aicx() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4496,7 +4822,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__serve)
-            opts="-v -h --transport --host --port --allowed-host --allow-any-host --auth-token --require-auth --no-require-auth --experimental-auto-refresh --refresh-interval-seconds --no-auto-refresh --verbose --project-fuzzy --help"
+            opts="-v -h --transport --host --port --allowed-host --allow-any-host --auth-token --require-auth --no-require-auth --experimental-auto-refresh --refresh-interval-seconds --no-auto-refresh --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4530,6 +4856,10 @@ _aicx() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4538,12 +4868,16 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__sessions)
-            opts="-v -h --verbose --project-fuzzy --help current list show report help"
+            opts="-v -h --verbose --project-fuzzy --source-root --help current list show report help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4552,12 +4886,16 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__sessions__subcmd__current)
-            opts="-j -v -h --json --verbose --project-fuzzy --help"
+            opts="-j -v -h --json --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4650,7 +4988,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__sessions__subcmd__list)
-            opts="-p -j -v -h --cwd --project --agent --since --all --limit --format --json --verbose --project-fuzzy --help"
+            opts="-p -j -v -h --cwd --project --agent --since --all --limit --format --json --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4680,6 +5018,10 @@ _aicx() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4688,7 +5030,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__sessions__subcmd__report)
-            opts="-v -h --agent --hours --repo --max --format --verbose --project-fuzzy --help"
+            opts="-v -h --agent --hours --repo --max --format --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4714,6 +5056,10 @@ _aicx() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4722,13 +5068,17 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__sessions__subcmd__show)
-            opts="-j -v -h --format --json --verbose --project-fuzzy --help"
+            opts="-j -v -h --format --json --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --format)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --source-root)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -4740,12 +5090,16 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__sources)
-            opts="-v -h --verbose --project-fuzzy --help protect help"
+            opts="-v -h --verbose --project-fuzzy --source-root --help protect help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4796,7 +5150,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__sources__subcmd__protect)
-            opts="-v -h --root --backend --apply --initial-snapshot --no-gitignore --verbose --project-fuzzy --help"
+            opts="-v -h --root --backend --apply --initial-snapshot --no-gitignore --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4810,6 +5164,10 @@ _aicx() {
                     COMPREPLY=($(compgen -W "git-local" -- "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4818,7 +5176,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__state)
-            opts="-p -v -h --reset --project --info --verbose --project-fuzzy --help"
+            opts="-p -v -h --reset --project --info --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4832,6 +5190,10 @@ _aicx() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4840,7 +5202,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__steer)
-            opts="-k -p -d -j -v -h --run-id --prompt-id --kind --project --date --json --limit --sort --score --agent --since --until --frame-kind --verbose --project-fuzzy --help"
+            opts="-k -p -d -j -v -h --run-id --prompt-id --kind --project --date --json --limit --sort --score --agent --since --until --frame-kind --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4906,6 +5268,10 @@ _aicx() {
                     COMPREPLY=($(compgen -W "user_msg agent_reply internal_thought tool_call" -- "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4914,7 +5280,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__tail)
-            opts="-p -H -k -v -h --project --hours --follow --kind --limit --sort --score --agent --since --until --frame-kind --verbose --project-fuzzy --help"
+            opts="-p -H -k -v -h --project --hours --follow --kind --limit --sort --score --agent --since --until --frame-kind --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4972,6 +5338,10 @@ _aicx() {
                     COMPREPLY=($(compgen -W "user_msg agent_reply internal_thought tool_call" -- "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4980,7 +5350,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__utterances)
-            opts="-p -H -v -h --project --hours --since --until --verbose --project-fuzzy --help"
+            opts="-p -H -j -v -h --project --hours --since --until --json --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5010,6 +5380,10 @@ _aicx() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -5018,12 +5392,16 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__warmup)
-            opts="-j -v -h --json --verbose --project-fuzzy --help"
+            opts="-j -v -h --json --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --source-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -5032,7 +5410,7 @@ _aicx() {
             return 0
             ;;
         aicx__subcmd__wizard)
-            opts="-p -a -v -h --smoke-test --view --query --project --agent --verbose --project-fuzzy --help"
+            opts="-p -a -v -h --smoke-test --view --query --project --agent --verbose --project-fuzzy --source-root --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5059,6 +5437,10 @@ _aicx() {
                     return 0
                     ;;
                 -a)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --source-root)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

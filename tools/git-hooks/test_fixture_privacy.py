@@ -56,6 +56,8 @@ class FixturePrivacy(unittest.TestCase):
                       "Round " + "IV / oś 9", "Lane " + "4-5", "Lane " + "3", "fleet " + "cuts",
                       "compile " + "embar" + "go", "Live " + "case:", "Live " + "case", "signed: " + "codex",
                       "operator " + "decision 2020-01-02", "thr" + "one",
+                      "pre-" + "G-8", "post-" + "A-7", "D" + "-5: example",
+                      "Area " + "E.14", "AUD" + "-6", "E." + "6: example",
                       "pre-" + "C4", "C5" + "X owns dispatch", "C7" + "H intake",
                       "L" + "36 (c)", "audit item " + "2 / sample", "B" + "7: the CLI",
                       "Plan " + "winter-garden-v3", "~/.aicx/" + "aicx-problems.md",
