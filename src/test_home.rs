@@ -32,6 +32,9 @@ pub(crate) fn child_home() -> Option<PathBuf> {
         .args(["--exact", name, "--format", "pretty"])
         .env("AICX_HOME_TEST_CHILD", name)
         .env("AICX_HOME", &home)
+        // Sources are found below HOME. Never count the sessions of whoever
+        // runs the tests.
+        .env("HOME", home.join("user"))
         .output();
     if home.exists() {
         std::fs::remove_dir_all(&home).unwrap();
