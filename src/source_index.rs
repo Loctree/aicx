@@ -1724,10 +1724,11 @@ pub fn build_with_mode(
                     &chunks,
                     &published_fingerprint,
                     Some(&repo_path_ignore_fingerprint),
+                    full_rescan,
                     validate_admission,
                 )
             };
-            let manifest = match candidate {
+            let (manifest, _) = match candidate {
                 Ok(manifest) => manifest,
                 Err(error) => {
                     if let Some(changed) = error.downcast_ref::<AdmissionSourceDrift>() {
@@ -2041,9 +2042,10 @@ fn chunk_date(
 }
 
 fn current_dense_stats() -> (String, usize) {
-    let Ok(path) = crate::vector_index::hybrid_manifest_path(None) else {
+    let Ok(generation) = crate::vector_index::pin_project(None) else {
         return ("missing".to_string(), 0);
     };
+    let path = generation.join("manifest.json");
     if !path.is_file() {
         return ("missing".to_string(), 0);
     }
@@ -2054,8 +2056,9 @@ fn current_dense_stats() -> (String, usize) {
 }
 
 /// Identity of the immutable generation directory used by retrieval.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) struct SearchCoverageGeneration {
+    _lease: fs::File,
     activity: ActivitySpans,
     publication_day: String,
     directory: PathBuf,
@@ -2063,6 +2066,18 @@ pub(crate) struct SearchCoverageGeneration {
     lexical_commit_id: String,
     lexical_doc_count: usize,
 }
+
+impl PartialEq for SearchCoverageGeneration {
+    fn eq(&self, other: &Self) -> bool {
+        self.directory == other.directory
+            && self.generation_id == other.generation_id
+            && self.lexical_commit_id == other.lexical_commit_id
+            && self.lexical_doc_count == other.lexical_doc_count
+            && self.activity == other.activity
+            && self.publication_day == other.publication_day
+    }
+}
+impl Eq for SearchCoverageGeneration {}
 
 impl SearchCoverageGeneration {
     pub(crate) fn new(directory: &Path, manifest: &aicx_retrieve::Manifest) -> Option<Self> {
@@ -2074,6 +2089,7 @@ impl SearchCoverageGeneration {
             return None;
         }
         Some(Self {
+            _lease: crate::vector_index::generations::pin(directory).ok()?,
             activity: ActivitySpans::new(),
             publication_day: manifest.build_completed_at.date_naive().to_string(),
             directory: directory.to_path_buf(),

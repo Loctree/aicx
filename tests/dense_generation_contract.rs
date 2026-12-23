@@ -287,17 +287,15 @@ fn interrupted_builds_never_become_current() {
     std::fs::write(&pointer, &healthy_pointer).expect("restore pointer");
     assert_eq!(resolve_hybrid_generation_dir(&hybrid_root), published_dir);
 
-    // A completed second build atomically flips the pointer. The previous
-    // CURRENT stays as the rollback snapshot. Interrupted dirs (no manifest)
-    // stay quarantined and must not steal that slot.
+    // The second publication retires the unused first generation.
     let refreshed = materialize_hybrid_generation(&committed, &hybrid_root, &fingerprint())
         .expect("second published generation");
     assert_ne!(refreshed.generation_id, first.generation_id);
     let second_dir = resolve_hybrid_generation_dir(&hybrid_root);
     assert_ne!(second_dir, published_dir);
     assert!(
-        published_dir.join(MMAP_DENSE_PAYLOAD_FILE_NAME).exists(),
-        "previous generation remains quarantinable on disk"
+        !published_dir.exists(),
+        "previous generation has no readers"
     );
 
     let _ = std::fs::remove_dir_all(&root);

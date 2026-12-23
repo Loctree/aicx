@@ -1235,8 +1235,13 @@ fn try_semantic_search_with_boundary(
             mut outcome,
             boundary: scope_boundary,
             coverage_generation: scope_generation,
-        } = if deep || legacy_dense {
-            try_semantic_search_native(
+        } = crate::vector_index::generations::decode_lexical(|| {
+            let search = if deep || legacy_dense {
+                try_semantic_search_native
+            } else {
+                try_lexical_search_native
+            };
+            search(
                 store_root,
                 query,
                 per_scope_limit,
@@ -1244,18 +1249,13 @@ fn try_semantic_search_with_boundary(
                 frame_kind_filter,
                 kind_filter,
                 candidate_filters,
-            )?
-        } else {
-            try_lexical_search_native(
-                store_root,
-                query,
-                per_scope_limit,
-                scope,
-                frame_kind_filter,
-                kind_filter,
-                candidate_filters,
-            )?
-        };
+            )
+        })
+        .map_err(|_| SemanticError::IndexCorrupt {
+            path: store_root.to_owned(),
+            reason: "could not decode lexical index".into(),
+            recommendation: "rebuild with `aicx index --full-rescan`".into(),
+        })??;
         boundary.examined = boundary.examined.saturating_add(scope_boundary.examined);
         boundary.saturated |= scope_boundary.saturated;
         if outcome
@@ -1459,6 +1459,17 @@ fn lexical_schema_conflict_error(
     }
 }
 
+fn manifest_repair_advice(error: &anyhow::Error) -> String {
+    if error
+        .downcast_ref::<serde_json::Error>()
+        .is_some_and(serde_json::Error::is_eof)
+    {
+        "repair the truncated manifest with `aicx index --full-rescan`".into()
+    } else {
+        "check the writer version or restore the hybrid index from backup. An unrecognized manifest cannot be repaired automatically".into()
+    }
+}
+
 fn open_published_lexical(
     directory: &Path,
     manifest: &aicx_retrieve::Manifest,
@@ -1470,7 +1481,7 @@ fn open_published_lexical(
     let invalid = |reason: String| SemanticError::IndexCorrupt {
         path: meta.clone(),
         reason,
-        recommendation: "inspect the CURRENT generation and its lexical artifact".into(),
+        recommendation: "rebuild with `aicx index --full-rescan`".into(),
     };
     // The adapter also serves writers and would initialize an absent directory.
     // A reader must only open an already committed generation.
@@ -1536,8 +1547,7 @@ pub(crate) fn open_current_lexical_generation(
     let corrupt = |detail: String| SemanticError::IndexCorrupt {
         path: hybrid_root.clone(),
         reason: detail,
-        recommendation: "inspect CURRENT and the generation's manifest and Tantivy artifacts"
-            .into(),
+        recommendation: "rebuild with `aicx index --full-rescan`".into(),
     };
     let map_fs_err = |path: &Path, err: std::io::Error| {
         if is_io_access_denied(&err) {
@@ -1553,7 +1563,20 @@ pub(crate) fn open_current_lexical_generation(
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
         Err(err) => return Err(map_fs_err(&current, err)),
     };
-    let gen_dir = crate::vector_index::resolve_hybrid_generation_dir(&hybrid_root);
+    let pinned = crate::vector_index::pin_current(&hybrid_root).map_err(|error| {
+        if aicx_retrieve::is_access_denied_error(&error) {
+            index_access_denied_error(&current, format_args!("{error:#}"))
+        } else if crate::vector_index::build_base(&hybrid_root, true).is_err() {
+            SemanticError::IndexCorrupt {
+                path: hybrid_root.clone(),
+                reason: format!("{error:#}"),
+                recommendation: "automatic repair is unsafe. Move the hybrid index directory aside, keep it for recovery and run `aicx index`".into(),
+            }
+        } else {
+            corrupt(format!("{error:#}"))
+        }
+    })?;
+    let gen_dir = pinned.to_path_buf();
     if published && gen_dir == hybrid_root {
         return Err(corrupt(
             "published CURRENT pointer could not be resolved to a generation directory".into(),
@@ -1593,7 +1616,7 @@ pub(crate) fn open_current_lexical_generation(
         SemanticError::RetrievalManifestStale {
             path: manifest_path.clone(),
             reason: format!("could not read retrieval manifest: {err}"),
-            recommendation: "run `aicx index` to rebuild the hybrid retrieval bucket".to_string(),
+            recommendation: manifest_repair_advice(&err),
         }
     })?;
 
@@ -1700,7 +1723,7 @@ fn try_lexical_search_native(
         SemanticError::IndexCorrupt {
             path: gen_dir.clone(),
             reason: format!("lexical query failed: {err:#}"),
-            recommendation: "retry; if it persists rebuild with `aicx index`".to_string(),
+            recommendation: "rebuild with `aicx index --full-rescan`".to_string(),
         }
     })?;
 
@@ -1803,7 +1826,7 @@ fn try_lexical_search_native(
             SemanticError::IndexCorrupt {
                 path: gen_dir.clone(),
                 reason: format!("lexical snippet enrichment failed: {err:#}"),
-                recommendation: "retry; if it persists rebuild with `aicx index`".to_string(),
+                recommendation: "rebuild with `aicx index --full-rescan`".to_string(),
             }
         }
     })?;
@@ -2414,12 +2437,16 @@ fn try_semantic_search_native(
     let legacy_dense = candidate_filters.is_some_and(|filters| filters.legacy_dense);
     // The source publisher commits a manifest + mmap generation, without a
     // primary NDJSON. Only explicit legacy recovery may require that old file.
-    let resolve_path = |project| {
+    let mut pins = Vec::new();
+    let mut resolve_path = |project| {
         if legacy_dense {
             Ok(crate::vector_index::index_path_for(store_root, project))
         } else {
-            crate::vector_index::hybrid_root_dir_at(store_root, project).map(|root| {
-                crate::vector_index::resolve_hybrid_generation_dir(&root).join("manifest.json")
+            crate::vector_index::hybrid_root_dir_at(store_root, project).and_then(|root| {
+                let pinned = crate::vector_index::pin_current(&root)?;
+                let path = pinned.join("manifest.json");
+                pins.push(pinned);
+                Ok(path)
             })
         }
     };
@@ -2751,7 +2778,7 @@ fn load_hybrid_index(
         SemanticError::RetrievalManifestStale {
             path: manifest_path.to_path_buf(),
             reason: format!("could not read retrieval manifest: {err}"),
-            recommendation: "run `aicx index` to rebuild the hybrid retrieval bucket".to_string(),
+            recommendation: manifest_repair_advice(&err),
         }
     })?;
     manifest
@@ -2964,7 +2991,7 @@ fn query_dense_only_from_primary_filtered(
         SemanticError::IndexCorrupt {
             path: index_path.to_path_buf(),
             reason: format!("dense-only fallback query failed: {err:#}"),
-            recommendation: "retry; if it persists rebuild with `aicx index`".to_string(),
+            recommendation: "rebuild with `aicx index --full-rescan`".to_string(),
         }
     })?;
 
@@ -5963,9 +5990,7 @@ mod tests {
         assert_eq!(coverage_json["total_sessions"], 1);
         assert_eq!(coverage_json["scanned_sessions"], 1);
 
-        // A later publish prunes A (retention is CURRENT plus one previous
-        // generation). The captured result remains representable, but its
-        // coverage must become explicitly unavailable rather than borrow B.
+        // A live result pins its evidence across subsequent publications.
         let c = crate::vector_index::publish_source_lexical_generation(
             &[coverage_test_chunk(
                 "codex:current-c",
@@ -5974,11 +5999,10 @@ mod tests {
             )],
             "coverage-generation-C",
         )
-        .expect("publish generation C to prune captured A");
-        assert!(
-            !captured_dir.exists(),
-            "A must be pruned before exercising unavailable captured coverage"
-        );
+        .expect("publish generation C while A is pinned");
+        assert!(captured_dir.is_dir(), "the active result still needs A");
+        // Simulate external damage independently of cooperative retirement.
+        fs::remove_file(captured_dir.join("manifest.json")).unwrap();
         let current = aicx_retrieve::Manifest::read_from_path(
             &crate::vector_index::hybrid_index_dir(None)
                 .expect("resolve CURRENT after C")

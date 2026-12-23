@@ -686,7 +686,7 @@ fn hybrid_current_index_status_scoped(
     if !hybrid_root.is_dir() {
         return Ok(None);
     }
-    let generation_dir = crate::vector_index::resolve_hybrid_generation_dir(&hybrid_root);
+    let generation_dir = crate::vector_index::pin_current(&hybrid_root)?;
     let manifest_path = generation_dir.join("manifest.json");
     if !manifest_path.is_file() {
         return Ok(None);
