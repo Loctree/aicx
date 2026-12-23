@@ -774,7 +774,9 @@ const CHECK_SESSION: &str = r#"<script>
       mode: "same-origin", credentials: "same-origin", cache: "no-store",
       redirect: "error", signal: AbortSignal.timeout(5000)
     });
-    if (session.status === 204) return location.replace("/");
+    if (session.status === 204) {
+      return location.replace(location.pathname === "/" ? "/" + location.search : "/");
+    }
   } catch { /* Leave sign-in to the user. */ }
   document.querySelector("h1").textContent = "Sign in to AICX";
   document.querySelector("section").hidden = false;
@@ -795,7 +797,7 @@ const WAIT_SCRIPT: &str = r#"<script>
       const session = await fetch("/api/auth/session", { credentials: "same-origin", cache: "no-store" });
       if (session.ok) {
         clearTimeout(timer);
-        location.replace("/");
+        location.replace(location.pathname === "/" ? "/" + location.search : "/");
         return;
       }
     } catch { /* Keep waiting until the deadline. */ }
