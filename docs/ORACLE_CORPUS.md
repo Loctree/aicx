@@ -44,10 +44,10 @@ does not prove semantic coverage or freshness.
 ## Search Quality Budget
 
 `tests/retrieval_eval/search_quality_seed.toml` is the dialogue-usefulness seed
-matrix. It is separate from the 50-query backend retrieval harness and is meant
+matrix. It is separate from the 12-query backend retrieval harness and is meant
 to keep human-useful dialogue ahead of runtime exhaust.
 
-Every roadmap-critical query can declare:
+Each question can declare:
 
 - an `expected_identity` anchor and `expected_frame_kind` lane that a useful
   top-k hit must expose;
@@ -59,6 +59,6 @@ Every roadmap-critical query can declare:
   instead of treating repeated copies as extra evidence.
 
 `aicx eval search-quality --strict` validates the seed contract without reading
-live sources. `aicx eval search-quality --run --strict` measures the active
-CURRENT generation; a missing anchored corpus is a substrate failure, not
-permission to weaken or delete hard queries.
+live sources. The example uses synthetic identifiers. To evaluate an actual
+index, provide a seed whose identifiers match the indexed sources. See
+`aicx eval search-quality --help` and the [retrieval guide](../tests/retrieval_eval/README.md).

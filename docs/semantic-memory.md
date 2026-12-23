@@ -103,8 +103,7 @@ five and in its evidence snippet. `make test-retrieval-eval-live` runs the same
 questions against an explicitly configured real model and isolated index. A
 cross-language control must miss the target lexically and rank it first through
 hybrid retrieval, with the expected answer evidence.
-The former zero-recall baseline is preserved as historical evidence and no
-longer provides a passing floor. Full instructions live in
+Full instructions live in
 `tests/retrieval_eval/README.md`.
 
 A fixed small corpus does not certify daily usefulness on all private session
