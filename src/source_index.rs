@@ -1260,7 +1260,7 @@ pub fn build_with_mode(
         let (dense_kind, dense_docs) = current_dense_stats();
         let lexical_docs = crate::vector_index::current_lexical_doc_count()?.unwrap_or(0);
         if !dry_run {
-            crate::onboarding::index_succeeded(aicx_home);
+            crate::onboarding::index_succeeded(aicx_home, false);
         }
         return Ok(SourceIndexReport {
             catalog_path: catalog_path.display().to_string(),
@@ -1913,7 +1913,7 @@ pub fn build_with_mode(
         }
     };
     if !dry_run {
-        crate::onboarding::index_succeeded(aicx_home);
+        crate::onboarding::index_succeeded(aicx_home, semantic);
     }
     publish_phase.finish_ok(format!(
         "lexical_docs={} dense_docs={dense_docs} deferred={} carried_forward={}{}",

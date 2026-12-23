@@ -2578,8 +2578,16 @@ fn count_catalog_rows(home: &Path) -> usize {
 
 /// All writers, including successful no-op runs, settle earlier dashboard errors.
 /// Called under the index writer lock, never from a state read or dry run.
-pub(crate) fn index_succeeded(home: &Path) {
+pub(crate) fn index_succeeded(home: &Path, built_semantic: bool) {
     for marker in [INDEX_ERROR_REL, INDEX_NOTICE_REL] {
+        // A lexical publication or no-op proves nothing about model availability.
+        if marker == INDEX_NOTICE_REL
+            && !built_semantic
+            && home.join(marker).is_file()
+            && missing_model_notice().is_some()
+        {
+            continue;
+        }
         if let Err(error) = std::fs::remove_file(home.join(marker))
             && error.kind() != std::io::ErrorKind::NotFound
         {
@@ -2625,6 +2633,7 @@ pub(crate) fn inspect_index(home: &Path) -> OnboardingIndex {
         refresh_error,
         notice: std::fs::read_to_string(home.join(INDEX_NOTICE_REL))
             .ok()
+            .filter(|_| missing_model_notice().is_some())
             .map(|text| text.trim().to_string())
             .filter(|text| !text.is_empty()),
     }
@@ -3508,13 +3517,26 @@ fn missing_model_notice() -> Option<String> {
     }
 }
 
+#[cfg(not(feature = "native-embedder"))]
+fn missing_model_notice() -> Option<String> {
+    #[cfg(feature = "cloud-embedder")]
+    if crate::embedder::EmbeddingConfig::from_env().cloud.is_some() {
+        return None;
+    }
+    Some(
+        "This build has no local model. Configure an embedding provider for semantic search."
+            .into(),
+    )
+}
+
 pub(crate) fn build_dashboard_index(home: &Path) -> Result<()> {
     let user_home = crate::source_path::discovery_home().context("No source home directory")?;
-    refresh_dashboard_catalog(home, &user_home)?;
-    #[cfg(feature = "native-embedder")]
+    build_initial_index(home, &user_home)
+}
+
+fn build_initial_index(home: &Path, user_home: &Path) -> Result<()> {
+    refresh_dashboard_catalog(home, user_home)?;
     let missing = missing_model_notice();
-    #[cfg(not(feature = "native-embedder"))]
-    let missing: Option<String> = None;
 
     // A hybrid generation requires a vector for every lexical session. Stop
     // before publication if new sessions cannot meet that contract.
@@ -3541,34 +3563,17 @@ pub(crate) fn build_dashboard_index(home: &Path) -> Result<()> {
     Ok(())
 }
 
-fn build_initial_index(home: &Path, user_home: &Path) -> Result<()> {
-    refresh_dashboard_catalog(home, user_home)?;
-    // The publisher acquires lance.lock itself. Holding it here would make
-    // this worker wait for its own non-reentrant lock.
-    crate::source_index::build_with_reporter(
-        home,
-        &[],
-        false,
-        false,
-        false,
-        crate::progress::select_reporter(true),
-    )?;
-    Ok(())
-}
-
-/// The lexical build an onboarding save asks for. It runs after the HTTP
-/// response has gone, so a failure is left where the state endpoint can show it.
+/// Setup has already replied to the browser. Use the sidebar build decision
+/// and persist failures for the state endpoint.
 pub fn run_onboarding_index_job(home: &Path) {
-    track_index_result(home, || {
-        crate::source_path::discovery_home()
-            .context("No source home directory")
-            .and_then(|user_home| build_initial_index(home, &user_home))
-    });
+    track_index_result(home, || build_dashboard_index(home));
 }
 
 pub(crate) fn track_index_result(home: &Path, build: impl FnOnce() -> Result<()>) {
     if let Err(error) = build() {
-        let _ = std::fs::remove_file(home.join(INDEX_NOTICE_REL));
+        if missing_model_notice().is_none() {
+            let _ = std::fs::remove_file(home.join(INDEX_NOTICE_REL));
+        }
         tracing::error!(%error, "dashboard index build failed");
         let detail = clamp_chars(
             &crate::redact::redact_secrets(&format!("{error:#}")),

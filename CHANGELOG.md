@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Setup and Build index now refresh existing vectors with the configured model. If the local model is missing, both explain what remains searchable. A keyword refresh keeps that notice until the model returns.
+
 - Sessions filters the current catalog before paging, opens conversation details on demand and links an empty catalog to Setup.
 
 - Index builds estimate disk use from the previous generation and source growth. Relocated stores and Finder metadata are supported. Cleanup errors produce warnings. Cleanup reports reclaimed bytes, respects active readers and keeps recovery data when CURRENT is missing or its dense payload is damaged.

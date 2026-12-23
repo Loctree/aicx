@@ -873,7 +873,7 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
   const indexGuidance = message => {
     const action = /401|403|unauthorized/i.test(message) ? 'Sign in and retry.'
       : /409|lock|in progress|already running/i.test(message) ? 'Wait for the current operation to finish, then retry.'
-      : /source|session|catalog/i.test(message) ? 'Check Sources, then retry.'
+      : /no (?:agent )?session files|no agent sessions were discovered|session catalog is empty|no source home directory/i.test(message) ? 'Check Sources, then retry.'
       : /fetch|network/i.test(message) ? 'Check the dashboard connection and retry.'
       : 'Review your setup and retry.';
     return message + ' ' + action;
