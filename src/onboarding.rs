@@ -1002,7 +1002,7 @@ fn spawn_installer(
     }
 }
 
-fn gui_available() -> bool {
+pub(crate) fn gui_available() -> bool {
     if env_flag("AICX_ONBOARDING_NO_OPEN") || std::env::var_os("CI").is_some() {
         return false;
     }
@@ -3481,27 +3481,60 @@ fn env_flag(name: &str) -> bool {
     )
 }
 
-fn open_dashboard(url: &str) -> bool {
-    let mut command = if cfg!(target_os = "macos") {
-        Command::new("open")
-    } else if cfg!(target_os = "windows") {
-        let mut command = Command::new("cmd");
-        command.args(["/C", "start", "", url]);
-        return command
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false);
-    } else {
-        Command::new("xdg-open")
+/// Both onboarding and the async server use the same HTTP handler.
+#[cfg(not(windows))]
+pub(crate) fn dashboard_opener(url: &str) -> std::io::Result<Command> {
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        // Send only a small, generated URL to Launch Services over stdin.
+        // Close the writer before spawning so the child immediately sees EOF.
+        if url.len() > 256 || url.contains(['"', '\\']) || url.chars().any(char::is_control) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        let (reader, mut writer) = std::io::pipe()?;
+        writeln!(writer, "open location \"{url}\"")?;
+        let mut command = Command::new("osascript");
+        command.arg("-").stdin(reader);
+        command
     };
-    command
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
+    #[cfg(not(target_os = "macos"))]
+    let mut command = {
+        // Linux redemption independently checks the client socket's UID.
+        let mut command = Command::new("xdg-open");
+        command.arg(url).stdin(Stdio::null());
+        command
+    };
+    command.stdout(Stdio::null()).stderr(Stdio::null());
+    Ok(command)
+}
+
+#[cfg(not(windows))]
+fn open_dashboard(url: &str) -> bool {
+    dashboard_opener(url)
+        .and_then(|mut command| command.status())
+        .is_ok_and(|status| status.success())
+}
+
+#[cfg(windows)]
+pub(crate) fn open_dashboard(url: &str) -> bool {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+
+    // Ask the registered HTTP handler directly. No cmd.exe command line.
+    let url: Vec<u16> = url.encode_utf16().chain([0]).collect();
+    // SAFETY: NUL-terminated URL lives through the call. All optional
+    // arguments are null. ShellExecute returns a value above 32 on success.
+    unsafe {
+        ShellExecuteW(
+            null_mut(),
+            null(),
+            url.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        ) as isize
+            > 32
+    }
 }
 
 /// Serializes tests that mutate process-global `AICX_SERVICE_UNIT`.

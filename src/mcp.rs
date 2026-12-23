@@ -2498,6 +2498,9 @@ pub async fn run_http_config_with_lifecycle(
         .await
         .map_err(|e| anyhow::anyhow!("Failed to bind MCP server on {addr}: {e}"))?;
 
+    let app = app.layer(axum::Extension(crate::dashboard_server::DashboardListener(
+        listener.local_addr()?,
+    )));
     eprintln!("aicx HTTP service running (dashboard + MCP)");
     eprintln!("  Dashboard: http://{addr}/");
     eprintln!("  Endpoint: http://{addr}/mcp");
