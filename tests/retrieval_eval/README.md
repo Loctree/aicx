@@ -44,10 +44,11 @@ unrelated vectors cannot pass just by inheriting the lexical ranking.
 The receipt reports each question's rank, recall, snippet acceptance and latency,
 plus aggregate recall, MRR, model identity, manifest schema and transport acceptance. A passing lexical run is not real-model evidence.
 The small public fixture proves a bounded acceptance set, not general quality on
-all historical sessions. `history/pre-passages-zero-recall.json` preserves the
-former host-dependent zero-recall measurement; it is not an acceptance floor.
+all historical sessions.
 
-`search_quality_seed.toml` and `aicx eval search-quality` retain the separate
-human-facing historical evidence matrix. Transcript Builder/Memex comparisons
-need matching source fixtures and actual donor output; this fixture does not
-claim a measured win against either.
+## Checking a custom index
+
+`aicx eval search-quality --strict` validates the example matrix in
+`search_quality_seed.toml`. Its sample identifiers illustrate the expected
+schema. To measure retrieval on your own index, supply queries and anchors
+that match that index. See `aicx eval search-quality --help` for options.

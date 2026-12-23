@@ -1,5 +1,5 @@
 # aicx eval search-quality — curated seed matrix (human-facing evidence drift).
-# Separate from the backend 50-query gold set in queries.toml.
+# Separate from the backend retrieval tests in queries.toml.
 #
 # Schema: aicx.search_quality_seed.v1
 #   id            stable identifier (independent of ordering)
@@ -10,7 +10,7 @@
 #   query         the (deliberately messy) sample query
 #   good_result / bad_result   human description of hit vs miss
 #   anchors_match "any_of" | "all_of"  (only meaningful when >1 anchor)
-#   frame_lane    roadmap-critical lane: operator_request, agent_decision,
+#   frame_lane    evidence category: operator_request, agent_decision,
 #                 code_tool_exhaust, system_hook, compact_duplicate,
 #                 opaque_reasoning
 #   expected_identity / expected_frame_kind
