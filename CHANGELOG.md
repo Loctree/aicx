@@ -6,26 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.17.6] - 2026-12-23
+
 ### Changed
 
-- Dashboard Setup now guides you through five keyboard-accessible tabs with
-  progress badges and direct links. Sources marks capped counts while fetching
-  totals. Setup and Build index share failure details and retry guidance.
-- Direct local dashboard visits open a one-time sign-in link in the server
-  user's default browser. Local `localhost` visits first redirect to the
-  server's numeric loopback address, where the link also opens. Remote
-  and headless clients can sign in with a token.
+- Dashboard Setup now has five tabs you can navigate with the keyboard. Progress
+  badges show what remains, and Sources tells you when counts are estimates.
+- On the server computer, opening the dashboard starts sign-in in your default
+  browser with a one-time link. You can still use a token from another computer
+  or on a server without a browser.
+- Example data in the packages is synthetic.
 
 ### Fixed
 
-- Search no longer ranks relevant notes lower just because they mention certain names or task IDs.
-- A successful index run clears previous dashboard errors, even when nothing
-  changed. A failed refresh leaves a usable setup configured and shows how to retry.
-- Build index discovers sessions before indexing, including on the first run.
-- With no local model, Build index publishes keyword search and gives download
-  instructions. Existing semantic indexes stay intact until the model is restored.
-- Automatic refresh no longer releases an active index writer’s lock when
-  both operations run in the same process.
+- Search keeps relevant notes near the top even when they mention names or task IDs.
+- Build index finds sessions on the first run. If a local model is missing,
+  you can use keyword search and follow the download instructions. Your existing
+  semantic index stays intact.
+- A successful refresh clears old dashboard errors even when nothing changed.
+  If a refresh fails, the dashboard keeps your setup and shows how to retry.
+- Automatic refresh no longer unlocks an index while it is being written.
 
 ## [0.17.5] - 2026-12-22
 

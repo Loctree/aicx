@@ -168,8 +168,8 @@ After review, runtime acceptance, and merge to `main`:
 The equivalent explicit tag commands are:
 
 ```bash
-git tag -as v0.17.5 -m "Release v0.17.5"
-git push origin v0.17.5
+git tag -as v0.17.6 -m "Release v0.17.6"
+git push origin v0.17.6
 ```
 
 Do not tag or push from a dirty tree, an unmerged branch, or a commit whose
@@ -182,14 +182,14 @@ worked example of the asset names. A machine install uses the User Install
 section, which tracks the latest GitHub Release.
 
 ```bash
-curl -fsSLO https://github.com/Loctree/aicx/releases/download/v0.17.5/loctree-release-pubkey.asc
-curl -fsSLO https://github.com/Loctree/aicx/releases/download/v0.17.5/aicx-v0.17.5-aarch64-apple-darwin-slim.zip
-curl -fsSLO https://github.com/Loctree/aicx/releases/download/v0.17.5/aicx-v0.17.5-aarch64-apple-darwin-slim.zip.sha256
-curl -fsSLO https://github.com/Loctree/aicx/releases/download/v0.17.5/aicx-v0.17.5-aarch64-apple-darwin-slim.zip.asc
-shasum -a 256 -c aicx-v0.17.5-aarch64-apple-darwin-slim.zip.sha256
+curl -fsSLO https://github.com/Loctree/aicx/releases/download/v0.17.6/loctree-release-pubkey.asc
+curl -fsSLO https://github.com/Loctree/aicx/releases/download/v0.17.6/aicx-v0.17.6-aarch64-apple-darwin-slim.zip
+curl -fsSLO https://github.com/Loctree/aicx/releases/download/v0.17.6/aicx-v0.17.6-aarch64-apple-darwin-slim.zip.sha256
+curl -fsSLO https://github.com/Loctree/aicx/releases/download/v0.17.6/aicx-v0.17.6-aarch64-apple-darwin-slim.zip.asc
+shasum -a 256 -c aicx-v0.17.6-aarch64-apple-darwin-slim.zip.sha256
 gpg --import loctree-release-pubkey.asc
-gpg --verify aicx-v0.17.5-aarch64-apple-darwin-slim.zip.asc \
-  aicx-v0.17.5-aarch64-apple-darwin-slim.zip
+gpg --verify aicx-v0.17.6-aarch64-apple-darwin-slim.zip.asc \
+  aicx-v0.17.6-aarch64-apple-darwin-slim.zip
 ```
 
 On macOS, also verify the extracted binaries and notarization:
@@ -206,7 +206,7 @@ URL, not the working tree or an existing `PATH` binary:
 
 ```bash
 smoke_home="$(mktemp -d)"
-HOME="$smoke_home" AICX_INSTALL_MODE=release AICX_RELEASE_TAG=v0.17.5 bash install.sh
+HOME="$smoke_home" AICX_INSTALL_MODE=release AICX_RELEASE_TAG=v0.17.6 bash install.sh
 HOME="$smoke_home" "$smoke_home/.local/bin/aicx" --version
 HOME="$smoke_home" "$smoke_home/.local/bin/aicx-mcp" --version
 ```

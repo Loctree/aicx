@@ -528,6 +528,23 @@ jobs:
           fetch-depth: 0
           ref: ${{ needs.verify.outputs.release_tag }}
 
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          path: dist
+          pattern: release-*
+          merge-multiple: true
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+
+      - name: Check privacy of all five bundles and both Debian packages
+        env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          python3 -B tools/git-hooks/test_release_privacy.py
+          python3 -B tools/git-hooks/check_release_privacy.py --version "$RELEASE_VERSION" dist
+
       - name: Materialize GPG release key from organization secrets
         env:
           GPG_PRIVATE_KEY: ${{ secrets.LOCTREE_GPG_PRIVATE_KEY }}
@@ -547,16 +564,6 @@ jobs:
           chmod 700 "${GNUPGHOME}"
           echo "GNUPGHOME=${GNUPGHOME}" >> "${GITHUB_ENV}"
           printf '%s\n' "${GPG_PRIVATE_KEY}" | gpg --batch --homedir "${GNUPGHOME}" --import
-
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          path: dist
-          pattern: release-*
-          merge-multiple: true
-
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: '3.12'
 
       - name: Generate release notes from CHANGELOG
         env:
