@@ -616,7 +616,10 @@ async fn get_browse_on_demand(
         axum::extract::rejection::QueryRejection,
     >,
 ) -> Response {
-    if params.is_err() {
+    if params.is_err()
+        || params.as_ref().is_ok_and(|q| q.catalog)
+        || crate::catalog::sessions_path_for(&state.config.aicx_home).is_file()
+    {
         return browse::get_browse(State(state), params).await;
     }
     let scan_deferred = state.snapshot.read().await.scan_status == DashboardScanStatus::NotScanned;

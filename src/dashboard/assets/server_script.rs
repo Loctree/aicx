@@ -25,7 +25,7 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     scoreMin: 0, limit: 350, selectedId: null, rows: [], selectedRecord: null,
     browseRecords: [], mode: 'browse', view: 'sessions', intentHours: 720, expanded: false, unit: 'session',
     assumptions: [], indexLoaded: false, corpusTotal: 0, browseRetries: 0,
-    scanStatus: 'unknown',
+    scanStatus: 'unknown', browseOffset: 0, browseTotal: 0, browseRequest: 0,
   };
 
   const applyStatus = (data) => {
@@ -335,6 +335,17 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
       ui.detailContent.innerHTML = '<div class="md-rendered">' + renderMarkdown(previewText) + '</div>';
     } else {
       ui.detailContent.textContent = '(no preview)';
+      if (record.catalog && !record.loading) {
+        record.loading = true;
+        ui.detailContent.textContent = 'Loading session…';
+        apiFetch('/api/detail?id=' + encodeURIComponent(record.id))
+          .then(r => r.json()).then(data => {
+            record.preview = data.detail_text || 'Session unavailable';
+            if (state.selectedRecord === record && !state.expanded) renderDetail(record, score);
+          }).catch(() => {
+            if (state.selectedRecord === record && !state.expanded) ui.detailContent.textContent = 'Session unavailable';
+          }).finally(() => { record.loading = false; });
+      }
     }
   };
 
@@ -387,6 +398,7 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
       .then(function(r) { return r.json(); })
       .then(function(data) {
         if (!data.ok) { ui.detailContent.textContent = 'Failed: ' + (data.error || 'unknown'); return; }
+        if (state.selectedRecord !== rec) return;
         const content = stripAnsi(data.content || data.detail_text || '');
         state.expanded = true;
         if (ui.expand) ui.expand.textContent = 'Collapse';
@@ -412,6 +424,11 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     ui.list.innerHTML = '';
     if (!rows.length) {
       const e = document.createElement('div'); e.className = 'empty'; e.textContent = emptyReason();
+      if (state.view === 'sessions' && state.mode === 'browse' && state.corpusTotal === 0 && !state.assumptions.length) {
+        e.textContent = 'No sessions in the catalog. ';
+        const link = document.createElement('a'); link.href = '#setup/sources'; link.textContent = 'Open Setup';
+        e.appendChild(link);
+      }
       ui.list.appendChild(e); renderDetail(null, 0); return;
     }
     const visible = rows.slice(0, state.limit);
@@ -476,13 +493,22 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     const shown = Math.min(rows.length, state.limit);
     ui.summary.textContent = (!rows.length && corpusQuiet())
       ? emptyReason()
-      : shown + ' / ' + rows.length + ' ' + unit + (rows.length === 1 ? '' : 's');
+      : (shown ? (state.browseOffset + 1) + ' to ' + (state.browseOffset + shown) : '0') + ' of ' + state.browseTotal + ' ' + unit + (state.browseTotal === 1 ? '' : 's');
+    const pageButton = (label, offset) => {
+      const button = document.createElement('button');
+      button.type = 'button'; button.textContent = label;
+      button.addEventListener('click', () => loadBrowseData(offset));
+      ui.summary.appendChild(document.createTextNode(' ')); ui.summary.appendChild(button);
+    };
+    if (state.browseOffset) pageButton('Previous', Math.max(0, state.browseOffset - pageSize));
+    if (state.browseOffset + pageSize < state.browseTotal) pageButton('Next', state.browseOffset + pageSize);
     renderList(rows);
     runHooks('afterRender', rows);
   };
 
   let searchAbort = null;
   const runSearch = () => {
+    state.browseRequest += 1;
     state.mode = 'search';
     const q = state.query;
     if (!q) { applyBrowseFilters(); return; }
@@ -616,11 +642,14 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     ui.summary.textContent = 'Still reading the corpus. Retrying\u2026';
     if (ui.genInfo) ui.genInfo.textContent = 'Still reading the corpus';
   };
-  const loadBrowseData = () => {
+  const pageSize = 50;
+  const loadBrowseData = (offset = 0) => {
+    const request = ++state.browseRequest;
+    if (!Number.isSafeInteger(offset)) offset = 0;
     const deferredScan = state.scanStatus === 'not_scanned';
     if (deferredScan) showCorpusBusy();
     else ui.summary.textContent = 'Loading\u2026';
-    const params = new URLSearchParams();
+    const params = new URLSearchParams({catalog:'true',limit:String(pageSize),offset:String(offset)});
     if (state.project) params.set('project', state.project);
     if (state.agent) params.set('agent', state.agent);
     if (state.kind) params.set('kind', state.kind);
@@ -649,10 +678,11 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
         return r.json();
       })
       .then(function(data) {
+        if (request !== state.browseRequest || state.view !== 'sessions') return;
         if (!data.ok) {
           if (data.error === 'still_reading') {
             showCorpusBusy();
-            setTimeout(loadBrowseData, 2500);
+            setTimeout(() => { if (request === state.browseRequest) loadBrowseData(offset); }, 2500);
             return;
           }
           ui.summary.textContent = 'Failed: ' + (data.error || 'unknown');
@@ -660,7 +690,9 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
         }
         state.browseRetries = 0;
         state.scanStatus = 'ready';
-        state.browseRecords = data.records || [];
+        state.browseOffset = offset;
+        state.browseRecords = (data.records || []).map(record => ({...record, catalog:true}));
+        state.browseTotal = data.total ?? state.browseRecords.length;
         fillSelect(ui.project, data.projects || []);
         fillSelect(ui.agent, data.agents || []);
         fillSelect(ui.kind, data.kinds || []);
@@ -680,7 +712,7 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
         const cardProjects = document.getElementById('ctx-card-projects');
         if (cardProjects) cardProjects.textContent = ui.statProjects.textContent;
         const indexState = document.getElementById('ctx-index-state');
-        if (indexState) indexState.textContent = s.index_loaded ? 'ready' : (quietEmpty ? 'not loaded' : 'partial');
+        if (indexState) indexState.textContent = s.index_loaded ? 'ready' : (state.corpusTotal ? 'Build index' : 'Setup');
         const scope = document.getElementById('ctx-scope');
         if (scope) {
           const projects = data.projects || [];
@@ -693,6 +725,7 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
       })
       .catch(function(err) {
         clearTimeout(timer);
+        if (request !== state.browseRequest) return;
         if (err && err.status === 401) return;
         const busy = (err && err.stillReading)
           || (err && err.name === 'AbortError')
@@ -701,7 +734,7 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
           state.browseRetries = (state.browseRetries || 0) + 1;
           showCorpusBusy();
           if (state.browseRetries < 8) {
-            setTimeout(loadBrowseData, 2500);
+            setTimeout(() => { if (request === state.browseRequest) loadBrowseData(offset); }, 2500);
             return;
           }
         }
@@ -840,7 +873,7 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
   const indexGuidance = message => {
     const action = /401|403|unauthorized/i.test(message) ? 'Sign in and retry.'
       : /409|lock|in progress|already running/i.test(message) ? 'Wait for the current operation to finish, then retry.'
-      : /source|session|catalog/i.test(message) ? 'Check Sources, then retry.'
+      : /no (?:agent )?session files|no agent sessions were discovered|session catalog is empty|no source home directory/i.test(message) ? 'Check Sources, then retry.'
       : /fetch|network/i.test(message) ? 'Check the dashboard connection and retry.'
       : 'Review your setup and retry.';
     return message + ' ' + action;
