@@ -277,7 +277,7 @@ pub async fn run_dashboard_server_with_browser(
     let bound = DashboardListener(listener.local_addr()?);
     let app = app.layer(axum::Extension(bound));
     if open && config.auth.is_enforced() && config.host.is_loopback() {
-        tokio::spawn(operator::launch_browser(bound, false));
+        tokio::spawn(operator::launch_browser(bound));
     }
     axum::serve(
         listener,
@@ -287,13 +287,8 @@ pub async fn run_dashboard_server_with_browser(
     .context("Dashboard server runtime terminated unexpectedly")
 }
 
-fn exchange_url(addr: SocketAddr, code: &str, localhost: bool) -> String {
-    let authority = if localhost {
-        format!("localhost:{}", addr.port())
-    } else {
-        addr.to_string()
-    };
-    format!("http://{authority}/auth/exchange?code={code}")
+fn exchange_url(addr: SocketAddr, code: &str) -> String {
+    format!("http://{addr}/auth/exchange?code={code}")
 }
 
 /// Browser launch URL.
@@ -310,7 +305,7 @@ pub fn login_url(host: IpAddr, port: u16, auth: &AuthConfig) -> String {
         && host.is_loopback()
         && let Some(code) = auth::issue_login_nonce()
     {
-        exchange_url(addr, &code, false)
+        exchange_url(addr, &code)
     } else {
         format!("http://{addr}/")
     }

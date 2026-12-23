@@ -227,6 +227,13 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
         localRecovery = fetch('/api/auth/local', {
           mode: 'same-origin', credentials: 'same-origin', cache: 'no-store'
         }).then(async response => {
+          // A tab left open on localhost cannot see the listener IP's cookie.
+          // Only a local hand-off response may move it to the sign-in page.
+          if ((response.status === 202 || response.status === 503) &&
+              globalThis.location?.hostname === 'localhost') {
+            location.replace('/auth');
+            return;
+          }
           if (response.status === 202) {
             return await waitForBrowser() ? null : 'No sign-in reached this browser within 10 seconds. Paste a token.';
           }
@@ -236,6 +243,7 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
           .finally(() => { localRecovery = null; });
       }
       const reason = await localRecovery;
+      if (reason === undefined) return r; // Navigating to the listener.
       if (!reason) {
         const retry = await fetch(url, opts);
         if (retry.status !== 401) return retry;

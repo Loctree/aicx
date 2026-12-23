@@ -492,10 +492,13 @@ fn automatic_visit(headers: &HeaderMap) -> bool {
 }
 
 fn eligible_for_handoff(state: &DashboardServerState, request: &axum::extract::Request) -> bool {
-    automatic_visit(request.headers()) && local_visit(state, request)
+    automatic_visit(request.headers()) && local_visit(state, request).is_some()
 }
 
-fn local_visit(state: &DashboardServerState, request: &axum::extract::Request) -> bool {
+fn local_visit(
+    state: &DashboardServerState,
+    request: &axum::extract::Request,
+) -> Option<LoopbackName> {
     let headers = request.headers();
     if !state.config.host.is_loopback()
         || loopback_get_peer(request).is_none()
@@ -504,15 +507,14 @@ fn local_visit(state: &DashboardServerState, request: &axum::extract::Request) -
             .iter()
             .any(|name| headers.contains_key(*name))
     {
-        return false;
+        return None;
     }
     let bound = request.extensions().get::<super::DashboardListener>();
     let port = bound.map_or(state.config.port, |listener| listener.0.port());
-    match loopback_name(headers, port) {
-        Some(LoopbackName::Localhost) => true,
-        Some(LoopbackName::Literal(ip)) => bound.is_none_or(|listener| listener.0.ip() == ip),
-        None => false,
-    }
+    loopback_name(headers, port).filter(|name| match name {
+        LoopbackName::Localhost => bound.is_none_or(|listener| listener.0.ip().is_loopback()),
+        LoopbackName::Literal(ip) => bound.is_none_or(|listener| listener.0.ip() == *ip),
+    })
 }
 
 enum LoopbackName {
@@ -536,7 +538,7 @@ fn loopback_name(headers: &HeaderMap, port: u16) -> Option<LoopbackName> {
 }
 
 /// Only the desktop launcher receives the URL. HTTP clients receive a status.
-pub(super) async fn launch_browser(bound: super::DashboardListener, localhost: bool) -> bool {
+pub(super) async fn launch_browser(bound: super::DashboardListener) -> bool {
     if !bound.0.ip().is_loopback() || !crate::onboarding::gui_available() {
         return false;
     }
@@ -545,7 +547,7 @@ pub(super) async fn launch_browser(bound: super::DashboardListener, localhost: b
         auth::Handoff::Waiting => return true,
         auth::Handoff::Unavailable => return false,
     };
-    let url = super::exchange_url(bound.0, &code, localhost);
+    let url = super::exchange_url(bound.0, &code);
     // A foreground browser may keep xdg-open alive until the browser closes.
     // Time out only the HTTP wait. The task still reaps the child and revokes
     // an unused code on a late failure, even if the request was disconnected.
@@ -585,8 +587,7 @@ async fn handoff(state: &DashboardServerState, request: axum::extract::Request) 
         .extensions()
         .get::<super::DashboardListener>()
         .copied()
-        && let Some(name) = loopback_name(request.headers(), bound.0.port())
-        && launch_browser(bound, matches!(name, LoopbackName::Localhost)).await
+        && launch_browser(bound).await
     {
         StatusCode::ACCEPTED
     } else {
@@ -598,8 +599,20 @@ pub(super) async fn handoff_page(
     state: &DashboardServerState,
     request: axum::extract::Request,
 ) -> Option<Response> {
+    // localhost can resolve to a different listener. Move the waiting tab
+    // onto our socket's origin before checking cookies or issuing a link.
+    if let LoopbackName::Localhost = local_visit(state, &request)?
+        && let Some(super::DashboardListener(bound)) = request.extensions().get()
+    {
+        let path = request.uri().path_and_query()?.as_str();
+        let target = format!("http://{bound}{path}");
+        return Some(with_cookie(
+            axum::response::Redirect::temporary(&target).into_response(),
+            None,
+        ));
+    }
     let on_auth_page = request.uri().path() == "/auth";
-    let status = if !automatic_visit(request.headers()) && local_visit(state, &request) {
+    let status = if !automatic_visit(request.headers()) {
         // Strict cookies can be absent on the initial navigation. Check once
         // before loading the shell, whose 401 recovery can launch a browser.
         if !state
