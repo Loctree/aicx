@@ -25,6 +25,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Build index discovers sessions before indexing, including on the first run.
 - With no local model, Build index publishes keyword search and gives download
   instructions. Existing semantic indexes stay intact until the model is restored.
+- Automatic refresh no longer releases an active index writer’s lock when
+  both operations run in the same process.
 
 ## [0.17.5] - 2026-12-22
 
