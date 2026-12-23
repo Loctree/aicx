@@ -191,22 +191,19 @@ pub(super) async fn get_auth_page(
     State(state): State<Arc<DashboardServerState>>,
     request: axum::extract::Request,
 ) -> Response {
-    if let Some(cookie) = local_cookie(&state, &request) {
-        return with_cookie(
-            axum::response::Redirect::to("/").into_response(),
-            Some(&cookie),
-        );
+    let local_form = state.config.host.is_loopback() && passphrase_on_loopback(request.headers());
+    if let Some(response) = handoff_page(&state, request).await {
+        return response;
     }
-    let page = AUTH_HTML.replace("<!--mark-->", crate::dashboard::AICX_MARK_SVG);
     // The token form is a local paste of the bearer token. A non-loopback
     // bind, including 0.0.0.0, must not render it even if the Host header says
     // 127.0.0.1.
-    let login = if state.config.host.is_loopback() && passphrase_on_loopback(request.headers()) {
+    let login = if local_form {
         LOGIN_FORM_HTML
     } else {
         REMOTE_NOTE_HTML
     };
-    Html(page.replace("<!--login-->", login)).into_response()
+    sign_in_page("Sign in", login, "")
 }
 
 /// Only the Sources tab requests the full walk. Keep concurrent scans bounded.
@@ -460,7 +457,7 @@ pub(super) struct ExchangeQuery {
 /// Mark a response `no-store` and optionally set a cookie on it. The cookie
 /// values built here are ASCII hex plus fixed attributes, so the header
 /// conversion cannot fail.
-pub(super) fn with_cookie(mut response: Response, cookie: Option<&str>) -> Response {
+fn with_cookie(mut response: Response, cookie: Option<&str>) -> Response {
     if let Some(value) = cookie.and_then(|cookie| HeaderValue::from_str(cookie).ok()) {
         response.headers_mut().append(header::SET_COOKIE, value);
     }
@@ -483,6 +480,7 @@ pub(super) async fn post_auth_login(
     if let Some(response) = reject_mutation(&state, &headers) {
         return response;
     }
+    let key = &state.session_secret;
     let config = &state.config.auth;
     let accepted = match (&payload, config.token.as_deref()) {
         (Ok(Json(login)), Some(master))
@@ -511,7 +509,7 @@ pub(super) async fn post_auth_login(
             redacted_json(serde_json::json!({ "ok": true })),
         )
             .into_response(),
-        Some(state.session_secret.set_cookie(master).as_str()),
+        Some(key.set_cookie(master).as_str()),
     )
 }
 
@@ -533,20 +531,38 @@ pub(super) async fn post_auth_logout(
     )
 }
 
-fn loopback_get(request: &axum::extract::Request) -> bool {
-    request.method() == axum::http::Method::GET
-        && request
-            .extensions()
-            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-            .is_some_and(|peer| peer.0.ip().is_loopback())
+fn loopback_get_peer(request: &axum::extract::Request) -> Option<std::net::SocketAddr> {
+    if request.method() != axum::http::Method::GET {
+        return None;
+    }
+    let peer = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()?
+        .0;
+    peer.ip().is_loopback().then_some(peer)
 }
 
-pub(super) fn local_cookie(
+fn automatic_visit(headers: &HeaderMap) -> bool {
+    let mut sites = headers.get_all("sec-fetch-site").iter();
+    if let Some(site) = sites.next()
+        && (!matches!(site.as_bytes(), b"none" | b"same-origin") || sites.next().is_some())
+    {
+        return false;
+    }
+    true
+}
+
+fn eligible_for_handoff(state: &DashboardServerState, request: &axum::extract::Request) -> bool {
+    automatic_visit(request.headers()) && local_visit(state, request).is_some()
+}
+
+fn local_visit(
     state: &DashboardServerState,
     request: &axum::extract::Request,
-) -> Option<String> {
+) -> Option<LoopbackName> {
     let headers = request.headers();
-    if !loopback_get(request)
+    if !state.config.host.is_loopback()
+        || loopback_get_peer(request).is_none()
         || !state.config.auth.is_enforced()
         || ["forwarded", "x-forwarded-for", "x-real-ip"]
             .iter()
@@ -554,38 +570,166 @@ pub(super) fn local_cookie(
     {
         return None;
     }
-    let mut sites = headers.get_all("sec-fetch-site").iter();
-    if let Some(site) = sites.next()
-        && (!matches!(site.as_bytes(), b"none" | b"same-origin") || sites.next().is_some())
-    {
-        return None;
-    }
+    let bound = request.extensions().get::<super::DashboardListener>();
+    let port = bound.map_or(state.config.port, |listener| listener.0.port());
+    loopback_name(headers, port).filter(|name| match name {
+        LoopbackName::Localhost => bound.is_none_or(|listener| listener.0.ip().is_loopback()),
+        LoopbackName::Literal(ip) => bound.is_none_or(|listener| listener.0.ip() == *ip),
+    })
+}
+
+enum LoopbackName {
+    Localhost,
+    Literal(std::net::IpAddr),
+}
+
+// Select a known name, never interpolate a request header into a launch URL.
+fn loopback_name(headers: &HeaderMap, port: u16) -> Option<LoopbackName> {
     let mut hosts = headers.get_all(header::HOST).iter();
-    let (name, port) = hosts.next()?.to_str().ok()?.rsplit_once(':')?;
-    if hosts.next().is_some()
-        || port != state.config.port.to_string()
-        || !(name.eq_ignore_ascii_case("localhost") || matches!(name, "127.0.0.1" | "[::1]"))
-    {
+    let (name, requested_port) = hosts.next()?.to_str().ok()?.rsplit_once(':')?;
+    if hosts.next().is_some() || requested_port != port.to_string() {
         return None;
     }
-    Some(
-        state
+    match name {
+        "127.0.0.1" => Some(LoopbackName::Literal(std::net::Ipv4Addr::LOCALHOST.into())),
+        "[::1]" => Some(LoopbackName::Literal(std::net::Ipv6Addr::LOCALHOST.into())),
+        _ if name.eq_ignore_ascii_case("localhost") => Some(LoopbackName::Localhost),
+        _ => None,
+    }
+}
+
+/// Only the desktop launcher receives the URL. HTTP clients receive a status.
+pub(super) async fn launch_browser(bound: super::DashboardListener) -> bool {
+    if !bound.0.ip().is_loopback() || !crate::onboarding::gui_available() {
+        return false;
+    }
+    let code = match auth::reserve_handoff() {
+        auth::Handoff::Launch(code) => code,
+        auth::Handoff::Waiting => return true,
+        auth::Handoff::Unavailable => return false,
+    };
+    let url = super::exchange_url(bound.0, &code);
+    // A foreground browser may keep xdg-open alive until the browser closes.
+    // Time out only the HTTP wait. The task still reaps the child and revokes
+    // an unused code on a late failure, even if the request was disconnected.
+    let launch = tokio::spawn(async move {
+        #[cfg(not(windows))]
+        let launched = match crate::onboarding::dashboard_opener(&url) {
+            Ok(command) => tokio::process::Command::from(command)
+                .status()
+                .await
+                .is_ok_and(|status| status.success()),
+            Err(_) => false,
+        };
+        #[cfg(windows)]
+        let launched = tokio::task::spawn_blocking(move || crate::onboarding::open_dashboard(&url))
+            .await
+            .unwrap_or(false);
+        if !launched {
+            auth::cancel_handoff(&code);
+        }
+        launched
+    });
+    match tokio::time::timeout(std::time::Duration::from_secs(3), launch).await {
+        Ok(result) => result.unwrap_or(false),
+        Err(_) => true,
+    }
+}
+
+async fn handoff(state: &DashboardServerState, request: axum::extract::Request) -> StatusCode {
+    if !eligible_for_handoff(state, &request) {
+        return StatusCode::UNAUTHORIZED;
+    }
+    let key = &state.session_secret;
+    if key.signed_in(&state.config.auth, request.headers()) {
+        return StatusCode::NO_CONTENT;
+    }
+    if let Some(bound) = request
+        .extensions()
+        .get::<super::DashboardListener>()
+        .copied()
+        && launch_browser(bound).await
+    {
+        StatusCode::ACCEPTED
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    }
+}
+
+pub(super) async fn handoff_page(
+    state: &DashboardServerState,
+    request: axum::extract::Request,
+) -> Option<Response> {
+    // localhost can resolve to a different listener. Move the waiting tab
+    // onto our socket's origin before checking cookies or issuing a link.
+    if let LoopbackName::Localhost = local_visit(state, &request)?
+        && let Some(super::DashboardListener(bound)) = request.extensions().get()
+    {
+        let path = request.uri().path_and_query()?.as_str();
+        let target = format!("http://{bound}{path}");
+        return Some(with_cookie(
+            axum::response::Redirect::temporary(&target).into_response(),
+            None,
+        ));
+    }
+    let on_auth_page = request.uri().path() == "/auth";
+    let status = if !automatic_visit(request.headers()) {
+        // Strict cookies can be absent on the initial navigation. Check once
+        // before loading the shell, whose 401 recovery can launch a browser.
+        if !state
             .session_secret
-            .set_cookie(state.config.auth.token.as_deref()?),
-    )
+            .signed_in(&state.config.auth, request.headers())
+        {
+            let login = format!("{OPEN_IN_BROWSER}{LOGIN_FORM_HTML}");
+            return Some(sign_in_page("Checking session…", &login, CHECK_SESSION));
+        }
+        StatusCode::NO_CONTENT
+    } else {
+        handoff(state, request).await
+    };
+    let (heading, script) = match status {
+        StatusCode::NO_CONTENT if on_auth_page => {
+            return Some(with_cookie(
+                axum::response::Redirect::to("/").into_response(),
+                None,
+            ));
+        }
+        StatusCode::ACCEPTED => ("Opening AICX in your browser…", WAIT_SCRIPT),
+        StatusCode::SERVICE_UNAVAILABLE => (
+            "No desktop browser could be opened. Sign in with a token.",
+            "",
+        ),
+        _ => return None,
+    };
+    Some(sign_in_page(heading, LOGIN_FORM_HTML, script))
+}
+
+fn sign_in_page(heading: &str, login: &str, script: &str) -> Response {
+    let page = AUTH_HTML
+        .replace("<!--mark-->", crate::dashboard::AICX_MARK_SVG)
+        .replace("<!--heading-->", heading)
+        .replace(
+            "<!--hidden-->",
+            if script.is_empty() { "" } else { "hidden" },
+        )
+        .replace("<!--login-->", login)
+        .replace("<!--wait-->", script);
+    let mut response = with_cookie(Html(page).into_response(), None);
+    response
+        .headers_mut()
+        .insert("x-frame-options", HeaderValue::from_static("DENY"));
+    response.headers_mut().insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    response
 }
 
 pub(super) async fn local_auto_auth(
     State(state): State<Arc<DashboardServerState>>,
     request: axum::extract::Request,
 ) -> Response {
-    let cookie = local_cookie(&state, &request);
-    let status = if cookie.is_some() {
-        StatusCode::NO_CONTENT
-    } else {
-        StatusCode::UNAUTHORIZED
-    };
-    with_cookie(status.into_response(), cookie.as_deref())
+    with_cookie(handoff(&state, request).await.into_response(), None)
 }
 
 /// `GET /auth/exchange?code=<one-time code>`: the loopback browser launch.
@@ -604,8 +748,24 @@ pub(super) async fn get_auth_exchange(
         .token
         .as_deref()
         .filter(|_| state.config.auth.is_enforced());
-    let redeemed =
-        loopback_get(&request) && query.code.as_deref().is_some_and(auth::consume_login_nonce);
+    let peer = loopback_get_peer(&request);
+    let eligible =
+        session_master.is_some() && query.code.as_ref().is_some_and(|code| code.len() == 64);
+    #[cfg(target_os = "linux")]
+    let eligible = if eligible
+        && let Some(peer) = peer
+        && let Some(&super::DashboardListener(bound)) = request.extensions().get()
+    {
+        tokio::task::spawn_blocking(move || super::exchange_peer::same_user(peer, bound))
+            .await
+            .unwrap_or(false)
+    } else {
+        false
+    };
+    #[cfg(not(target_os = "linux"))]
+    let eligible = eligible && peer.is_some();
+    // A denied or unverified client must leave the code for the owner.
+    let redeemed = eligible && query.code.as_deref().is_some_and(auth::consume_login_nonce);
     let (target, cookie) = match session_master {
         Some(master) if redeemed => ("/", Some(state.session_secret.set_cookie(master))),
         _ => ("/auth", None),
@@ -668,6 +828,44 @@ struct JsonOk {
     path: String,
 }
 
+const CHECK_SESSION: &str = r#"<script>
+(async () => {
+  try {
+    const session = await fetch("/api/auth/session", {
+      mode: "same-origin", credentials: "same-origin", cache: "no-store",
+      redirect: "error", signal: AbortSignal.timeout(5000)
+    });
+    if (session.status === 204) {
+      return location.replace(location.pathname === "/" ? "/" + location.search : "/");
+    }
+  } catch { /* Leave sign-in to the user. */ }
+  document.querySelector("h1").textContent = "Sign in to AICX";
+  document.querySelector("section").hidden = false;
+})();
+</script>"#;
+
+const WAIT_SCRIPT: &str = r#"<script>
+(async () => {
+  const section = document.querySelector("section");
+  if (!section.hidden) return;
+  const timer = setTimeout(() => {
+    document.querySelector("h1").textContent = "No sign-in reached this browser within 10 seconds. Sign in with a token.";
+    section.hidden = false;
+  }, 10000);
+  while (section.hidden) {
+    await new Promise(resolve => setTimeout(resolve, 500));
+    try {
+      const session = await fetch("/api/auth/session", { credentials: "same-origin", cache: "no-store" });
+      if (session.ok) {
+        clearTimeout(timer);
+        location.replace(location.pathname === "/" ? "/" + location.search : "/");
+        return;
+      }
+    } catch { /* Keep waiting until the deadline. */ }
+  }
+})();
+</script>"#;
+
 const AUTH_HTML: &str = r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>aicx sign in</title>
 <style>
@@ -683,17 +881,25 @@ code{font-size:.85em}
 #login-form{text-align:left}
 #login-form label{display:block;margin:0 0 .4rem;font-size:.75rem;color:rgba(245,241,231,.64)}
 #login-form input{width:100%;box-sizing:border-box;margin:0 0 .6rem;padding:.45rem .6rem;border:1px solid rgba(255,255,255,.16);border-radius:8px;background:#0e0e0e;color:#f5f1e7;font:inherit}
-#login-go{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;width:100%;margin:0;padding:.45rem .7rem;border:1px solid rgba(255,255,255,.16);border-radius:999px;background:transparent;color:#f5f1e7;font:inherit;font-size:.85rem;cursor:pointer}
-#login-go:hover{border-color:#3d7a72}
+#login-go,#open-browser{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;width:100%;margin:0;padding:.45rem .7rem;border:1px solid rgba(255,255,255,.16);border-radius:999px;background:transparent;color:#f5f1e7;font:inherit;font-size:.85rem;cursor:pointer}
+#open-browser{margin-bottom:1rem}
+#login-go:hover,#open-browser:hover{border-color:#3d7a72}
 #login-err{margin:0 0 .5rem;color:#e0a090;font-size:.75rem}
 #login-err[hidden]{display:none}
 </style></head>
 <body><main>
 <div class="brand-pair"><!--mark--><span class="brand-word">AICX</span></div>
-<h1>Sign in</h1>
+<h1><!--heading--></h1>
+<section <!--hidden-->>
 <p>Search stays on this machine. Dashboard access needs the Bearer token from <code>AICX_HOME/auth-token</code> (<code>~/.aicx/auth-token</code> by default).</p>
 <!--login-->
+</section>
+<!--wait-->
 </main></body></html>"#;
+
+const OPEN_IN_BROWSER: &str = r#"<form action="/auth" method="get">
+<button type="submit" id="open-browser">Open AICX in this browser</button>
+</form>"#;
 
 /// The token form. It posts to `/api/auth/login`; the server answers with an
 /// `HttpOnly` session cookie, so the token is never kept in page storage.
@@ -1386,14 +1592,12 @@ mod tests {
                     if forwarded {
                         req = req.header("forwarded", "for=proxy");
                     }
-                    let res = app
-                        .clone()
-                        .oneshot(with_test_peer(req.body(Body::empty()).unwrap()))
-                        .await
-                        .unwrap();
-                    assert_eq!(
-                        res.headers().contains_key(header::SET_COOKIE),
-                        expected,
+                    let req = with_test_peer(req.body(Body::empty()).unwrap());
+                    let state = super::super::test_server_state("127.0.0.1".parse().unwrap());
+                    assert_eq!(eligible_for_handoff(&state, &req), expected);
+                    let res = app.clone().oneshot(req).await.unwrap();
+                    assert!(
+                        !res.headers().contains_key(header::SET_COOKIE),
                         "{method} {uri} {host}"
                     );
                 }
@@ -1453,10 +1657,19 @@ mod tests {
                 .uri(uri)
                 .body(Body::empty())
                 .unwrap();
-            ok_req.extensions_mut().insert(axum::extract::ConnectInfo(
-                "127.0.0.1:51000".parse::<std::net::SocketAddr>().unwrap(),
-            ));
+            // A synthetic loopback address no longer proves ownership on Linux.
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let bound = listener.local_addr().unwrap();
+            let client = std::net::TcpStream::connect(bound).unwrap();
+            let (_connection, peer) = listener.accept().unwrap();
+            ok_req
+                .extensions_mut()
+                .insert(super::super::DashboardListener(bound));
+            ok_req
+                .extensions_mut()
+                .insert(axum::extract::ConnectInfo(peer));
             let ok_res = app.clone().oneshot(ok_req).await.unwrap();
+            drop(client);
             assert_eq!(ok_res.status(), StatusCode::SEE_OTHER);
             assert_eq!(ok_res.headers().get(header::LOCATION).unwrap(), "/");
             assert_eq!(
@@ -1586,7 +1799,7 @@ mod tests {
                 .expect("clear cookie");
             assert!(clear.contains("Max-Age=0"));
 
-            // Session cookie works on dashboard routes (require_session_auth_layer),
+            // Session cookie works on dashboard routes,
             // including when preceded by an empty `aicx_session=` cookie,
             // and is REJECTED on Bearer-only /mcp (require_auth_layer).
             let auth_cfg = super::super::test_server_state("127.0.0.1".parse().unwrap())

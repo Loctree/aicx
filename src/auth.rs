@@ -6,7 +6,7 @@
 //! Mismatch and missing produce the same 401 body to defeat oracle probing.
 //!
 //! The dashboard additionally accepts an `HttpOnly` session cookie minted from
-//! the master token and a private, persistent dashboard secret.
+//! the master token and a private dashboard secret (process-only if persistence fails).
 //!
 //! Vibecrafted with AI Agents by Vetcoders (c)2026 Vetcoders
 
@@ -184,8 +184,15 @@ pub fn load_auth_config(cli_token: Option<&str>, require_auth: bool) -> Result<A
     }
 
     let path = default_token_path()?;
-    if path.exists() {
-        let content = crate::sanitize::read_to_string_validated(&path)
+    // Wait for any in-progress exclusive publication where locking works.
+    // A readable token does not require write access or lock support.
+    let guard = credential_lock(&path);
+    if path.try_exists()? {
+        // Only this read may resolve an existing token symlink. Never use
+        // its target as the destination for creation or repair.
+        let resolved = crate::sanitize::validate_read_path(&path)?;
+        let content = open_credential(&resolved)
+            .and_then(|file| read_token(file, &path))
             .with_context(|| format!("Read auth token file {}", path.display()))?;
         let token = content.trim().to_string();
         if !token.is_empty() {
@@ -196,6 +203,8 @@ pub fn load_auth_config(cli_token: Option<&str>, require_auth: bool) -> Result<A
         }
     }
 
+    let _guard = guard.context("Lock HTTP credentials before creating or repairing the token")?;
+    regular_metadata(&path)?;
     let token = generate_token().context("Generate HTTP auth token")?;
     match persist_token_file(&path, &token).context("Persist HTTP auth token to file")? {
         TokenPersistOutcome::Created | TokenPersistOutcome::Overwrote => Ok(AuthConfig {
@@ -204,7 +213,7 @@ pub fn load_auth_config(cli_token: Option<&str>, require_auth: bool) -> Result<A
         }),
         TokenPersistOutcome::AdoptedExisting(existing) => Ok(AuthConfig {
             // Startup race: another process created a usable token file
-            // between our existence check and our create_new attempt.
+            // between our existence check and our hard link.
             // Adopt theirs instead of failing the entire auth init.
             token: Some(existing),
             source: AuthSource::File(path),
@@ -246,232 +255,298 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
-fn persist_token_file(path: &Path, token: &str) -> Result<TokenPersistOutcome> {
+/// Use one stable private file across credential renames. Startup takes this
+/// lock at most twice (master and session key), with a total budget below 2 s.
+fn credential_lock(path: &Path) -> Result<std::fs::File> {
+    let lock_path = path.with_file_name(".credentials.lock");
+    try_credential_lock(&lock_path)
+        .with_context(|| format!("Lock credentials at {}", lock_path.display()))
+}
+
+fn try_credential_lock(path: &Path) -> Result<std::fs::File> {
+    use std::fs::TryLockError;
+
+    let home = crate::sanitize::validate_write_path(
+        path.parent().context("Missing credential directory")?,
+    )?;
+    std::fs::create_dir_all(&home)?;
+    let path = home.join(".credentials.lock");
+    #[cfg(unix)]
+    let lock = {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&path)?;
+        let meta = file.metadata()?;
+        // exFAT may report 0700 even for a file created with 0600.
+        // SAFETY: geteuid has no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        anyhow::ensure!(
+            meta.is_file() && meta.uid() == uid && meta.mode() & 0o077 == 0,
+            "Expected a private regular lock file"
+        );
+        file
+    };
     #[cfg(windows)]
-    {
-        use std::io::{ErrorKind, Write};
+    let lock = {
+        let file = match windows_acl::create_lock(&path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => open_credential(&path)?,
+            Err(err) => return Err(err.into()),
+        };
+        anyhow::ensure!(
+            windows_acl::private_session_file(&file)?,
+            "Expected a private lock file"
+        );
+        file
+    };
+    #[cfg(not(any(unix, windows)))]
+    let lock = open_credential(&path)?;
 
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("Create token directory {}", parent.display()))?;
-        }
-
-        // FULL PORT: the token file is born with a protected owner-only DACL
-        // (the Windows analogue of Unix mode 0600) instead of refusing to
-        // persist. See `windows_acl::create_new_restricted`.
-        match windows_acl::create_new_restricted(path) {
-            Ok(mut file) => {
-                file.write_all(format!("{}\n", token).as_bytes())
-                    .with_context(|| format!("Write token file {}", path.display()))?;
-                file.flush()
-                    .with_context(|| format!("Flush token file {}", path.display()))?;
-                Ok(TokenPersistOutcome::Created)
+    let deadline = Instant::now() + Duration::from_millis(750);
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(lock),
+            Err(TryLockError::WouldBlock) => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                anyhow::ensure!(!left.is_zero(), "Timed out waiting for credential lock");
+                std::thread::sleep(left.min(Duration::from_millis(10)));
             }
-            Err(err) if err.kind() == ErrorKind::AlreadyExists => {
-                // Same two-case recovery as the Unix path: a startup race that
-                // lost create_new, or an empty/whitespace file we must replace.
-                let existing =
-                    crate::sanitize::read_to_string_validated(path).with_context(|| {
-                        format!(
-                            "Re-read existing token file after AlreadyExists: {}",
-                            path.display()
-                        )
-                    })?;
-                let trimmed = existing.trim();
-                if !trimmed.is_empty() {
-                    return Ok(TokenPersistOutcome::AdoptedExisting(trimmed.to_string()));
-                }
-                atomic_replace_token_file(path, token)
-                    .with_context(|| format!("Replace empty token file {}", path.display()))?;
-                Ok(TokenPersistOutcome::Overwrote)
-            }
-            Err(err) => Err(err).with_context(|| {
-                format!(
-                    "Create token file {} atomically with restricted owner-only ACL",
-                    path.display()
-                )
-            }),
+            Err(TryLockError::Error(err)) => return Err(err.into()),
         }
     }
+}
 
+fn regular_metadata(path: &Path) -> Result<Option<std::fs::Metadata>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Ok(Some(meta)),
+        Ok(_) => Err(anyhow!("Expected a regular file at {}", path.display())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// Validate the parent only. Canonicalizing the leaf would follow a symlink
+/// before the no-follow open and defeat the regular-file check.
+fn open_credential(path: &Path) -> Result<std::fs::File> {
+    let parent = crate::sanitize::validate_read_path(
+        path.parent().context("Missing credential directory")?,
+    )?;
+    let name = path.file_name().context("Missing credential name")?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
     #[cfg(unix)]
     {
-        use std::io::{ErrorKind, Write};
         use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(parent.join(name))?;
+    anyhow::ensure!(
+        file.metadata()?.is_file(),
+        "Expected a regular credential file"
+    );
+    Ok(file)
+}
 
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("Create token directory {}", parent.display()))?;
-        }
-
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)
+fn read_token(file: std::fs::File, path: &Path) -> Result<String> {
+    use std::io::Read;
+    let mut content = String::new();
+    let limit = crate::sanitize::MAX_VALIDATED_BYTES;
+    (&file)
+        .take(limit as u64 + 1)
+        .read_to_string(&mut content)?;
+    anyhow::ensure!(content.len() <= limit, "Oversized token file");
+    if !content.trim().is_empty() {
+        #[cfg(unix)]
         {
-            Ok(mut file) => {
-                file.write_all(format!("{}\n", token).as_bytes())
-                    .with_context(|| format!("Write token file {}", path.display()))?;
-                file.flush()
-                    .with_context(|| format!("Flush token file {}", path.display()))?;
-                Ok(TokenPersistOutcome::Created)
-            }
-            Err(err) if err.kind() == ErrorKind::AlreadyExists => {
-                // Two cases collapse here:
-                //   1. Startup race — another process won create_new between
-                //      load_auth_config's `path.exists()` check and ours.
-                //   2. Empty-file recovery — the file exists but was
-                //      truncated or hand-edited to whitespace, so
-                //      load_auth_config fell through to generate+persist.
-                // Reading the file once tells us which case we're in and
-                // lets us avoid aborting the entire auth init on either.
-                let existing =
-                    crate::sanitize::read_to_string_validated(path).with_context(|| {
-                        format!(
-                            "Re-read existing token file after AlreadyExists: {}",
-                            path.display()
-                        )
-                    })?;
-                let trimmed = existing.trim();
-                if !trimmed.is_empty() {
-                    return Ok(TokenPersistOutcome::AdoptedExisting(trimmed.to_string()));
-                }
-                atomic_replace_token_file(path, token)
-                    .with_context(|| format!("Replace empty token file {}", path.display()))?;
-                Ok(TokenPersistOutcome::Overwrote)
-            }
-            Err(err) => Err(err).with_context(|| {
-                format!(
-                    "Create token file {} atomically with mode 0600",
+            use std::os::unix::fs::PermissionsExt;
+            if file
+                .metadata()
+                .is_ok_and(|meta| meta.permissions().mode() & 0o044 != 0)
+            {
+                eprintln!(
+                    "Warning: other accounts may read {}. Restrict access with chmod 600.",
                     path.display()
-                )
-            }),
+                );
+            }
+        }
+        #[cfg(windows)]
+        if matches!(windows_acl::private_session_file(&file), Ok(false)) {
+            eprintln!(
+                "Warning: other accounts may read {}. Restrict its ACL to the owner and SYSTEM (equivalent to chmod 600).",
+                path.display()
+            );
         }
     }
+    Ok(content)
+}
 
-    #[cfg(all(not(unix), not(windows)))]
-    {
-        let _ = token;
-        Err(anyhow!(
-            "Refusing to persist aicx auth token file {} because this platform does not expose Unix mode 0600 or Windows restricted ACL handling. Pass --auth-token <token> explicitly so the token file is never written.",
-            path.display()
+/// A concurrent first writer wins without having its bytes replaced.
+/// Read the published file even when we won.
+fn persist_token_file(path: &Path, token: &str) -> Result<TokenPersistOutcome> {
+    let created = publish_private_file(path, token, false)?;
+    regular_metadata(path)?.context("Missing published credential")?;
+    let existing = read_token(open_credential(path)?, path)?;
+    if existing.trim().is_empty() {
+        publish_private_file(path, token, true)?;
+        return Ok(TokenPersistOutcome::Overwrote);
+    }
+    if created && existing.trim() == token {
+        Ok(TokenPersistOutcome::Created)
+    } else {
+        Ok(TokenPersistOutcome::AdoptedExisting(
+            existing.trim().to_owned(),
         ))
     }
 }
 
-/// Atomically replace an existing (empty / whitespace-only) token file
-/// with a fresh token while preserving mode 0600. Implemented as
-/// "write tempfile sibling with create_new + 0600, then rename" so a
-/// crash mid-write never truncates the destination. Called only from
-/// the recovery branch of [`persist_token_file`].
-#[cfg(unix)]
-fn atomic_replace_token_file(path: &Path, token: &str) -> Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-
-    let parent = path
-        .parent()
-        .ok_or_else(|| anyhow!("Token file path has no parent: {}", path.display()))?;
-    let file_name = path
-        .file_name()
-        .ok_or_else(|| anyhow!("Token file path has no filename: {}", path.display()))?;
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
-    let mut rand = [0u8; 8];
-    getrandom::fill(&mut rand)
-        .map_err(|err| anyhow!("Generate random tmp suffix for token replace: {err}"))?;
-    let tmp_path = parent.join(format!(
-        ".{}.tmp.{}.{}.{}",
-        file_name.to_string_lossy(),
-        std::process::id(),
-        nanos,
-        hex_encode(&rand),
-    ));
-
-    let res = (|| -> Result<()> {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp_path)
-            .with_context(|| format!("Create tmp token file {}", tmp_path.display()))?;
-        file.write_all(format!("{}\n", token).as_bytes())
-            .with_context(|| format!("Write tmp token file {}", tmp_path.display()))?;
-        file.flush()
-            .with_context(|| format!("Flush tmp token file {}", tmp_path.display()))?;
-        // Drop the handle so the rename is unambiguous on platforms that
-        // care about an open writer crossing a rename boundary.
-        drop(file);
-        std::fs::rename(&tmp_path, path).with_context(|| {
-            format!(
-                "Rename tmp token file {} -> {}",
-                tmp_path.display(),
-                path.display()
-            )
-        })
-    })();
-
-    if res.is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
+#[cfg(any(unix, windows))]
+fn link_unsupported(err: &std::io::Error) -> bool {
+    if err.kind() == std::io::ErrorKind::Unsupported {
+        return true;
     }
-    res
+    #[cfg(unix)]
+    return err.raw_os_error().is_some_and(|code| {
+        code == libc::ENOTSUP || code == libc::EOPNOTSUPP || code == libc::EPERM
+    });
+    #[cfg(windows)]
+    // ERROR_INVALID_FUNCTION and ERROR_NOT_SUPPORTED on non-NTFS volumes.
+    matches!(err.raw_os_error(), Some(1 | 50))
 }
 
-/// Windows analogue of the Unix atomic replace: write a sibling tempfile with
-/// the same protected owner-only DACL, then replace the destination via
-/// `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` (std `rename` refuses an existing
-/// target on Windows). A crash mid-write leaves only the tempfile behind, which
-/// the error path cleans up — the destination is never truncated.
-#[cfg(windows)]
-fn atomic_replace_token_file(path: &Path, token: &str) -> Result<()> {
-    use std::io::Write;
+/// Own the fully written sibling until publication, including error paths.
+#[cfg(any(unix, windows))]
+struct StagedCredential {
+    staging: PathBuf,
+    destination: PathBuf,
+}
 
-    let parent = path
-        .parent()
-        .ok_or_else(|| anyhow!("Token file path has no parent: {}", path.display()))?;
-    let file_name = path
-        .file_name()
-        .ok_or_else(|| anyhow!("Token file path has no filename: {}", path.display()))?;
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
-    let mut rand = [0u8; 8];
-    getrandom::fill(&mut rand)
-        .map_err(|err| anyhow!("Generate random tmp suffix for token replace: {err}"))?;
-    let tmp_path = parent.join(format!(
-        ".{}.tmp.{}.{}.{}",
-        file_name.to_string_lossy(),
-        std::process::id(),
-        nanos,
-        hex_encode(&rand),
-    ));
+#[cfg(any(unix, windows))]
+impl StagedCredential {
+    fn write(path: &Path, value: &str) -> Result<Self> {
+        use std::io::Write;
 
-    let res = (|| -> Result<()> {
-        let mut file = windows_acl::create_new_restricted(&tmp_path)
-            .with_context(|| format!("Create tmp token file {}", tmp_path.display()))?;
-        file.write_all(format!("{}\n", token).as_bytes())
-            .with_context(|| format!("Write tmp token file {}", tmp_path.display()))?;
-        file.flush()
-            .with_context(|| format!("Flush tmp token file {}", tmp_path.display()))?;
-        // Drop the handle so the replace is unambiguous.
-        drop(file);
-        windows_acl::replace_existing(&tmp_path, path).with_context(|| {
-            format!(
-                "Rename tmp token file {} -> {}",
-                tmp_path.display(),
-                path.display()
-            )
-        })
-    })();
-
-    if res.is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
+        // Validate the parent, never canonicalize through a destination symlink.
+        let parent = crate::sanitize::validate_write_path(
+            path.parent().context("Missing token directory")?,
+        )?;
+        std::fs::create_dir_all(&parent)?;
+        let name = match path.file_name().and_then(|name| name.to_str()) {
+            Some("auth-token") => "auth-token",
+            Some("session-secret") => "session-secret",
+            _ => return Err(anyhow!("Unexpected credential filename")),
+        };
+        let staging = parent.join(format!(".{name}.tmp.{}", generate_token()?));
+        let file = Self::create(&staging)?;
+        let staged = Self {
+            staging,
+            destination: parent.join(name),
+        };
+        // Close before cleanup or publication, including on Windows.
+        let mut writer = file;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = writer.metadata()?.permissions().mode() & 0o7777;
+            anyhow::ensure!(
+                mode & 0o077 == 0 && (name != "session-secret" || mode == 0o600),
+                "Filesystem cannot enforce private credential mode (got {mode:04o})"
+            );
+        }
+        writeln!(writer, "{value}")?;
+        writer.sync_all()?;
+        Ok(staged)
     }
-    res
+
+    fn create(path: &Path) -> std::io::Result<std::fs::File> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+        }
+        #[cfg(windows)]
+        windows_acl::create_new_restricted(path)
+    }
+
+    /// The caller holds credential_lock through the final read. In particular
+    /// another starter cannot inspect the destination between create and sync.
+    fn publish_exclusive(&self) -> Result<bool> {
+        let mut source = open_credential(&self.staging)?;
+        let mut dest = match Self::create(&self.destination) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+            Err(err) => return Err(err.into()),
+        };
+        let result = std::io::copy(&mut source, &mut dest).and_then(|_| dest.sync_all());
+        drop(dest);
+        if let Err(err) = result {
+            let _ = std::fs::remove_file(&self.destination);
+            return Err(err.into());
+        }
+        Ok(true)
+    }
+
+    fn publish(self) -> Result<bool> {
+        anyhow::ensure!(
+            std::fs::symlink_metadata(&self.staging)?.is_file(),
+            "Expected a staged regular file"
+        );
+        match std::fs::hard_link(&self.staging, &self.destination) {
+            Ok(()) => Ok(true),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(err) if link_unsupported(&err) => self.publish_exclusive(),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    fn repair(self) -> Result<()> {
+        anyhow::ensure!(
+            std::fs::symlink_metadata(&self.destination)?.is_file(),
+            "Expected a regular file"
+        );
+        #[cfg(unix)]
+        std::fs::rename(&self.staging, &self.destination)?;
+        #[cfg(windows)]
+        windows_acl::replace_existing(&self.staging, &self.destination)?;
+        Ok(())
+    }
+}
+
+#[cfg(any(unix, windows))]
+impl Drop for StagedCredential {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.staging);
+    }
+}
+
+#[cfg(any(unix, windows))]
+fn publish_private_file(path: &Path, value: &str, repair: bool) -> Result<bool> {
+    let staged = StagedCredential::write(path, value)?;
+    if repair {
+        staged.repair()?;
+        Ok(true)
+    } else {
+        staged.publish()
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn publish_private_file(_: &Path, _: &str, _: bool) -> Result<bool> {
+    Err(anyhow!("No restricted file creation on this platform"))
 }
 
 /// Windows-only FFI for creating a token file with a protected owner-only DACL
@@ -544,6 +619,57 @@ mod windows_acl {
         fn LocalFree(h_mem: *mut c_void) -> *mut c_void;
     }
 
+    /// Only accept the principals in TOKEN_SDDL. A volume without ACL
+    /// enforcement, a null DACL or inherited grants must not supply a key.
+    pub fn private_session_file(file: &File) -> io::Result<bool> {
+        use std::os::windows::io::AsRawHandle;
+        use std::ptr::null_mut;
+        use windows_sys::Win32::Security::{
+            ACCESS_ALLOWED_ACE, ACE_HEADER,
+            Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
+            DACL_SECURITY_INFORMATION, GetAce, IsWellKnownSid, WinCreatorOwnerRightsSid,
+            WinLocalSystemSid,
+        };
+
+        let mut descriptor = null_mut();
+        let mut acl = null_mut();
+        // SAFETY: the file handle is live and both output pointers are writable.
+        let error = unsafe {
+            GetSecurityInfo(
+                file.as_raw_handle(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                &mut acl,
+                null_mut(),
+                &mut descriptor,
+            )
+        };
+        if error != 0 {
+            return Err(io::Error::from_raw_os_error(error as i32));
+        }
+        // SAFETY: GetSecurityInfo owns the ACL inside descriptor until LocalFree.
+        // GetAce yields a validated ACE. Only type 0 has ACCESS_ALLOWED_ACE layout.
+        let private = unsafe {
+            !acl.is_null()
+                && (0..u32::from((*acl).AceCount)).all(|index| {
+                    let mut ace = null_mut();
+                    if GetAce(acl, index, &mut ace) == 0 || (*ace.cast::<ACE_HEADER>()).AceType != 0
+                    {
+                        return false;
+                    }
+                    let sid =
+                        std::ptr::addr_of_mut!((*ace.cast::<ACCESS_ALLOWED_ACE>()).SidStart).cast();
+                    IsWellKnownSid(sid, WinCreatorOwnerRightsSid) != 0
+                        || IsWellKnownSid(sid, WinLocalSystemSid) != 0
+                })
+        };
+        // SAFETY: returned by GetSecurityInfo and no longer borrowed.
+        unsafe { LocalFree(descriptor) };
+        Ok(private)
+    }
+
     fn wide(path: &Path) -> Vec<u16> {
         path.as_os_str()
             .encode_wide()
@@ -556,6 +682,15 @@ mod windows_acl {
     /// `create_new(true).mode(0o600)` open: a pre-existing target yields
     /// [`io::ErrorKind::AlreadyExists`] so callers share the recovery path.
     pub fn create_new_restricted(path: &Path) -> io::Result<File> {
+        create_private(path, 0)
+    }
+
+    pub fn create_lock(path: &Path) -> io::Result<File> {
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+        create_private(path, FILE_SHARE_READ | FILE_SHARE_WRITE)
+    }
+
+    fn create_private(path: &Path, sharing: u32) -> io::Result<File> {
         let sddl: Vec<u16> = TOKEN_SDDL
             .encode_utf16()
             .chain(std::iter::once(0))
@@ -587,7 +722,7 @@ mod windows_acl {
             CreateFileW(
                 wpath.as_ptr(),
                 GENERIC_WRITE,
-                0, // no sharing while the token is being written
+                sharing,
                 &mut sa,
                 CREATE_NEW,
                 FILE_ATTRIBUTE_NORMAL,
@@ -708,7 +843,10 @@ static EXCHANGE_STORE: OnceLock<Mutex<ExchangeStore>> = OnceLock::new();
 
 /// Snapshot alongside the master token so issuance and verification agree
 /// until the next startup, including during an on-disk rotation.
-pub(crate) struct SessionSecret(String);
+#[derive(Clone, Copy)]
+pub(crate) struct SessionSecret([u8; 32]);
+
+const SESSION_LIFETIME: i64 = 30 * 24 * 60 * 60;
 
 impl std::fmt::Debug for SessionSecret {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -718,67 +856,124 @@ impl std::fmt::Debug for SessionSecret {
 
 impl SessionSecret {
     pub(crate) fn load(home: &Path) -> Result<Self> {
-        let path = home.join("session-secret");
-        if !path.try_exists()? {
-            persist_token_file(&path, &generate_token()?)?;
+        let path = std::path::absolute(home)
+            .unwrap_or_else(|_| home.to_owned())
+            .join("session-secret");
+        match Self::load_or_repair(&path) {
+            Ok(secret) => Ok(secret),
+            Err(err) => {
+                static PROCESS_KEY: OnceLock<Result<SessionSecret, getrandom::Error>> =
+                    OnceLock::new();
+                let key = PROCESS_KEY.get_or_init(|| {
+                    eprintln!("Warning: cannot persist a private dashboard secret at {} ({err}). Using a process-only key. Sign in again after restart. Check the directory and file permissions.", path.display());
+                    let mut key = [0; 32];
+                    getrandom::fill(&mut key)?;
+                    Ok(Self(key))
+                });
+                key.as_ref()
+                    .copied()
+                    .map_err(|err| anyhow!("Generate temporary dashboard key: {err}"))
+            }
         }
-        let metadata = std::fs::symlink_metadata(&path)?;
-        anyhow::ensure!(
-            metadata.is_file(),
-            "Expected a regular dashboard secret file"
+    }
+
+    fn load_or_repair(path: &Path) -> Result<Self> {
+        let _guard = match credential_lock(path) {
+            Ok(lock) => lock,
+            Err(err) => {
+                // A failed lock permits only a read of an already valid key.
+                return Self::read_private(path).ok().flatten().ok_or(err);
+            }
+        };
+        if regular_metadata(path)?.is_none() {
+            publish_private_file(path, &generate_token()?, false)?;
+        }
+        if let Some(key) = Self::read_private(path)? {
+            return Ok(key);
+        }
+        publish_private_file(path, &generate_token()?, true)?;
+        let key = Self::read_private(path)?.context("Invalid replacement secret")?;
+        eprintln!(
+            "Warning: replaced invalid dashboard secret at {}. Previous sessions have ended.",
+            path.display()
         );
+        Ok(key)
+    }
+
+    fn read_private(path: &Path) -> Result<Option<Self>> {
+        #[cfg(unix)]
+        if let Some(metadata) = regular_metadata(path)? {
+            use std::os::unix::fs::PermissionsExt;
+            // Even a file with mode 000 can be replaced in a writable home.
+            if metadata.permissions().mode() & 0o7777 != 0o600 {
+                return Ok(None);
+            }
+        }
+        let file = open_credential(path)?;
+        #[cfg(windows)]
+        if !windows_acl::private_session_file(&file)? {
+            return Ok(None);
+        }
+        let metadata = file.metadata()?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            anyhow::ensure!(
-                metadata.permissions().mode() & 0o777 == 0o600,
-                "Dashboard session-secret must have mode 0600"
-            );
+            if metadata.permissions().mode() & 0o7777 != 0o600 {
+                return Ok(None);
+            }
         }
-        let secret = crate::sanitize::read_to_string_validated(&path)?;
-        let secret = secret.trim();
-        anyhow::ensure!(
-            secret.len() == 64 && secret.bytes().all(|b| b.is_ascii_hexdigit()),
-            "Invalid dashboard session-secret"
-        );
-        Ok(Self(secret.to_owned()))
+        if !(64..=66).contains(&metadata.len()) {
+            return Ok(None);
+        }
+        // Distinguish invalid bytes (rotate) from an I/O failure (use a temporary key).
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        file.take(67).read_to_end(&mut bytes)?;
+        let mut key = [0; 32];
+        Ok(hex::decode_to_slice(bytes.trim_ascii(), &mut key)
+            .ok()
+            .map(|_| Self(key)))
     }
 
-    fn value(&self, master_token: &str) -> String {
-        let mut hasher = Sha256::new();
-        hasher.update(b"aicx-dashboard-session-v1\0");
-        hasher.update(self.0.as_bytes());
-        hasher.update(master_token.as_bytes());
-        hex_encode(&hasher.finalize())
+    fn value(&self, master: &[u8; 32], issued: i64) -> String {
+        let mut mac = blake3::Hasher::new_keyed(&self.0);
+        mac.update(b"aicx-dashboard-session-v2");
+        mac.update(master);
+        mac.update(&issued.to_be_bytes());
+        format!("{issued}.{}", mac.finalize().to_hex())
+    }
+
+    fn age(&self, master: &[u8; 32], headers: &axum::http::HeaderMap) -> Option<i64> {
+        let cookie = session_cookie_from(headers)?;
+        let issued = cookie.split_once('.')?.0.parse::<i64>().ok()?;
+        let age = chrono::Utc::now().timestamp().checked_sub(issued)?;
+        ((0..SESSION_LIFETIME).contains(&age)
+            && constant_time_eq(self.value(master, issued).as_bytes(), cookie.as_bytes()))
+        .then_some(age)
+    }
+
+    pub(crate) fn signed_in(&self, config: &AuthConfig, headers: &axum::http::HeaderMap) -> bool {
+        config
+            .token
+            .as_deref()
+            .is_some_and(|token| self.age(&Sha256::digest(token).into(), headers).is_some())
+    }
+
+    fn cookie_for_digest(&self, master: &[u8; 32]) -> String {
+        format!(
+            "{SESSION_COOKIE}={}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_LIFETIME}",
+            self.value(master, chrono::Utc::now().timestamp())
+        )
     }
 
     pub(crate) fn set_cookie(&self, master_token: &str) -> String {
-        format!(
-            "{SESSION_COOKIE}={}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000",
-            self.value(master_token)
-        )
+        self.cookie_for_digest(&Sha256::digest(master_token).into())
     }
 
     #[cfg(test)]
     pub(crate) fn fixture() -> Self {
-        Self("a".repeat(64))
+        Self([1; 32])
     }
-}
-
-fn default_session_secret() -> SessionSecret {
-    crate::aicx_home::resolve()
-        .and_then(|home| SessionSecret::load(&home))
-        .expect("Load private dashboard session secret")
-}
-
-/// Session value for callers using the default AICX home.
-pub fn session_cookie_value(master_token: &str) -> String {
-    default_session_secret().value(master_token)
-}
-
-/// Set-Cookie for callers using the default AICX home.
-pub fn session_set_cookie(master_token: &str) -> String {
-    default_session_secret().set_cookie(master_token)
 }
 
 /// `Set-Cookie` value that ends the dashboard session in the browser.
@@ -805,6 +1000,7 @@ pub fn master_token_matches(config: &AuthConfig, presented: &str) -> bool {
 #[derive(Default)]
 struct ExchangeStore {
     entries: Vec<(String, Instant)>,
+    last_launch: Option<(Instant, bool)>,
 }
 
 impl ExchangeStore {
@@ -860,17 +1056,58 @@ pub fn issue_login_nonce() -> Option<String> {
     Some(code)
 }
 
+/// Reserve the launch and its code under the same lock. Consumption never
+/// shortens the cooldown. A failed launcher revokes its code immediately.
+pub(crate) enum Handoff {
+    Launch(String),
+    Waiting,
+    Unavailable,
+}
+
+pub(crate) fn reserve_handoff() -> Handoff {
+    with_exchange_store(|store| {
+        let now = Instant::now();
+        store.purge(now);
+        if !store.entries.is_empty() {
+            return Handoff::Waiting;
+        }
+        if let Some((at, failed)) = store.last_launch
+            && now.saturating_duration_since(at) < EXCHANGE_TTL
+        {
+            return if failed {
+                Handoff::Unavailable
+            } else {
+                Handoff::Waiting
+            };
+        }
+        let Ok(code) = generate_token() else {
+            return Handoff::Unavailable;
+        };
+        store.issue(code.clone(), now);
+        store.last_launch = Some((now, false));
+        Handoff::Launch(code)
+    })
+}
+
+pub(crate) fn cancel_handoff(code: &str) {
+    with_exchange_store(|store| {
+        if store.consume(code, Instant::now())
+            && let Some((_, failed)) = &mut store.last_launch
+        {
+            *failed = true;
+        }
+    });
+}
+
 /// Redeem a login code. True exactly once per issued code, within its TTL.
 pub fn consume_login_nonce(code: &str) -> bool {
     !code.is_empty() && with_exchange_store(|store| store.consume(code, Instant::now()))
 }
 
-/// What the auth middleware compares against: the master token digest, and
-/// (dashboard only) the digest of the session cookie value.
 #[derive(Clone, Copy)]
 struct AuthGate {
     master: [u8; 32],
-    session: Option<[u8; 32]>,
+    session: Option<SessionSecret>,
 }
 
 fn session_cookie_from(headers: &axum::http::HeaderMap) -> Option<&str> {
@@ -906,17 +1143,20 @@ async fn auth_middleware(
     let presented_digest = Sha256::digest(presented.unwrap_or_default().as_bytes());
     let bearer_ok = constant_time_eq(&presented_digest, &gate.master) && presented.is_some();
 
-    // Both comparisons always run, so a bad Bearer and a bad cookie cost the
-    // same and the 401 below stays one indistinguishable answer.
-    let cookie = session_cookie_from(request.headers());
-    let cookie_digest = Sha256::digest(cookie.unwrap_or_default().as_bytes());
-    let session_ok = gate
+    let age = gate
         .session
-        .is_some_and(|expected| constant_time_eq(&cookie_digest, &expected))
-        && cookie.is_some();
-
-    if bearer_ok || session_ok {
+        .as_ref()
+        .and_then(|key| key.age(&gate.master, request.headers()));
+    if bearer_ok || age.is_some() {
+        let renew = request.method() != axum::http::Method::HEAD
+            && age.is_some_and(|age| age > SESSION_LIFETIME / 2);
         let mut response = next.run(request).await;
+        if renew
+            && let Some(key) = gate.session
+            && let Ok(cookie) = HeaderValue::from_str(&key.cookie_for_digest(&gate.master))
+        {
+            response.headers_mut().append(header::SET_COOKIE, cookie);
+        }
         response
             .headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -949,17 +1189,6 @@ where
     layer_auth(router, config, None)
 }
 
-/// Like [`require_auth_layer`], and additionally accepts the dashboard's
-/// `HttpOnly` session cookie minted on local navigation, login or exchange.
-/// `Authorization: Bearer <token>` keeps working exactly as before. MCP keeps
-/// using the Bearer-only layer.
-pub fn require_session_auth_layer<S>(router: Router<S>, config: AuthConfig) -> Router<S>
-where
-    S: Clone + Send + Sync + 'static,
-{
-    layer_auth(router, config, Some(&default_session_secret()))
-}
-
 pub(crate) fn layer_auth<S>(
     router: Router<S>,
     config: AuthConfig,
@@ -971,7 +1200,7 @@ where
     let token = config.token.filter(|token| !token.trim().is_empty());
     let gate = token.as_deref().map(|token| AuthGate {
         master: <[u8; 32]>::from(Sha256::digest(token.as_bytes())),
-        session: secret.map(|key| Sha256::digest(key.value(token).as_bytes()).into()),
+        session: secret.copied(),
     });
     let enforced = gate.is_some();
     let router = router.layer(middleware::from_fn_with_state(gate, auth_middleware));
@@ -1093,12 +1322,22 @@ mod tests {
     #[test]
     fn dashboard_cookie_survives_reload_until_either_secret_rotates() {
         let home = crate::test_home::isolated_home!();
-        let cookie = session_cookie_value("first");
-        assert_eq!(cookie, session_cookie_value("first"));
-        assert_ne!(cookie, session_cookie_value("second"));
-        assert!(session_set_cookie("first").ends_with("Max-Age=2592000"));
+        let value = |token: &str| {
+            SessionSecret::load(&home)
+                .unwrap()
+                .value(&Sha256::digest(token).into(), 1234)
+        };
+        let cookie = value("first");
+        assert_eq!(cookie, value("first"));
+        assert_ne!(cookie, value("second"));
+        assert!(
+            SessionSecret::load(&home)
+                .unwrap()
+                .set_cookie("first")
+                .ends_with("Max-Age=2592000")
+        );
         std::fs::write(home.join("session-secret"), generate_token().unwrap()).unwrap();
-        assert_ne!(cookie, session_cookie_value("first"));
+        assert_ne!(cookie, value("first"));
     }
 
     #[test]

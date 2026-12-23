@@ -213,8 +213,8 @@ fn server_shell_includes_highlight_styles_and_wiring() {
     assert!(html.contains("id=\"ctx-onboarding\""));
     assert!(html.contains("id=\"ctx-phrases\""));
     assert!(html.contains("id=\"ctx-index\""));
-    assert!(!html.contains("id=\"ctx-onboarding-save\""));
-    assert!(html.contains("id=\"ctx-ob-save-phrases\""));
+    assert!(html.contains("id=\"ctx-onboarding-save\""));
+    assert!(html.contains(">Save</button>"));
     assert!(!html.contains("aicx_onboarding_dismissed"));
     assert!(!html.contains("id=\"ctx-onboarding-dismiss\""));
     assert!(html.contains("theme-color\" content=\"#0e0e0e\""));
@@ -675,13 +675,13 @@ fn local_open_shell_states_this_machine_and_does_not_offer_sign_in() {
     let search_at = html.find("id=\"ctx-search\"").expect("search");
     let list_at = html.find("id=\"ctx-list\"").expect("list");
     assert!(search_at < list_at);
-    assert!(!html.contains("id=\"ctx-onboarding-save\""));
-    assert!(html.contains("id=\"ctx-ob-save-phrases\""));
+    assert!(html.contains("id=\"ctx-onboarding-save\""));
+    assert!(html.contains(">Save</button>"));
     assert!(!html.contains("id=\"ctx-onboarding-dismiss\""));
     assert!(!html.contains("Hide this"));
-    assert!(html.contains("id=\"ctx-ob-save-with-service\""));
-    assert!(html.contains("id=\"ctx-setup-missing\""));
-    assert!(!html.contains("id=\"ctx-onboarding-phrases\""));
+    assert!(html.contains("Type the phrases you actually use"));
+    assert!(html.contains("Save stores them on this machine"));
+    assert!(html.contains("background service is missing"));
     assert!(html.contains("Still reading the corpus"));
     assert!(!html.contains("intent_phrases.toml"));
     assert!(!html.contains("Save intent phrases"));
@@ -749,7 +749,7 @@ fn configured_home_shell_omits_survey_markup() {
 }
 
 #[test]
-fn unconfigured_home_shell_links_to_wizard_instead_of_duplicating_survey() {
+fn unconfigured_home_shell_includes_survey_markup() {
     let _unit_guard = crate::onboarding::SERVICE_UNIT_ENV_LOCK
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
@@ -788,13 +788,13 @@ fn unconfigured_home_shell_links_to_wizard_instead_of_duplicating_survey() {
         crate::onboarding::needs_full_survey(&home),
     );
     assert!(html.contains("id=\"ctx-onboarding\""));
-    assert!(!html.contains("Start here"));
-    assert!(html.contains(">Open wizard</a>"));
-    assert!(!html.contains("id=\"ctx-onboarding-save\""));
+    assert!(html.contains("<summary>Start here</summary>"));
+    assert!(html.contains(">Save</button>"));
+    assert_eq!(html.matches("id=\"ctx-onboarding-save\"").count(), 1);
     assert!(!html.contains("id=\"ctx-onboarding-dismiss\""));
-    assert!(html.contains("id=\"ctx-ob-save-with-service\""));
-    assert!(html.contains("id=\"ctx-setup-missing\""));
-    assert!(!html.contains("id=\"ctx-onboarding-phrases\""));
+    assert!(html.contains("Type the phrases you actually use"));
+    assert!(html.contains("Save stores them on this machine"));
+    assert!(html.contains("background service is missing"));
     assert!(!html.contains("intent_phrases.toml"));
     assert!(html.contains("id=\"ctx-search\""));
 

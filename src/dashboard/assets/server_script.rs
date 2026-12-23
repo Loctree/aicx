@@ -203,6 +203,25 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     if (el) el.style.display = 'flex';
     if (tok) { tok.value = ''; setTimeout(function() { tok.focus(); }, 0); }
   };
+  const waitForBrowser = async () => {
+    const waiting = document.createElement('div');
+    waiting.className = 'aicx-auth-overlay';
+    waiting.textContent = 'Opening AICX in your browser…';
+    waiting.style.display = 'flex';
+    document.body.appendChild(waiting);
+    const timeout = AbortSignal.timeout(10000);
+    try {
+      while (!timeout.aborted) {
+        await new Promise(resolve => setTimeout(resolve, 500));
+        const check = await fetch('/api/auth/session', {
+          credentials: 'same-origin', cache: 'no-store', signal: timeout
+        });
+        if (check.ok) return true;
+      }
+    } catch { /* Fall back to the form. */ }
+    finally { waiting.remove(); }
+    return false;
+  };
   let localRecovery = null;
   const apiFetch = (url, opts) => {
     opts = Object.assign({}, opts || {}, { credentials: 'same-origin' });
@@ -211,14 +230,30 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
       if (!localRecovery) {
         localRecovery = fetch('/api/auth/local', {
           mode: 'same-origin', credentials: 'same-origin', cache: 'no-store'
-        }).then(response => response.ok).finally(() => { localRecovery = null; });
+        }).then(async response => {
+          // A tab left open on localhost cannot see the listener IP's cookie.
+          // Only a local hand-off response may move it to the sign-in page.
+          if ((response.status === 202 || response.status === 503) &&
+              globalThis.location?.hostname === 'localhost') {
+            location.replace('/auth');
+            return;
+          }
+          if (response.status === 202) {
+            return await waitForBrowser() ? null : 'No sign-in reached this browser within 10 seconds. Paste a token.';
+          }
+          if (response.status === 503) return 'No desktop browser could be opened. Sign in with a token.';
+          return response.ok ? null : 'Remote or proxied access or a missing local token requires token sign-in.';
+        }).catch(() => 'Could not reach the local sign-in service. Try again.')
+          .finally(() => { localRecovery = null; });
       }
-      if (await localRecovery.catch(() => false)) {
+      const reason = await localRecovery;
+      if (reason === undefined) return r; // Navigating to the listener.
+      if (!reason) {
         const retry = await fetch(url, opts);
         if (retry.status !== 401) return retry;
       }
-      showLogin('Remote or proxied access, a missing local token, or blocked cookies require sign-in. Paste a valid token.');
-      const err = await responseError(r);
+      showLogin(reason || 'The browser did not accept the sign-in cookie. Allow cookies and try again.');
+      const err = new Error('unauthorized');
       err.status = 401;
       throw err;
     });
@@ -828,7 +863,7 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     return payload;
   };
   const updateOnboardingButtons = () => {
-    ['ctx-ob-complete-btn', 'ctx-ob-save-phrases', 'ctx-ob-save-with-service'].forEach((id) => {
+    ['ctx-ob-complete-btn', 'ctx-ob-save-phrases', 'ctx-onboarding-save'].forEach((id) => {
       const button = $(id);
       if (button) button.disabled = !onboarding.data || onboarding.busy || onboarding.building;
     });
@@ -873,7 +908,8 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
   const renderOnboardingState = (data) => {
     onboarding.data = data;
     onboarding.building = data.rebuilding === true;
-    $('ctx-ob-save-with-service').hidden = data.service_configured;
+    const serviceSave = $('ctx-onboarding-save');
+    if (serviceSave) serviceSave.closest('details').hidden = data.service_configured;
     obText('ctx-ob-home', data.home_dir || 'Not reported');
     obText('ctx-ob-phrases-path', data.phrases_path || 'Not reported');
     obText('ctx-ob-config-path', data.config_path || 'Not reported');
@@ -1080,7 +1116,7 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
       try { await loadOnboardingState(); }
       catch (error) { obText('ctx-ob-finish-status', 'Build accepted; status unavailable: ' + error.message + '. Retrying…'); }
       scheduleOnboardingPoll();
-    } catch (error) { indexFailure(error.message); }
+    } catch (error) { indexFailure(error.status ? 'HTTP ' + error.status + ' · ' + error.message : error.message); }
     finally { onboarding.busy = false; updateOnboardingButtons(); }
   };
   const previewOnboardingPhrases = async () => {
@@ -1126,7 +1162,7 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     });
     $('ctx-ob-discover-phrases').addEventListener('click', () => loadPhraseSuggestions(true));
     $('ctx-ob-save-phrases').addEventListener('click', () => savePersonalPhrases(false));
-    $('ctx-ob-save-with-service').addEventListener('click', () => savePersonalPhrases(true));
+    $('ctx-onboarding-save')?.addEventListener('click', () => savePersonalPhrases(true));
     $('ctx-ob-preview-btn').addEventListener('click', previewOnboardingPhrases);
     $('ctx-ob-complete-btn').addEventListener('click', completeOnboarding);
     $('ctx-ob-backend').addEventListener('change', updateEmbedderFields);
@@ -1173,7 +1209,7 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
         indexStatus.textContent = 'Index started.';
         obText('ctx-ob-finish-status', 'Index started.');
         scheduleOnboardingPoll();
-      } catch (error) { indexFailure(error.message); }
+      } catch (error) { indexFailure(error.status ? 'HTTP ' + error.status + ' · ' + error.message : error.message); }
       finally { onboarding.busy = false; updateOnboardingButtons(); }
     });
   };

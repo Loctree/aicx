@@ -93,6 +93,7 @@ jobs:
 
       - name: cargo clippy native GGUF
         working-directory: aicx
+        shell: bash
         run: |
           cargo clippy --locked -p aicx-embeddings --features gguf -- -D warnings
           cargo clippy --locked -p aicx --features native-embedder --all-targets -- -D warnings
@@ -115,6 +116,7 @@ jobs:
 
       - name: cargo test native GGUF
         working-directory: aicx
+        shell: bash
         run: |
           cargo test --locked -p aicx-embeddings --features gguf
           cargo test --locked -p aicx --features native-embedder --test native_embedder
