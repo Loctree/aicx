@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 mod assets;
 mod scan;
+pub(crate) use scan::has_readable_turn;
 #[cfg(test)]
 mod tests;
 

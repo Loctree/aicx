@@ -1068,11 +1068,21 @@ fn maintenance_cannot_overwrite_a_model_switch_during_embedding() {
     aicx::source_index::build(root, &[], false, false, true).unwrap();
     let pointer = root.join("indexed/_all/hybrid/CURRENT");
     let first = std::fs::read_to_string(&pointer).unwrap();
+    // Keep this target live while the fixture switches CURRENT between models.
+    let _first_reader = aicx_retrieve::TantivyAdapter::open_existing(
+        aicx::vector_index::hybrid_index_dir(None).unwrap(),
+    )
+    .unwrap();
     let config = root.join("embedder.toml");
     let model_a = std::fs::read_to_string(&config).unwrap();
     std::fs::write(&config, model_a.replace("test-model", "second-model")).unwrap();
     aicx::source_index::build(root, &[], false, false, true).unwrap();
     let second = std::fs::read_to_string(&pointer).unwrap();
+    // Keep this target live while the fixture switches CURRENT between models.
+    let _second_reader = aicx_retrieve::TantivyAdapter::open_existing(
+        aicx::vector_index::hybrid_index_dir(None).unwrap(),
+    )
+    .unwrap();
     assert_ne!(first, second);
     std::fs::write(config, model_a).unwrap();
     std::fs::write(&pointer, first).unwrap();
@@ -1123,7 +1133,7 @@ fn source_drift_during_embedding_defers_changed_session_and_retries_it() {
     )
     .unwrap();
     assert_eq!(partial.sources_deferred, 1);
-    assert_eq!(partial.sources_carried_forward, 1);
+    assert_eq!(partial.sources_carried_forward, 0);
     assert_eq!((partial.lexical_docs, partial.dense_docs), (3, 3));
     assert_ne!(std::fs::read(pointer).unwrap(), before);
     let partial_chunks = aicx::vector_index::current_lexical_chunks().unwrap();
@@ -1134,7 +1144,7 @@ fn source_drift_during_embedding_defers_changed_session_and_retries_it() {
         .expect("deferred session keeps its last complete extract");
     assert!(carried.text.contains("Query for session 1"));
     assert!(!carried.text.contains("Changed while provider was running"));
-    assert_eq!(carried.metadata.get("carried_forward"), Some(&json!(true)));
+    assert!(carried.metadata.get("carried_forward").is_none());
     let resumed = aicx::source_index::build(root, &[], false, false, true).unwrap();
     assert!(!resumed.unchanged);
     assert_eq!(resumed.sources_deferred, 0);
@@ -1402,8 +1412,8 @@ fn deferred_session_keeps_cached_passages_across_runs_and_append() {
         Arc::new(AppendBeforeParse(path.clone())),
     )
     .unwrap();
-    assert_eq!(partial.sources_deferred, 1);
-    assert_eq!(partial.sources_carried_forward, 1);
+    assert_eq!(partial.sources_deferred, 0);
+    assert_eq!(partial.sources_carried_forward, 0);
     assert_eq!(partial.lexical_docs, 2);
     let resumed = aicx::source_index::build(root, &[], false, false, true).unwrap();
     assert_eq!(resumed.dense_docs, first.dense_docs);

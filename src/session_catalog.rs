@@ -2235,6 +2235,17 @@ impl SessionCatalog {
         cutoff_unix_ns: u128,
         is_known: &dyn Fn(&Path, &SourceFingerprint) -> bool,
     ) -> Result<HotWindowScan, CatalogError> {
+        Ok(self
+            .scan_hot_window_with_rejections(cutoff_unix_ns, is_known)?
+            .0)
+    }
+
+    /// Return the number of failed bounded header probes alongside the scan.
+    pub(crate) fn scan_hot_window_with_rejections(
+        &self,
+        cutoff_unix_ns: u128,
+        is_known: &dyn Fn(&Path, &SourceFingerprint) -> bool,
+    ) -> Result<(HotWindowScan, usize), CatalogError> {
         let mut stats = CatalogIoStats::default();
         let candidates = self.collect_candidate_paths(&mut stats)?;
         let total_candidates = candidates.len();
@@ -2248,11 +2259,15 @@ impl SessionCatalog {
             .filter(|candidate| !is_known(&candidate.path, &candidate.fingerprint))
             .collect();
         let fresh_sources = self.probe_candidates(&fresh, &mut stats)?;
-        Ok(HotWindowScan {
-            total_candidates,
-            newest_modified_unix_nanos,
-            fresh_sources,
-        })
+        let rejected = fresh.len() - fresh_sources.len();
+        Ok((
+            HotWindowScan {
+                total_candidates,
+                newest_modified_unix_nanos,
+                fresh_sources,
+            },
+            rejected,
+        ))
     }
 
     fn probe_candidates_with_progress(

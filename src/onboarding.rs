@@ -73,6 +73,7 @@ pub const DASHBOARD_URL: &str = "http://127.0.0.1:8044/";
 const SERVICE_ERROR_REL: &str = "state/service-install-error";
 const WHATS_NEW_OFFERED_REL: &str = "state/whats-new-offered";
 const WHATS_NEW_ACKED_REL: &str = "state/whats-new-acked";
+const INDEX_PENDING_REL: &str = "state/onboarding-index-pending";
 const INDEX_NOTICE_REL: &str = "state/onboarding-index-notice";
 const INDEX_ERROR_REL: &str = "state/onboarding-index-error";
 const REINDEX_UNIT_REL: &str = "Library/LaunchAgents/com.loctree.aicx.reindex.plist";
@@ -2578,8 +2579,16 @@ fn count_catalog_rows(home: &Path) -> usize {
 
 /// All writers, including successful no-op runs, settle earlier dashboard errors.
 /// Called under the index writer lock, never from a state read or dry run.
-pub(crate) fn index_succeeded(home: &Path) {
-    for marker in [INDEX_ERROR_REL, INDEX_NOTICE_REL] {
+pub(crate) fn index_succeeded(home: &Path, built_semantic: bool) {
+    for marker in [INDEX_ERROR_REL, INDEX_PENDING_REL, INDEX_NOTICE_REL] {
+        // A lexical publication or no-op proves nothing about model availability.
+        if marker == INDEX_NOTICE_REL
+            && !built_semantic
+            && home.join(marker).is_file()
+            && missing_model_notice().is_some()
+        {
+            continue;
+        }
         if let Err(error) = std::fs::remove_file(home.join(marker))
             && error.kind() != std::io::ErrorKind::NotFound
         {
@@ -2588,14 +2597,15 @@ pub(crate) fn index_succeeded(home: &Path) {
     }
 }
 
-fn inspect_index(home: &Path) -> OnboardingIndex {
+pub(crate) fn inspect_index(home: &Path) -> OnboardingIndex {
     let catalog_exists = crate::catalog::sessions_path_for(home).is_file();
     let hybrid_root = home.join("indexed").join("_all").join("hybrid");
-    let manifest =
-        crate::vector_index::resolve_hybrid_generation_dir(&hybrid_root).join("manifest.json");
-    let indexed_documents = aicx_retrieve::Manifest::read_from_path(&manifest)
-        .map(|manifest| manifest.lexical_doc_count)
-        .unwrap_or(0);
+    let pinned = crate::vector_index::pin_current(&hybrid_root).ok();
+    let manifest = pinned.as_ref().map(|dir| dir.join("manifest.json"));
+    let indexed_documents = manifest
+        .as_ref()
+        .and_then(|path| aicx_retrieve::Manifest::read_from_path(path).ok())
+        .map_or(0, |manifest| manifest.lexical_doc_count);
     let usable = catalog_exists && indexed_documents > 0;
     // Older writers did not clear the error. Only a strictly newer published
     // generation supersedes it when inspecting a home from before the upgrade.
@@ -2605,7 +2615,7 @@ fn inspect_index(home: &Path) -> OnboardingIndex {
         .ok()
         .filter(|_| {
             indexed_documents == 0
-                || !matches!((modified(&manifest), modified(&path)),
+                || !matches!((manifest.as_deref().and_then(modified), modified(&path)),
                 (Some(published), Some(failed)) if published > failed)
         })
         .map(|text| text.trim().to_string())
@@ -2622,8 +2632,14 @@ fn inspect_index(home: &Path) -> OnboardingIndex {
         indexed_documents,
         last_error,
         refresh_error,
-        notice: std::fs::read_to_string(home.join(INDEX_NOTICE_REL))
+        notice: std::fs::read_to_string(home.join(INDEX_PENDING_REL))
             .ok()
+            .or_else(|| {
+                usable
+                    .then(|| std::fs::read_to_string(home.join(INDEX_NOTICE_REL)).ok())
+                    .flatten()
+                    .filter(|_| missing_model_notice().is_some())
+            })
             .map(|text| text.trim().to_string())
             .filter(|text| !text.is_empty()),
     }
@@ -3505,6 +3521,23 @@ fn missing_model_notice() -> Option<String> {
         )),
         _ => None,
     }
+}
+
+#[cfg(not(feature = "native-embedder"))]
+fn missing_model_notice() -> Option<String> {
+    #[cfg(feature = "cloud-embedder")]
+    if crate::embedder::EmbeddingConfig::from_env().cloud.is_some() {
+        return None;
+    }
+    Some(
+        "This build has no local model. Configure an embedding provider for semantic search."
+            .into(),
+    )
+}
+
+enum DashboardIndexAction {
+    Setup,
+    BuildIndex,
 }
 
 pub(crate) fn build_dashboard_index(home: &Path) -> Result<()> {

@@ -561,6 +561,11 @@ fn is_dashboard_noise_turn(message: &str) -> bool {
     head.starts_with('{') && (head.contains("\"type\"") || head.contains("\"tool"))
 }
 
+/// Use exactly the preview renderer's noise and redaction rules for counts.
+pub(crate) fn has_readable_turn(frames: &[crate::extraction::TimelineEntry]) -> bool {
+    frames.iter().any(|frame| readable_turn(frame).is_some())
+}
+
 /// One readable `[stamp] role: message` line, or `None` for dashboard noise.
 fn readable_turn(frame: &crate::extraction::TimelineEntry) -> Option<String> {
     let message = redact_secrets(&strip_dashboard_pollution(&frame.message));

@@ -233,6 +233,13 @@ pub fn sessions_path() -> Result<PathBuf> {
 }
 
 pub fn read_entries_at(home: &Path) -> Result<Vec<CatalogEntry>> {
+    read_entries_until(home, || false)
+}
+
+pub(crate) fn read_entries_until(
+    home: &Path,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<CatalogEntry>> {
     let path = sessions_path_for(home);
     if !path.exists() {
         return Ok(Vec::new());
@@ -243,6 +250,7 @@ pub fn read_entries_at(home: &Path) -> Result<Vec<CatalogEntry>> {
     let reader = BufReader::new(file);
     let mut entries = Vec::new();
     for (line_no, line) in reader.lines().enumerate() {
+        anyhow::ensure!(!cancelled(), "catalog read cancelled");
         let line = line.with_context(|| format!("read catalog line {}", line_no + 1))?;
         if line.trim().is_empty() {
             continue;
@@ -726,7 +734,24 @@ pub(crate) fn prime_live_delta_cache_for_tests(
     });
 }
 
-fn live_delta_uncached(home: &Path, user_home: &Path, cutoff_unix_ns: u128) -> Result<LiveDelta> {
+pub const INDEX_CENSUS_HOURS: u64 = 48;
+
+pub(crate) fn live_delta_uncached(
+    home: &Path,
+    user_home: &Path,
+    cutoff_unix_ns: u128,
+) -> Result<LiveDelta> {
+    Ok(live_delta_with_rejections(home, user_home, cutoff_unix_ns)?.0)
+}
+
+/// Rejected candidates never acquire a catalog identity. Keep their count
+/// separate from pending work so they cannot trigger repeated rebuilds.
+pub(crate) fn live_delta_with_rejections(
+    home: &Path,
+    user_home: &Path,
+    cutoff_unix_ns: u128,
+) -> Result<(LiveDelta, usize)> {
+    let mut rejected_headers = 0;
     let started = Instant::now();
     let catalog_by_key: BTreeMap<(String, String), CatalogEntry> = read_entries_at(home)?
         .into_iter()
@@ -792,20 +817,22 @@ fn live_delta_uncached(home: &Path, user_home: &Path, cutoff_unix_ns: u128) -> R
                 }
                 Err(_) => continue,
             };
-            let scan = match catalog.scan_hot_window_skipping(cutoff_unix_ns, &is_known) {
-                Ok(scan) => scan,
-                Err(error)
-                    if error.is_permission_denied()
-                        || matches!(
-                            agent,
-                            AgentKind::Copilot | AgentKind::Omp | AgentKind::Agy
-                        ) =>
-                {
-                    return Err(error.into());
-                }
-                Err(_) => continue,
-            };
+            let (scan, rejected) =
+                match catalog.scan_hot_window_with_rejections(cutoff_unix_ns, &is_known) {
+                    Ok(scan) => scan,
+                    Err(error)
+                        if error.is_permission_denied()
+                            || matches!(
+                                agent,
+                                AgentKind::Copilot | AgentKind::Omp | AgentKind::Agy
+                            ) =>
+                    {
+                        return Err(error.into());
+                    }
+                    Err(_) => continue,
+                };
             live_sessions += scan.total_candidates;
+            rejected_headers += rejected;
             if let Some(newest) = scan.newest_modified_unix_nanos {
                 let newest = newest.min(u64::MAX as u128) as u64;
                 newest_live_mtime_ns =
@@ -864,13 +891,16 @@ fn live_delta_uncached(home: &Path, user_home: &Path, cutoff_unix_ns: u128) -> R
         })
         .map(|(_, entry)| entry)
         .collect();
-    Ok(LiveDelta {
-        unadmitted,
-        changed,
-        live_sessions,
-        newest_live_mtime_ns,
-        wall_ms: started.elapsed().as_millis() as u64,
-    })
+    Ok((
+        LiveDelta {
+            unadmitted,
+            changed,
+            live_sessions,
+            newest_live_mtime_ns,
+            wall_ms: started.elapsed().as_millis() as u64,
+        },
+        rejected_headers,
+    ))
 }
 
 /// Admit only new or fingerprint-changed sessions inside a hot time window.

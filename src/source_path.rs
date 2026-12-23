@@ -128,11 +128,15 @@ pub fn configure_source_root(cli: Option<PathBuf>) -> Result<()> {
         "source root must be absolute: {}",
         path.display()
     );
-    let root = path
-        .canonicalize()
-        .with_context(|| format!("source root is unavailable: {}", path.display()))?;
+    // A configured volume can disappear between runs. Keep its absolute
+    // name for the catalog, but register read access only to present roots.
+    let root = match path.canonicalize() {
+        Ok(root) => root,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => path,
+        Err(e) => return Err(e).context("source root is unavailable"),
+    };
     anyhow::ensure!(
-        root.is_dir(),
+        !root.try_exists()? || root.is_dir(),
         "source root is not a directory: {}",
         root.display()
     );
@@ -141,8 +145,10 @@ pub fn configure_source_root(cli: Option<PathBuf>) -> Result<()> {
     let mut missing_relatives = Vec::new();
     for relative in DEFAULT_SOURCE_ROOT_RELATIVE {
         let candidate = root.join(relative);
-        if !candidate.try_exists()? {
-            missing_relatives.push(*relative);
+        if provider_unavailable(&candidate) {
+            if matches!(candidate.try_exists(), Ok(false)) {
+                missing_relatives.push(*relative);
+            }
             continue;
         }
         let canonical = candidate.canonicalize()?;
@@ -185,11 +191,23 @@ pub fn configure_source_root(cli: Option<PathBuf>) -> Result<()> {
             }
         }
     }
-    anyhow::ensure!(
-        !provider_roots.is_empty(),
-        "no recognized provider directories under source root: {}",
-        root.display()
-    );
+    if provider_roots.is_empty() {
+        #[cfg(feature = "app")]
+        let cataloged = crate::catalog::read_entries_at(&crate::aicx_home::resolve()?)?
+            .iter()
+            .any(|entry| {
+                DEFAULT_SOURCE_ROOT_RELATIVE
+                    .iter()
+                    .any(|rel| Path::new(&entry.source_path).starts_with(root.join(rel)))
+            });
+        #[cfg(not(feature = "app"))]
+        let cataloged = false;
+        anyhow::ensure!(
+            cataloged,
+            "no recognized provider directories under source root: {}",
+            root.display()
+        );
+    }
     aicx_parser::sanitize::register_session_read_roots(provider_roots)?;
     SOURCE_ROOT
         .set(ConfiguredSourceRoot {
@@ -459,11 +477,57 @@ pub fn provider_roots(agent: crate::session_catalog::AgentKind, home: &Path) -> 
     }
 }
 
+/// A missing directory and a file blocking its path both hide the subtree.
+/// Permission and other I/O errors are not evidence of an offline volume.
+pub(crate) fn provider_unavailable(root: &Path) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match root.metadata() {
+        Ok(meta) => !meta.is_dir(),
+        Err(error) => matches!(error.kind(), NotFound | NotADirectory),
+    }
+}
+
+/// A pre-upgrade catalog can contain only the canonical path. Recover its
+/// prefix from the link itself, even when the link is above the provider.
+#[cfg(feature = "app")]
+pub(crate) fn offline_link_target(root: &Path) -> Option<PathBuf> {
+    let (link, target) = root
+        .ancestors()
+        .find_map(|p| p.read_link().ok().map(|t| (p, t)))?;
+    let path = link
+        .parent()?
+        .canonicalize()
+        .ok()?
+        .join(target)
+        .join(root.strip_prefix(link).ok()?);
+    // Resolve the existing prefix (for example a linked mount parent).
+    let mut result = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => {
+                result.pop();
+            }
+            _ => {
+                result.push(component);
+                if let Ok(real) = result.canonicalize() {
+                    result = real;
+                }
+            }
+        }
+    }
+    result.parent()?;
+    Some(result)
+}
+
 /// Allowlist of approved roots for readable session/catalog artifacts.
 #[derive(Debug, Clone)]
 pub struct SourceAllowlist {
     /// Existing roots, preferred as already-canonical paths when possible.
     roots: Vec<PathBuf>,
+    // Previous canonical destinations are evidence of absence only. They
+    // must never become read roots for contains() or resolve_file().
+    #[cfg(feature = "app")]
+    unavailable_targets: Vec<PathBuf>,
     active_root: Option<PathBuf>,
     origin: Option<SourceRootOrigin>,
     aicx_home: Option<PathBuf>,
@@ -539,6 +603,8 @@ impl SourceAllowlist {
         }
         Self {
             roots: seen,
+            #[cfg(feature = "app")]
+            unavailable_targets: Vec::new(),
             active_root: None,
             origin: None,
             aicx_home: None,
@@ -548,6 +614,48 @@ impl SourceAllowlist {
     /// Roots currently configured (may not exist yet).
     pub fn roots(&self) -> &[PathBuf] {
         &self.roots
+    }
+
+    #[cfg(feature = "app")]
+    pub(crate) fn remember_unavailable_target(&mut self, target: PathBuf) {
+        self.unavailable_targets.push(target);
+    }
+
+    /// Only an unavailable provider directory (including a dangling mount link)
+    /// makes the status of its descendants unknown. A missing child, denied
+    /// access or a link outside a present root does not authorize reuse.
+    #[cfg(feature = "app")]
+    pub(crate) fn root_unavailable(&self, path: impl AsRef<Path>) -> bool {
+        let path = path.as_ref();
+        reject_traversal(path).is_ok()
+            && (self
+                .roots
+                .iter()
+                .any(|root| path != root && path.starts_with(root) && provider_unavailable(root))
+                || self
+                    .unavailable_targets
+                    .iter()
+                    .any(|target| path.starts_with(target)))
+    }
+
+    /// Distinguish deletion under a source root from denied access, a broken
+    /// link or a path that the operator no longer allows.
+    pub(crate) fn missing_under_root(&self, path: &Path) -> bool {
+        if reject_traversal(path).is_err() {
+            return false;
+        }
+        for ancestor in path.ancestors() {
+            match ancestor.symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Ok(_) if ancestor != path => {
+                    return ancestor.canonicalize().is_ok_and(|parent| {
+                        parent.is_dir() && self.contains(&parent).unwrap_or(false)
+                    });
+                }
+                _ => return false,
+            }
+        }
+        false
     }
 
     /// Canonicalize `candidate`, require a regular file, and prove containment
