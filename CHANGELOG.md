@@ -9,7 +9,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Sessions filters the current catalog before paging, opens conversation details on demand and links an empty catalog to Setup.
 
-- Index builds check disk space, retire unused generations and report reclaimed bytes. Active builds and searches pin their generation.
+- Index builds estimate disk use from the previous generation and source growth. Relocated stores and Finder metadata are supported. Cleanup errors produce warnings. Cleanup reports reclaimed bytes, respects active readers and keeps recovery data when CURRENT is missing or its dense payload is damaged.
+- Dashboard, MCP and CLI readers pin the generation before opening it and retry if publication overtakes them. Idle servers release the lease.
+- A stable truncated session keeps its complete records with partial coverage. The final census reports unknown counts on discovery errors and runs outside the publication lock.
 
 - Index and scheduled maintenance publish completed session reads while agents keep writing. Later changes are counted for the next pass.
 
