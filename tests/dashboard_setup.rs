@@ -18,7 +18,7 @@ use std::{
     process::{Child, Command, Output, Stdio},
     sync::atomic::{AtomicUsize, Ordering},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 const TOKEN: &str = "setup-master-token-that-stays-on-the-server";
@@ -27,6 +27,9 @@ const TOKEN: &str = "setup-master-token-that-stays-on-the-server";
 const BUILD_LIMIT: Duration = Duration::from_secs(40);
 const LISTENING: &str = "aicx HTTP service running";
 const LOCK: &str = "locks/index.lock";
+const FAILURE: &str = "state/onboarding-index-error";
+#[cfg(feature = "native-embedder")]
+const LOCAL_MODEL: &str = "[embedder]\nbackend = \"gguf\"\n";
 
 struct Home(PathBuf);
 
@@ -75,20 +78,31 @@ impl Home {
     }
 
     fn sessions(&self, ids: std::ops::Range<u32>) {
-        fs::create_dir_all(self.claude()).unwrap();
-        let now = chrono::Utc::now().to_rfc3339();
         for id in ids {
-            let session = format!("{id:08x}-1111-4111-8111-111111111111");
-            let turn = json!({
-                "type": "user", "sessionId": session, "cwd": self.0, "timestamp": now, "uuid": "u1",
-                "message": { "role": "user", "content": format!("I want this wizard to ship, take {id}") },
-            });
-            fs::write(
-                self.claude().join(format!("{session}.jsonl")),
-                format!("{turn}\n"),
-            )
-            .unwrap();
+            self.session(id, &format!("I want this wizard to ship, take {id}"));
         }
+    }
+
+    fn session(&self, id: u32, text: &str) {
+        fs::create_dir_all(self.claude()).unwrap();
+        let session = format!("{id:08x}-1111-4111-8111-111111111111");
+        let turn = json!({
+            "type": "user", "sessionId": session, "cwd": self.0, "uuid": "u1",
+            "timestamp": chrono::Utc::now().to_rfc3339(),
+            "message": { "role": "user", "content": text },
+        });
+        let path = self.claude().join(format!("{session}.jsonl"));
+        fs::write(path, format!("{turn}\n")).unwrap();
+    }
+
+    /// What a dashboard build that failed at `when` leaves for the state.
+    fn failed_build(&self, when: SystemTime) -> PathBuf {
+        let marker = self.aicx().join(FAILURE);
+        fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        fs::write(&marker, "an earlier failure\n").unwrap();
+        let file = fs::File::options().write(true).open(&marker).unwrap();
+        file.set_modified(when).unwrap();
+        marker
     }
 
     /// Everything Setup saves, with an embedder that answers on this machine.
@@ -120,6 +134,10 @@ impl Home {
             "AICX_ONBOARDING_NO_OPEN",
             "AICX_EMBEDDER_BACKEND",
             "AICX_EMBEDDER_PATH",
+            "HF_HOME",
+            "HF_HUB_CACHE",
+            "HUGGINGFACE_HUB_CACHE",
+            "XDG_CACHE_HOME",
             "CI",
             "SSH_CONNECTION",
             "SSH_TTY",
@@ -305,7 +323,21 @@ impl Server {
     fn assert_indexed(&self, documents: u64, what: &str) {
         let index = &self.settled()["index"];
         assert_eq!(index["last_error"], Value::Null, "{what}");
+        assert_eq!(index["refresh_error"], Value::Null, "{what}");
         assert_eq!(index["indexed_documents"], documents, "{what}: {index}");
+    }
+
+    fn finds(&self, word: &str) -> bool {
+        loop {
+            let (status, body) = self.get(&format!("/api/search/semantic?q={word}"));
+            if status == 429 {
+                thread::sleep(Duration::from_secs(1));
+                continue;
+            }
+            assert_eq!(status, 200, "{body}");
+            let reply: Value = serde_json::from_str(&body).unwrap();
+            return reply["results"].to_string().contains(word);
+        }
     }
 }
 
@@ -511,6 +543,151 @@ fn a_late_build_failure_reaches_the_state_and_the_next_build_clears_it() {
         fs::remove_file(&blocker).unwrap();
         build();
         server.assert_indexed(3, "after the cause is gone");
+    }
+}
+
+/// 0.17.5 left a failure behind in every home whose first build ran in Setup.
+/// The state may outrank it, but only a successful writer removes it.
+#[test]
+fn any_successful_build_settles_an_earlier_dashboard_failure() {
+    let long_ago = SystemTime::now() - Duration::from_secs(3_600);
+    let home = Home::new();
+    home.sessions(0..3);
+    let marker = home.failed_build(long_ago);
+    let server = Server::start(&home);
+    let index = &server.state()["index"];
+    assert_eq!(index["last_error"], "an earlier failure", "nothing to use");
+
+    assert!(home.cli(&["index"]).status.success());
+    assert!(!marker.exists(), "`aicx index` published");
+    home.failed_build(long_ago);
+    server.assert_indexed(3, "a failure older than the index");
+    assert!(marker.exists(), "reading the state deletes nothing");
+
+    let shown = |what: &str| {
+        let index = &server.state()["index"];
+        assert_eq!(index["refresh_error"], "an earlier failure", "{what}");
+        assert_eq!(index["last_error"], Value::Null, "{what}: still usable");
+    };
+    // Without new sessions both commands succeed and publish nothing.
+    for writer in ["index", "maintain"] {
+        home.failed_build(SystemTime::now());
+        shown("a failure newer than the index");
+        assert!(home.cli(&["index", "--dry-run"]).status.success());
+        shown("after a dry run");
+        assert!(home.cli(&[writer]).status.success());
+        assert!(!marker.exists(), "`aicx {writer}` had nothing to do");
+        server.assert_indexed(3, writer);
+    }
+    home.failed_build(SystemTime::now());
+    server.complete_setup();
+    server.assert_indexed(3, "Setup");
+    assert!(!marker.exists(), "Setup's own build");
+}
+
+/// Setup's own button is not the only way to a first index, and a recent
+/// search must not hide the sessions written since.
+#[test]
+fn build_index_needs_no_catalog_and_sees_sessions_written_a_moment_ago() {
+    let home = Home::new();
+    home.embedder(local_embedder());
+    let server = Server::start(&home);
+    assert_eq!(server.build_index().0, 202);
+    let index = &server.settled()["index"];
+    let error = index["last_error"].as_str().expect("nothing to index");
+    assert!(error.contains("Sources"), "{error}");
+
+    home.sessions(0..3);
+    assert_eq!(server.build_index().0, 202);
+    server.assert_indexed(3, "first Build index");
+    for (id, word) in [(3, "zanzibar"), (4, "kilimanjaro")] {
+        assert!(!server.finds(word), "{word} before it was written");
+        home.session(id, &format!("Please keep the {word} in the plan"));
+        assert_eq!(server.build_index().0, 202);
+        server.assert_indexed(u64::from(id) + 1, word);
+        assert!(server.finds(word), "{word} after Build index");
+    }
+}
+
+/// Keyword search needs no model. An index that has vectors keeps them, and
+/// then nothing is refreshed: the notice has to say so for as long as it holds.
+#[cfg(feature = "native-embedder")]
+#[test]
+fn build_index_without_the_local_model_says_what_it_did() {
+    let home = Home::new();
+    let config = home.aicx().join("config.toml");
+    home.sessions(0..3);
+    let server = Server::start(&home);
+    server.complete_setup();
+    server.assert_indexed(3, "Setup");
+    let build = |indexed: u64, what: &str| {
+        assert_eq!(server.build_index().0, 202, "{what}");
+        server.assert_indexed(indexed, what);
+        server.state()["index"]["notice"].clone()
+    };
+    fs::write(&config, LOCAL_MODEL).unwrap();
+    home.session(3, "Please keep the zanzibar in the plan");
+    let notice = build(4, "no model, no vectors").to_string();
+    assert!(notice.contains("Keyword index available"), "{notice}");
+    assert!(notice.contains("hf download"), "{notice}");
+    assert!(server.finds("zanzibar"));
+
+    home.embedder(local_embedder());
+    assert_eq!(build(4, "an embedder answers"), Value::Null);
+
+    fs::write(&config, LOCAL_MODEL).unwrap();
+    home.session(4, "Please keep the kilimanjaro in the plan");
+    let published = || {
+        let mut files = home.files();
+        files.retain(|path, _| path.starts_with(home.aicx().join("indexed")));
+        files
+    };
+    let before = published();
+    let kept = build(4, "no model, vectors").to_string();
+    assert!(kept.contains("New sessions are not indexed"), "{kept}");
+    assert!(before == published(), "the published index changed");
+    assert_eq!(server.state()["index"]["catalog_sessions"], 5);
+    assert!(!server.finds("kilimanjaro"), "the notice is true");
+    // The terminal cannot index it either, so the notice stays.
+    assert!(!home.cli(&["maintain"]).status.success());
+    assert_eq!(server.state()["index"]["notice"].to_string(), kept);
+
+    home.embedder(local_embedder());
+    assert_eq!(build(5, "an embedder answers again"), Value::Null);
+    assert!(server.finds("kilimanjaro"));
+}
+
+/// Only an absent model is excused. The index stays usable, the reason shows.
+#[cfg(feature = "native-embedder")]
+#[test]
+fn a_broken_model_or_a_silent_service_is_still_an_error() {
+    let home = Home::new();
+    home.sessions(0..3);
+    assert!(home.cli(&["index"]).status.success());
+    let model = home.0.join("broken.gguf");
+    fs::write(&model, "not a model").unwrap();
+    let server = Server::start(&home);
+    fs::write(home.aicx().join("config.toml"), LOCAL_MODEL).unwrap();
+    assert_eq!(server.build_index().0, 202);
+    assert_ne!(server.settled()["index"]["notice"], Value::Null, "absent");
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+    let silent = closed.local_addr().unwrap();
+    drop(closed);
+    for (what, broken) in [("broken.gguf", true), ("Connection refused", false)] {
+        if broken {
+            let path = json!(model);
+            let config = format!("{LOCAL_MODEL}path = {path}\n");
+            fs::write(home.aicx().join("config.toml"), config).unwrap();
+        } else {
+            home.embedder(silent);
+        }
+        assert_eq!(server.build_index().0, 202);
+        let index = &server.settled()["index"];
+        let error = index["refresh_error"].as_str().expect(what);
+        assert!(error.contains(what), "{error}");
+        assert_eq!(index["last_error"], Value::Null, "{what}");
+        assert_eq!(index["notice"], Value::Null, "{what}");
+        assert_eq!(index["indexed_documents"], 3, "{what}");
     }
 }
 
@@ -753,6 +930,28 @@ fn build_failures_show_in_both_places_until_a_build_succeeds() {
             if (button !== 'ctx-index') equal(page.at('ctx-ob-complete-btn').disabled, false);
             await page.click(button); delete machine.state.index.last_error; machine.state.rebuilding = false; await page.settle();
             places(page).forEach(place => equal(/disk full|PID 7/.test(place), false, place)); equal(page.badges()[4], 'Done');
+        }"#,
+    );
+}
+
+#[test]
+fn a_failed_refresh_or_a_missing_model_shows_beside_a_finished_setup() {
+    on_the_page(
+        r#"
+        for (const [field, text] of [['refresh_error', 'disk full'], ['notice', 'Neither search was refreshed.']]) {
+            const machine = { state: ready(live) }; machine.state.index[field] = text;
+            const page = open(html, machine, '#setup', { '/api/index': reply => { machine.state.rebuilding = true; return reply({ ok: true }, 202); } }); await page.settle();
+            const shown = (what, summary) => {
+                equal([page.summary(), page.badges(), page.at('ctx-ob-readiness').textContent], [summary, Array(5).fill('Done'), 'Configured'], what);
+                equal([page.at('ctx-ob-index-notice').shown, page.at('ctx-ob-index-notice').textContent.includes(text)], [true, true], what);
+                ['ctx-index-status', 'ctx-ob-finish-status'].forEach(id => equal(page.at(id).textContent.includes(text), true, what + ': ' + id));
+            };
+            shown(field, true);
+            // A build opens the last step, which then tells the same.
+            await page.click('ctx-index'); equal(page.at('ctx-ob-index-notice').shown, false, 'while it builds');
+            machine.state.rebuilding = false; await page.settle(); shown('after a build: ' + field, false);
+            delete machine.state.index[field]; page.at('ctx-ob-retry').click(); await page.settle();
+            equal([page.at('ctx-ob-index-notice').shown, page.at('ctx-index-status').textContent.includes(text), page.at('ctx-ob-finish-status').textContent.includes(text)], [false, false, false]);
         }"#,
     );
 }
