@@ -98,6 +98,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "net", "signal",
 tower_governor = { version = "0.8", default-features = false, features = ["axum"], optional = true }
 rmcp = { version = "3.8", features = ["server", "schemars", "transport-io", "transport-streamable-http-server", "transport-streamable-http-server-session"], optional = true }
 libc = "0.2.183"
+fs4 = "0.13.1"
 schemars = "1.2.1"
 aicx-retrieve = { path = "crates/aicx-retrieve", version = "0.17.5", optional = true }
 blake3 = "1.8.5"

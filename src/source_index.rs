@@ -207,6 +207,7 @@ pub struct SourceIndexReport {
     pub sources_skipped: usize,
     /// Sources whose bytes changed during this build.
     pub sources_deferred: usize,
+    pub freed_bytes: u64,
     /// Deferred sources published from the previous complete extract.
     ///
     /// Their ledger row keeps that extract's source fingerprint, so the next
@@ -1122,6 +1123,13 @@ pub fn build_with_mode(
     } else {
         current_source_manifest()?
     };
+    let index_root = crate::vector_index::hybrid_root_dir_at(aicx_home, None)?;
+    let mut freed_bytes = if dry_run {
+        0
+    } else {
+        let _lock = crate::locks::acquire_exclusive(crate::locks::lance_lock_path()?)?;
+        crate::vector_index::generations::prune(&index_root)?
+    };
     let sync_rules = || -> Result<_> {
         let path = aicx_home.join(".megaignore");
         if path.try_exists()? {
@@ -1253,6 +1261,7 @@ pub fn build_with_mode(
             sources_reused: 0,
             sources_skipped: 0,
             sources_deferred: 0,
+            freed_bytes,
             sources_carried_forward: 0,
             raw_frames: 0,
             signal_frames: 0,
@@ -1274,6 +1283,12 @@ pub fn build_with_mode(
         });
     }
 
+    if !dry_run {
+        let bytes = source_snapshot
+            .iter()
+            .fold(0u64, |total, (_, fp)| total.saturating_add(fp.len));
+        crate::vector_index::generations::check_space(&index_root, bytes)?;
+    }
     if let Some(_published) = maintain_passages {
         anyhow::ensure!(
             !dense_missing,
@@ -1758,7 +1773,8 @@ pub fn build_with_mode(
                 validate_admission,
             )
         };
-        let manifest = candidate?;
+        let (manifest, reclaimed) = candidate?;
+        freed_bytes = freed_bytes.saturating_add(reclaimed);
         // Compaction is an optimization. Only an admitted complete run
         // can prove that omitted checkpoint rows are obsolete; a partial
         // run retains both previous and newly appended embedding work.
@@ -1817,6 +1833,7 @@ pub fn build_with_mode(
         sources_reused,
         sources_skipped,
         sources_deferred: pending.len(),
+        freed_bytes,
         sources_carried_forward: carried.len(),
         raw_frames,
         signal_frames,
@@ -2068,8 +2085,9 @@ fn current_dense_stats() -> (String, usize) {
 }
 
 /// Identity of the immutable generation directory used by retrieval.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) struct SearchCoverageGeneration {
+    _lease: fs::File,
     activity: ActivitySpans,
     publication_day: String,
     directory: PathBuf,
@@ -2077,6 +2095,18 @@ pub(crate) struct SearchCoverageGeneration {
     lexical_commit_id: String,
     lexical_doc_count: usize,
 }
+
+impl PartialEq for SearchCoverageGeneration {
+    fn eq(&self, other: &Self) -> bool {
+        self.directory == other.directory
+            && self.generation_id == other.generation_id
+            && self.lexical_commit_id == other.lexical_commit_id
+            && self.lexical_doc_count == other.lexical_doc_count
+            && self.activity == other.activity
+            && self.publication_day == other.publication_day
+    }
+}
+impl Eq for SearchCoverageGeneration {}
 
 impl SearchCoverageGeneration {
     pub(crate) fn new(directory: &Path, manifest: &aicx_retrieve::Manifest) -> Option<Self> {
@@ -2088,6 +2118,7 @@ impl SearchCoverageGeneration {
             return None;
         }
         Some(Self {
+            _lease: crate::vector_index::generations::pin(directory).ok()?,
             activity: ActivitySpans::new(),
             publication_day: manifest.build_completed_at.date_naive().to_string(),
             directory: directory.to_path_buf(),

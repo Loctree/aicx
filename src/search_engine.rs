@@ -2482,6 +2482,23 @@ fn try_semantic_search_native(
         });
     }
 
+    let _lease = if !legacy_dense
+        && let Some(dir) = path.parent()
+        && dir
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|n| n == "generations")
+    {
+        Some(crate::vector_index::generations::pin(dir).map_err(|error| {
+            SemanticError::IndexCorrupt {
+                path: path.clone(),
+                reason: error.to_string(),
+                recommendation: "retry search against CURRENT".into(),
+            }
+        })?)
+    } else {
+        None
+    };
     // Index exists — NOW probe the embedder (the expensive bootstrap step).
     let mut engine = match crate::embedder::EmbeddingEngine::new() {
         Ok(engine) => engine,
@@ -5973,9 +5990,7 @@ mod tests {
         assert_eq!(coverage_json["total_sessions"], 1);
         assert_eq!(coverage_json["scanned_sessions"], 1);
 
-        // A later publish prunes A (retention is CURRENT plus one previous
-        // generation). The captured result remains representable, but its
-        // coverage must become explicitly unavailable rather than borrow B.
+        // A live result pins its evidence across subsequent publications.
         let c = crate::vector_index::publish_source_lexical_generation(
             &[coverage_test_chunk(
                 "codex:current-c",
@@ -5984,11 +5999,10 @@ mod tests {
             )],
             "coverage-generation-C",
         )
-        .expect("publish generation C to prune captured A");
-        assert!(
-            !captured_dir.exists(),
-            "A must be pruned before exercising unavailable captured coverage"
-        );
+        .expect("publish generation C while A is pinned");
+        assert!(captured_dir.is_dir(), "the active result still needs A");
+        // Simulate external damage independently of cooperative retirement.
+        fs::remove_file(captured_dir.join("manifest.json")).unwrap();
         let current = aicx_retrieve::Manifest::read_from_path(
             &crate::vector_index::hybrid_index_dir(None)
                 .expect("resolve CURRENT after C")

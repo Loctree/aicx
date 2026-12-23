@@ -1068,11 +1068,21 @@ fn maintenance_cannot_overwrite_a_model_switch_during_embedding() {
     aicx::source_index::build(root, &[], false, false, true).unwrap();
     let pointer = root.join("indexed/_all/hybrid/CURRENT");
     let first = std::fs::read_to_string(&pointer).unwrap();
+    // Keep this target live while the fixture switches CURRENT between models.
+    let _first_reader = aicx_retrieve::TantivyAdapter::open_existing(
+        aicx::vector_index::hybrid_index_dir(None).unwrap(),
+    )
+    .unwrap();
     let config = root.join("embedder.toml");
     let model_a = std::fs::read_to_string(&config).unwrap();
     std::fs::write(&config, model_a.replace("test-model", "second-model")).unwrap();
     aicx::source_index::build(root, &[], false, false, true).unwrap();
     let second = std::fs::read_to_string(&pointer).unwrap();
+    // Keep this target live while the fixture switches CURRENT between models.
+    let _second_reader = aicx_retrieve::TantivyAdapter::open_existing(
+        aicx::vector_index::hybrid_index_dir(None).unwrap(),
+    )
+    .unwrap();
     assert_ne!(first, second);
     std::fs::write(config, model_a).unwrap();
     std::fs::write(&pointer, first).unwrap();

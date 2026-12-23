@@ -36,6 +36,7 @@ struct MaintainReport {
     index_lexical_docs: Option<usize>,
     index_unchanged: Option<bool>,
     sources_deferred: Option<usize>,
+    freed_bytes: u64,
     wall_ms: u64,
 }
 
@@ -81,6 +82,7 @@ fn maintain(scheduled: bool, json: bool) -> Result<()> {
                     index_lexical_docs: None,
                     index_unchanged: None,
                     sources_deferred: None,
+                    freed_bytes: 0,
                     wall_ms: started.elapsed().as_millis() as u64,
                 },
                 "aicx maintain: another index writer holds the lock; skipping this run",
@@ -129,10 +131,11 @@ fn maintain(scheduled: bool, json: bool) -> Result<()> {
             index_lexical_docs: Some(index.lexical_docs),
             index_unchanged: Some(index.unchanged),
             sources_deferred: Some(index.sources_deferred),
+            freed_bytes: index.freed_bytes,
             wall_ms,
         },
         &format!(
-            "aicx maintain: catalog {catalog_sessions} session(s){} · index {} lexical doc(s){} · deferred={} · {wall_ms} ms",
+            "aicx maintain: catalog {catalog_sessions} session(s){} · index {} lexical doc(s){} · deferred={} freed_bytes={} · {wall_ms} ms",
             if catalog_rebuilt { " (rebuilt)" } else { "" },
             index.lexical_docs,
             if index.unchanged {
@@ -141,6 +144,7 @@ fn maintain(scheduled: bool, json: bool) -> Result<()> {
                 ""
             },
             index.sources_deferred,
+            index.freed_bytes,
         ),
     )
 }

@@ -1,0 +1,237 @@
+//! Lifetime of one immutable publication. Locks are released by the OS on exit.
+use super::{HYBRID_GENERATIONS_DIR_NAME, resolve_hybrid_generation_dir};
+use anyhow::{Context, Result, ensure};
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+
+fn check_path(path: &Path) -> Result<()> {
+    for parent in path.ancestors().take(5) {
+        if parent.as_os_str().is_empty() {
+            break;
+        }
+        ensure!(
+            !parent.is_symlink(),
+            "symlink in generation path {}",
+            parent.display()
+        );
+    }
+    Ok(())
+}
+
+fn lock_file(dir: &Path) -> Result<File> {
+    check_path(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let file = crate::sanitize::open_file_validated(dir)?;
+        let opened = file.metadata()?;
+        let named = fs::symlink_metadata(dir)?;
+        ensure!(
+            named.is_dir() && named.dev() == opened.dev() && named.ino() == opened.ino(),
+            "generation changed while opening"
+        );
+        Ok(file)
+    }
+    #[cfg(not(unix))]
+    {
+        let path = dir.join(".lease");
+        ensure!(!path.is_symlink(), "invalid lease");
+        crate::sanitize::open_file_validated(&path)
+    }
+}
+
+pub(crate) fn pin(dir: &Path) -> Result<File> {
+    let file = lock_file(dir)?;
+    file.try_lock_shared()
+        .context("generation is being retired")?;
+    ensure!(dir.is_dir(), "generation retired before open");
+    Ok(file)
+}
+
+pub(super) struct Candidate {
+    dir: PathBuf,
+    lease: Option<File>,
+}
+
+impl Candidate {
+    pub(super) fn create(dir: &Path) -> Result<Self> {
+        check_path(dir)?;
+        fs::create_dir_all(dir.parent().context("missing generations directory")?)?;
+        fs::create_dir(dir)?;
+        #[cfg(not(unix))]
+        {
+            let path = crate::sanitize::validate_write_path(&dir.join(".lease"))?;
+            crate::legacy_archive::atomic_write::atomic_write_private(&path, b"")?;
+        }
+        Ok(Self {
+            dir: dir.into(),
+            lease: Some(pin(dir)?),
+        })
+    }
+}
+
+impl Drop for Candidate {
+    fn drop(&mut self) {
+        self.lease.take();
+        // A pointer rename may succeed even if the following directory sync failed.
+        if let Some(root) = self.dir.parent().and_then(Path::parent)
+            && let Err(error) = remove(root, &self.dir)
+        {
+            eprintln!("aicx: generation kept {}: {error:#}", self.dir.display());
+        }
+    }
+}
+
+fn generated(name: &str) -> bool {
+    let Some((date, salt)) = name.strip_prefix("g-").and_then(|s| s.rsplit_once('-')) else {
+        return false;
+    };
+    salt.len() == 8
+        && salt.bytes().all(|b| b.is_ascii_hexdigit())
+        && date.len() == 20
+        && chrono::NaiveDateTime::parse_from_str(date, "%Y-%m-%dT%H-%M-%SZ").is_ok()
+}
+
+fn inspect(dir: &Path, lexical: bool) -> Result<u64> {
+    let mut bytes = 0u64;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| anyhow::anyhow!("unknown filename"))?;
+        if !lexical
+            && kind.is_dir()
+            && matches!(name.as_str(), "tantivy_lex" | "tantivy_lex.building")
+        {
+            bytes = bytes.saturating_add(inspect(&entry.path(), true)?);
+            continue;
+        }
+        let known = if lexical {
+            matches!(
+                name.as_str(),
+                "meta.json" | ".managed.json" | ".tantivy-meta.lock" | ".tantivy-writer.lock"
+            ) || name.split_once('.').is_some_and(|(id, ext)| {
+                id.len() == 32
+                    && id.bytes().all(|b| b.is_ascii_hexdigit())
+                    && matches!(
+                        ext,
+                        "idx" | "pos" | "term" | "store" | "fast" | "fieldnorm" | "del"
+                    )
+            })
+        } else {
+            matches!(
+                name.as_str(),
+                "manifest.json"
+                    | "source-coverage.v1.json"
+                    | ".lease"
+                    | aicx_retrieve::MMAP_DENSE_PAYLOAD_FILE_NAME
+            )
+        };
+        ensure!(
+            kind.is_file() && known,
+            "unrecognized generation entry {name}"
+        );
+        bytes = bytes.saturating_add(entry.metadata()?.len());
+    }
+    Ok(bytes)
+}
+
+fn remove(root: &Path, dir: &Path) -> Result<u64> {
+    check_path(dir)?;
+    ensure!(
+        dir.parent() == Some(root.join(HYBRID_GENERATIONS_DIR_NAME).as_path())
+            && dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(generated),
+        "unexpected generation name"
+    );
+    let pointer = root.join("CURRENT");
+    let current = || -> Result<bool> {
+        ensure!(!pointer.is_symlink(), "unsafe CURRENT");
+        if !pointer.try_exists()? {
+            return Ok(false);
+        }
+        let active = resolve_hybrid_generation_dir(root);
+        ensure!(
+            active != root && !active.is_symlink() && active.join("manifest.json").is_file(),
+            "damaged CURRENT"
+        );
+        Ok(active == dir)
+    };
+    if current()? {
+        return Ok(0);
+    }
+    let file = lock_file(dir)?;
+    file.try_lock().context("generation busy")?;
+    check_path(dir)?;
+    let validated = crate::sanitize::validate_dir_path(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let now = fs::symlink_metadata(&validated)?;
+        let locked = file.metadata()?;
+        ensure!(
+            now.dev() == locked.dev() && now.ino() == locked.ino(),
+            "generation changed during lock acquisition"
+        );
+    }
+    let size = inspect(&validated, false)?;
+    if current()? {
+        return Ok(0);
+    }
+    // A closing Tantivy worker can finish its lock cleanup during traversal.
+    for attempt in 0..4 {
+        match fs::remove_dir_all(&validated) {
+            Ok(()) => return Ok(size),
+            Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty && attempt < 3 => {
+                std::thread::sleep(std::time::Duration::from_millis(25 << attempt));
+                inspect(dir, false)?;
+                ensure!(!current()?, "generation became CURRENT");
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    unreachable!()
+}
+
+pub(crate) fn prune(root: &Path) -> Result<u64> {
+    let dirs = root.join(HYBRID_GENERATIONS_DIR_NAME);
+    check_path(&dirs)?;
+    if !dirs.try_exists()? {
+        return Ok(0);
+    }
+    let mut freed = 0u64;
+    for entry in fs::read_dir(dirs)? {
+        let dir = entry?.path();
+        match remove(root, &dir) {
+            Ok(bytes) => freed = freed.saturating_add(bytes),
+            Err(error) => eprintln!("aicx: generation kept {}: {error:#}", dir.display()),
+        }
+    }
+    Ok(freed)
+}
+
+pub(crate) fn check_space(root: &Path, source_bytes: u64) -> Result<()> {
+    let current = resolve_hybrid_generation_dir(root);
+    let prior = if current != root {
+        check_path(&current)?;
+        inspect(&current, false)?
+    } else {
+        0
+    };
+    let expected = prior.max(source_bytes).saturating_add(16 * 1024 * 1024);
+    let volume = root
+        .ancestors()
+        .find(|p| p.is_dir())
+        .context("cannot locate index volume")?;
+    let available = fs4::available_space(volume)?;
+    ensure!(
+        available >= expected,
+        "insufficient disk space for index: estimated {expected} bytes, available {available} bytes on {}",
+        volume.display()
+    );
+    Ok(())
+}

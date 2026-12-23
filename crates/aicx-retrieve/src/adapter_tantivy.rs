@@ -280,6 +280,7 @@ pub struct TantivyAdapter {
     pub doc_count: usize,
     pub dir: PathBuf,
     fields: TantivyFields,
+    _lease: Option<fs::File>,
 }
 
 #[derive(Clone)]
@@ -321,11 +322,39 @@ impl TantivyAdapter {
     /// the writer's create-or-open path.
     pub fn open_existing(base_dir: PathBuf) -> Result<Self> {
         let dir = base_dir.join(TANTIVY_INDEX_DIR);
+        let lease = if base_dir
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|n| n == "generations")
+        {
+            #[cfg(unix)]
+            let file = aicx_parser::sanitize::open_file_validated(&base_dir)?;
+            #[cfg(not(unix))]
+            let file = {
+                let path = base_dir.join(".lease");
+                if path.try_exists()? {
+                    aicx_parser::sanitize::open_file_validated(&path)?
+                } else {
+                    // Cleanup keeps pre-lease Windows generations.
+                    return Self::open_read_only(dir, None);
+                }
+            };
+            file.try_lock_shared()?;
+            Some(file)
+        } else {
+            None
+        };
+        Self::open_read_only(dir, lease)
+    }
+
+    fn open_read_only(dir: PathBuf, lease: Option<fs::File>) -> Result<Self> {
         let ro_dir = ReadOnlyMmapDirectory::open(&dir)
             .with_context(|| format!("open existing tantivy directory {}", dir.display()))?;
         let index = Index::open(ro_dir)
             .with_context(|| format!("open existing tantivy index {}", dir.display()))?;
-        Self::from_index(dir, index)
+        let mut adapter = Self::from_index(dir, index)?;
+        adapter._lease = lease;
+        Ok(adapter)
     }
 
     fn from_index(dir: PathBuf, index: Index) -> Result<Self> {
@@ -340,6 +369,7 @@ impl TantivyAdapter {
             index,
             schema,
             writer: None,
+            _lease: None,
             commit_id,
             doc_count,
             dir,
@@ -1711,8 +1741,9 @@ impl LexicalIndex for TantivyAdapter {
                 Self::add_chunk_to_writer(&fields, &mut writer, chunk)?;
             }
             writer.commit().context("commit tantivy build")?;
-            // writer + index dropped here → all handles on `staging` released
-            // before the rename swap below.
+            writer
+                .wait_merging_threads()
+                .context("finish staging merges")?;
         }
 
         // Promote staging -> live, preserving the previous index until the
@@ -1723,14 +1754,10 @@ impl LexicalIndex for TantivyAdapter {
         let index = Index::open_in_dir(&self.dir)
             .with_context(|| format!("open promoted tantivy index {}", self.dir.display()))?;
         register_tokenizers(&index);
-        let writer = index
-            .writer_with_num_threads(1, WRITER_HEAP_BYTES)
-            .context("reopen tantivy index writer after swap")?;
-
         self.index = index;
         self.schema = schema;
         self.fields = fields;
-        self.writer = Some(writer);
+        // insert obtains its writer lazily. Do not leave workers on an immutable build.
         self.refresh_stats()
     }
 
