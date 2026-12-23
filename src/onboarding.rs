@@ -3481,28 +3481,38 @@ fn env_flag(name: &str) -> bool {
     )
 }
 
-/// Keep the one-time link out of the launcher's process arguments. Launch
-/// Services resolves the user's HTTP handler, even if HTML opens in an editor.
-#[cfg(target_os = "macos")]
-pub(crate) fn open_dashboard(url: &str) -> bool {
-    // Input is generated from a socket address and an optional hex nonce.
-    if url.contains(['"', '\\']) || url.chars().any(char::is_control) {
-        return false;
-    }
-    let Ok(mut child) = Command::new("osascript")
-        .arg("-")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return false;
+/// Both onboarding and the async server use the same HTTP handler.
+#[cfg(not(windows))]
+pub(crate) fn dashboard_opener(url: &str) -> std::io::Result<Command> {
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        // Send only a small, generated URL to Launch Services over stdin.
+        // Close the writer before spawning so the child immediately sees EOF.
+        if url.len() > 256 || url.contains(['"', '\\']) || url.chars().any(char::is_control) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        let (reader, mut writer) = std::io::pipe()?;
+        writeln!(writer, "open location \"{url}\"")?;
+        let mut command = Command::new("osascript");
+        command.arg("-").stdin(reader);
+        command
     };
-    let written = child
-        .stdin
-        .take()
-        .is_some_and(|mut pipe| writeln!(pipe, "open location \"{url}\"").is_ok());
-    child.wait().is_ok_and(|status| status.success()) && written
+    #[cfg(not(target_os = "macos"))]
+    let mut command = {
+        // Linux redemption independently checks the client socket's UID.
+        let mut command = Command::new("xdg-open");
+        command.arg(url).stdin(Stdio::null());
+        command
+    };
+    command.stdout(Stdio::null()).stderr(Stdio::null());
+    Ok(command)
+}
+
+#[cfg(not(windows))]
+fn open_dashboard(url: &str) -> bool {
+    dashboard_opener(url)
+        .and_then(|mut command| command.status())
+        .is_ok_and(|status| status.success())
 }
 
 #[cfg(windows)]
@@ -3525,19 +3535,6 @@ pub(crate) fn open_dashboard(url: &str) -> bool {
         ) as isize
             > 32
     }
-}
-
-#[cfg(not(any(target_os = "macos", windows)))]
-pub(crate) fn open_dashboard(url: &str) -> bool {
-    // Linux browsers can receive this in argv. Redemption independently
-    // requires an established client socket owned by the server's user.
-    Command::new("xdg-open")
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
 }
 
 /// Serializes tests that mutate process-global `AICX_SERVICE_UNIT`.

@@ -530,15 +530,31 @@ pub(super) async fn launch_browser(bound: super::DashboardListener) -> bool {
         auth::Handoff::Unavailable => return false,
     };
     let url = super::exchange_url(bound.0, &code);
-    let launch = tokio::task::spawn_blocking(move || crate::onboarding::open_dashboard(&url));
-    if matches!(
-        tokio::time::timeout(std::time::Duration::from_secs(3), launch).await,
-        Ok(Ok(true))
-    ) {
-        return true;
+    // A foreground browser may keep xdg-open alive until the browser closes.
+    // Time out only the HTTP wait. The task still reaps the child and revokes
+    // an unused code on a late failure, even if the request was disconnected.
+    let launch = tokio::spawn(async move {
+        #[cfg(not(windows))]
+        let launched = match crate::onboarding::dashboard_opener(&url) {
+            Ok(command) => tokio::process::Command::from(command)
+                .status()
+                .await
+                .is_ok_and(|status| status.success()),
+            Err(_) => false,
+        };
+        #[cfg(windows)]
+        let launched = tokio::task::spawn_blocking(move || crate::onboarding::open_dashboard(&url))
+            .await
+            .unwrap_or(false);
+        if !launched {
+            auth::cancel_handoff(&code);
+        }
+        launched
+    });
+    match tokio::time::timeout(std::time::Duration::from_secs(3), launch).await {
+        Ok(result) => result.unwrap_or(false),
+        Err(_) => true,
     }
-    auth::cancel_handoff(&code);
-    false
 }
 
 async fn handoff(state: &DashboardServerState, request: axum::extract::Request) -> StatusCode {
