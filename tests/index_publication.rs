@@ -135,6 +135,14 @@ fn receipt(store: &Path) -> Value {
     serde_json::from_slice(&fs::read(live.join("source-coverage.v1.json")).unwrap()).unwrap()
 }
 
+/// What the live generation says it left out, one entry per session.
+fn skipped_records(store: &Path) -> Vec<Value> {
+    let receipt = receipt(store);
+    let details = receipt["details"].as_object().unwrap().values();
+    let partial = details.map(|row| row["partial_records"].clone());
+    partial.filter(|row| *row != json!({})).collect()
+}
+
 fn generations(store: &Path) -> BTreeSet<String> {
     let entries = fs::read_dir(hybrid(store).join("generations")).unwrap();
     entries
@@ -564,6 +572,228 @@ fn a_linked_store_opens_nothing_else_on_its_volume() {
         }
     }
     fs::remove_dir_all(base).unwrap();
+}
+
+/// D1. A kill between the write and the rename of any file leaves its
+/// temporary name. That must not keep a whole generation for good.
+#[test]
+fn a_generation_killed_during_a_write_is_removed() {
+    let home = test_home::isolated_home!();
+    let store = store(&home);
+    session(&store, 1, "the first message");
+    index(&store);
+    let left = [
+        "manifest.json.tmp",
+        "dense.exact_mmap_v1.bin.tmp",
+        "source-coverage.v1.md.tmp",
+        ".manifest.json.tmp.12.34.5",
+        ".source-coverage.v1.json.tmp.12.34.5",
+        "tantivy_lex/.tmpAb12Cd",
+    ];
+    for (n, name) in left.iter().enumerate() {
+        let dir = copy_of_current(&store, &format!("g-2026-01-01T00-00-00Z-0000000{n}"));
+        fs::remove_file(dir.join("manifest.json")).unwrap();
+        fs::write(dir.join(name), "cut").unwrap();
+    }
+    let foreign = [
+        ".tmpAb12Cd",
+        ".manifest.json.tmp.12.34",
+        ".manifest.json.tmp.12.34.5.6",
+        ".manifest.json.tmp.12.34.x",
+        ".notes.json.tmp.12.34.5",
+        "manifest.json.tmp.old",
+        "tantivy_lex/.tmpAb12Cd9",
+    ];
+    let mut expected = BTreeSet::new();
+    for (n, name) in foreign.iter().enumerate() {
+        let id = format!("g-2026-01-02T00-00-00Z-0000000{n}");
+        fs::write(copy_of_current(&store, &id).join(name), "mine").unwrap();
+        expected.insert(id);
+    }
+    session(&store, 2, "a second message");
+    index(&store);
+    expected.insert(current(&store));
+    assert_eq!(generations(&store), expected);
+}
+
+/// D2. One generation nobody can read must not stop the removal of others.
+#[test]
+fn an_unreadable_manifest_does_not_stop_cleanup() {
+    let home = test_home::isolated_home!();
+    let store = store(&home);
+    session(&store, 1, "the first message");
+    index(&store);
+    let bad = copy_of_current(&store, "g-2026-01-01T00-00-00Z-0000000a");
+    fs::write(bad.join("manifest.json"), "{").unwrap();
+    for n in 2..5 {
+        session(&store, n, "another message");
+        index(&store);
+    }
+    assert_eq!(generations(&store), BTreeSet::from([current(&store)]));
+}
+
+/// D3. CURRENT cannot be searched, an older index can. A run that fails after
+/// its cleanup must leave that one.
+#[test]
+fn a_damaged_text_index_keeps_the_last_usable_one() {
+    let home = test_home::isolated_home!();
+    let store = store(&home);
+    session(&store, 1, "the first message");
+    index(&store);
+    let older = "g-2026-01-01T00-00-00Z-0000000a";
+    let path = copy_of_current(&store, older).join("manifest.json");
+    let mut manifest = Manifest::read_from_path(&path).unwrap();
+    manifest.build_completed_at -= chrono::Duration::days(1);
+    manifest.write_to_path(&path).unwrap();
+    // Newer, but neither can stand in for CURRENT.
+    let short = "g-2026-01-02T00-00-00Z-0000000b";
+    let path = copy_of_current(&store, short).join("manifest.json");
+    let mut manifest = Manifest::read_from_path(&path).unwrap();
+    manifest.lexical_doc_count += 1;
+    manifest.write_to_path(&path).unwrap();
+    let cut = "g-2026-01-03T00-00-00Z-0000000c";
+    fs::write(copy_of_current(&store, cut).join("manifest.json"), "{").unwrap();
+    let live = hybrid(&store).join("generations").join(current(&store));
+    for entry in fs::read_dir(live.join("tantivy_lex")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|end| end == "term") {
+            fs::write(path, "cut").unwrap();
+        }
+    }
+    aicx::vector_index::current_lexical_chunks().expect_err("CURRENT cannot be read");
+    session(&store, 2, "a second message");
+    let rules = store.join(".aicxignore");
+    let act = move || fs::write(&rules, "/nowhere\n").unwrap();
+    let error = build(&store, at("index_publish", act)).expect_err("a new rule");
+    let error = format!("{error:#}");
+    assert!(error.contains("privacy policy changed"), "{error}");
+    let left = generations(&store);
+    assert!(left.contains(older), "nothing usable is left: {left:?}");
+    assert!(left.contains(cut), "no healthy CURRENT yet: {left:?}");
+}
+
+/// D4. Nothing moves, so nothing may be built again.
+#[test]
+fn a_session_without_a_final_newline_reaches_the_no_op() {
+    let home = test_home::isolated_home!();
+    let store = store(&home);
+    session(&store, 1, "a stable message");
+    let path = session(&store, 2, "a complete message");
+    append(&path, message("the last message").trim_end());
+    index(&store);
+    index(&store);
+    assert!(text_of(2).contains("the last message"));
+    assert!(index(&store).unchanged, "built again without a change");
+    assert!(skipped_records(&store).is_empty());
+
+    append(&path, &format!("\n{}", message("one more message")));
+    index(&store);
+    assert!(text_of(2).contains("one more message"));
+}
+
+/// D4. The same for a damaged line that more text follows.
+#[test]
+fn a_session_with_one_damaged_line_reaches_the_no_op() {
+    let home = test_home::isolated_home!();
+    let store = store(&home);
+    session(&store, 1, "a stable message");
+    let path = session(&store, 2, "a complete message");
+    append(
+        &path,
+        &format!("{{\"broken\n{}", message("the last message")),
+    );
+    index(&store);
+    index(&store);
+    assert!(index(&store).unchanged, "built again without a change");
+    assert!(text_of(2).contains("the last message"));
+    assert_eq!(skipped_records(&store), [json!({"malformed": 1})]);
+
+    let mended = fs::read_to_string(&path).unwrap();
+    let mended = mended.replace("{\"broken\n", &message("the mended line"));
+    fs::write(&path, mended).unwrap();
+    index(&store);
+    assert!(text_of(2).contains("the mended line"));
+    assert!(skipped_records(&store).is_empty());
+}
+
+/// D7. The extract still has the text, the index loses it.
+#[test]
+fn a_session_that_grew_and_vanished_keeps_its_text() {
+    let home = test_home::isolated_home!();
+    let store = store(&home);
+    session(&store, 1, "a stable message");
+    let path = session(&store, 2, "an earlier message");
+    index(&store);
+    append(&path, &message("a later message"));
+    index(&store);
+    assert!(text_of(2).contains("a later message"));
+    fs::remove_file(&path).unwrap();
+    session(&store, 3, "another message");
+    index(&store);
+    assert!(text_of(2).contains("an earlier message"));
+    assert!(text_of(2).contains("a later message"));
+
+    fs::write(&path, content(2, "a different message")).unwrap();
+    index(&store);
+    assert!(text_of(2).contains("a different message"));
+    assert!(!text_of(2).contains("a later message"));
+    fs::remove_file(&path).unwrap();
+    index(&store);
+    assert!(text_of(2).contains("a different message"));
+}
+
+/// The extract of a deleted session is a copy, not a way around the rules.
+#[test]
+fn a_rule_or_a_link_retires_the_text_of_a_deleted_session() {
+    let home = test_home::isolated_home!();
+    let store = store(&home);
+    let paths = [1, 2, 3].map(|n| session(&store, n, &format!("message number {n}")));
+    index(&store);
+    append(&paths[1], &message("a later message"));
+    index(&store);
+    let outside = home.join("outside.jsonl");
+    fs::rename(&paths[2], &outside).unwrap();
+    symlink(&outside, &paths[2]).unwrap();
+    fs::remove_file(&paths[1]).unwrap();
+    index(&store);
+    let texts = [1, 2, 3].map(text_of);
+    assert!(texts[1].contains("a later message"));
+    assert_eq!(texts[2], "", "the link leaves every allowed root");
+
+    let elsewhere = home.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::write(
+        &paths[0],
+        content(1, "message number 1")
+            .replace(env!("CARGO_MANIFEST_DIR"), elsewhere.to_str().unwrap()),
+    )
+    .unwrap();
+    let rule = format!("{}\n", env!("CARGO_MANIFEST_DIR"));
+    fs::write(store.join(".aicxignore"), rule).unwrap();
+    let _ = build(&store, Arc::new(NoopReporter));
+    assert_eq!(text_of(2), "", "a rule hides the saved text too");
+}
+
+/// Exit 0 without an index is only for sources that are still being written.
+#[test]
+fn a_first_run_waits_only_for_a_session_that_is_being_written() {
+    let home = test_home::isolated_home!();
+    let store = store(&home);
+    build(&store, Arc::new(NoopReporter)).expect_err("no session at all");
+    let path = session(&store, 1, "the first message");
+    append(&path, "{\"type\":\"event_msg\",\"payl");
+    let report = index(&store);
+    assert!(report.waiting.is_some());
+    assert_eq!((report.sources_deferred, report.lexical_docs), (1, 0));
+    assert!(!hybrid(&store).join("CURRENT").exists());
+    let report = index(&store);
+    assert_eq!((report.waiting, report.lexical_docs), (None, 1));
+    assert!(text_of(1).contains("the first message"));
+
+    fs::remove_dir_all(store.join("indexed")).unwrap();
+    fs::write(&path, "").unwrap();
+    let _ = build(&store, Arc::new(NoopReporter));
+    build(&store, Arc::new(NoopReporter)).expect_err("the file stays empty");
 }
 
 #[path = "../src/test_home.rs"]

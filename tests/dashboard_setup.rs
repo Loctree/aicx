@@ -762,6 +762,8 @@ fn sessions_pages_filters_and_details_follow_the_rules() {
     );
     assert_eq!(ids("&agent=codex").0, 0);
     let detail = |id: u64, full: &str| server.read(&format!("/api/detail?id={id}{full}"));
+    let chunk = |id: u64| server.read(&format!("/api/chunk?id={id}"))["content"].to_string();
+    assert!(chunk(all["2"]).contains("marigold later"));
     assert!(detail(all["2"], "").to_string().contains("marigold later"));
 
     fs::write(
@@ -772,6 +774,12 @@ fn sessions_pages_filters_and_details_follow_the_rules() {
     let (total, left) = ids("");
     assert_eq!(total, 2);
     assert!(!left.contains_key("1"));
+    assert!(!chunk(all["2"]).contains("marigold"));
+    let gone = server.get(&format!("/api/chunk?id={}", all["1"]));
+    assert_eq!(gone.0, 404, "{}", gone.1);
+    let older = server.read("/api/browse");
+    assert_eq!(older["records"].as_array().unwrap().len(), 2);
+    assert!(!older.to_string().contains("marigold"), "{older}");
     for full in ["", "&full=1"] {
         let gone = server.get(&format!("/api/detail?id={}{full}", all["1"]));
         assert_eq!(gone.0, 404, "{}", gone.1);
