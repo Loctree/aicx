@@ -3451,22 +3451,40 @@ fn apply_onboarding_request_in(
     })
 }
 
-/// Census, then build, in the order `aicx index` runs them. The build refuses an
-/// empty catalog, and a first run has no catalog yet.
-fn build_initial_index(home: &Path, user_home: &Path) -> Result<()> {
+/// Both dashboard actions run the census under the same writer reservation.
+fn refresh_dashboard_catalog(home: &Path, user_home: &Path) -> Result<()> {
     let total_sessions = if crate::catalog::sessions_path_for(home).is_file() {
         let cutoff = SystemTime::now()
             .checked_sub(INDEX_CENSUS_WINDOW)
             .and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok())
             .map_or(0, |since| since.as_nanos());
-        crate::catalog::refresh_hot(home, user_home, cutoff)?.total_sessions
+        crate::catalog::refresh_hot_for_index(home, user_home, cutoff)?.total_sessions
     } else {
         crate::catalog::rebuild_with_progress(home, user_home, |_| {})?.total_sessions
     };
     anyhow::ensure!(
         total_sessions > 0,
-        "no agent sessions were found on this machine yet"
+        "No agent session files found. Check the directories listed in Sources."
     );
+    Ok(())
+}
+
+pub(crate) fn build_dashboard_index(home: &Path) -> Result<()> {
+    let user_home = crate::source_path::discovery_home().context("No source home directory")?;
+    refresh_dashboard_catalog(home, &user_home)?;
+    crate::source_index::build_with_reporter(
+        home,
+        &[],
+        false,
+        false,
+        true,
+        crate::progress::select_reporter(true),
+    )?;
+    Ok(())
+}
+
+fn build_initial_index(home: &Path, user_home: &Path) -> Result<()> {
+    refresh_dashboard_catalog(home, user_home)?;
     // The publisher acquires lance.lock itself. Holding it here would make
     // this worker wait for its own non-reentrant lock.
     crate::source_index::build_with_reporter(
@@ -3484,8 +3502,8 @@ fn build_initial_index(home: &Path, user_home: &Path) -> Result<()> {
 /// response has gone, so a failure is left where the state endpoint can show it.
 pub fn run_onboarding_index_job(home: &Path) {
     track_index_result(home, || {
-        crate::os_user_home()
-            .context("No home directory")
+        crate::source_path::discovery_home()
+            .context("No source home directory")
             .and_then(|user_home| build_initial_index(home, &user_home))
     });
 }

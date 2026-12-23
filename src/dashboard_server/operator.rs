@@ -93,10 +93,8 @@ pub(super) async fn post_index(
     }
     let home = state.config.aicx_home.clone();
     if let Err((status, detail)) = start_index(state, move || {
-        let reporter = crate::progress::select_reporter(true);
         crate::onboarding::track_index_result(&home, || {
-            crate::source_index::build_with_reporter(&home, &[], false, false, true, reporter)?;
-            Ok(())
+            crate::onboarding::build_dashboard_index(&home)
         });
     })
     .await
