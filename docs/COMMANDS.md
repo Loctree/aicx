@@ -21,11 +21,11 @@ aicx catalog refresh
 aicx index
 
 # Search CURRENT. Lexical + recency is the default.
-aicx search 'arrows leaf-pane'
-aicx search -p vetcoders/vibecrafted 'routing strzałek taby'
+aicx search 'database migration'
+aicx search -p example/orchard 'harvest report'
 
 # Opt into dense mmap re-ranking only when needed.
-aicx search --deep 'routing strzałek taby'
+aicx search --deep 'harvest report'
 ```
 
 `aicx index --cache-extracts` additionally caches one readable conversation
@@ -54,7 +54,7 @@ condition.
 records. `aicx utterances` is the listing that may be read as what a human said.
 
 ```bash
-aicx utterances -p vetcoders/olive --since 2026-09-01 --until 2026-09-29
+aicx utterances -p example/olive --since 2026-09-01 --until 2026-09-29
 ```
 
 The first line is the real span of admitted turns and the end of the window
@@ -161,7 +161,7 @@ selector on retrieval commands retains its single-day semantics.
 
 No command in the current ingestion or indexing path writes per-frame cards.
 
-## Wizard (TUI + leaf-pane assimilation)
+## Wizard (terminal interface)
 
 ```bash
 aicx wizard
@@ -180,7 +180,7 @@ Search uses the same engine as `aicx search` (lexical CURRENT). Results always
 declare who answered (`index CURRENT …` vs `fallback FS (bounded, recency)`).
 Missing/stale index shows a drift banner + repair path — never silent empty.
 
-JSON surfaces for plugins / leaf-pane Session Gallery:
+JSON surfaces for plugins:
 
 ```bash
 aicx search --json '<query>'
@@ -354,7 +354,7 @@ aicx intents --agent agy --hours 0 --emit json
 aicx search 'past decision' --agent antigravity --hours 0 --json
 ```
 
-### Projection flags (W2-T13)
+### Projection flags
 
 Every extract flag below populates one `ProjectionSpec`
 (`src/extraction/projection.rs`, contract:
@@ -371,7 +371,7 @@ aicx extract codex --session <id> --lineage                      # walk session_
 aicx extract codex --session <id> --lineage=1                    # at most one parent
 aicx extract claude --session <id> --brief                       # distilled handoff brief: outcome → decisions → gates → open questions, per segment
 aicx search "watermark" --kind decision -p Loctree/aicx          # card.v3 axis: only sessions that distilled a decision candidate
-aicx extract codex --session <id> --kind human,echo_seal         # throne kinds only
+aicx extract codex --session <id> --kind human,echo_seal         # frame kinds only
 aicx extract codex --session <id> --kind inter_agent             # inter-agent lane (never rendered as assistant)
 aicx extract codex --session <id> -H 6 --conversation            # window on the view (0 = unbounded, the default)
 ```
@@ -381,8 +381,8 @@ aicx extract codex --session <id> -H 6 --conversation            # window on the
 | (none) | Razor: `human` + `assistant_final` + `shell_action` stubs. Cardinality, seals, `$ cmd [N lines, sha256:…]`. |
 | `--dialog` | Delayed human speech (`echo_seal`: echo-bus / `queue-operation`) as speech, with its seal timestamp. |
 | `--result none\|head=N\|full` | Retained shell result body. `none` is the stub (default); the hash names the same body `full` prints. |
-| `--lineage[=N]` | Lineage **graph** (W2-R1): parents from the provider's declared pointers (Codex `forked_from_id`, `parent_thread_id`) resolved through the session catalog — meta, never filenames. Emits `lineage[d]: <agent> <thread> <- <parent> via declared_fork\|parent_thread\|shared_prefix` lines plus one line per compaction epoch; parents are parsed once each through the same view and laid under the child **without doubling inherited history** (shared records once, tagged `inherited_from`; the parent's own continuation tagged `parent_only`). Needs `--session`. |
-| `--kind <token>` | Throne kind filter: `human`, `echo_seal`, `shell_action`, `inject`, `assistant_final`, `lineage_meta`, `inter_agent`. Unknown tokens refuse (`invalid_kind_token`). |
+| `--lineage[=N]` | Lineage **graph**: parents from the provider's declared pointers (Codex `forked_from_id`, `parent_thread_id`) resolved through the session catalog — meta, never filenames. Emits `lineage[d]: <agent> <thread> <- <parent> via declared_fork\|parent_thread\|shared_prefix` lines plus one line per compaction epoch; parents are parsed once each through the same view and laid under the child **without doubling inherited history** (shared records once, tagged `inherited_from`; the parent's own continuation tagged `parent_only`). Needs `--session`. |
+| `--kind <token>` | Frame kind filter: `human`, `echo_seal`, `shell_action`, `inject`, `assistant_final`, `lineage_meta`, `inter_agent`. Unknown tokens refuse (`invalid_kind_token`). |
 | `--user-only` | Role axis `Human` only (also drops shell actions). Same spec on the MCP `aicx_session` surface. |
 | `-H/--hours N` | Window on the view. `0` = unbounded; no silent 30-day default. |
 | `-p/--project` | Identity on the view, not on the parse. |
@@ -392,7 +392,7 @@ aicx extract codex --session <id> -H 6 --conversation            # window on the
 enters intent distillation, and neither does the `inter_agent` lane —
 `aicx intents` reads `human` + `echo_seal` only.
 
-Since W2-R1 the model carries the throne's `FrameClass` on every turn it
+The model carries the parser’s `FrameClass` on every turn it
 owns, so `--dialog` reveals `echo_seal` by class and `--kind inter_agent`
 selects the inter-agent lane by class (it rides the system lane, never
 `assistant`). Claude sources carry no session-level parent pointer; a
@@ -749,7 +749,7 @@ Search hits render through the same `ProjectionSpec` as extract: `-p`,
 hit collapses to `$ cmd [N lines, sha256:…]` by default). `--lineage[=N]` is
 accepted for grammar parity and reported as not applied — hits are chunks,
 the parent walk lives on `extract`. `--kind` on search stays a document class
-(`conversations` | `plans` | `reports` | `other`); throne kinds go through
+(`conversations` | `plans` | `reports` | `other`); frame kinds go through
 `--frame-kind` (`user_msg`→`human`, `agent_reply`→`assistant_final`,
 `internal_thought`→`inject`, `tool_call`→`shell_action`).
 
@@ -847,7 +847,7 @@ index health and does not certify project-memory coverage.
 
 Raw claims retain provider, full stored session id, source path, frame/line
 locator, role, UTC timestamp, scope and verification status. A human role and a
-classifier label still mean a candidate, not an authenticated Founder decision.
+classifier label still mean a candidate, not an authenticated user decision.
 Quoted/fenced agent material is not promoted to fresh human directives. Human
 request/constraint candidates precede peer claims; an unrelated Outcome never
 closes every request in the session. Without explicit resolution evidence,

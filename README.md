@@ -1,14 +1,9 @@
 # aicx
 
-**Operator front door for agent session logs.**
-
-`aicx` catalogs live Claude, Codex, Cursor, Grok, Gemini, Junie, Kimi, GitHub
-Copilot CLI, oh-my-pi / pi, Antigravity CLI, Vibecrafted, and
-operator-owned sources; renders readable whole-session extracts; and publishes
-a lexical-first search index. Sources remain content truth. The compact catalog
-owns session identity and topical project attribution.
-
-There is no per-frame card mill and no `aicx store` command.
+Search past coding sessions on your own machine. AICX catalogs local agent
+logs, indexes their text, and lets you open a conversation behind a match.
+After installation, run `aicx index`, then try `aicx search 'database migration'`
+with a phrase from your sessions. Use `aicx index status` to check coverage.
 
 ## Install
 
@@ -77,9 +72,9 @@ aicx index                   # the one rebuild command: census + incremental par
 aicx index status            # lexical_status + dense_status planes
 aicx index --semantic        # opt-in dense on owner workstation
 aicx catalog status          # power user: identity staleness without a write (see --help-full)
-aicx search 'arrows leaf-pane'
+aicx search 'database migration'
 aicx search --deep '…'       # needs --semantic on this home
-aicx search -p vetcoders/vibecrafted 'routing strzałek taby'
+aicx search -p example/orchard 'harvest report'
 ```
 
 To index a different source layout, use an absolute directory containing the
@@ -87,8 +82,8 @@ provider folders, such as `.codex/sessions`, `.codex/archived_sessions`, and
 `.claude/projects`.
 
 ```bash
-aicx index --source-root /Volumes/Archive/FrontierVault --semantic
-aicx --source-root /Volumes/Archive/FrontierVault extract codex --session ID --conversation
+aicx index --source-root /data/example-sessions --semantic
+aicx --source-root /data/example-sessions extract codex --session ID --conversation
 ```
 
 Use `[sources].root` in `config.toml` for a persistent selection.
@@ -107,16 +102,6 @@ passages. Completed vectors survive interruption and publication, and corpus
 changes reuse unchanged passage/model inputs. Search reports snapshot freshness
 and returns its matched passage. The first migration requires new vectors;
 upgrade all writers first. See [semantic memory](docs/semantic-memory.md).
-
-## Why this shape
-
-- One catalog row replaces thousands of duplicated frame cards.
-- Source fingerprints make indexing incremental for both new and changed
-  sessions.
-- Human-readable extracts stay whole-session and optional.
-- Default search does not load an embedder or stream multi-gigabyte NDJSON.
-- Missing indexes have a typed, bounded fallback; corrupt or stale indexes fail
-  honestly.
 
 ## Source coverage
 
@@ -232,6 +217,3 @@ accepted.
 - [oh-my-pi and pi sessions](docs/OMP_SESSIONS.md)
 - [Antigravity CLI sessions](docs/AGY_SESSIONS.md)
 - [Releases](docs/RELEASES.md)
-
-Built so that months later the operator can still find the session, open the
-source, read the conversation, and prove which evidence was current.

@@ -253,48 +253,8 @@ Target precedence:
 Precedence must remain explainable. If a rule changes the bucket, AICX should be
 able to report which rule did it.
 
-## Golden Examples
+## Example
 
-These examples are the calibration seed for future classifier tests.
-The same seed is stored as JSON in
-`tests/fixtures/intents_core_ontology_goldens.json`.
-Run the current-vs-target audit with
-`cargo test core_ontology_goldens_match_target_semantics -- --ignored --nocapture`.
-
-| ID | Speaker | Text | Expected | Not | Reason |
-|---|---|---|---|---|---|
-| G01 | user | `musimy dodac parser dla obcych md` | `intent` | `decision` | strong need, no durable choice |
-| G02 | user | `trzeba sprawdzic outcomes i claims` | `intent` | `decision` | investigation need |
-| G03 | user | `stworz prosze plik z zasadami klasyfikacji` | `task` | `intent` | concrete deliverable |
-| G04 | user | `[ ] stworz prosze plik z zasadami klasyfikacji` | `task` | `intent` | explicit open work item |
-| G05 | user | `task: stworz plik z zasadami klasyfikacji` | `task` | `intent` | typed task directive with deliverable |
-| G06 | user | `obce md importujemy tylko przez operator-md, bez zgadywania cwd` | `decision` | `intent` | durable constraint |
-| G07 | user | `slownik ma byc dodatkiem, nie kolem ratunkowym dla ontologii` | `decision` | `intent` | product principle / constraint |
-| G08 | assistant | `zrobie to zaraz` | `commitment` | `outcome` | promise, no evidence yet |
-| G09 | assistant | `plik docs/INTENTS_CLASSIFICATION_RULES.md zostal dodany` | `outcome` | `promise` | completed-state report |
-| G10 | user | `batch 10 plikow dal 66 records: 48 intent, 14 outcome, 4 decision` | `outcome` | `intent` | observed extraction result |
-| G11 | user | `czy to jest mozliwe?` | `intent` | `task` | question/investigation need |
-| G12 | assistant | `zakladam, ze cwd mozna wywnioskowac z tresci` | `assumption` | `decision` | provisional belief |
-| G13 | assistant | `wniosek: frame_kind domyslnie filtruje user_msg` | `insight` | `decision` | understanding, not policy |
-| G14 | user | `nie fixujemy tego teraz` | `decision` | `task` | explicit scope rejection |
-| G15 | user | `nie moze byc tak, ze task oznacza tylko checklisty` | `intent` | `decision` | complaint/requirement pressure unless paired with policy |
-
-## Parked: User Calibration
-
-User/project vocabulary is real and should be supported later, but only as an
-auditable calibration layer.
-
-Parked idea:
-
-- examples and phrase hints can adjust confidence
-- calibration can demote/promote only with visible provenance
-- every calibration effect should expose `rule_id` / `source=user_calibration`
-- calibration must not replace the core ontology
-
-Non-goal for now:
-
-- no freeform keyword dictionary as a first fix
-- no magic `word -> bucket` override that hides bad base semantics
-
-The core classifier must first know the difference between a task, a decision,
-an outcome, an intent, a promise, and a claim.
+In a garden project, wanting a harvest forecast expresses intent. Choosing
+weekly reports records a decision. Preparing the first report is a task.
+The saved report and its date provide evidence of an outcome.
