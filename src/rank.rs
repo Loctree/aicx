@@ -1641,7 +1641,7 @@ Some boilerplate text.
 
     [14:30:00] user: Decision: rewrite auth middleware for compliance
     [14:31:00] user: Outcome: P0=0, P1=0, P2=0, Score: 100/100
-    [14:32:00] user: Deploy to olivecare.ai complete
+    [14:32:00] user: Deploy to depot.invalid complete
     [14:33:00] user: Release v0.8.16 tagged
 "#;
         let score = score_chunk_content(content);
@@ -1889,7 +1889,7 @@ Some boilerplate text.
                     "[metadata] project: test | agent: codex | date: 2026-03-31 | kind: reports | path: /tmp/chunk.md".to_string(),
                     "[frame_kind: agent_reply | cwd: /repo]".to_string(),
                     "Source project: aicx".to_string(),
-                    "Canonical test project: tb14d-rounds/aicx".to_string(),
+                    "Canonical test project: sample-rounds/aicx".to_string(),
                     "TB artifact: spotlight_rounds".to_string(),
                     "Round status: answered".to_string(),
                     long_line.clone(),

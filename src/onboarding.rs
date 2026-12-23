@@ -3068,7 +3068,7 @@ fn tally_openers(line: &str, openers: &mut HashMap<String, OpenerTally>) {
 }
 
 /// Openers worth offering: said at least twice, not already in the dictionary.
-/// When every "weź sprawdź" continues as "weź sprawdź dlaczego", the longer
+/// When every "zważ później" continues as "zważ później jabłka", the longer
 /// phrase is the one that was really said, so the prefix drops out.
 fn rank_openers(
     openers: &HashMap<String, OpenerTally>,
@@ -4183,7 +4183,7 @@ mod tests {
     fn our_old_service_is_replaced_on_8044() {
         let listeners = [PortListener {
             pid: 9,
-            command: "/opt/homebrew/bin/aicx-mcp --host 100.82.232.70 --port 8044".into(),
+            command: "/opt/homebrew/bin/aicx-mcp --host 100.64.0.1 --port 8044".into(),
         }];
         let plan = choose_service_port(&listeners, 8044, &[]);
         assert!(plan.replaced_own_service);
@@ -5052,14 +5052,14 @@ mod tests {
         tally_openers("solo", &mut openers);
         assert!(openers.is_empty(), "{openers:?}");
 
-        tally_openers("Weź, sprawdź dlaczego to pada", &mut openers);
-        tally_openers("weź sprawdź czemu to pada?", &mut openers);
-        tally_openers("czemu tak wolno działa?", &mut openers);
-        tally_openers("czemu tak wolno idzie?", &mut openers);
-        let known = BTreeSet::from(["weź sprawdź".to_string()]);
+        tally_openers("Zważ, później gruszki ze skrzyni", &mut openers);
+        tally_openers("zważ później wiśnie z kosza", &mut openers);
+        tally_openers("czemu ta waga miga?", &mut openers);
+        tally_openers("czemu ta waga piszczy?", &mut openers);
+        let known = BTreeSet::from(["zważ później".to_string()]);
         let ranked = rank_openers(&openers, &known);
         let phrases: Vec<&str> = ranked.iter().map(|o| o.phrase.as_str()).collect();
-        assert_eq!(phrases, ["czemu tak wolno"]);
+        assert_eq!(phrases, ["czemu ta waga"]);
         assert_eq!(ranked[0].suggested_bucket, "question_markers");
     }
 
@@ -5384,11 +5384,11 @@ mod tests {
     #[test]
     fn openers_merge_diacritic_and_ascii_counts_and_keep_most_common_surface() {
         let mut openers = HashMap::new();
-        tally_openers("zróbmy nowy raport", &mut openers);
-        tally_openers("Zróbmy nowy endpoint", &mut openers);
-        tally_openers("zrobmy nowy parser", &mut openers);
+        tally_openers("zróbmy nowy regał", &mut openers);
+        tally_openers("Zróbmy nowy spis", &mut openers);
+        tally_openers("zrobmy nowy koszyk", &mut openers);
         tally_openers("From: User (typed)", &mut openers);
-        tally_openers("Also sent to: 5 (staś)", &mut openers);
+        tally_openers("Also sent to: 5 (demo)", &mut openers);
         tally_openers("OTHER LIVE CHANNELS AT CAPTURE CLOSE", &mut openers);
 
         let known = BTreeSet::new();
@@ -5422,9 +5422,9 @@ mod tests {
             for line_idx in 0..15usize {
                 let text = if idx < 5 && line_idx == 0 {
                     if idx % 2 == 0 {
-                        "dopracujmy jeszcze ten układ"
+                        "zważmy teraz ten wózek"
                     } else {
-                        "dopracujmy jeszcze ten uklad"
+                        "zwazmy teraz ten wozek"
                     }
                 } else {
                     "ok"
@@ -5451,7 +5451,7 @@ mod tests {
         let opener = found
             .candidate_openers
             .iter()
-            .find(|c| c.phrase == "dopracujmy jeszcze ten")
+            .find(|c| c.phrase == "zważmy teraz ten")
             .expect("merged opener from sessions past the old cap should surface");
         assert_eq!(opener.count, 5);
         let _ = std::fs::remove_dir_all(&root);

@@ -2,7 +2,7 @@
 // `loctree-consumer` profile (`--no-default-features`).
 #![cfg(feature = "app")]
 
-//! Regression tests for Wave B-1 (bugs #27, #28, #30):
+//! Dashboard project filtering regressions.
 //!
 //! - #27: dashboard per-event project filter is strict (no substring leak).
 //! - #28: covered inline in `src/dashboard_server.rs` because the rollup is

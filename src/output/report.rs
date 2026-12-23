@@ -736,7 +736,7 @@ pub(crate) fn write_markdown_footer(w: &mut impl Write) -> Result<()> {
 }
 
 // ============================================================================
-// SessionModel projections (C7 model-backed output layer)
+// SessionModel projections (model-backed output layer)
 // ============================================================================
 
 use crate::timeline::FrameKind;
@@ -816,7 +816,7 @@ pub fn timeline_entries_from_model(model: &SessionModel) -> Vec<TimelineEntry> {
                 session_id: model.session_id.clone(),
                 role: role_str_for_turn(turn.role).to_string(),
                 message: turn.text.clone(),
-                // W2-R1: the throne's class travels with the entry; the
+                // the frame classifier's class travels with the entry; the
                 // `frame_kind` lane stays for class-less consumers.
                 frame_class: turn.frame_class.clone(),
                 lineage_origin: Some(aicx_parser::engine::EntryOrigin::Own),

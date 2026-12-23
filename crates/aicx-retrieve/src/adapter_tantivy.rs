@@ -69,9 +69,8 @@ fn query_error_detail(error: &tantivy::query::QueryParserError) -> String {
 
 /// Query-time evidence class used to keep durable decisions above narration.
 ///
-/// The ordering deliberately mirrors the reference tool's discrimination
-/// doctrine: explicit subject-bearing invariants outrank ordinary decisions,
-/// which outrank substantive prose. Progress chatter, questions, boilerplate,
+/// Explicit invariants about concrete subjects outrank ordinary decisions,
+/// which outrank substantive prose. Progress reports, questions, boilerplate,
 /// and benchmark echoes are noise even when they repeat every query token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LexicalEvidenceClass {
@@ -81,7 +80,7 @@ pub enum LexicalEvidenceClass {
     ExplicitInvariant,
 }
 
-/// Classify one excerpt with the reference tool's tri-gate doctrine.
+/// Classify one excerpt by its evidence for a decision.
 ///
 /// A durable signal needs both strong decision/constraint language and a
 /// concrete subject (identifier, path, code symbol, or named ALL-CAPS
@@ -552,10 +551,8 @@ impl TantivyAdapter {
     }
 
     /// Project names whose folded tokens contain every query identity term.
-    ///
-    /// `project` is one exact STRING term, so a diacritic in the query
-    /// (`jabłońska`) does not equal the stored term (`jablonska`).
-    /// Folding happens here, against the dictionary, and stays query-time.
+    /// Project names are stored as exact terms. A search for `żaglówka`
+    /// should also find `zaglowka`, so fold the dictionary at query time.
     fn matching_project_values(
         &self,
         searcher: &Searcher,
@@ -684,11 +681,9 @@ impl TantivyAdapter {
         let folded_terms = self.field_terms(self.fields.search_folded, &folded)?;
         let has_folded_terms = !folded_terms.is_empty();
         if has_folded_terms {
-            // Any-term recall for the folded form, like the body coverage lane.
-            // Without it every folded lane is an intersection, so a hit spelled
-            // only without diacritics (JABLONSKA for "jabłońska") needed
-            // every query word and an extra word dropped it. Kept below body
-            // coverage so original spelling still outranks folded spelling.
+            // Allow partial matches on the folded form. The query "żaglówka
+            // regaty" should still find a folder named ZAGLOWKA even if the
+            // document lacks the second term. Prefer original spelling.
             lanes.push(Box::new(BooleanQuery::union(
                 folded_terms
                     .iter()
@@ -1202,7 +1197,7 @@ fn folded_words(folded: &str) -> Vec<String> {
 
 const MIN_PROJECT_IDENTITY_TERM_LEN: usize = 3;
 
-/// Query tokens that can identify a project. Short tokens (`ai`, `w2`) stay
+/// Query tokens that can identify a project. Short tokens (`rc`, `v2`) stay
 /// out so a normal phrase does not inherit a project named after one of them.
 fn query_identity_terms(query: &str) -> Vec<String> {
     lexical_words(query)
@@ -1293,7 +1288,7 @@ fn joinable_dictation_pair(left: &str, right: &str) -> bool {
 
 /// Build a bounded shadow with normal words plus deterministic adjacent joins.
 ///
-/// This makes `wojna elektroniczna` and `wojnaelektroniczna` share a term
+/// This makes `maszt aluminiowy` and `masztaluminiowy` share a term
 /// without an edit-distance scan or an unbounded character n-gram expansion.
 fn dictation_shadow(folded: &str) -> String {
     let words = folded_words(folded);
@@ -1408,12 +1403,8 @@ fn has_explicit_marker(candidate: &str, normalized: &str) -> bool {
         || caps_header_is_invariant(candidate)
 }
 
-/// ALL-CAPS header lane of the explicit-marker gate. A shouted prefix is only
-/// an invariant when it is header-shaped (the caps run ends with `:`) AND none
-/// of the caps tokens is generic process chatter — "FINAL ACTIVE REQUEST:" is
-/// a request, "TODO NOTE" is a reminder; neither is durable doctrine. This
-/// lane previously fired on ANY two caps tokens, which pushed request/status
-/// headers into the 85–95 invariant band above real answers.
+/// A capitalized heading must end in a colon and identify a specific subject.
+/// Generic requests and reminders must not score as invariants.
 fn caps_header_is_invariant(candidate: &str) -> bool {
     const GENERIC_CAPS: &[&str] = &[
         "REQUEST",
@@ -2350,13 +2341,13 @@ mod swap_tests {
         adapter
             .build(&[
                 ChunkRef {
-                    id: "claude:f842d85e".to_string(),
+                    id: "claude:00000010".to_string(),
                     source_path: "/sessions/claude.md".to_string(),
                     text: "large body ".repeat(10_000),
                     metadata: serde_json::json!({"agent": "claude"}),
                 },
                 ChunkRef {
-                    id: "codex:af7bd7cc".to_string(),
+                    id: "codex:00000020".to_string(),
                     source_path: "/sessions/codex.md".to_string(),
                     text: "another large body ".repeat(10_000),
                     metadata: serde_json::json!({"agent": "codex"}),
@@ -2366,7 +2357,7 @@ mod swap_tests {
 
         assert_eq!(
             adapter.scan_chunk_ids().unwrap(),
-            vec!["claude:f842d85e".to_string(), "codex:af7bd7cc".to_string()]
+            vec!["claude:00000010".to_string(), "codex:00000020".to_string()]
         );
     }
 
@@ -2517,37 +2508,35 @@ mod swap_tests {
             .build(&[ChunkRef {
                 id: "folded-source".to_string(),
                 source_path: "/sessions/folded.md".to_string(),
-                text: "Raport AICX: zółte AI zachowuje oryginalny tekst źródłowy.".to_string(),
+                text: "Na wodzie pojawiła się łodka RC z białym żaglem.".to_string(),
                 metadata: serde_json::json!({}),
             }])
             .unwrap();
 
         let hits = adapter
             .query(&LexicalQuery {
-                text: "zolte ai".to_string(),
+                text: "lodka rc".to_string(),
                 limit: 1,
                 filters: FilterSet::default(),
             })
             .unwrap();
         let snippets = adapter
-            .query_snippets("zolte ai", &[hits[0].chunk_id.clone()])
+            .query_snippets("lodka rc", &[hits[0].chunk_id.clone()])
             .unwrap();
 
         assert_eq!(hits[0].chunk_id, "folded-source");
         assert!(
             snippets["folded-source"]
                 .iter()
-                .any(|line| line.contains("zółte AI")),
+                .any(|line| line.contains("łodka RC")),
             "snippet must come from original stored body: {snippets:?}"
         );
     }
 
     #[test]
     fn extra_query_word_never_drops_a_folded_only_match() {
-        // Live case: "jabłońska" alone found the sessions that only name the
-        // JABLONSKA folder, while "jabłońska porozumienie" lost them. Every
-        // folded lane was an intersection of all terms, so a hit that matched
-        // only in folded form needed every word of the query.
+        // The extra term should boost the complete match without excluding
+        // a result whose only match is the ASCII folder name.
         let tmp = TempDir::new().unwrap();
         let mut adapter = TantivyAdapter::new(tmp.path().to_path_buf()).unwrap();
         adapter
@@ -2555,13 +2544,13 @@ mod swap_tests {
                 ChunkRef {
                     id: "folder-only".to_string(),
                     source_path: "/sessions/folder.md".to_string(),
-                    text: "Pisma leżą w katalogu JABLONSKA na iCloud.".to_string(),
+                    text: "Modele łodzi trafiają do folderu ZAGLOWKA.".to_string(),
                     metadata: serde_json::json!({}),
                 },
                 ChunkRef {
                     id: "both-words".to_string(),
                     source_path: "/sessions/both.md".to_string(),
-                    text: "Jabłońska: porozumienie ze wspólnotą podpisane.".to_string(),
+                    text: "Żaglówka wygrała regaty w klasie modeli.".to_string(),
                     metadata: serde_json::json!({}),
                 },
             ])
@@ -2580,9 +2569,9 @@ mod swap_tests {
                 .collect::<Vec<_>>()
         };
 
-        assert_eq!(ids("jabłońska"), vec!["both-words", "folder-only"]);
+        assert_eq!(ids("żaglówka"), vec!["both-words", "folder-only"]);
         assert_eq!(
-            ids("jabłońska porozumienie"),
+            ids("żaglówka regaty"),
             vec!["both-words", "folder-only"],
             "a second word may reorder results but must not remove a match"
         );
@@ -2597,19 +2586,19 @@ mod swap_tests {
                 ChunkRef {
                     id: "compact".to_string(),
                     source_path: "/sessions/compact.md".to_string(),
-                    text: "zółte AI wojna elektroniczna".to_string(),
+                    text: "łodka RC maszt aluminiowy".to_string(),
                     metadata: serde_json::json!({}),
                 },
                 ChunkRef {
                     id: "folded".to_string(),
                     source_path: "/sessions/folded.md".to_string(),
-                    text: "żółte AI wojnaelektroniczna".to_string(),
+                    text: "łódka RC masztaluminiowy".to_string(),
                     metadata: serde_json::json!({}),
                 },
                 ChunkRef {
                     id: "original".to_string(),
                     source_path: "/sessions/original.md".to_string(),
-                    text: "zółte AI wojnaelektroniczna".to_string(),
+                    text: "łodka RC masztaluminiowy".to_string(),
                     metadata: serde_json::json!({}),
                 },
             ])
@@ -2617,7 +2606,7 @@ mod swap_tests {
 
         let hits = adapter
             .query(&LexicalQuery {
-                text: "zółte ai wojnaelektroniczna".to_string(),
+                text: "łodka rc masztaluminiowy".to_string(),
                 limit: 3,
                 filters: FilterSet::default(),
             })
@@ -2636,38 +2625,34 @@ mod swap_tests {
     #[test]
     fn project_identity_outranks_a_single_body_mention() {
         assert!(project_identity_matches(
-            "jablonska",
-            Some("/Users/user/CloudDocs/JABLONSKA"),
-            "jabłońska",
+            "zaglowka",
+            Some("/Users/user/models/ZAGLOWKA"),
+            "żaglówka",
         ));
         assert!(project_identity_matches(
-            "clinic-notes",
-            Some("/Users/user/CloudDocs/JABLONSKA"),
-            "jabłońska",
+            "boat-models",
+            Some("/Users/user/models/ZAGLOWKA"),
+            "żaglówka",
         ));
-        assert!(!project_identity_matches("myjablonska", None, "jabłońska",));
+        assert!(!project_identity_matches("myzaglowka", None, "żaglówka",));
         assert!(!project_identity_matches(
-            "jablonska",
-            Some("/Users/user/CloudDocs/plaster"),
-            "jablonska plaster",
+            "zaglowka",
+            Some("/Users/user/models/rudder"),
+            "zaglowka rudder",
         ));
         assert_eq!(
-            project_match_label(
-                "jablonska",
-                Some("/Users/user/CloudDocs/JABLONSKA"),
-                "jabłońska",
-            )
-            .as_deref(),
-            Some("project match: jablonska")
+            project_match_label("zaglowka", Some("/Users/user/models/ZAGLOWKA"), "żaglówka",)
+                .as_deref(),
+            Some("project match: zaglowka")
         );
         assert_eq!(
             project_match_label(
-                "clinic-notes",
-                Some("/Users/user/CloudDocs/JABLONSKA"),
-                "jabłońska",
+                "boat-models",
+                Some("/Users/user/models/ZAGLOWKA"),
+                "żaglówka",
             )
             .as_deref(),
-            Some("project match: jablonska")
+            Some("project match: zaglowka")
         );
 
         let tmp = TempDir::new().unwrap();
@@ -2677,41 +2662,40 @@ mod swap_tests {
                 ChunkRef {
                     id: "project-and-body".to_string(),
                     source_path: "/sessions/both.md".to_string(),
-                    text: "We opened JABLONSKA and checked the plaster.".to_string(),
+                    text: "ZAGLOWKA contains the mast assembly drawing.".to_string(),
                     metadata: serde_json::json!({
-                        "project": "jablonska",
-                        "cwd": "/Users/user/CloudDocs/JABLONSKA",
+                        "project": "zaglowka",
+                        "cwd": "/Users/user/models/ZAGLOWKA",
                     }),
                 },
                 ChunkRef {
                     id: "project-only".to_string(),
                     source_path: "/sessions/project.md".to_string(),
-                    text: "Plaster samples from the clinic renovation stay in the cabinet."
-                        .to_string(),
+                    text: "A brass pin joins the two halves of the rudder.".to_string(),
                     metadata: serde_json::json!({
-                        "project": "jablonska",
-                        "cwd": "/Users/user/CloudDocs/JABLONSKA",
+                        "project": "zaglowka",
+                        "cwd": "/Users/user/models/ZAGLOWKA",
                     }),
                 },
                 ChunkRef {
                     id: "mention-b".to_string(),
                     source_path: "/sessions/mention-b.md".to_string(),
-                    text: "JABLONSKA: 2569 entries".to_string(),
+                    text: "The model catalog lists ZAGLOWKA as its third kit.".to_string(),
                     metadata: serde_json::json!({"project": "notes-b"}),
                 },
                 ChunkRef {
                     id: "mention-c".to_string(),
                     source_path: "/sessions/mention-c.md".to_string(),
-                    text: "The archive note says JABLONSKA once and then moves on.".to_string(),
+                    text: "A spare sail from ZAGLOWKA fits the smallest hull.".to_string(),
                     metadata: serde_json::json!({"project": "notes-c"}),
                 },
                 ChunkRef {
                     id: "cwd-only".to_string(),
                     source_path: "/sessions/cwd.md".to_string(),
-                    text: "The transcript never names the folder.".to_string(),
+                    text: "The model needs a longer rudder.".to_string(),
                     metadata: serde_json::json!({
-                        "project": "clinic-notes",
-                        "cwd": "/Users/user/CloudDocs/JABLONSKA",
+                        "project": "boat-models",
+                        "cwd": "/Users/user/models/ZAGLOWKA",
                     }),
                 },
             ])
@@ -2719,7 +2703,7 @@ mod swap_tests {
 
         let hits = adapter
             .query(&LexicalQuery {
-                text: "jabłońska".to_string(),
+                text: "żaglówka".to_string(),
                 limit: 10,
                 filters: FilterSet::default(),
             })
@@ -2746,9 +2730,9 @@ mod swap_tests {
         );
 
         let snippets = adapter
-            .query_snippets("jabłońska", &["project-only".to_string()])
+            .query_snippets("żaglówka", &["project-only".to_string()])
             .unwrap();
-        let expected = vec!["project match: jablonska".to_string()];
+        let expected = vec!["project match: zaglowka".to_string()];
         assert_eq!(snippets.get("project-only"), Some(&expected));
     }
 
@@ -2760,38 +2744,38 @@ mod swap_tests {
             ChunkRef {
                 id: "mention-a".to_string(),
                 source_path: "/sessions/mention-a.md".to_string(),
-                text: "JABLONSKA JABLONSKA JABLONSKA JABLONSKA".to_string(),
+                text: "ZAGLOWKA ZAGLOWKA ZAGLOWKA ZAGLOWKA".to_string(),
                 metadata: serde_json::json!({"project": "notes-a"}),
             },
             ChunkRef {
                 id: "mention-b".to_string(),
                 source_path: "/sessions/mention-b.md".to_string(),
-                text: "JABLONSKA JABLONSKA JABLONSKA archive".to_string(),
+                text: "ZAGLOWKA ZAGLOWKA ZAGLOWKA model".to_string(),
                 metadata: serde_json::json!({"project": "notes-b"}),
             },
             ChunkRef {
                 id: "project-and-body".to_string(),
                 source_path: "/sessions/both.md".to_string(),
                 text: format!(
-                    "{}\nThe clinic note names JABLONSKA once.",
-                    "plaster sample ".repeat(400)
+                    "{}\nThe final sketch shows ZAGLOWKA under sail.",
+                    "brass fitting ".repeat(400)
                 ),
-                metadata: serde_json::json!({"project": "jablonska"}),
+                metadata: serde_json::json!({"project": "zaglowka"}),
             },
         ];
         for index in 0..6 {
             chunks.push(ChunkRef {
                 id: format!("project-only-{index}"),
                 source_path: format!("/sessions/project-{index}.md"),
-                text: "Plaster samples stay in the cabinet.".to_string(),
-                metadata: serde_json::json!({"project": "jablonska"}),
+                text: "The rudder turns freely on its pin.".to_string(),
+                metadata: serde_json::json!({"project": "zaglowka"}),
             });
         }
         adapter.build(&chunks).unwrap();
 
         let hits = adapter
             .query(&LexicalQuery {
-                text: "jabłońska".to_string(),
+                text: "żaglówka".to_string(),
                 limit: 1,
                 filters: FilterSet::default(),
             })
@@ -2816,13 +2800,13 @@ mod swap_tests {
             .build(&[ChunkRef {
                 id: "echo-only".to_string(),
                 source_path: "/sessions/echo.md".to_string(),
-                text: "aicx search 'jablonska'".to_string(),
-                metadata: serde_json::json!({"project": "jablonska"}),
+                text: "aicx search 'zaglowka'".to_string(),
+                metadata: serde_json::json!({"project": "zaglowka"}),
             }])
             .unwrap();
 
         let snippets = adapter
-            .query_snippets("jabłońska", &["echo-only".to_string()])
+            .query_snippets("żaglówka", &["echo-only".to_string()])
             .unwrap();
 
         assert!(
@@ -2838,27 +2822,27 @@ mod swap_tests {
         let mut chunks = Vec::new();
         for index in 0..2 {
             let preview = (0..6)
-                .map(|line| format!("Clinic note {line} stays on the shelf."))
+                .map(|line| format!("Assembly step {line} uses a brass fitting."))
                 .collect::<Vec<_>>()
                 .join("\n");
             chunks.push(ChunkRef {
                 id: format!("echo-{index}"),
                 source_path: format!("/sessions/echo-{index}.md"),
-                text: format!("{preview}\n{}", "aicx search 'jablonska'\n".repeat(40)),
-                metadata: serde_json::json!({"project": "jablonska"}),
+                text: format!("{preview}\n{}", "aicx search 'zaglowka'\n".repeat(40)),
+                metadata: serde_json::json!({"project": "zaglowka"}),
             });
         }
         chunks.push(ChunkRef {
             id: "genuine".to_string(),
             source_path: "/sessions/genuine.md".to_string(),
-            text: "The archive note says JABLONSKA once and then moves on.".to_string(),
+            text: "A spare sail from ZAGLOWKA fits the smallest hull.".to_string(),
             metadata: serde_json::json!({"project": "notes"}),
         });
         adapter.build(&chunks).unwrap();
 
         let hits = adapter
             .query(&LexicalQuery {
-                text: "jabłońska".to_string(),
+                text: "żaglówka".to_string(),
                 limit: 2,
                 filters: FilterSet::default(),
             })
@@ -2899,22 +2883,19 @@ mod swap_tests {
                 ChunkRef {
                     id: "compound".to_string(),
                     source_path: "/sessions/compound.md".to_string(),
-                    text: "zółte AI wojnaelektroniczna".to_string(),
+                    text: "łodka RC masztaluminiowy".to_string(),
                     metadata: serde_json::json!({}),
                 },
                 ChunkRef {
                     id: "spaced".to_string(),
                     source_path: "/sessions/spaced.md".to_string(),
-                    text: "zółte AI wojna elektroniczna".to_string(),
+                    text: "łodka RC maszt aluminiowy".to_string(),
                     metadata: serde_json::json!({}),
                 },
             ])
             .unwrap();
 
-        for query in [
-            "zolte ai wojnaelektroniczna",
-            "zolte ai wojna elektroniczna",
-        ] {
+        for query in ["lodka rc masztaluminiowy", "lodka rc maszt aluminiowy"] {
             let hits = adapter
                 .query(&LexicalQuery {
                     text: query.to_string(),
@@ -2975,21 +2956,21 @@ mod swap_tests {
                 ChunkRef {
                     id: "echo".to_string(),
                     source_path: "/sessions/echo.md".to_string(),
-                    text: "aicx search 'jablonska'\n".repeat(40),
-                    metadata: serde_json::json!({"project": "jablonska"}),
+                    text: "aicx search 'zaglowka'\n".repeat(40),
+                    metadata: serde_json::json!({"project": "zaglowka"}),
                 },
                 ChunkRef {
                     id: "decision".to_string(),
                     source_path: "/sessions/decision.md".to_string(),
-                    text: "Decision: the jablonska clinic must keep the routing contract. Run aicx search 'jablonska' for acceptance.".to_string(),
-                    metadata: serde_json::json!({"project": "jablonska"}),
+                    text: "Decision: the zaglowka kit must include a rudder pin. Run aicx search 'zaglowka' for acceptance.".to_string(),
+                    metadata: serde_json::json!({"project": "zaglowka"}),
                 },
             ])
             .unwrap();
 
         let hits = adapter
             .query(&LexicalQuery {
-                text: "jabłońska".to_string(),
+                text: "żaglówka".to_string(),
                 limit: 1,
                 filters: FilterSet::default(),
             })
@@ -3016,22 +2997,22 @@ mod swap_tests {
     #[test]
     fn query_context_prefers_historical_passage_over_bare_acceptance_query() {
         let body = [
-            "runtime-acceptance query=\"żółte ai zimna wojna\"",
-            "żółte ai zimna wojna",
-            "Dyktowanie skleiło `wojnaelektroniczna` i zapisało `zółte` zamiast `żółte`.",
-            "„zimna wojnaelektroniczna wspierana przez zółte AI…”",
+            "runtime-acceptance query=\"łódka rc lekki maszt\"",
+            "łódka rc lekki maszt",
+            "Warianty pisowni w indeksie: `masztaluminiowy`, `łodka`, `łódka`.",
+            "„lekki masztaluminiowy pasuje do modelu łodka RC…”",
         ]
         .join("\n");
 
         for query in [
-            "żółte ai zimna wojna",
-            "zółte ai wojnaelektroniczna",
-            "zolte ai wojna elektroniczna",
+            "łódka rc lekki maszt",
+            "łodka rc masztaluminiowy",
+            "lodka rc maszt aluminiowy",
         ] {
             let lines = query_context_lines(&body, query);
             assert_eq!(
                 lines,
-                vec!["„zimna wojnaelektroniczna wspierana przez zółte AI…”"],
+                vec!["„lekki masztaluminiowy pasuje do modelu łodka RC…”"],
                 "{query:?} must prefer the quoted historical passage"
             );
         }
@@ -3064,37 +3045,34 @@ mod swap_tests {
 
     #[test]
     fn caps_request_headers_are_not_invariants() {
-        // Live regression (operator query 2026-09-05): a shouted request
-        // header scored 91 while the actual causal answer scored 46.
+        // Emphasis and capitalization alone do not turn requests into decisions.
         assert_ne!(
             classify_lexical_evidence(
-                "**FINAL ACTIVE REQUEST**: \"dobra - to w tym duchu napisz /vc-scaffold dla aicx\""
+                "**FINAL ACTIVE REQUEST**: \"dodaj wysokość masztu do /model/spec.csv\""
             ),
             LexicalEvidenceClass::ExplicitInvariant,
-            "a request header is not durable doctrine"
+            "a request header is not an invariant"
         );
         assert_ne!(
-            classify_lexical_evidence("TODO NOTE: rewrite the cursor adapter warning lane"),
+            classify_lexical_evidence("TODO NOTE: mark the waterline in model.svg"),
             LexicalEvidenceClass::ExplicitInvariant
         );
         // Markdown emphasis glued to the colon must not smuggle a generic
         // caps token past the filter (`IMPORTANT**` != `IMPORTANT`).
         assert_ne!(
-            classify_lexical_evidence("**IMPORTANT NOTE**: remember to rerun the index census"),
+            classify_lexical_evidence("**IMPORTANT NOTE**: measure the keel twice"),
             LexicalEvidenceClass::ExplicitInvariant,
-            "emphasized generic caps headers are not durable doctrine"
+            "generic headers with emphasis are not invariants"
         );
         // Caps headers without the `:` header shape are not invariants either.
         assert_ne!(
-            classify_lexical_evidence("FINAL VERDICT pending for aicx-parser gates"),
+            classify_lexical_evidence("FINAL VERDICT pending for mast-kit"),
             LexicalEvidenceClass::ExplicitInvariant
         );
         // A header-shaped caps run with a concrete subject and no generic
         // chatter still qualifies.
         assert_eq!(
-            classify_lexical_evidence(
-                "ONE TAXONOMY: every adapter hands frames to engine::frames::classify"
-            ),
+            classify_lexical_evidence("HULL DESIGN: both kits must use model::hull::shape"),
             LexicalEvidenceClass::ExplicitInvariant
         );
     }
@@ -3121,15 +3099,15 @@ mod swap_tests {
     #[test]
     fn query_context_ignores_file_and_repository_metadata() {
         let body = [
-            "Primary input file: /tmp/resume-aicx-loctree-map-code.md",
-            "Repo: /tmp/loctree/aicx",
-            "Decision: loctree/aicx owns the semantic code map contract.",
+            "Primary input file: /tmp/demo-model-hull.md",
+            "Repo: /tmp/example/model",
+            "Decision: example/model must validate each hull profile.",
         ]
         .join("\n");
-        let lines = query_context_lines(&body, "loctree aicx semantic map");
+        let lines = query_context_lines(&body, "example model hull profile");
         assert_eq!(
             lines,
-            vec!["Decision: loctree/aicx owns the semantic code map contract."]
+            vec!["Decision: example/model must validate each hull profile."]
         );
     }
 }

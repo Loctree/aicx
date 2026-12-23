@@ -50,12 +50,12 @@ as typed by a person:
 - `attribution` is missing or `"user"`
 - `synthetic` is not true
 - `steering` and `liveSteered` are not true
-- the text does not start with a Vibecrafted worker contract (`You are running under Vibecrafted core runtime.`) or `Read and follow the private task file: `
+- the text does not start with a worker contract or a task-file instruction.
 
 Everything else on a user-shaped record is an injection (`agent_authored`,
 `synthetic_user`, `steering`, `dispatch_brief`, or `user_unattributed`) and
-stays out of human intent. `custom_message` records, including harness cards
-such as `fleet-loct-context-card`, are always injections. `developer` and
+stays out of human intent. `custom_message` records, including harness cards,
+are always injections. `developer` and
 `bashExecution` are agent or harness lanes, not a person's turn.
 
 Assistant `text` is the reply. `thinking` stays internal. `toolCall` and

@@ -377,9 +377,7 @@ fn check_corpus_buckets_flags_template_literals() {
     let store = tmp.join("store");
     std::fs::create_dir_all(store.join("vetcoders")).unwrap();
     // Mid-segment garbage: backtick, newlines, asterisks. Validator
-    // rejects mid-segment non-`[A-Za-z0-9._-]` chars regardless of
-    // case (relaxed 2026-05-12 only loosened case + leading-char
-    // rules; mid-segment garbage stays junk).
+    // Reject invalid characters inside a name regardless of case.
     std::fs::create_dir_all(store.join("vetcoders").join("vibecrafted.git`")).unwrap();
     // Names containing Windows-illegal characters (`*`, control chars, `<`,
     // `>`) cannot exist on NTFS at all, so the scanner can never encounter
@@ -464,9 +462,6 @@ fn scan_passes_camelcase_dotfile_underscore_buckets_through() {
     let store = tmp.join("store");
 
     // Legitimate CamelCase GitHub orgs — case-preserving canonical form.
-    // Pre-2026-05-12 these would have been mass-quarantined by the
-    // lowercase-only validator (the `20260509_023025` incident).
-    // Post-relax they pass the validator unchanged.
     std::fs::create_dir_all(store.join("LibraxisAI").join("olive")).unwrap();
     std::fs::create_dir_all(store.join("Vetcoders").join("Olive")).unwrap();
     std::fs::create_dir_all(store.join("Loctree").join("aicx")).unwrap();
@@ -477,7 +472,7 @@ fn scan_passes_camelcase_dotfile_underscore_buckets_through() {
     std::fs::create_dir_all(store.join("local")).unwrap();
 
     // Dot-prefix buckets — UNIX hidden-dir + GitHub `.github`-style
-    // convention. Validator accepts directly (relaxed 2026-05-12).
+    // convention. Validator accepts directly.
     std::fs::create_dir_all(store.join(".scripts")).unwrap();
     std::fs::create_dir_all(store.join(".aicx")).unwrap();
     std::fs::create_dir_all(store.join(".github")).unwrap();
@@ -564,8 +559,7 @@ fn empty_body_chunks_red_when_over_threshold_and_script_is_reviewable() {
 #[test]
 fn migrate_identities_dry_run_reports_plan_without_touching_store() {
     crate::test_home::isolated_home!();
-    // SYNTHETIC store shaped after the persisted-casing drift documented in
-    // ~/.aicx/aicx-problems.md (2026-07-17 15:18 UTC).
+    // Persisted project casing differs from the current directory names.
     let tmp = unique_test_dir("migrate-identities-dry-run");
     let dir = tmp.join("store").join("vetcoders").join("CodeScribe");
     std::fs::create_dir_all(&dir).unwrap();
@@ -678,7 +672,7 @@ fn apply_prune_empty_bodies_moves_chunks_to_quarantine_and_rechecks() {
                 .is_some_and(|name| name.starts_with("empty-bodies-"))
         })
         .expect("empty-body quarantine root should exist");
-    // After D1 (B-P0-02 fix), quarantine layout mirrors paths relative
+    // The quarantine layout mirrors paths relative
     // to the aicx canonical root (`base`) instead of `<base>/store/`,
     // so previously-stored chunks gain a `store/` prefix in quarantine
     // and `non-repository-contexts/` chunks survive the rename instead

@@ -24,7 +24,7 @@ SessionRef -> SessionCatalog/direct locator -> SourceHandle
   -> bounded RawUnitReader -> AgentAdapter classify -> AgentAdapter assemble
   -> SessionModel + CoverageReport + UsageEvent[]
   -> invariant validator -> deterministic projections
-  -> catalog + optional extract + CURRENT index -> IntentRecord/search/steer -> Loctree
+  -> catalog + extract cache + CURRENT index -> IntentRecord/search/steer -> Loctree
 ```
 
 Resolution happens before parsing. A direct file handle forbids corpus
@@ -112,14 +112,11 @@ canonical engine gate and emits one JSON document with two consecutive
 runs and separate locate, parse, and projection timings. It also reports the
 number and bytes of selected source inputs opened by the measured contract.
 Missing, negative, non-finite, or structurally absent metrics are a hard
-failure. The private 52.8 MB rollout is read in place and is never copied into
-the repository.
+failure. Choose a representative local input and keep it outside the repository.
 
 ## Legacy deletion contract
 
-`tools/legacy_parser_manifest_v1.toml` freezes paths and implementation symbols
-removed by `b1f2712`, plus temporary facade/boundary paths and their current
-consumers. `tools/verify_no_legacy_parser.py` proves deleted paths are absent at
-the S0 baseline and live tree, and rejects resurrection of deleted symbols or
-fallback bodies. Temporary facade symbols are explicitly allowed only inside
-the sealed fail-closed boundary until their declared removal cut.
+`tools/legacy_parser_manifest_v1.toml` lists retired paths and implementation
+symbols alongside permitted compatibility interfaces.
+`tools/verify_no_legacy_parser.py` checks the baseline and live tree for
+removed paths, retired symbols and fallback implementations.

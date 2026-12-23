@@ -136,4 +136,4 @@ visible_event_lost = false
 warnings_count = 1
 model_projected = true
 expect = "invalid"
-reason = "Donor enum token leaked in: 'partial' is not a C0A visible-completeness value."
+reason = "Donor enum token leaked in: 'partial' is not a visible-completeness value."

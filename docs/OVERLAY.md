@@ -5,24 +5,20 @@ evidence to Loctree structural anchors. The published document schema is
 `loctree.overlay.intent.v1`; the persistent side-index schema is
 `aicx.overlay.side_index.v1`.
 
-## Extract-era status (read this first)
+## Generate an overlay
 
-| Surface | Status |
-|---------|--------|
-| Contract `loctree.overlay.intent.v1` | **Live** — path/symbol targets, attributions, supersede chain |
-| Path target grain | Path (+ optional additive `start_line`/`end_line`; anchors are path-grain today) |
-| legacy projection `canonical-projection-v1` **write** path | **Retired** — `write_canonical_projection_at` fails closed |
-| Overlay **primary feed** | **Catalog typed intents** (`catalog-v1` → frozen `intent1:` evidence refs) |
-| Overlay **fallback feed** | Residual legacy projection fixtures only (tests / legacy materialization) |
-| Live operator path | `aicx catalog rebuild` → `aicx intents -p <owner/repo>` → `aicx overlay --repo` |
-| `aicx ingest` | Operator-md / loct-context-pack only — **not** session→legacy projection |
+Run these commands from the repository root, replacing `example/orchard`
+with its owner and repository name.
 
-There is **no** palette command named `canonical ingest`. Fail-closed errors
-from `aicx overlay` must not invent one.
+```bash
+aicx catalog rebuild
+aicx intents -p example/orchard
+aicx overlay --repo . --format json
+```
 
-When neither catalog intents nor residual legacy projection fixtures match the exact
-`owner/repo` identity, `aicx overlay --repo <path>` exits with a message that
-names the real recovery path. That is correct fail-closed behavior.
+The overlay uses the catalog's typed intents. It can also read existing
+legacy projections. If neither source matches the repository identity,
+verify the project's Git origin and the catalog before retrying.
 
 ## On-disk contract
 

@@ -1,11 +1,6 @@
 #![cfg(feature = "app")]
-//! OPEN WORK acceptance (W2-02): local branches of the filtered repository
-//! that carry commits HEAD lacks by patch identity, rendered by the real
-//! continuity pack and the real CLI from one git fixture.
-//!
-//! On 2026-10-21 four finished fleet cuts sat for 30 hours on local branches
-//! held by worktrees, absent from the integration branch, and no surface said
-//! so. These tests pin the surface that says so.
+//! Report local branches whose changes are missing from HEAD by patch
+//! identity. Exercise the continuity pack and CLI against the same repository.
 use aicx::catalog::{CATALOG_SCHEMA, CatalogEntry};
 use chrono::{DateTime, Utc};
 use std::{
@@ -129,7 +124,7 @@ impl Fixture {
         );
         self.commit(repo, "base.txt", "chore: base", base_date);
 
-        // Held by a worktree: the shape the fleet left behind on 2026-10-21.
+        // Held by a worktree even when the branch is outside the time window.
         let alpha = self.alpha_worktree.to_string_lossy().into_owned();
         self.git(
             repo,

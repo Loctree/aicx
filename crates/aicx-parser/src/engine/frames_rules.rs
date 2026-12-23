@@ -61,7 +61,7 @@ const CODEX_INJECT_TAGS: &[InjectTagRule] = &[
     },
 ];
 
-// # claude — transport idioms (owner: W2-T8). A tag is recognized by the
+// # claude — transport idioms. A tag is recognized by the
 // adapter only at the head of an operator-lane payload (`<tag>` / `<tag `);
 // what it means is decided here, by data.
 const CLAUDE_INJECT_TAGS: &[InjectTagRule] = &[

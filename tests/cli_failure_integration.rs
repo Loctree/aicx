@@ -1,10 +1,4 @@
-//! Regression: B-P1-08 — family-wide failure-as-state at the CLI boundary.
-//!
-//! Every CLI-boundary error should emit the structured `StructuredFailure`
-//! envelope (Wave B §1.2 text / §1.3 JSON) instead of clap's default
-//! "the following required arguments were not provided" / "missing
-//! subcommand" / bare `anyhow!` strings. This test pins the contract for
-//! the five entrypoints covered by the D2 uniformity pack:
+//! Check the structured error envelope at the CLI boundary.
 //!
 //! - `aicx ingest` (no `--source`)
 //! - `aicx conversations` (no `--out-dir`)
@@ -216,7 +210,7 @@ fn sources_protect_path_still_works() {
     let home = test_home::isolated_home!();
     // Intercept must NOT eat the legitimate `aicx sources protect` path
     // (we just check help — `protect` itself requires --root, which is
-    // a separate clap surface we deliberately leave alone in D2).
+    // tested separately).
     let bin = ensure_aicx_binary_exists();
     let output = Command::new(&bin)
         .env("HOME", &home)
@@ -263,7 +257,7 @@ fn extract_without_agent_subcommand_emits_structured_failure() {
 #[test]
 fn extract_legacy_format_flag_emits_structured_migration_hint() {
     let home = test_home::isolated_home!();
-    // `--agent` is an accepted deprecated alias since 2026-07-16; the hard
+    // `--agent` is an accepted deprecated alias; the hard
     // rejection path is exercised by the still-removed `--format` grammar.
     let bin = ensure_aicx_binary_exists();
     let output = Command::new(&bin)

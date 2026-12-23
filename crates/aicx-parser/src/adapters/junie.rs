@@ -1,4 +1,4 @@
-//! Junie adapter implementation for the deterministic parser kernel (C5).
+//! Junie adapter implementation for the deterministic parser kernel.
 //!
 //! This adapter consumes only the explicit [`SourceHandle`] artifacts supplied by
 //! the caller. Directory/session discovery stays outside the frozen parser
@@ -7,8 +7,6 @@
 //! last-snapshot units so coverage records both the source events and the final
 //! visible assistant/tool surface.
 
-// C5X owns shared dispatch/export. Until that convergence cut wires the module,
-// this implementation remains private and would otherwise trip dead-code gates.
 #![allow(dead_code)]
 
 use super::{
@@ -519,7 +517,7 @@ impl<'a> Assembly<'a> {
             payload,
             evidence,
         });
-        // Role and lane are the throne's (W2-R1); the class rides on the turn.
+        // Role and lane are the frame classifier's; the class rides on the turn.
         let role = classified.class.turn_role();
         let Some(kind) = classified.turn_kind else {
             return;

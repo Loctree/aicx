@@ -77,7 +77,7 @@ pub struct TransportFrame {
 }
 
 /// Human transport channel. The one definition: `src/extraction/projection.rs`
-/// imports this type (W2-R1 closed the twin it used to carry).
+/// imports this type (closed the twin it used to carry).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HumanChannel {
@@ -194,7 +194,7 @@ pub enum FrameClass {
 impl FrameClass {
     /// Maps the taxonomy onto the legacy lane (`TurnKind`) of the model.
     ///
-    /// Since W2-R1 the class itself travels on `Turn::frame_class`, so the
+    /// Since the class itself travels on `Turn::frame_class`, so the
     /// lane is a projection for consumers that still read `kind`, not the
     /// identity. `InterAgent` therefore gets a lane too — `SystemNote`, the
     /// razor-hidden system lane — instead of `None`: it must reach the
@@ -212,7 +212,7 @@ impl FrameClass {
     }
 
     /// Speaker lane of the class. One definition, so no adapter re-decides
-    /// which role a class speaks with (T8 boundary closed).
+    /// which role a class speaks with.
     pub const fn turn_role(&self) -> super::TurnRole {
         match self {
             Self::Human { .. } | Self::EchoSeal { .. } => super::TurnRole::User,

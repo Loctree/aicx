@@ -1,12 +1,5 @@
-//! Regression: B-P0-03 — non-blocking mutation warning on bare no-arg
-//! invocations of write commands.
-//!
-//! Wave D Cut D1 (2026-05-25) adds a one-line stderr note before any of
-//! the seven mutation subcommands (`all`, `claude`, `codex`, `store`,
-//! `migrate`, `migrate-intent-schema`, `index`) start writing to
-//! the resolved AICX home. The note is informational only — operators can still
-//! proceed; shipped scripts and automations can opt out via the
-//! `AICX_NO_MUTATION_WARN=1` env var.
+//! Write commands warn on stderr before modifying the selected AICX home.
+//! Automations can opt out with `AICX_NO_MUTATION_WARN=1`.
 //!
 //! Tests pin:
 //! - warning text is emitted on bare invocations
@@ -95,7 +88,7 @@ fn warn_text_fragment_for(home: &std::path::Path) -> String {
 #[test]
 fn migrate_emits_mutation_warning_on_bare_invocation() {
     // `aicx migrate` (no `--dry-run`) is one of the seven mutation
-    // subcommands per Wave A1 / Wave B B-P0-03. We pass `--legacy-root` to
+    // subcommands by default. We pass `--legacy-root` to
     // an empty dir so the migration completes quickly (no legacy contents
     // to copy) — the warning fires before the work begins regardless.
     let bin = ensure_aicx_binary_exists();

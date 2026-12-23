@@ -406,7 +406,7 @@ impl Analysis {
                     return Ok(self.unknown(evidence.coverage_ordinal));
                 };
                 // A source/subagent marker is runtime-authored input, not proof
-                // of a Founder utterance. The original content alone is human
+                // of a user utterance. The original content alone is human
                 // speech; transformedContent contains injected attachments.
                 if let Some(sender) = string(record, "agentId")
                     .filter(|id| !id.is_empty())

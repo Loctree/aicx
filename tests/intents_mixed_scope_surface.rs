@@ -348,7 +348,7 @@ fn write_plain_wrapper_rollout(root: &Path, olive: &Path) -> String {
 /// machinery — wrapper prompts in, verdicts out. The whole session is
 /// preserved in the catalog/extract/search as audit evidence but yields zero
 /// operator intents; the identical wrapper phrase in a plain session stays an
-/// operator utterance (regression R4).
+/// operator utterance.
 #[test]
 fn guardian_wrapper_prompts_produce_no_operator_intents() {
     test_home::isolated_home!();
@@ -380,7 +380,7 @@ fn guardian_wrapper_prompts_produce_no_operator_intents() {
             .map(|record| &record.summary)
             .collect::<Vec<_>>()
     );
-    // Regression R4 at the public surface: the same phrase in a plain
+    // At the public surface the same phrase in a plain
     // session is an operator utterance and its intent survives.
     assert!(
         records.iter().any(|record| record.session_id == plain_sid
@@ -667,7 +667,7 @@ fn write_unplaced_only_rollout(root: &Path, olive: &Path) -> String {
     let session_id = "77777777-6666-5555-4444-333333333333";
     let template = r#"{"timestamp":"2026-01-01T06:00:00Z","type":"session_meta","payload":{"id":"@SID@","cwd":"@OLIVE@"}}
 {"timestamp":"2026-01-01T06:01:00Z","type":"turn_context","payload":{"cwd":"@OLIVE@"}}
-{"timestamp":"2026-01-01T06:01:10Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Odpal testy.\nDecision: preserve unplaced-only opening"}]}}
+{"timestamp":"2026-01-01T06:01:10Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Policz skrzynki.\nDecision: preserve unplaced-only opening"}]}}
 {"timestamp":"2026-01-01T06:01:20Z","type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"u1","input":"const r = await tools.exec_command({cmd:\"npm test\",\"workdir\":\"/definitely/missing/orchard-bus\"});"}}
 "#;
     let body = template

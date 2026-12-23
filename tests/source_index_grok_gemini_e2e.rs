@@ -2,7 +2,7 @@
 // `loctree-consumer` profile (`--no-default-features`).
 #![cfg(feature = "app")]
 
-//! Coverage cut (audit item 5 / marbles A4):
+//! Coverage:
 //!
 //! 1. Catalog + source-driven index admit real Grok and Gemini layouts.
 //! 2. Long tokens that exist ONLY in each agent source return CURRENT-index hits.
@@ -23,7 +23,7 @@ const GROK_ONLY_TOKEN: &str = "GROKONLY_TOKEN_marble_L1_a7f3c91e2b88";
 /// Unique marker present only in the Gemini session fixture.
 const GEMINI_ONLY_TOKEN: &str = "GEMINIONLY_TOKEN_marble_L1_d4e8b02c9a11";
 /// Self-echo negative: must not appear in fixtures or rank as a hit.
-const SELF_ECHO_MARKER: &str = "SELF_ECHO_NEGATIVE_marble_L1_prompt_must_not_rank_top_zz9q";
+const SELF_ECHO_MARKER: &str = "SELF_ECHO_NEGATIVE_depot_prompt_must_not_rank_top_zz9q";
 
 const GROK_SESSION_ID: &str = "019f8e3b-aaaa-7bbb-8ccc-111111111111";
 const GEMINI_SESSION_ID: &str = "session-gemini-marble-l1-coverage";
@@ -310,7 +310,7 @@ fn grok_and_gemini_catalog_index_search_and_filter_ratio() {
         "search must surface GEMINI-only token in CURRENT hits: {gemini_hits}"
     );
 
-    // 4) Self-echo negative: the current marbles prompt marker is not in corpus.
+    // 4) Self-echo negative: the synthetic query marker is not in corpus.
     let echo_search = run_aicx(
         &home,
         &[

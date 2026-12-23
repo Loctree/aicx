@@ -27,7 +27,7 @@ pub struct ReportFrontmatterTelemetry {
     pub token_usage: Option<u64>,
     pub findings_count: Option<u32>,
     /// Foreign-import provenance (operator-md and similar). Structural, so it
-    /// reaches the sidecar instead of living as body text (Round II / oś 3+5).
+    /// reaches the sidecar instead of living as body text.
     pub source_file: Option<String>,
     pub source_format: Option<String>,
     /// Stable content-hash identity for the imported source, so re-importing the

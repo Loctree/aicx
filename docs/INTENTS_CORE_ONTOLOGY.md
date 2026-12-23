@@ -63,7 +63,7 @@ Boundary:
 Example:
 
 ```text
-musimy dodac parser dla obcych md
+musimy oznaczyc wolne regaly
 ```
 
 Expected bucket: `intent`.
@@ -99,7 +99,7 @@ Boundary:
 Example:
 
 ```text
-stworz prosze plik, w ktorym wypiszesz zasady klasyfikacji
+stworz prosze plik z numerami ramp
 ```
 
 Expected bucket: `task`.
@@ -140,7 +140,7 @@ Boundary:
 Example:
 
 ```text
-obce md importujemy tylko przez operator-md, bez zgadywania cwd
+liste paczek importujemy tylko przez skaner, bez zgadywania wagi
 ```
 
 Expected bucket: `decision`.
@@ -179,7 +179,7 @@ Boundary:
 Example:
 
 ```text
-batch 10 plikow dal 66 records: 48 intent, 14 outcome, 4 decision
+skaner 7 palet dal 35 records: 21 paczek, 11 workow, 3 skrzynie
 ```
 
 Expected bucket: `outcome`.
@@ -195,7 +195,7 @@ A promise or commitment says that an actor intends to do something later.
 Examples:
 
 ```text
-zrobie to zaraz
+zrobie spis palet rano
 I'll implement this next
 ```
 

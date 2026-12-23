@@ -45,7 +45,7 @@ pub struct IntentProvenance {
     /// Who the line is honestly attributed to:
     /// - `human_candidate`: a verified human turn (the only lane that may
     ///   carry a `Decision`),
-    /// - `agent_claim`: agent, tool or system text; never a Founder decision,
+    /// - `agent_claim`: agent, tool or system text; never a user decision,
     /// - `derived_signal`: distilled from a `[signals]` block; a `Decision`
     ///   from it survives the human lane only when a `human_candidate`
     ///   decision in the same chunk corroborates it,
@@ -385,7 +385,7 @@ pub struct IntentExtraction {
     pub records: Vec<IntentRecord>,
     pub stats: IntentExtractionStats,
     /// Sessions in the window whose structural scope is a mixed-workstream
-    /// candidate (W2-R1): several cwds and/or branches in one conversation.
+    /// candidate: several cwds and/or branches in one conversation.
     /// Their frames inside the requested project are still returned, each
     /// record carrying a `scope_status=mixed_candidate` evidence line. The
     /// rest are withheld, so `completeness` counts these sessions and is not
@@ -465,7 +465,7 @@ pub(super) struct StoredChunkFile {
     pub(super) session_id: String,
     pub(super) honesty: ClaimHonesty,
     /// Structural scope of the session the frames came from, computed
-    /// BEFORE the project filter narrows them (W2-R1). `None` for chunk
+    /// BEFORE the project filter narrows them. `None` for chunk
     /// documents that carry no cwd/branch evidence.
     pub(super) scope: Option<crate::extraction::conversation::ScopeReport>,
     pub(super) transcript_entries: Option<Vec<TranscriptEntry>>,

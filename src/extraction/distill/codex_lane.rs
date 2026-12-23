@@ -1,7 +1,7 @@
-//! Codex lane distiller (W1-02).
+//! Codex lane distiller.
 //!
 //! Projects a parsed Codex rollout ([`SessionModel`]) into per-segment
-//! [`SegmentDistillate`]s under the W0 contract (`docs/DISTILL_CONTRACT.md`).
+//! [`SegmentDistillate`]s under the contract (`docs/DISTILL_CONTRACT.md`).
 //! Lane-specific rules, all read from the substrate, never re-guessed:
 //!
 //! * `<user_shell_command>` envelopes arrive as `ToolCall` turns whose
@@ -87,7 +87,7 @@ impl AgentLaneDistiller for CodexLane {
                     aborted = true;
                 }
                 // InternalThought (reasoning / encrypted_reasoning) is
-                // deliberately not read: never a handoff signal (C0A).
+                // deliberately not read: never a handoff signal.
                 _ => {}
             }
         }
@@ -535,7 +535,7 @@ mod tests {
                 0,
                 0,
                 TurnKind::AgentReply,
-                "Zamykam: kontrakt spełniony.",
+                "Ostatnia skrzynka dotarła na rampę.",
                 Known::unknown(),
                 Some(FrameClass::AssistantFinal),
             ),
@@ -555,7 +555,7 @@ mod tests {
         assert_eq!(distillate.handoff_signals.len(), 1);
         assert_eq!(
             distillate.handoff_signals[0].text,
-            "Zamykam: kontrakt spełniony."
+            "Ostatnia skrzynka dotarła na rampę."
         );
         assert_eq!(distillate.outcome.agent_outcome, AgentOutcome::Complete);
     }
@@ -614,7 +614,7 @@ mod tests {
 
     #[test]
     fn decision_and_trailing_question_are_surfaced_with_evidence() {
-        let text = "Decyzja: zostaje registry fail-open.\nPlan: golden test na fixture.\n\nCzy dodać też lane gemini?";
+        let text = "Decyzja: zamykamy boczną bramę.\nPlan: jutro liczymy przesyłki.\n\nCzy policzyć także palety?";
         let turns = vec![turn(
             0,
             0,
@@ -635,7 +635,7 @@ mod tests {
         assert_eq!(distillate.open_questions[0].kind, "agent_question");
         assert_eq!(
             distillate.open_questions[0].text,
-            "Czy dodać też lane gemini?"
+            "Czy policzyć także palety?"
         );
         assert_eq!(distillate.open_questions[0].evidence.segment_id, 0);
         assert_eq!(distillate.open_questions[0].evidence.turn_idx, Some(0));

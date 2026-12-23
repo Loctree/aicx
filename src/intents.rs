@@ -47,8 +47,7 @@ pub use self::types::{
     IntentSourceFilter, IntentsCompleteness, IntentsConfig, MigrationReport, MixedScopeSession,
     ProjectResolutionScope, SourceSelection, UnplacedScopeSession,
 };
-// Lane 2-5 schema anchor (MASTER Phase 2 §3). Stages land incrementally; these
-// types are the convergence point every lane stage must agree on.
+// Shared record types for intent and evidence reports.
 pub use self::schema::{
     CLARIFY_MAX_QUESTIONS, ClaimRecord, ClaimSource, ClaimType, ClarifyQuestion, CodescribeParser,
     ContractFracture, EvidenceKind, EvidenceRecord, FractureSeverity, LANE_SCHEMA_VERSION,
@@ -576,7 +575,7 @@ fn extract_intents_from_files_with_stats(
             row.human_messages = weight;
         }
 
-        // oś 3: stamp records with the chunk's canonical bucket (file.project),
+        // stamp records with the chunk's canonical bucket (file.project),
         // not the query filter (config.project) — empty/aliased filters must not
         // leak into record provenance.
         let (mut signal_candidates, signal_tasks) =
@@ -2088,8 +2087,8 @@ pub(crate) fn extract_overlay_intents_from_conversations(
     Ok(records)
 }
 
-/// Admit sessions the durable catalog census does not know yet (P0 live
-/// window): scan live source roots, keep entries whose conversation date
+/// Admit sessions the durable catalog census does not know yet.
+/// Scan live source roots, keep entries whose conversation date
 /// (or last frame, when undated) is inside the window, parse them through
 /// the same catalog-source reader, and stamp records with the `open_session`
 /// honesty frame. Source mtime is not a membership clock.
@@ -2838,7 +2837,7 @@ fn extract_signal_candidates(
 
         let built = match declared {
             // Section-tagged line: the [signals] header is a strong hint, but it
-            // must pass the shared classifier before becoming a record (oś 1).
+            // must pass the shared classifier before becoming a record.
             Some(declared) => revalidate_signal_kind(declared, payload).and_then(|verdict| {
                 build_candidate(
                     verdict.kind,
@@ -2877,7 +2876,7 @@ fn extract_signal_candidates(
 }
 
 /// Kind + provenance verdict from passing a `[signals]` section line through the
-/// shared semantic classifier (Round II / oś 1).
+/// shared semantic classifier.
 struct SignalVerdict {
     kind: IntentKind,
     /// Provenance for `IntentRecord.source`: `None` when the section hint is
@@ -2895,7 +2894,7 @@ struct SignalVerdict {
 /// strong upstream hint, but they must not bypass the ontology — previously the
 /// section header alone set the kind, so e.g. a question filed under `Results:`
 /// became an outcome. The classifier now runs on the payload; on a confident
-/// contrary reading it wins (operator decision 2026-06-21). Returns `None` when
+/// contrary reading it wins. Returns `None` when
 /// the classifier confidently reads the line as a non-bucket role
 /// (assumption/insight/argue/commitment), dropping the section's false positive.
 /// Provenance tag for records derived from a `[signals]` block. Every
@@ -2936,7 +2935,7 @@ fn revalidate_signal_kind(declared: IntentKind, payload: &str) -> Option<SignalV
     }
 }
 
-/// The intent signal lane (W2-T13, Decision 9): `Human` + `EchoSeal` are the
+/// Intent signals use human speech. `Human` + `EchoSeal` are the
 /// operator's intention signal. `Inject` never enters distillation, and the
 /// `InterAgent` lane never does either — it is not the human and it is not
 /// the assistant. Intents own no speech reducer of their own: this spec is
@@ -3011,7 +3010,7 @@ fn extract_transcript_candidates(
         }
         let mut codescribe_parser = CodescribeParser::new();
         // Document-role awareness: a pasted run of commit/changelog lines is
-        // historical reference, not operator intent (Round II / oś 2 cut 2).
+        // historical reference, not operator intent.
         let commit_block = commit_block_indices(&entry.lines);
 
         let mut fenced = false;
@@ -3314,7 +3313,7 @@ fn infer_kind_from_line(
 
     // A decision tag is promoted in the human lane only on a human turn: an
     // agent, tool or `[signals]` line that says "decision:" is a claim, not
-    // the Founder's decision. In an explicit `AgentReply` lane, assistant
+    // the user's decision. In an explicit `AgentReply` lane, assistant
     // decision tags remain visible with `agent_claim` attribution.
     if (is_user_line || allow_agent_decision) && is_decision_tag(line) {
         return Some(IntentKind::Decision);
@@ -3584,7 +3583,7 @@ fn looks_like_operator_decision_line(line: &str) -> bool {
 /// (`DEFAULT_KEYWORDS_PATH = "..."`), or a kwarg call
 /// (`field(default_factory=list)`). These leak into the classifier through
 /// substring policy markers ("default", "canonical") and must not become
-/// intents/decisions/outcomes (Round II / oś 2).
+/// intents/decisions/outcomes.
 fn is_code_fragment_line(line: &str) -> bool {
     let s = line.trim().trim_start_matches(['-', '*', '+']).trim();
     if s.is_empty() {
@@ -3752,7 +3751,7 @@ fn looks_like_commit_log_line(line: &str) -> bool {
     false
 }
 
-/// Document-role awareness (Round II / oś 2): indices of lines that belong to a
+/// Document-role awareness: indices of lines that belong to a
 /// pasted commit-list / changelog BLOCK — a run of >=2 consecutive
 /// commit-log-like lines. A lone imperative is left alone (it may be a real
 /// task); only a run is treated as historical reference.
@@ -3872,7 +3871,7 @@ fn build_candidate(
     if let Some(extra) = context.as_deref() {
         merge_evidence(&mut evidence, extract_evidence(extra));
     }
-    // W2-R1: a record distilled from a mixed-workstream candidate says so
+    // a record distilled from a mixed-workstream candidate says so
     // — the reader must not take it for one homogeneous history.
     if let Some(scope) = file.scope.as_ref()
         && scope.status == aicx_parser::engine::ScopeStatus::MixedCandidate
@@ -3884,7 +3883,7 @@ fn build_candidate(
         ));
     }
 
-    // Anti-bełkot sanity gate:
+    // Reject unreadable or malformed text:
     if kind == IntentKind::Intent
         && context.is_none()
         && evidence.is_empty()
@@ -4090,7 +4089,7 @@ fn looks_like_score(token: &str) -> bool {
 }
 
 /// Drops candidates whose entire summary is a numeric list-item heading like
-/// "1 Wierność źródłu" or "4 Deterministyczność transformacji". These slip
+/// "1 Dostęp do rampy" or "4 Pojemność regału". These slip
 /// through `looks_like_operator_decision_line` because numbered headings
 /// inside long Polish reflective passages look like "musi"-bearing imperatives
 /// to the heuristic, but carry no decision content on their own.
@@ -5098,7 +5097,7 @@ fn detect_unresolved(entries: &mut [IntentEntry], threshold_days: i64) {
 /// Parse a date string that may be either a bare `YYYY-MM-DD` day or a full
 /// RFC3339 timestamp with any offset. Full timestamps are normalized to UTC;
 /// bare dates map to midnight UTC so day-only and timestamped values compare
-/// on a single typed axis instead of lexicographically (P3-09).
+/// on a single typed axis instead of lexicographically.
 pub(crate) fn parse_flexible_utc(s: &str) -> Option<DateTime<Utc>> {
     if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
         return Some(dt.with_timezone(&Utc));
@@ -5124,7 +5123,7 @@ fn detect_supersedes(entries: &mut [IntentEntry]) {
     // pairwise actions against a running "latest") makes the final states
     // independent of input order: an entry that supersedes an older sibling
     // while itself being superseded by a newer one always ends Superseded,
-    // never Active (P2-01).
+    // never Active.
     let mut topics: HashMap<String, Vec<usize>> = HashMap::new();
 
     for (idx, entry) in entries.iter().enumerate() {
@@ -5389,21 +5388,21 @@ mod universal_phrases_tests {
     #[test]
     fn universal_declarations_preserve_their_intent_or_task_kind() {
         for (line, expected) in [
-            ("Zaproponuj nowe rozwiązanie", EntryType::Task),
-            ("Myślałem o tym, żeby wydzielić moduł", EntryType::Intent),
-            ("Myślałem o tym żeby wydzielić moduł", EntryType::Intent),
-            ("Myslalem o tym zeby wydzielic modul", EntryType::Intent),
-            ("Myślałam żeby wydzielić moduł", EntryType::Intent),
-            ("Myslalam zeby wydzielic modul", EntryType::Intent),
-            ("Chciałbym zrobić tak żeby to działało", EntryType::Intent),
-            ("Chcialabym uproscic ten modul", EntryType::Intent),
-            ("Chcielibyśmy uprościć ten moduł", EntryType::Intent),
-            ("Zróbmy nowy endpoint", EntryType::Task),
-            ("A zróbmy to inaczej", EntryType::Intent),
-            ("Zrobilibyśmy refaktor", EntryType::Intent),
-            ("To wymaga przebudowy", EntryType::Intent),
+            ("Zaproponuj nowe oznaczenie", EntryType::Task),
+            ("Myślałem o tym, żeby odnowić rampę", EntryType::Intent),
+            ("Myślałem o tym żeby odnowić rampę", EntryType::Intent),
+            ("Myslalem o tym zeby odnowic rampe", EntryType::Intent),
+            ("Myślałam żeby odnowić rampę", EntryType::Intent),
+            ("Myslalam zeby odnowic rampe", EntryType::Intent),
+            ("Chciałbym dodać wagę przy bramie", EntryType::Intent),
+            ("Chcialabym przeniesc te wage", EntryType::Intent),
+            ("Chcielibyśmy przenieść tę wagę", EntryType::Intent),
+            ("Zróbmy nowy regał", EntryType::Task),
+            ("A zróbmy próbę rano", EntryType::Intent),
+            ("Zrobilibyśmy inwentaryzację", EntryType::Intent),
+            ("To wymaga dwóch etykiet", EntryType::Intent),
             ("Co to ma być", EntryType::Question),
-            ("I was thinking we should refactor this", EntryType::Intent),
+            ("I was thinking we should mark the exits", EntryType::Intent),
         ] {
             assert_eq!(
                 classify_line_entry_type(line, true).map(|r| r.0),
@@ -5420,19 +5419,22 @@ mod universal_phrases_tests {
     #[test]
     fn universal_actions_policies_and_commitments_are_classified() {
         for (line, expected) in [
-            ("Sprawdźcie nowy endpoint", EntryType::Task),
-            ("Sprawdzmy nowy endpoint", EntryType::Task),
-            ("Wyjaśnijcie nowy przepływ", EntryType::Task),
-            ("Uporzadkujmy nowy modul", EntryType::Task),
-            ("Investigate the new endpoint", EntryType::Task),
-            ("Zrobimy nowy endpoint", EntryType::Commitment),
-            ("Zajmiemy się nowym modułem", EntryType::Commitment),
-            ("We will document the endpoint", EntryType::Commitment),
-            ("We'll document the endpoint", EntryType::Commitment),
-            ("Nie używamy tego formatu", EntryType::Decision),
-            ("Regula jest taka: jeden format", EntryType::Decision),
-            ("Do not use the old format", EntryType::Decision),
-            ("The endpoint must not return secrets", EntryType::Intent),
+            ("Sprawdźcie nowy regał", EntryType::Task),
+            ("Sprawdzmy nowy regał", EntryType::Task),
+            ("Wyjaśnijcie nowy rozkład", EntryType::Task),
+            ("Uporzadkujmy nowy regał", EntryType::Task),
+            ("Investigate the damp crates", EntryType::Task),
+            ("Zrobimy nowy regał", EntryType::Commitment),
+            ("Zajmiemy się nowym regałem", EntryType::Commitment),
+            ("We will weigh the crates", EntryType::Commitment),
+            ("We'll weigh the crates", EntryType::Commitment),
+            ("Nie używamy mokrych etykiet", EntryType::Decision),
+            (
+                "Regula jest taka: jedna paczka na półce",
+                EntryType::Decision,
+            ),
+            ("Do not use the loading dock", EntryType::Decision),
+            ("The scale must not round weights", EntryType::Intent),
         ] {
             assert_eq!(
                 classify_line_entry_type(line, true).map(|r| r.0),
@@ -5445,12 +5447,12 @@ mod universal_phrases_tests {
     #[test]
     fn universal_negations_do_not_become_positive_intents() {
         for line in [
-            "Nie chcę tego robić",
-            "Nie chce tego robic",
-            "Nie chciałabym tego zmieniać",
-            "Nie proponuję tego rozwiązania",
-            "Let's not refactor this module",
-            "We should not refactor this module",
+            "Nie chcę liczyć palet",
+            "Nie chce liczyc palet",
+            "Nie chciałabym otwierać bramy",
+            "Nie proponuję drugiego magazynu",
+            "Let's not move the crates",
+            "We should not move the crates",
         ] {
             assert!(!looks_like_intent_line(line), "{line}");
             assert_eq!(classify_line_entry_type(line, true), None, "{line}");
@@ -5471,12 +5473,12 @@ mod universal_phrases_tests {
             "Jak to ma dzialac",
             "W jaki sposób to działa",
             "W jaki sposob to dziala",
-            "Dlaczego to znika",
-            "Po co ten moduł",
+            "Dlaczego paczka wraca",
+            "Po co druga waga",
             "How does this work",
-            "How do we proceed",
-            "Why does this fail",
-            "Why is this empty",
+            "How do we mark crates",
+            "Why does the scale blink",
+            "Why is the depot empty",
             "What is this",
             "What are these",
             "Ile?",
@@ -5493,9 +5495,9 @@ mod universal_phrases_tests {
             "what?",
             "ok?",
             "??",
-            "Czy ten modul",
-            "Jak dziala modul",
-            "The guide explains how does this work",
+            "Czy ten regał",
+            "Jak dziala waga",
+            "The sign asks how does this work",
             "what island is nearby",
             "jak to dzialanie wyglada",
             "A completely unrelated sentence?",
@@ -5552,8 +5554,8 @@ mod universal_phrases_tests {
     #[test]
     fn word_boundary_folds_polish_diacritics_and_blocks_substrings() {
         // Polish diacritics vs ASCII and mixed spelling.
-        assert!(matches_keyword_word_boundary("Zrób to teraz", "zrob to"));
-        assert!(matches_keyword_word_boundary("zrob to teraz", "zrób to"));
+        assert!(matches_keyword_word_boundary("Zrób to rano", "zrob to"));
+        assert!(matches_keyword_word_boundary("zrob to rano", "zrób to"));
         assert!(matches_keyword_word_boundary("ZRÓB TO teraz", "zrób to"));
         assert!(matches_keyword_word_boundary(
             "zażółć gęślą jaźń",
@@ -5579,14 +5581,14 @@ mod universal_phrases_tests {
             "zrobilismy to wczoraj",
             "zrób"
         ));
-        assert!(!matches_keyword_word_boundary("celowy wybór modułu", "cel"));
+        assert!(!matches_keyword_word_boundary("celowy wybór trasy", "cel"));
         assert!(!matches_keyword_word_boundary("nie mam pomysłu", "pomysl"));
         assert!(!matches_keyword_word_boundary(
             "użyj `zrób to` z CLI",
             "zrob to"
         ));
         assert!(!matches_keyword_word_boundary(
-            "nie zrób to teraz",
+            "nie zrób to rano",
             "zrob to"
         ));
     }
@@ -5610,10 +5612,10 @@ mod universal_phrases_tests {
         crate::parser::intent_phrases::reload_from_str(&custom).unwrap();
 
         for variant in [
-            "dopnijmy natychmiast ten moduł",
-            "dopnijmy natychmiast ten modul",
-            "DOPNIJMY NATYCHMIAST ten moduł",
-            "DOPNIJMY natychmiast ten modul",
+            "dopnijmy natychmiast ten wózek",
+            "dopnijmy natychmiast ten wozek",
+            "DOPNIJMY NATYCHMIAST ten wózek",
+            "DOPNIJMY natychmiast ten wozek",
         ] {
             assert_eq!(
                 classify_line_entry_type(variant, true).map(|r| r.0),

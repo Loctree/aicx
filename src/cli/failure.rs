@@ -1,7 +1,6 @@
 //! Structured failure-as-state for the aicx CLI boundary.
 //!
-//! Per Wave B identity-vs-drift catalogue §1.2–§1.3 (2026-05-25): every
-//! CLI-boundary error emits either a multi-line text block (text mode)
+//! CLI errors can emit a multi-line text block
 //! or a structured JSON envelope (`--json` / `AICX_JSON=1`). This
 //! replaces bare `anyhow!` chains and Clap-default messages at the
 //! user-facing surface.
@@ -36,7 +35,7 @@
 //! ```
 //!
 //! The `kind` token is a stable snake_case identifier that machine
-//! consumers (vibecrafted-mcp wrappers, dashboards, marbles workers)
+//! consumers (wrappers and dashboards)
 //! can match on. The `reason` and `recommendation` strings are
 //! human-readable and **may** change across releases.
 //!

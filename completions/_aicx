@@ -147,7 +147,7 @@ none\:"Print nothing to stdout"))' \
 ;;
 (extract)
 _arguments "${_arguments_options[@]}" : \
-'--agent=[Removed flag grammar (pre-C7). Present only to emit a structured migration hint instead of a bare clap error]:AGENT:_default' \
+'--agent=[Removed flag grammar. Present only to emit a structured migration hint instead of a bare clap error]:AGENT:_default' \
 '--format=[]:FORMAT:_default' \
 '--session=[]:SESSION:_default' \
 '-o+[]:OUTPUT:_files' \
@@ -187,7 +187,7 @@ _arguments "${_arguments_options[@]}" : \
 '--max-message-chars=[Maximum message characters in markdown (0 = no truncation)]:MAX_MESSAGE_CHARS:_default' \
 '-H+[Hours to look back inside the session view (0 = unbounded). A window on the projection, not a re-parse; absence is never a silent default]:HOURS:_default' \
 '--hours=[Hours to look back inside the session view (0 = unbounded). A window on the projection, not a re-parse; absence is never a silent default]:HOURS:_default' \
-'*--kind=[Throne kind filter (repeatable / comma list)\: human | echo_seal | shell_action | inject | assistant_final | lineage_meta | inter_agent. \`inter_agent\` opens the inter-agent lane; it is never rendered as assistant and stays outside --conversation / --dialog by default]:KIND:_default' \
+'*--kind=[Frame kind filter (repeatable / comma list)\: human | echo_seal | shell_action | inject | assistant_final | lineage_meta | inter_agent. \`inter_agent\` opens the inter-agent lane; it is never rendered as assistant and stays outside --conversation / --dialog by default]:KIND:_default' \
 '--lineage=[Walk parent sessions through \`session_meta.forked_from_id\` (session catalog lookup, never filename guessing). Bare \`--lineage\` = unbounded; \`--lineage=N\` = at most N parents. Needs --session (catalog)]::DEPTH:_default' \
 '--result=[Retained shell result body\: none (\`\$ cmd \[N lines, sha256\:…\]\`, default) | head=N | full. The body stays in the substrate either way]:none|head=N|full:_default' \
 '--no-redact-secrets[Redact secrets (tokens/keys) from outputs before writing/syncing]' \
@@ -216,7 +216,7 @@ _arguments "${_arguments_options[@]}" : \
 '--max-message-chars=[Maximum message characters in markdown (0 = no truncation)]:MAX_MESSAGE_CHARS:_default' \
 '-H+[Hours to look back inside the session view (0 = unbounded). A window on the projection, not a re-parse; absence is never a silent default]:HOURS:_default' \
 '--hours=[Hours to look back inside the session view (0 = unbounded). A window on the projection, not a re-parse; absence is never a silent default]:HOURS:_default' \
-'*--kind=[Throne kind filter (repeatable / comma list)\: human | echo_seal | shell_action | inject | assistant_final | lineage_meta | inter_agent. \`inter_agent\` opens the inter-agent lane; it is never rendered as assistant and stays outside --conversation / --dialog by default]:KIND:_default' \
+'*--kind=[Frame kind filter (repeatable / comma list)\: human | echo_seal | shell_action | inject | assistant_final | lineage_meta | inter_agent. \`inter_agent\` opens the inter-agent lane; it is never rendered as assistant and stays outside --conversation / --dialog by default]:KIND:_default' \
 '--lineage=[Walk parent sessions through \`session_meta.forked_from_id\` (session catalog lookup, never filename guessing). Bare \`--lineage\` = unbounded; \`--lineage=N\` = at most N parents. Needs --session (catalog)]::DEPTH:_default' \
 '--result=[Retained shell result body\: none (\`\$ cmd \[N lines, sha256\:…\]\`, default) | head=N | full. The body stays in the substrate either way]:none|head=N|full:_default' \
 '--no-redact-secrets[Redact secrets (tokens/keys) from outputs before writing/syncing]' \
@@ -245,7 +245,7 @@ _arguments "${_arguments_options[@]}" : \
 '--max-message-chars=[Maximum message characters in markdown (0 = no truncation)]:MAX_MESSAGE_CHARS:_default' \
 '-H+[Hours to look back inside the session view (0 = unbounded). A window on the projection, not a re-parse; absence is never a silent default]:HOURS:_default' \
 '--hours=[Hours to look back inside the session view (0 = unbounded). A window on the projection, not a re-parse; absence is never a silent default]:HOURS:_default' \
-'*--kind=[Throne kind filter (repeatable / comma list)\: human | echo_seal | shell_action | inject | assistant_final | lineage_meta | inter_agent. \`inter_agent\` opens the inter-agent lane; it is never rendered as assistant and stays outside --conversation / --dialog by default]:KIND:_default' \
+'*--kind=[Frame kind filter (repeatable / comma list)\: human | echo_seal | shell_action | inject | assistant_final | lineage_meta | inter_agent. \`inter_agent\` opens the inter-agent lane; it is never rendered as assistant and stays outside --conversation / --dialog by default]:KIND:_default' \
 '--lineage=[Walk parent sessions through \`session_meta.forked_from_id\` (session catalog lookup, never filename guessing). Bare \`--lineage\` = unbounded; \`--lineage=N\` = at most N parents. Needs --session (catalog)]::DEPTH:_default' \
 '--result=[Retained shell result body\: none (\`\$ cmd \[N lines, sha256\:…\]\`, default) | head=N | full. The body stays in the substrate either way]:none|head=N|full:_default' \
 '--no-redact-secrets[Redact secrets (tokens/keys) from outputs before writing/syncing]' \
@@ -274,7 +274,7 @@ _arguments "${_arguments_options[@]}" : \
 '--max-message-chars=[Maximum message characters in markdown (0 = no truncation)]:MAX_MESSAGE_CHARS:_default' \
 '-H+[Hours to look back inside the session view (0 = unbounded). A window on the projection, not a re-parse; absence is never a silent default]:HOURS:_default' \
 '--hours=[Hours to look back inside the session view (0 = unbounded). A window on the projection, not a re-parse; absence is never a silent default]:HOURS:_default' \
-'*--kind=[Throne kind filter (repeatable / comma list)\: human | echo_seal | shell_action | inject | assistant_final | lineage_meta | inter_agent. \`inter_agent\` opens the inter-agent lane; it is never rendered as assistant and stays outside --conversation / --dialog by default]:KIND:_default' \
+'*--kind=[Frame kind filter (repeatable / comma list)\: human | echo_seal | shell_action | inject | assistant_final | lineage_meta | inter_agent. \`inter_agent\` opens the inter-agent lane; it is never rendered as assistant and stays outside --conversation / --dialog by default]:KIND:_default' \
 '--lineage=[Walk parent sessions through \`session_meta.forked_from_id\` (session catalog lookup, never filename guessing). Bare \`--lineage\` = unbounded; \`--lineage=N\` = at most N parents. Needs --session (catalog)]::DEPTH:_default' \
 '--result=[Retained shell result body\: none (\`\$ cmd \[N lines, sha256\:…\]\`, default) | head=N | full. The body stays in the substrate either way]:none|head=N|full:_default' \
 '--no-redact-secrets[Redact secrets (tokens/keys) from outputs before writing/syncing]' \
@@ -303,7 +303,7 @@ _arguments "${_arguments_options[@]}" : \
 '--max-message-chars=[Maximum message characters in markdown (0 = no truncation)]:MAX_MESSAGE_CHARS:_default' \
 '-H+[Hours to look back inside the session view (0 = unbounded). A window on the projection, not a re-parse; absence is never a silent default]:HOURS:_default' \
 '--hours=[Hours to look back inside the session view (0 = unbounded). A window on the projection, not a re-parse; absence is never a silent default]:HOURS:_default' \
-'*--kind=[Throne kind filter (repeatable / comma list)\: human | echo_seal | shell_action | inject | assistant_final | lineage_meta | inter_agent. \`inter_agent\` opens the inter-agent lane; it is never rendered as assistant and stays outside --conversation / --dialog by default]:KIND:_default' \
+'*--kind=[Frame kind filter (repeatable / comma list)\: human | echo_seal | shell_action | inject | assistant_final | lineage_meta | inter_agent. \`inter_agent\` opens the inter-agent lane; it is never rendered as assistant and stays outside --conversation / --dialog by default]:KIND:_default' \
 '--lineage=[Walk parent sessions through \`session_meta.forked_from_id\` (session catalog lookup, never filename guessing). Bare \`--lineage\` = unbounded; \`--lineage=N\` = at most N parents. Needs --session (catalog)]::DEPTH:_default' \
 '--result=[Retained shell result body\: none (\`\$ cmd \[N lines, sha256\:…\]\`, default) | head=N | full. The body stays in the substrate either way]:none|head=N|full:_default' \
 '--no-redact-secrets[Redact secrets (tokens/keys) from outputs before writing/syncing]' \
@@ -332,7 +332,7 @@ _arguments "${_arguments_options[@]}" : \
 '--max-message-chars=[Maximum message characters in markdown (0 = no truncation)]:MAX_MESSAGE_CHARS:_default' \
 '-H+[Hours to look back inside the session view (0 = unbounded). A window on the projection, not a re-parse; absence is never a silent default]:HOURS:_default' \
 '--hours=[Hours to look back inside the session view (0 = unbounded). A window on the projection, not a re-parse; absence is never a silent default]:HOURS:_default' \
-'*--kind=[Throne kind filter (repeatable / comma list)\: human | echo_seal | shell_action | inject | assistant_final | lineage_meta | inter_agent. \`inter_agent\` opens the inter-agent lane; it is never rendered as assistant and stays outside --conversation / --dialog by default]:KIND:_default' \
+'*--kind=[Frame kind filter (repeatable / comma list)\: human | echo_seal | shell_action | inject | assistant_final | lineage_meta | inter_agent. \`inter_agent\` opens the inter-agent lane; it is never rendered as assistant and stays outside --conversation / --dialog by default]:KIND:_default' \
 '--lineage=[Walk parent sessions through \`session_meta.forked_from_id\` (session catalog lookup, never filename guessing). Bare \`--lineage\` = unbounded; \`--lineage=N\` = at most N parents. Needs --session (catalog)]::DEPTH:_default' \
 '--result=[Retained shell result body\: none (\`\$ cmd \[N lines, sha256\:…\]\`, default) | head=N | full. The body stays in the substrate either way]:none|head=N|full:_default' \
 '--no-redact-secrets[Redact secrets (tokens/keys) from outputs before writing/syncing]' \
@@ -361,7 +361,7 @@ _arguments "${_arguments_options[@]}" : \
 '--max-message-chars=[Maximum message characters in markdown (0 = no truncation)]:MAX_MESSAGE_CHARS:_default' \
 '-H+[Hours to look back inside the session view (0 = unbounded). A window on the projection, not a re-parse; absence is never a silent default]:HOURS:_default' \
 '--hours=[Hours to look back inside the session view (0 = unbounded). A window on the projection, not a re-parse; absence is never a silent default]:HOURS:_default' \
-'*--kind=[Throne kind filter (repeatable / comma list)\: human | echo_seal | shell_action | inject | assistant_final | lineage_meta | inter_agent. \`inter_agent\` opens the inter-agent lane; it is never rendered as assistant and stays outside --conversation / --dialog by default]:KIND:_default' \
+'*--kind=[Frame kind filter (repeatable / comma list)\: human | echo_seal | shell_action | inject | assistant_final | lineage_meta | inter_agent. \`inter_agent\` opens the inter-agent lane; it is never rendered as assistant and stays outside --conversation / --dialog by default]:KIND:_default' \
 '--lineage=[Walk parent sessions through \`session_meta.forked_from_id\` (session catalog lookup, never filename guessing). Bare \`--lineage\` = unbounded; \`--lineage=N\` = at most N parents. Needs --session (catalog)]::DEPTH:_default' \
 '--result=[Retained shell result body\: none (\`\$ cmd \[N lines, sha256\:…\]\`, default) | head=N | full. The body stays in the substrate either way]:none|head=N|full:_default' \
 '--no-redact-secrets[Redact secrets (tokens/keys) from outputs before writing/syncing]' \
@@ -390,7 +390,7 @@ _arguments "${_arguments_options[@]}" : \
 '--max-message-chars=[Maximum message characters in markdown (0 = no truncation)]:MAX_MESSAGE_CHARS:_default' \
 '-H+[Hours to look back inside the session view (0 = unbounded). A window on the projection, not a re-parse; absence is never a silent default]:HOURS:_default' \
 '--hours=[Hours to look back inside the session view (0 = unbounded). A window on the projection, not a re-parse; absence is never a silent default]:HOURS:_default' \
-'*--kind=[Throne kind filter (repeatable / comma list)\: human | echo_seal | shell_action | inject | assistant_final | lineage_meta | inter_agent. \`inter_agent\` opens the inter-agent lane; it is never rendered as assistant and stays outside --conversation / --dialog by default]:KIND:_default' \
+'*--kind=[Frame kind filter (repeatable / comma list)\: human | echo_seal | shell_action | inject | assistant_final | lineage_meta | inter_agent. \`inter_agent\` opens the inter-agent lane; it is never rendered as assistant and stays outside --conversation / --dialog by default]:KIND:_default' \
 '--lineage=[Walk parent sessions through \`session_meta.forked_from_id\` (session catalog lookup, never filename guessing). Bare \`--lineage\` = unbounded; \`--lineage=N\` = at most N parents. Needs --session (catalog)]::DEPTH:_default' \
 '--result=[Retained shell result body\: none (\`\$ cmd \[N lines, sha256\:…\]\`, default) | head=N | full. The body stays in the substrate either way]:none|head=N|full:_default' \
 '--no-redact-secrets[Redact secrets (tokens/keys) from outputs before writing/syncing]' \
@@ -419,7 +419,7 @@ _arguments "${_arguments_options[@]}" : \
 '--max-message-chars=[Maximum message characters in markdown (0 = no truncation)]:MAX_MESSAGE_CHARS:_default' \
 '-H+[Hours to look back inside the session view (0 = unbounded). A window on the projection, not a re-parse; absence is never a silent default]:HOURS:_default' \
 '--hours=[Hours to look back inside the session view (0 = unbounded). A window on the projection, not a re-parse; absence is never a silent default]:HOURS:_default' \
-'*--kind=[Throne kind filter (repeatable / comma list)\: human | echo_seal | shell_action | inject | assistant_final | lineage_meta | inter_agent. \`inter_agent\` opens the inter-agent lane; it is never rendered as assistant and stays outside --conversation / --dialog by default]:KIND:_default' \
+'*--kind=[Frame kind filter (repeatable / comma list)\: human | echo_seal | shell_action | inject | assistant_final | lineage_meta | inter_agent. \`inter_agent\` opens the inter-agent lane; it is never rendered as assistant and stays outside --conversation / --dialog by default]:KIND:_default' \
 '--lineage=[Walk parent sessions through \`session_meta.forked_from_id\` (session catalog lookup, never filename guessing). Bare \`--lineage\` = unbounded; \`--lineage=N\` = at most N parents. Needs --session (catalog)]::DEPTH:_default' \
 '--result=[Retained shell result body\: none (\`\$ cmd \[N lines, sha256\:…\]\`, default) | head=N | full. The body stays in the substrate either way]:none|head=N|full:_default' \
 '--no-redact-secrets[Redact secrets (tokens/keys) from outputs before writing/syncing]' \
@@ -448,7 +448,7 @@ _arguments "${_arguments_options[@]}" : \
 '--max-message-chars=[Maximum message characters in markdown (0 = no truncation)]:MAX_MESSAGE_CHARS:_default' \
 '-H+[Hours to look back inside the session view (0 = unbounded). A window on the projection, not a re-parse; absence is never a silent default]:HOURS:_default' \
 '--hours=[Hours to look back inside the session view (0 = unbounded). A window on the projection, not a re-parse; absence is never a silent default]:HOURS:_default' \
-'*--kind=[Throne kind filter (repeatable / comma list)\: human | echo_seal | shell_action | inject | assistant_final | lineage_meta | inter_agent. \`inter_agent\` opens the inter-agent lane; it is never rendered as assistant and stays outside --conversation / --dialog by default]:KIND:_default' \
+'*--kind=[Frame kind filter (repeatable / comma list)\: human | echo_seal | shell_action | inject | assistant_final | lineage_meta | inter_agent. \`inter_agent\` opens the inter-agent lane; it is never rendered as assistant and stays outside --conversation / --dialog by default]:KIND:_default' \
 '--lineage=[Walk parent sessions through \`session_meta.forked_from_id\` (session catalog lookup, never filename guessing). Bare \`--lineage\` = unbounded; \`--lineage=N\` = at most N parents. Needs --session (catalog)]::DEPTH:_default' \
 '--result=[Retained shell result body\: none (\`\$ cmd \[N lines, sha256\:…\]\`, default) | head=N | full. The body stays in the substrate either way]:none|head=N|full:_default' \
 '--no-redact-secrets[Redact secrets (tokens/keys) from outputs before writing/syncing]' \
@@ -473,7 +473,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--project=[Project/repo filter, repeatable (OR across projects, AND with the other axes). A session whose cwd is unknown is filtered out, not guessed into the result]:PROJECT:_default' \
 '-H+[Hours to look back over *event* timestamps (0 = unbounded). One cutoff is captured when the command starts and every session shares it]:HOURS:_default' \
 '--hours=[Hours to look back over *event* timestamps (0 = unbounded). One cutoff is captured when the command starts and every session shares it]:HOURS:_default' \
-'*--kind=[Throne kind filter (repeatable / comma list), same vocabulary as \`aicx extract <agent> --kind\`]:KIND:_default' \
+'*--kind=[Frame kind filter (repeatable / comma list), same vocabulary as \`aicx extract <agent> --kind\`]:KIND:_default' \
 '--result=[Retained shell result body\: none (default) | head=N | full]:none|head=N|full:_default' \
 '--max-message-chars=[Maximum message characters (0 = no truncation)]:MAX_MESSAGE_CHARS:_default' \
 '-o+[Output root for the extracts. Defaults to \`<AICX_HOME>/extracts\`]:DIR:_files' \
@@ -2412,14 +2412,14 @@ _aicx_commands() {
 'list:List raw agent session sources on disk (pre-extraction inputs)' \
 'sources:Audit and explicitly protect raw source roots' \
 'sessions:Discover and list agent sessions on disk (session surface)' \
-'claims:Lane 2\: extract agent claims (audit targets) from a session' \
-'results:Lane 3\: collect repo evidence for a session'\''s claims and verify them' \
-'clarify:Lane 5\: generate at most 5 A/B/C decision questions from verified gaps' \
+'claims:Extract agent claims (audit targets) from a session' \
+'results:Collect repo evidence for a session'\''s claims and verify them' \
+'clarify:Generate at most 5 A/B/C decision questions from verified gaps' \
 'wizard:Interactive daily-driver entrypoint for catalog, extracts, index, and doctor' \
 'refs:List recent extract/catalog inventory under ~/.aicx/' \
 'state:Manage extraction dedup state (watermarks and hashes)' \
 'dashboard:Generate a searchable HTML dashboard from extracts/catalog, or serve it locally' \
-'reports:Extract Vibecrafted workflow and marbles reports into a standalone HTML explorer' \
+'reports:Browse supported workflow reports in a standalone HTML file' \
 'corpus:Audit or repair derived corpus markdown' \
 'reports-extractor:Deprecated compatibility shim for \`aicx reports\`' \
 'dashboard-serve:Deprecated compatibility shim for \`aicx dashboard --serve\`' \
@@ -2520,7 +2520,7 @@ _aicx__subcmd__catalog__subcmd__status_commands() {
 (( $+functions[_aicx__subcmd__claims_commands] )) ||
 _aicx__subcmd__claims_commands() {
     local commands; commands=(
-'extract:Extract Unverified claims (Lane 2) from a session'\''s conversation' \
+'extract:Extract Unverified claims from a session'\''s conversation' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'aicx claims commands' commands "$@"
@@ -2533,7 +2533,7 @@ _aicx__subcmd__claims__subcmd__extract_commands() {
 (( $+functions[_aicx__subcmd__claims__subcmd__help_commands] )) ||
 _aicx__subcmd__claims__subcmd__help_commands() {
     local commands; commands=(
-'extract:Extract Unverified claims (Lane 2) from a session'\''s conversation' \
+'extract:Extract Unverified claims from a session'\''s conversation' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'aicx claims help commands' commands "$@"
@@ -2943,14 +2943,14 @@ _aicx__subcmd__help_commands() {
 'list:List raw agent session sources on disk (pre-extraction inputs)' \
 'sources:Audit and explicitly protect raw source roots' \
 'sessions:Discover and list agent sessions on disk (session surface)' \
-'claims:Lane 2\: extract agent claims (audit targets) from a session' \
-'results:Lane 3\: collect repo evidence for a session'\''s claims and verify them' \
-'clarify:Lane 5\: generate at most 5 A/B/C decision questions from verified gaps' \
+'claims:Extract agent claims (audit targets) from a session' \
+'results:Collect repo evidence for a session'\''s claims and verify them' \
+'clarify:Generate at most 5 A/B/C decision questions from verified gaps' \
 'wizard:Interactive daily-driver entrypoint for catalog, extracts, index, and doctor' \
 'refs:List recent extract/catalog inventory under ~/.aicx/' \
 'state:Manage extraction dedup state (watermarks and hashes)' \
 'dashboard:Generate a searchable HTML dashboard from extracts/catalog, or serve it locally' \
-'reports:Extract Vibecrafted workflow and marbles reports into a standalone HTML explorer' \
+'reports:Browse supported workflow reports in a standalone HTML file' \
 'corpus:Audit or repair derived corpus markdown' \
 'reports-extractor:Deprecated compatibility shim for \`aicx reports\`' \
 'dashboard-serve:Deprecated compatibility shim for \`aicx dashboard --serve\`' \
@@ -3013,7 +3013,7 @@ _aicx__subcmd__help__subcmd__catalog__subcmd__status_commands() {
 (( $+functions[_aicx__subcmd__help__subcmd__claims_commands] )) ||
 _aicx__subcmd__help__subcmd__claims_commands() {
     local commands; commands=(
-'extract:Extract Unverified claims (Lane 2) from a session'\''s conversation' \
+'extract:Extract Unverified claims from a session'\''s conversation' \
     )
     _describe -t commands 'aicx help claims commands' commands "$@"
 }
@@ -3298,7 +3298,7 @@ _aicx__subcmd__help__subcmd__reports-extractor_commands() {
 (( $+functions[_aicx__subcmd__help__subcmd__results_commands] )) ||
 _aicx__subcmd__help__subcmd__results_commands() {
     local commands; commands=(
-'collect:Collect repo evidence (artifact existence) for a session'\''s claims and fold it into verification statuses (Lane 3)' \
+'collect:Collect repo evidence (artifact existence) for a session'\''s claims and fold it into verification statuses' \
     )
     _describe -t commands 'aicx help results commands' commands "$@"
 }
@@ -3323,7 +3323,7 @@ _aicx__subcmd__help__subcmd__sessions_commands() {
 'current:Print the current agent session id for commit trailers and handoffs' \
 'list:List discovered agent sessions, newest first' \
 'show:Show one session'\''s metadata, located by id (or a unique prefix)' \
-'report:Unified truth report for one session\: human intents (Lane 1), agent claims + evidence verification (Lanes 2-3), contract fractures (Lane 4) and clarify decisions (Lane 5) in a single rendering' \
+'report:Unified truth report for one session\: human intents, agent claims + evidence verification, contract fractures and clarify decisions in a single rendering' \
     )
     _describe -t commands 'aicx help sessions commands' commands "$@"
 }
@@ -3490,7 +3490,7 @@ _aicx__subcmd__reports-extractor_commands() {
 (( $+functions[_aicx__subcmd__results_commands] )) ||
 _aicx__subcmd__results_commands() {
     local commands; commands=(
-'collect:Collect repo evidence (artifact existence) for a session'\''s claims and fold it into verification statuses (Lane 3)' \
+'collect:Collect repo evidence (artifact existence) for a session'\''s claims and fold it into verification statuses' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'aicx results commands' commands "$@"
@@ -3503,7 +3503,7 @@ _aicx__subcmd__results__subcmd__collect_commands() {
 (( $+functions[_aicx__subcmd__results__subcmd__help_commands] )) ||
 _aicx__subcmd__results__subcmd__help_commands() {
     local commands; commands=(
-'collect:Collect repo evidence (artifact existence) for a session'\''s claims and fold it into verification statuses (Lane 3)' \
+'collect:Collect repo evidence (artifact existence) for a session'\''s claims and fold it into verification statuses' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'aicx results help commands' commands "$@"
@@ -3534,7 +3534,7 @@ _aicx__subcmd__sessions_commands() {
 'current:Print the current agent session id for commit trailers and handoffs' \
 'list:List discovered agent sessions, newest first' \
 'show:Show one session'\''s metadata, located by id (or a unique prefix)' \
-'report:Unified truth report for one session\: human intents (Lane 1), agent claims + evidence verification (Lanes 2-3), contract fractures (Lane 4) and clarify decisions (Lane 5) in a single rendering' \
+'report:Unified truth report for one session\: human intents, agent claims + evidence verification, contract fractures and clarify decisions in a single rendering' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'aicx sessions commands' commands "$@"
@@ -3550,7 +3550,7 @@ _aicx__subcmd__sessions__subcmd__help_commands() {
 'current:Print the current agent session id for commit trailers and handoffs' \
 'list:List discovered agent sessions, newest first' \
 'show:Show one session'\''s metadata, located by id (or a unique prefix)' \
-'report:Unified truth report for one session\: human intents (Lane 1), agent claims + evidence verification (Lanes 2-3), contract fractures (Lane 4) and clarify decisions (Lane 5) in a single rendering' \
+'report:Unified truth report for one session\: human intents, agent claims + evidence verification, contract fractures and clarify decisions in a single rendering' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'aicx sessions help commands' commands "$@"

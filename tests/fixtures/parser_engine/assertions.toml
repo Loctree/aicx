@@ -1,10 +1,6 @@
-# Oracle assertion manifest — W0-T2 freeze.
-# Idiom matches contract/*.toml: schema + array of tables, one row per check.
-# W4-T15 is the runner. This file describes production extract output;
-# it does not invent parser fields (anti-N13).
-#
+# Expected production extract output for tests/oracle_assertions.rs.
 # kind: presence | absence | count | seal
-# status: baseline | hypothesis | expected_fail_until_W2-T7 | expected_fail_until_W2-T12 | expected_fail_until_W2-T13
+# status: baseline | hypothesis
 # Count rows carry baseline_from = engine SHA that produced expected.
 # UserMsg = rendered markdown headings matching `**[HH:MM:SS] user:**`.
 
@@ -84,7 +80,7 @@ fixture = "tests/fixtures/parser_engine/grok/degenerate_fac599d8/chat_history.js
 projection = "extract --conversation"
 kind = "presence"
 expected = "refused:"
-status = "expected_fail_until_W2-T12"
+status = "baseline"
 
 [[assertion]]
 id = "grok-fac599d8-usermsg-today"
@@ -192,7 +188,7 @@ projection = "extract --conversation"
 kind = "count"
 expected = 0
 baseline_from = "aicx@a687754"
-status = "expected_fail_until_W2-T7"
+status = "baseline"
 selector = "rendered assistant headings sourced from agent_message"
 
 [[assertion]]
@@ -202,8 +198,8 @@ projection = "extract --conversation --kind inter_agent"
 kind = "count"
 expected = 28
 baseline_from = "aicx@a687754"
-status = "expected_fail_until_W2-T13"
-note = "Flag --kind does not exist on aicx@a687754 (exit 2, unexpected argument '--kind'). W2-T13 adds the lane."
+status = "baseline"
+note = "The inter_agent filter selects only relay messages."
 
 [[assertion]]
 id = "a2-fae9a256-compacted-no-new-utterances"

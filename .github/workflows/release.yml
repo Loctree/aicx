@@ -1,7 +1,6 @@
 name: Release
 
-# EXCEPTION RETIRED (operator decision, 2026-09-05): release builds moved to
-# GitHub-hosted runners. Signing material comes from ORGANIZATION secrets
+# GitHub-hosted runners use signing material from organization secrets
 # shared across Loctree repos (aicx, loctree):
 #   secrets.LOCTREE_GPG_PRIVATE_KEY        armored GPG secret key
 #   secrets.LOCTREE_GPG_PASSPHRASE         passphrase for that key

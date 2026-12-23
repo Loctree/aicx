@@ -14,8 +14,6 @@
 //! count, and deliberately not consumed so the coverage ledger says what the
 //! adapter claims as conversation.
 
-// C5X owns the shared module export. Until that dispatch cut lands this sealed
-// implementation is intentionally private and would otherwise trip dead-code.
 #![allow(dead_code)]
 
 use super::{
@@ -530,7 +528,7 @@ impl<'a> Assembly<'a> {
         Ok(())
     }
 
-    /// Consume the throne's decision into the session model, same projection
+    /// Consume the frame classifier's decision into the session model, same projection
     /// plumbing as the other adapters: role and lane come from the class.
     fn push_classified_frame(&mut self, frame: TransportFrame) -> Result<(), AdapterError> {
         let classified = frames::classify(&frame);

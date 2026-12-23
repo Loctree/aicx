@@ -1,17 +1,6 @@
-//! Typed, loud refusal. The engine never answers a conversation question with
-//! `Ok(empty)`: when it cannot produce speech it says why, with the evidence
-//! it examined, the threshold it applied and what it actually found.
-//!
-//! Contract origin (W1-T5, plan sample-orchard):
-//! - grok `fac599d8` (2-line degenerate session) today yields exit 0,
-//!   `Messages=0`, empty body. That is [`RefusalReason::EmptyConversation`].
-//! - the resolver may today substitute a different `source_id` for a unique
-//!   alias without saying so. That is [`SubstitutionError`].
-//! - adapter choice must be a detect-with-evidence gate, not a path guess.
-//!   That is [`AdapterDetection`] / [`RefusalReason::DetectionBelowThreshold`].
-//!
-//! Only the type contract lives here. Wiring into `extraction/mod.rs`,
-//! `mcp_session.rs` and the resolver is W2-T12.
+//! Typed refusals for empty conversations, ambiguous source aliases
+//! and provider detection below the required confidence threshold.
+//! Consumers can report the evidence and threshold alongside the reason.
 
 use super::coverage::{CoverageReport, SkippedReason};
 use super::identity::PackageIdentity;
@@ -149,7 +138,7 @@ impl AdapterDetection {
 /// Enforcement points:
 /// - `EmptyConversation` — `engine/validate.rs` (this cut, replaces the
 ///   `turns=[]` acceptance).
-/// - the rest — W2-T12 guardians at the extraction / MCP / resolver seams.
+/// - the rest — guardians at the extraction / MCP / resolver seams.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub enum RefusalReason {
@@ -179,7 +168,7 @@ pub enum RefusalReason {
         evidence: RefusalEvidence,
     },
     /// Every candidate utterance was a compaction replay or a duplicate body
-    /// (A2: identical bodies under rotated `msg_*` ids). Oracle:
+    /// (identical bodies under rotated `msg_*` ids). Oracle:
     /// `a2-fae9a256-compacted-no-new-utterances`.
     OnlyReplayedContent {
         agent: AgentKind,
@@ -265,7 +254,7 @@ impl RefusalReason {
     }
 
     /// The `EmptyConversation` refusal built from a validated-but-empty model
-    /// ledger. Used by `validate.rs`; W2 adapters must not build their own.
+    /// ledger. Used by `validate.rs`; adapters must not build their own.
     pub fn empty_conversation(
         agent: AgentKind,
         session_id: impl Into<String>,
@@ -419,7 +408,7 @@ impl std::error::Error for RefusalReason {}
 /// How the resolver matched the requested handle.
 ///
 /// Mirrors the root-crate `MatchKind` taxonomy so the refusal can carry it
-/// without importing the root crate. Mapping is W2-T12.
+/// without importing the root crate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SubstitutionKind {
@@ -484,7 +473,6 @@ impl From<SubstitutionError> for RefusalReason {
 
 #[cfg(test)]
 mod tests {
-    // Structural tests only; not run under the W1 compile embargo.
     use super::*;
     use crate::engine::coverage::{BoundaryFlags, ParseStatus, VisibleCompleteness};
 

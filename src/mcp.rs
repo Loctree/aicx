@@ -1275,7 +1275,7 @@ fn render_mcp_fuzzy_fallback_payload(
             .iter()
             .map(|result| std::path::Path::new(&result.path).to_path_buf()),
     );
-    // Typed retrieval outcome (W1-01): this fallback is a degraded hybrid
+    // Typed retrieval outcome: this fallback is a degraded hybrid
     // request served by the lexical/filesystem leg, and the status says so.
     let retrieval = crate::search_engine::lexical_retrieval_outcome(
         Some(format!("{}: {}", fallback.kind, fallback.reason)),
@@ -1372,7 +1372,7 @@ impl AicxMcpServer {
         &self,
         Parameters(params): Parameters<SearchParams>,
     ) -> Result<CallToolResult, McpError> {
-        // F-P3-18: audit log records tool-name entry only. NEVER include
+        // audit log records tool-name entry only. NEVER include
         // arguments (query/project/agent/...) — they may carry PII or
         // operator secrets and the audit log is intended to be safe to
         // archive long-term.
@@ -1538,7 +1538,7 @@ impl AicxMcpServer {
             let source_paths_verified = crate::oracle::verify_paths(
                 crate::evidence::evidence_source_paths(&report).map(std::path::Path::to_path_buf),
             );
-            // Typed retrieval outcome (W1-01): oracle_status derives from
+            // Typed retrieval outcome: oracle_status derives from
             // execution evidence, never from manifest presence alone.
             let retrieval = {
                 let base = crate::search_engine::semantic_retrieval_outcome_for(
@@ -1602,7 +1602,7 @@ impl AicxMcpServer {
                 .iter()
                 .map(|result| std::path::Path::new(&result.path).to_path_buf()),
         );
-        // Typed retrieval outcome (W1-01): oracle_status derives from
+        // Typed retrieval outcome: oracle_status derives from
         // execution evidence, never from manifest presence alone.
         let retrieval = {
             let base = crate::search_engine::semantic_retrieval_outcome_for(
@@ -2343,7 +2343,7 @@ fn redact_tool_result(result: &mut CallToolResult) {
 // ============================================================================
 
 /// Names of all tool handlers wired into `AicxMcpServer`. Used at startup
-/// to log the audit surface (F-P3-18) and in tests to confirm the list
+/// to log the audit surface and in tests to confirm the list
 /// stays in sync with the actual `#[tool]` annotations on the impl block.
 pub const MCP_TOOL_SURFACE: &[&str] = &[
     "aicx_search",
@@ -2370,7 +2370,7 @@ pub async fn run_stdio_with_lifecycle(lifecycle: McpLifecycleConfig) -> anyhow::
         .try_init()
         .ok();
 
-    // F-P3-18: stdio bypasses HTTP auth (no network surface) — log it so
+    // stdio bypasses HTTP auth (no network surface) — log it so
     // the audit trail captures the security posture explicitly.
     tracing::info!(
         target: "mcp.audit",
@@ -2441,7 +2441,7 @@ pub async fn run_http_config_with_lifecycle(
     let auth_enforced = auth_config.is_enforced();
     validate_http_auth_policy(http_config.host, &auth_config)?;
 
-    // F-P3-18: emit the truthful auth posture + tool surface as a single
+    // emit the truthful auth posture + tool surface as a single
     // tracing event so security review can audit boot configuration
     // without parsing free-form eprintln! lines.
     tracing::info!(
@@ -3251,7 +3251,7 @@ mod tests {
 
     #[test]
     fn mcp_tool_surface_lists_all_handlers() {
-        // F-P3-18: any new #[tool] handler MUST add itself to MCP_TOOL_SURFACE
+        // any new #[tool] handler MUST add itself to MCP_TOOL_SURFACE
         // so the startup audit log includes it. This test fails when a new
         // tool is added without updating the surface list.
         let expected = [
@@ -3281,7 +3281,7 @@ mod tests {
 
     #[test]
     fn aicx_intents_json_payload_carries_claim_honesty_and_completeness() {
-        // B2: the `aicx_intents` JSON branch serializes through
+        // The `aicx_intents` JSON branch serializes through
         // `intents::format_intents_oracle_json`; this locks the exact payload
         // the MCP tool returns so every consumer sees the honesty frame —
         // historical claims at session close, not verified by aicx.
@@ -3543,12 +3543,12 @@ mod tests {
 
     #[test]
     fn test_mcp_http_config_allows_explicit_non_loopback_host() {
-        let host = std::net::IpAddr::from([100u8, 75, 30, 90]);
+        let host = std::net::IpAddr::from([100u8, 64, 0, 1]);
         let config = McpHttpConfig::new(host, 8044);
         let allowed = config.allowed_hosts_for_rmcp();
 
         assert!(allowed.iter().any(|allowed| allowed == "127.0.0.1"));
-        assert!(allowed.iter().any(|allowed| allowed == "100.75.30.90"));
+        assert!(allowed.iter().any(|allowed| allowed == "100.64.0.1"));
         assert!(!config.open_all_interfaces_bind());
     }
 
@@ -3584,7 +3584,7 @@ mod tests {
     #[test]
     fn test_mcp_http_policy_refuses_non_loopback_without_auth() {
         for host in [
-            std::net::IpAddr::from([100u8, 75, 30, 90]),
+            std::net::IpAddr::from([100u8, 64, 0, 1]),
             std::net::IpAddr::from([0u8, 0, 0, 0]),
         ] {
             let err = validate_http_auth_policy(host, &AuthConfig::disabled())
@@ -3599,7 +3599,7 @@ mod tests {
 
     #[test]
     fn test_mcp_http_policy_allows_non_loopback_with_auth_token() {
-        let host = std::net::IpAddr::from([100u8, 75, 30, 90]);
+        let host = std::net::IpAddr::from([100u8, 64, 0, 1]);
         let auth = AuthConfig {
             token: Some("tailnet-token".to_string()),
             source: AuthSource::Cli,
@@ -3769,7 +3769,7 @@ mod tests {
             assert!(status["stats"].is_null());
 
             let open_tailnet = super::hybrid_http_app(
-                McpHttpConfig::new("100.82.232.70".parse().unwrap(), 8044),
+                McpHttpConfig::new("100.64.0.1".parse().unwrap(), 8044),
                 AuthConfig::disabled(),
                 axum::Router::new(),
                 home.clone(),
@@ -3781,7 +3781,7 @@ mod tests {
             );
 
             let authed = super::hybrid_http_app(
-                McpHttpConfig::new("100.82.232.70".parse().unwrap(), 8044),
+                McpHttpConfig::new("100.64.0.1".parse().unwrap(), 8044),
                 AuthConfig {
                     token: Some("secret".to_string()),
                     source: AuthSource::Cli,

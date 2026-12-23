@@ -1,7 +1,7 @@
 //! Gemini adapter structural and differential test suite.
 //!
 //! Exercises Gemini and Antigravity transport normalization against the shared
-//! frame taxonomy throne. Tests are structured for post-embargo validation (W4).
+//! frame taxonomy.
 
 mod engine {
     pub use aicx_parser::engine::*;
@@ -186,7 +186,7 @@ fn gemini_human_shape_fa7bf69c_preserves_assistant_count_and_projects_user() {
     };
     let model = session.model();
 
-    // User turn classified through throne
+    // User turn classified through frame classifier
     let user_turns: Vec<_> = model
         .turns
         .iter()

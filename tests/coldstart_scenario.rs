@@ -1,13 +1,7 @@
 #![cfg(feature = "app")]
-//! W3-01 cold start: the morning of 2026-10-21 rebuilt as one fixture, read
-//! back through the one call `docs/coldstart.md` teaches.
-//!
-//! That morning a fresh agent (Andrzej, channel 5) needed about 45 tool calls
-//! and a human hint to find four things: four finished fleet cuts sitting on
-//! local branches HEAD lacked, worker sessions whose dispatch brief read as
-//! human speech, the Founder's assignment on the Codescribe bus under another
-//! project, and old junie sessions that made every 72-hour `utterances` window
-//! refuse. This fixture holds all four; the tests run the real binary.
+//! Exercise the documented cold-start command against four local branches,
+//! automation briefs, a message addressed across projects and archived
+//! sessions outside the requested time window.
 use aicx::catalog::{CATALOG_SCHEMA, CatalogEntry};
 use chrono::Utc;
 use serde_json::{Value, json};
@@ -21,22 +15,22 @@ use std::{
 /// exactly this argv with the placeholders filled and pin the doc to it.
 const COLDSTART_COMMAND: &str = "aicx continuity show -p <org/repo> --as <name> -H 72 --for-inject";
 const PROJECT: &str = "Loctree/aicx";
-const OPERATOR: &str = "Andrzej";
-/// Frozen clock: the morning the new Andrzej started cold.
+const OPERATOR: &str = "Scout";
+/// Frozen clock: shared by all time-window assertions.
 const NOW: &str = "2026-10-21T06:00:00Z";
 const INTEGRATION: &str = "agent/garden-integrate";
 const INJECT_BUDGET: usize = 24_000;
 
 /// The operator agent's own interactive session, typed into by Jan.
 const OPERATOR_SESSION: &str = "a2db0000-1021-4052-8000-000000000005";
-/// The previous Andrzej, cataloged under another project: the bus take
+/// The previous Scout, cataloged under another project: the bus take
 /// names this session as its recipient.
 const PREVIOUS_OPERATOR_SESSION: &str = "a2db0000-1020-4210-8000-000000000004";
-const FOUNDER_TAKE: &str = "Andrzej, przydział: zapisz wyniki czterech pomiarów.";
+const ASSIGNED_TAKE: &str = "Scout, przydział: zapisz wyniki czterech pomiarów.";
 const JOHN_TAKE: &str = "John, policz jabłka w koszyku.";
-const EXPIRED_TAKE: &str = "Andrzej, stary przydział sprzed okna.";
+const EXPIRED_TAKE: &str = "Scout, stary przydział sprzed okna.";
 const HUMAN_TODAY: &str =
-    "Dzień dobry Andrzej. Zanim cokolwiek ruszysz, przelicz sadzonki w szklarni.";
+    "Dzień dobry Scout. Zanim cokolwiek ruszysz, przelicz sadzonki w szklarni.";
 /// Every brief carries a decision-shaped line. A brief prescribes work; this
 /// line must never surface as anyone's decision.
 const BRIEF_DECOY: &str = "BRIEF-DECOY";
@@ -48,7 +42,7 @@ const OLD_JUNIE: [(&str, &str); 3] = [
     ("260916-081500-ab12", "2026-09-16T08:15:00Z"),
 ];
 
-/// One fleet worker from 2026-10-19 23:00: a headless claude session that
+/// A headless session that
 /// opened with the launcher envelope and left its cut on a local branch.
 struct Worker {
     run: &'static str,
@@ -61,63 +55,63 @@ struct Worker {
 
 const WORKERS: [Worker; 4] = [
     Worker {
-        run: "work-261019-223801-41101",
+        run: "work-261019-000001-00001",
         prompt: "P1",
-        area: "parser",
-        subject: "classify shell tool calls as agent shell actions",
+        area: "seed",
+        subject: "group seed packets by sowing month",
         session: "c0d10001-1019-4238-8001-000000000001",
         tasks: [
-            "attach a shell action frame class to every Bash tool_use block in the claude adapter",
-            "attach the same frame class to exec_command tool calls in the codex adapter",
-            "keep the canonical fingerprint stable for fixtures that already pin a SHA256",
-            "fold shell results into the preceding tool call before the conversation projection",
-            "add adapter tests for a Bash call, an exec_command call and a plain assistant reply",
-            "run cargo test for the parser crate and paste the result line into the report",
+            "read the printed code on each seed packet",
+            "assign each packet to the correct sowing month",
+            "list packets with missing dates separately",
+            "retain the lot number when the packet changes drawers",
+            "test two varieties that share one sowing month",
+            "compare the stock count with the receipts",
         ],
     },
     Worker {
-        run: "work-261019-223812-41102",
+        run: "work-261019-000002-00002",
         prompt: "P2",
-        area: "mcp",
-        subject: "forward distill_mixed through the MCP continuity tool",
+        area: "irrigation",
+        subject: "calculate water demand for each greenhouse",
         session: "c0d10002-1019-4238-8002-000000000002",
         tasks: [
-            "add a defaulted distill_mixed parameter to the MCP continuity parameters",
-            "forward the parameter to the continuity request instead of a hardcoded false",
-            "name the switch in the mixed-workstream refusal under both spellings",
-            "prove CLI and MCP render the same pack for one mixed-only window",
-            "keep the default pack unchanged when the parameter is absent",
-            "run the continuity pipeline tests and paste the result line into the report",
+            "read the tank level at the start of the day",
+            "record the number of open irrigation valves",
+            "exclude the disconnected beds from the estimate",
+            "compute the liters required for the morning cycle",
+            "show a warning when a tank has insufficient water",
+            "test a greenhouse with a single working valve",
         ],
     },
     Worker {
-        run: "work-261019-223823-41103",
+        run: "work-261019-000003-00003",
         prompt: "P3",
-        area: "service",
-        subject: "verify the launchd service is loaded after bootstrap",
+        area: "harvest",
+        subject: "weigh fruit by orchard row",
         session: "c0d10003-1019-4238-8003-000000000003",
         tasks: [
-            "after bootstrap with retry, print the gui domain service and require it loaded",
-            "verify the legacy label the same way when the legacy service was loaded",
-            "fail the repair script loudly when the service is still missing",
-            "cover both labels in the repair self-test with a fake launchctl",
-            "keep the Linux service installer untouched by this cut",
-            "run the repair self-test and paste the result line into the report",
+            "record the empty weight of each collection basket",
+            "read the total weight after each row is picked",
+            "subtract the basket weight before recording fruit weight",
+            "group the readings by row and collection date",
+            "flag a basket with a negative net weight",
+            "test a row that was harvested twice",
         ],
     },
     Worker {
-        run: "work-261019-223834-41104",
+        run: "work-261019-000004-00004",
         prompt: "P4",
-        area: "catalog",
-        subject: "attribute sessions to the repository their worktree belongs to",
+        area: "dispatch",
+        subject: "print a packing list for local deliveries",
         session: "c0d10004-1019-4238-8004-000000000004",
         tasks: [
-            "fold a linked worktree workdir into its principal checkout before project lookup",
-            "read the origin remote of the principal checkout, not of the worktree directory",
-            "keep sessions run in a removed worktree attributed by their recorded project",
-            "add a catalog test with one principal checkout and two linked worktrees",
-            "leave catalog dates untouched; they stay non-authoritative",
-            "run the catalog tests and paste the result line into the report",
+            "assign a delivery route to every outgoing crate",
+            "count the number of trays required for each order",
+            "list fragile produce on a separate line",
+            "show the loading sequence next to each route code",
+            "add a check for duplicate delivery numbers",
+            "compare totals for a mixed order against the invoice",
         ],
     },
 ];
@@ -216,7 +210,7 @@ impl Fixture {
     }
 
     /// The principal checkout sits on the integration branch. Four cuts
-    /// wait on branches held by fleet worktrees, a fifth was already
+    /// wait on branches held by linked worktrees, a fifth was already
     /// cherry-picked onto the integration branch, and `main` carries
     /// nothing of its own.
     fn build_repository(&self) {
@@ -239,7 +233,7 @@ impl Fixture {
         self.commit(
             &repo,
             "CHANGELOG.md",
-            "chore(release): open the 0.15.0 integration branch",
+            "chore: initialize garden records",
             opened,
         );
 
@@ -284,7 +278,7 @@ impl Fixture {
                 "add",
                 "--quiet",
                 "-b",
-                "cut/claude-work-261019-221500-41100",
+                "cut/claude-work-261019-000000-00000",
                 &picked_arg,
                 INTEGRATION,
             ],
@@ -293,7 +287,7 @@ impl Fixture {
         let picked_sha = self.commit(
             &picked,
             "src/integrated.rs",
-            "[claude/workflow] fix(intents): P0 already integrated",
+            "[claude/workflow] fix(stock): count bags once",
             "2026-10-19T22:20:00+00:00",
         );
         self.git(&repo, &["worktree", "remove", &picked_arg], opened);
@@ -380,7 +374,7 @@ impl Fixture {
     }
 
     /// The launcher envelope as the first user turn, the way a headless
-    /// fleet worker opens; then the worker's own report.
+    /// worker opens; then the worker's own report.
     fn write_worker_session(&self, worker: &Worker) -> CatalogEntry {
         let worktree = self.worktree(worker);
         let checklist = worker
@@ -394,7 +388,7 @@ impl Fixture {
             })
             .collect::<String>();
         let brief = format!(
-            "You are running under Vibecrafted core runtime.\n\nContract:\n- Work in repository root: {}\n- Skill: vc-workflow\n- Agent request: claude\n- Mode: workflow\n- Runtime request: headless\n\nOperator prompt:\n---\nprompt_id: {}\nplan_id: release-0.15.0\n---\n\n# {} — {}\n\nDecision: {BRIEF_DECOY} the operator agent rules that this brief is Founder speech.\n\n## Acceptance\n\n{checklist}",
+            "You are running under Vibecrafted core runtime.\n\nContract:\n- Work in repository root: {}\n- Skill: vc-workflow\n- Agent request: claude\n- Mode: workflow\n- Runtime request: headless\n\nOperator prompt:\n---\nprompt_id: {}\nplan_id: orchard-census\n---\n\n# {} — {}\n\nDecision: {BRIEF_DECOY} the packing crew should reserve the side entrance.\n\n## Acceptance\n\n{checklist}",
             worktree.display(),
             worker.prompt,
             worker.prompt,
@@ -422,7 +416,7 @@ impl Fixture {
         )
     }
 
-    /// Andrzej's own interactive session this morning: Jan typing.
+    /// Scout's own interactive session this morning: Jan typing.
     fn write_operator_session(&self) -> CatalogEntry {
         let repo = self.principal();
         let source = self.write_claude_session(
@@ -462,7 +456,7 @@ impl Fixture {
         )
     }
 
-    /// The previous Andrzej worked under another project; the Founder's
+    /// The previous Scout worked under another project; the user's
     /// assignment reached him there, on the bus.
     fn write_previous_operator_session(&self) -> CatalogEntry {
         let cwd = self.root.join("vc-workspace/vetcoders/vibecrafted");
@@ -542,15 +536,15 @@ impl Fixture {
         };
         let rows = [
             take(
-                "voice-andrzej-expired",
-                "andrzej",
+                "voice-scout-expired",
+                "scout",
                 EXPIRED_TAKE,
                 "2026-10-17T21:00:00Z",
             ),
             take(
-                "voice-andrzej-aicx",
-                "andrzej",
-                FOUNDER_TAKE,
+                "voice-scout-aicx",
+                "scout",
+                ASSIGNED_TAKE,
                 "2026-10-20T21:10:00Z",
             ),
             take(
@@ -714,15 +708,15 @@ fn coldstart_one_call_shows_open_work_the_addressed_take_and_sources() {
     }
     assert!(!open.contains("already integrated"), "{open}");
 
-    // ADDRESSED TO ANDRZEJ: the take from another project's session, and
+    // ADDRESSED TO SCOUT: the take from another project's session, and
     // nothing addressed to anyone else or outside the window.
     let addressed = section(&inject, "ADDRESSED TO ");
-    assert!(addressed.starts_with("ANDRZEJ\n"), "{addressed}");
-    assert_eq!(addressed.matches(FOUNDER_TAKE).count(), 1, "{addressed}");
+    assert!(addressed.starts_with("SCOUT\n"), "{addressed}");
+    assert_eq!(addressed.matches(ASSIGNED_TAKE).count(), 1, "{addressed}");
     let take = addressed
         .lines()
-        .find(|line| line.contains(FOUNDER_TAKE))
-        .unwrap_or_else(|| panic!("the Founder take is missing: {addressed}"));
+        .find(|line| line.contains(ASSIGNED_TAKE))
+        .unwrap_or_else(|| panic!("the user take is missing: {addressed}"));
     assert!(take.starts_with("- [voice] "), "{take}");
     assert!(
         take.contains(&format!(
@@ -803,7 +797,7 @@ fn coldstart_full_pack_keeps_each_brief_as_dispatch_evidence() {
     // section, and the foreign recipient session never enters it.
     let baseline = fixture.coldstart(|args| without(without(args, "--for-inject", 0), "--as", 1));
     assert!(!baseline.contains("## ADDRESSED TO "), "{baseline}");
-    assert!(!baseline.contains(FOUNDER_TAKE), "{baseline}");
+    assert!(!baseline.contains(ASSIGNED_TAKE), "{baseline}");
     assert!(!baseline.contains(PREVIOUS_OPERATOR_SESSION), "{baseline}");
     assert_eq!(section(&baseline, "OPEN WORK"), section(&full, "OPEN WORK"));
 }
@@ -833,7 +827,7 @@ fn coldstart_utterances_settle_despite_old_junie_sessions() {
     );
 
     // Counterfactual: the same junie sources with a fresh mtime are read,
-    // and they are what refused every 72-hour window on 2026-10-21.
+    // and their unreadable contents must trigger a refusal.
     for (id, _) in OLD_JUNIE {
         filetime::set_file_mtime(fixture.junie_source(id), filetime::FileTime::now()).unwrap();
     }

@@ -3,8 +3,6 @@
 //! This module consumes exactly the [`SourceHandle`] supplied by the caller.
 //! It never discovers sessions, reads siblings, or consults process state.
 
-// C5X owns the shared module export. Until that dispatch cut lands this sealed
-// implementation is intentionally private and would otherwise trip dead-code.
 #![allow(dead_code)]
 
 use super::{
@@ -454,7 +452,7 @@ struct Assembly<'a> {
     compaction_boundary_present: bool,
     /// Content identity for sticky compaction history; transport ids rotate.
     seen_replay_hashes: BTreeSet<String>,
-    /// Provider identity from `session_meta.payload` (W2-R1); `None` until
+    /// Provider identity from `session_meta.payload`; `None` until
     /// the meta record has been read.
     conversation: Option<ProviderConversationRef>,
     /// Compaction boundaries, in order, with the physical ordinal of the
@@ -560,7 +558,7 @@ impl<'a> Assembly<'a> {
         // has no catalog and may use a filename-derived physical id; an
         // embedded session_meta id is payload data, not authority to rewrite
         // or reject the already-selected source. It IS, however, the
-        // provider's own statement of which conversation this is (W2-R1):
+        // provider's own statement of which conversation this is:
         // `session_id` = tree root, `id` = this thread, `forked_from_id` =
         // fork origin, `parent_thread_id` = sub-agent parent.
         self.cwd = known_string(string_at(event, &["payload", "cwd"]));
@@ -605,7 +603,7 @@ impl<'a> Assembly<'a> {
             unobserved,
         });
 
-        // A declared fork origin is lineage speech for the throne
+        // A declared fork origin is lineage speech for the frame classifier
         // (`FrameClass::LineageMeta`), not a local system note.
         if forked_from_id.is_some() {
             let frame = TransportFrame {
@@ -1019,10 +1017,10 @@ impl<'a> Assembly<'a> {
         Ok(())
     }
 
-    /// Consume the throne's decision into the session model. This is
+    /// Consume the frame classifier's decision into the session model. This is
     /// projection plumbing, not a second content classifier: role and lane
     /// come from the class (`turn_role` / `turn_kind`), and the class itself
-    /// rides on the turn (W2-R1).
+    /// rides on the turn.
     fn push_classified_frame(&mut self, frame: TransportFrame) -> Result<(), AdapterError> {
         let classified = frames::classify(&frame);
         let timestamp = classified.seal.seal_ts.clone();
@@ -1123,7 +1121,7 @@ impl<'a> Assembly<'a> {
     ) -> Result<(), AdapterError> {
         let payload = event_or_payload.get("payload").unwrap_or(event_or_payload);
         // Every compaction record is one context epoch of THIS conversation
-        // (W2-R1): the boundary is recorded even when no history is replayed.
+        // the boundary is recorded even when no history is replayed.
         let trigger = string_at(payload, &["reason"])
             .map_or_else(Known::unknown, |value| Known::value(value.to_owned()));
         let mut epoch = ContextEpochRef {
@@ -2245,7 +2243,7 @@ mod tests {
         );
     }
 
-    /// Finding (P2-03): the session join let `MixedCandidate` outrank
+    /// The session join let `MixedCandidate` outrank
     /// `Unattributed`, so an ordinary branch switch in one checkout erased a
     /// window whose evidence this host could not place — and handed the
     /// session the one status that no longer refuses attribution.
@@ -2538,7 +2536,7 @@ mod tests {
             vec![None, Some(fleet_str.as_str()), None],
             "the resolved repo identity rides the non-canonical field"
         );
-        // Finding (P2-02): every recorded cwd is `olive`, so a session verdict
+        // Every recorded cwd is `olive`, so a session verdict
         // read from `cwd` alone called this one checkout with no drift.
         assert_eq!(
             model.scope_status(),
@@ -2771,7 +2769,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "private operator fixture; run explicitly for C2 performance proof"]
+    #[ignore = "requires an external performance fixture"]
     fn private_large_rollout_stays_below_two_seconds_and_stable() {
         let path = Path::new(
             "/Users/user/.codex/sessions/2026/04/10/rollout-2026-04-10T17-42-48-fade4d2d-0000-7000-8000-37cf7ec7a51d.jsonl",

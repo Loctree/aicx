@@ -1,6 +1,6 @@
 //! Invariant validator. Projection is possible only through [`ValidatedSession`].
 //!
-//! W1-T5 contract: a model with `turns = []` is not a valid session. It used
+//! contract: a model with `turns = []` is not a valid session. It used
 //! to validate (silent empty success — grok `fac599d8`, every adapter's
 //! metadata-only path). Now it is `Err` carrying
 //! [`RefusalReason::EmptyConversation`] with the coverage evidence. The
@@ -65,12 +65,12 @@ impl ValidatedSession {
         }
     }
 
-    /// Provider-tagged conversation identity (W2-R1).
+    /// Provider-tagged conversation identity.
     pub fn conversation(&self) -> &super::model::ProviderConversationRef {
         &self.model.conversation
     }
 
-    /// Bytes-level snapshot identity (W2-R1).
+    /// Bytes-level snapshot identity.
     pub fn snapshot(&self) -> &super::model::SourceSnapshotRef {
         &self.model.snapshot
     }

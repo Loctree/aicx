@@ -1,12 +1,11 @@
 # Releases and Distribution
 
-GitHub Releases are the user-facing binary release lane for `aicx`. The source
-registry, npm wrapper, and Homebrew are secondary distribution surfaces; none
-of them replaces the signed GitHub asset set.
+The npm packages contain the same binaries as the signed GitHub Release.
+Use the release archives directly when npm is unavailable.
 
 `Cargo.toml` owns the semantic version. `CHANGELOG.md` owns release notes.
 `tools/release_sync.py` keeps maintainer tag examples and npm manifests aligned
-with that version. The stranger install blocks in `README.md` and below stay
+with that version. The installation instructions in `README.md` and below stay
 unpinned, so they keep installing the current published release instead of the
 workspace version, which can be ahead of GitHub and npm.
 
@@ -59,22 +58,14 @@ in-process GGUF embeddings (`native-embedder` → `llama-cpp-2`) ship on all fou
 Both Linux legs use `cargo zigbuild` against the glibc 2.28 floor. Windows
 alone drops `native-embedder` (see below).
 
-The signed Windows leg runs on the operator-owned `windows-pc` runner because
-that host owns the release GPG key. Cargo is serialized there with
-`CARGO_BUILD_JOBS=1`, and that target overrides full cross-crate LTO with
-`CARGO_PROFILE_RELEASE_LTO=false`. Serialization prevents concurrent compiler
-pressure; disabling LTO prevents the final single `rustc` link from exhausting
-the host by itself. Release `opt-level=3` and stripping remain enabled. The
-hosted Windows merge gate remains the clean-machine proof that the same MSVC
-source and bundle path compile independently of the signing host.
-
-Do not revive the removed unsigned/musl archive lane. Adding a platform means
-updating the build matrix, installer, npm metadata checks, documentation, and
-cold-install smoke as one release-contract change.
+The Windows job uses MSVC and builds with `app,cloud-embedder` and
+default features disabled. The Linux releases require glibc. Adding a
+platform requires updating the build matrix, installer, npm metadata,
+documentation and cold-install checks together.
 
 ## User Install
 
-Strangers install the current published build. Leave the release tag unset so
+To install the current published build, leave the release tag unset so
 the installer resolves the latest GitHub Release. The `install.sh` URL below
 is only the bootstrap script; the binaries come from that release.
 
@@ -110,7 +101,7 @@ source. It is not proof that a tagged binary release works.
 Prepare and inspect the release on the candidate branch:
 
 ```bash
-make release-prepare VERSION=0.12.0
+make release-prepare VERSION=patch
 make release-check
 git diff --check
 ```
@@ -191,14 +182,14 @@ worked example of the asset names. A machine install uses the User Install
 section, which tracks the latest GitHub Release.
 
 ```bash
-curl -fsSLO https://github.com/Loctree/aicx/releases/download/v0.12.0/loctree-release-pubkey.asc
-curl -fsSLO https://github.com/Loctree/aicx/releases/download/v0.12.0/aicx-v0.12.0-aarch64-apple-darwin-slim.zip
-curl -fsSLO https://github.com/Loctree/aicx/releases/download/v0.12.0/aicx-v0.12.0-aarch64-apple-darwin-slim.zip.sha256
-curl -fsSLO https://github.com/Loctree/aicx/releases/download/v0.12.0/aicx-v0.12.0-aarch64-apple-darwin-slim.zip.asc
-shasum -a 256 -c aicx-v0.12.0-aarch64-apple-darwin-slim.zip.sha256
+curl -fsSLO https://github.com/Loctree/aicx/releases/download/v0.17.5/loctree-release-pubkey.asc
+curl -fsSLO https://github.com/Loctree/aicx/releases/download/v0.17.5/aicx-v0.17.5-aarch64-apple-darwin-slim.zip
+curl -fsSLO https://github.com/Loctree/aicx/releases/download/v0.17.5/aicx-v0.17.5-aarch64-apple-darwin-slim.zip.sha256
+curl -fsSLO https://github.com/Loctree/aicx/releases/download/v0.17.5/aicx-v0.17.5-aarch64-apple-darwin-slim.zip.asc
+shasum -a 256 -c aicx-v0.17.5-aarch64-apple-darwin-slim.zip.sha256
 gpg --import loctree-release-pubkey.asc
-gpg --verify aicx-v0.12.0-aarch64-apple-darwin-slim.zip.asc \
-  aicx-v0.12.0-aarch64-apple-darwin-slim.zip
+gpg --verify aicx-v0.17.5-aarch64-apple-darwin-slim.zip.asc \
+  aicx-v0.17.5-aarch64-apple-darwin-slim.zip
 ```
 
 On macOS, also verify the extracted binaries and notarization:
@@ -235,7 +226,7 @@ one runner even though a later install succeeds.
 
 Windows ZIP extraction is pinned to `%SystemRoot%\System32\tar.exe`. An
 unqualified `tar` is not a portable Windows contract: Git Bash can put GNU tar
-first on `PATH`, and GNU tar does not extract the release ZIP. The installer
+first on `PATH`, and GNU tar does not extract the release ZIP. The npm packaging script
 validates the system extractor path and invokes it directly without a shell;
 PowerShell and CI therefore exercise the same native Windows path.
 
@@ -257,14 +248,11 @@ complete. The workflow checks the five release archive names and their
 checksums, validates package metadata, publishes platform packages first, then
 the wrapper. See `distribution/npm/PUBLISHING.md`.
 
-The crates.io lane is source/library distribution for library consumers.
-`cargo install aicx` follows that registry. A GitHub Release does not move it.
+## Publishing Rust crates
 
-That lag is not a manifest defect. Workspace crates version-track `Cargo.toml`,
-none set `publish = false`, and none use git-only dependencies.
-`.github/workflows/release.yml` publishes the signed GitHub Release and then
-calls `npm-publish.yml`. It never runs `cargo publish`. Nothing in CI will
-move the registry forward.
+The GitHub Release workflow publishes binary assets and starts the npm
+workflow. Publishing the Rust libraries to crates.io is a separate step.
+`cargo install aicx` uses that registry's version.
 
 Catching crates.io up to the version in `Cargo.toml` is a maintainer action
 from that commit, with a crates.io API token for an owner:

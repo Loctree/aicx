@@ -549,7 +549,7 @@ const HYBRID_CURRENT_POINTER_FILE_NAME: &str = "CURRENT";
 const HYBRID_GENERATION_RETAIN: usize = 2;
 
 /// Root of the hybrid retrieval area for a project bucket
-/// (`indexed/<bucket>/hybrid`). Generations live below it; legacy pre-W2-03
+/// (`indexed/<bucket>/hybrid`). Generations live below it; legacy pre-
 /// stores keep their artifacts directly at this root.
 pub fn hybrid_root_dir(project: Option<&str>) -> Result<PathBuf> {
     let path = index_path(project)?;
@@ -2051,7 +2051,7 @@ pub fn write_index_with_options(
         }
     }
 
-    // Bug A1: `materialize_hybrid_index` does a full, destructive tantivy
+    // `materialize_hybrid_index` does a full, destructive tantivy
     // rebuild on every call. Skip it when this incremental run added nothing
     // and the committed manifest still matches the embedder — keeps the
     // last-good hybrid index queryable and avoids the 98%-CPU / 12-min
@@ -2161,7 +2161,7 @@ fn distance_from_label(distance: &str) -> Result<aicx_retrieve::Distance> {
 /// Build one complete hybrid generation from the committed semantic index and
 /// publish it atomically.
 ///
-/// W2-03 contract — one dense payload per generation:
+/// contract — one dense payload per generation:
 /// - vectors are materialized exactly once, into the versioned mmap artifact
 ///   ([`aicx_retrieve::MMAP_DENSE_PAYLOAD_FILE_NAME`]); the legacy
 ///   `dense_brute_force.ndjson` twin is never written,
@@ -2431,7 +2431,7 @@ pub(crate) fn decide_hybrid_materialization(
 
 /// Pure decision: should `materialize_hybrid_index` be SKIPPED on this run?
 ///
-/// Bug A1: `materialize_hybrid_index` triggers a full tantivy lexical rebuild
+/// `materialize_hybrid_index` triggers a full tantivy lexical rebuild
 /// (`remove_dir_all` + reindex of every doc) and is otherwise called
 /// unconditionally after each dense commit — so a no-op incremental run
 /// (zero new chunks) needlessly burns CPU and tears down the last-good

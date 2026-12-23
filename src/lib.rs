@@ -113,9 +113,7 @@ pub mod search_eval;
 /// Doctor sees names and presence only; values stay inside the loader callback.
 #[cfg(feature = "app")]
 pub mod secrets_file;
-/// Deterministic locate-before-parse session catalog (C1L line). Registered
-/// here for the CLI extraction dispatch; final shared runtime wiring stays
-/// with the C5X cut.
+/// Locate sessions by header before parsing their bodies.
 pub mod session_catalog;
 pub mod sessions;
 #[cfg(feature = "app")]

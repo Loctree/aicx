@@ -26,7 +26,7 @@ golden. Any command failure or exact/heuristic field mismatch fails the gate.
 byte snapshots. The `normative_fields.toml` remains the ownership authority.
 This harness may consume it but must not change it.
 
-Fixtures are small synthetic sessions. The private benchmark rollout is used
-in place by `tools/bench_single_session.sh` and must never appear here.
-
-Set TRANSCRIPT_BUILDER_ROOT to the directory containing the donor executable for live comparisons.
+The fixtures are synthetic. For a live comparison, set
+`TRANSCRIPT_BUILDER_ROOT` to the directory containing the reference
+executable before running `--all`. To measure parsing performance, use
+`tools/bench_single_session.sh` with a local input outside the repository.

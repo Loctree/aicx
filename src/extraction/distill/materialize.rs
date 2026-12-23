@@ -1,18 +1,6 @@
-//! card.v3: materialization of the lane distillate on the INDEX document.
-//!
-//! Architectural decision (W2-02, 2026-09-18, signed: claude): the live card
-//! surface of aicx is the per-session index document (`source_index` →
-//! tantivy `metadata_json`), not the legacy chunk store — `write_chunks_to_dir`
-//! has no runtime callers, so materializing v3 there would decorate a dead
-//! surface. `card.v3` therefore means: the index document's metadata carries
-//! a `distill` block plus flat filterable scalars, and `card_schema` names
-//! the version. Documents indexed before this cut (or reused from the
-//! incremental cache) stay v2 until their session is re-parsed — coverage is
-//! REPORTED, never faked (Design Contract: „jawnie, zamiast udawać pełnię").
-//!
-//! One implementation, two consumers: this module and `extraction::brief`
-//! both read the same [`SegmentDistillate`] values from the same
-//! [`LaneRegistry`] — search and `--brief` cannot drift apart.
+//! Store card.v3 data in the per-session search document. The `distill`
+//! metadata block and filter scalars come from the same registry used by
+//! `--brief`. Existing v2 documents remain readable until the next parse.
 
 use aicx_parser::engine::SessionModel;
 use serde_json::{Value, json};
@@ -37,8 +25,7 @@ pub fn session_distillates(model: &SessionModel) -> Vec<SegmentDistillate> {
 ///
 /// Flat scalars exist because the tantivy adapter's `filter_matches` is a
 /// generic equality over top-level metadata keys — `has_decisions: "true"`
-/// is filterable today without any adapter or schema-version change (and
-/// therefore without the full-reindex Founder button).
+/// can be filtered without changing the adapter or forcing a reindex.
 pub fn index_metadata(distillates: &[SegmentDistillate]) -> IndexDistillate {
     let mut decisions = Vec::new();
     let mut gates = Vec::new();

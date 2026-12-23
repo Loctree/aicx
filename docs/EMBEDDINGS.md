@@ -1,29 +1,15 @@
-# AICX Native Embeddings
+# Native embeddings
 
-> Foundation layer for Vibecrafted products: local, explicit, portable
-> embeddings without turning every install into a multi-GB surprise.
+To include semantic matches in search, configure an embedding model and run
+`aicx index --semantic`. A native GGUF model requires a build with
+`native-embedder` and a local model file. Installing the standard CLI does
+not download model weights. See the [indexing guide](semantic-memory.md)
+for migration and reuse.
 
-## Product Truth
+## Rust library
 
-AICX now treats the native embedder as its first-choice local embedding path,
-not as a fallback behind rust-memex.
-
-The split is:
-
-- **AICX** owns the canonical corpus, steering surfaces, MCP front door, and a
-  reusable local embedding library.
-- **Roost/rust-memex** owns the advanced retrieval/operator plane: heavier
-  provider routing, richer indexing, and premium retrieval workflows.
-
-This removes the old schizophrenia where AICX pretended to be rust-memex while also
-depending on rust-memex internals for the same job.
-
-## Library Boundary
-
-The reusable code lives in `crates/aicx-embeddings`.
-
-`aicx` re-exports it under `aicx::embedder::*` for compatibility, but
-rust-memex can depend on the smaller crate directly later:
+Use `crates/aicx-embeddings` in a Rust application to load a configured
+embedding engine.
 
 ```rust
 use aicx_embeddings::{EmbeddingConfig, EmbeddingEngine};
@@ -34,7 +20,7 @@ let vector = engine.embed("hello local retrieval")?;
 
 Core API:
 
-- `LocalEmbeddingProvider` — minimal provider trait for future rust-memex adaptation.
+- `LocalEmbeddingProvider` — provider interface.
 - `EmbeddingEngine` — backend-hiding runtime wrapper.
 - `EmbeddingConfig` — env/config-driven model selection.
 - `EmbeddingModelInfo` — model id, backend, dimension, profile, source.
@@ -42,14 +28,6 @@ Core API:
 ## Backend
 
 The production backend is GGUF through `llama-cpp-2`.
-
-Why GGUF:
-
-- quantized model files are dramatically smaller than fp16 safetensors
-- one model file is easier to hydrate, verify, and cache
-- llama.cpp already exposes pooled embeddings for BERT/F2LLM-style GGUF models
-- Codescribe's Candle path is a good architectural precedent, but it was built
-  for MiniLM/BERT safetensors, not for the F2LLM quant line
 
 Runtime details:
 
@@ -91,12 +69,9 @@ instead of trying to load an incompatible safetensors snapshot as GGUF.
 
 ## Feature Flags
 
-Default AICX builds stay lean.
-
-```bash
-cargo build --release
-cargo build --release --features native-embedder
-```
+The default workspace build includes the native and cloud embedders.
+The Windows release includes only the cloud backend. The macOS and Linux
+releases also support local GGUF files.
 
 Feature mapping:
 
@@ -104,13 +79,14 @@ Feature mapping:
 - `native-embedder-metal` — enables the crate's Metal feature for macOS builds
 - `native-embedder-openmp` — enables OpenMP when the target has a known-good toolchain
 
-The `llama-cpp-2` dependency is pinned at `0.1.145` and uses
+The `llama-cpp-2` dependency uses
 `default-features = false` to avoid accidental OpenMP/linker surprises in the
 portable path.
 
 ## Config
 
-`~/.aicx/embedder.toml` is the AICX native embedder config.
+Use the `[native_embedder]` section of your AICX configuration.
+The installer can also write `~/.aicx/embedder.toml`.
 
 Recommended shape:
 
@@ -153,30 +129,23 @@ Persistent AICX root relocation:
 home = "~/aicx"
 ```
 
-When `AICX_HOME` is unset, AICX reads bootstrap `~/.aicx/config.toml` first
-only to discover `[storage].home`. The runtime root then becomes
-`$home/store`, `$home/indexed`, `$home/state`, and `$home/embeddings`.
-This avoids typing `AICX_HOME=...` for every command while keeping env as the
-explicit override.
+When `AICX_HOME` is unset, AICX reads `~/.aicx/config.toml` to discover `[storage].home`. The catalog, cached extracts and search
+index are stored under that directory. The default generation pointer is
+`~/.aicx/indexed/_all/hybrid/CURRENT`.
 
-Installer UX:
+To select a home during installation, choose one of the following.
 
 ```bash
-bash install.sh --pick-home
-# or non-interactive:
-bash install.sh --aicx-home="$HOME/.aicx"
+AICX_INSTALL_MODE=release bash install.sh --pick-home
+AICX_INSTALL_MODE=release bash install.sh --aicx-home="$HOME/.aicx"
 ```
-
-The default root remains `~/.aicx`, so the default semantic index remains
-`~/.aicx/indexed/_all/embeddings.ndjson`. Picking a custom AICX home moves the
-same layout under that root: `<AICX_HOME>/indexed/_all/embeddings.ndjson`.
 
 Useful env vars:
 
 | Variable | Effect |
 |---|---|
 | `AICX_EMBEDDER_CONFIG` | explicit config file |
-| `AICX_EMBEDDER_PROFILE` | `base`, `dev`, `premium`, or `max` (`4b`) |
+| `AICX_EMBEDDER_PROFILE` | `base`, `dev`, `premium`, `large` (`4b`), or `max` (`8b`) |
 | `AICX_EMBEDDER_PATH` | explicit `.gguf` file or directory |
 | `AICX_EMBEDDER_REPO` | HF repo override |
 | `AICX_EMBEDDER_FILENAME` | exact GGUF file in the repo |
@@ -195,24 +164,25 @@ Install does not silently download a model.
 Interactive picker:
 
 ```bash
-bash install.sh --pick-embedder
+AICX_INSTALL_MODE=release bash install.sh --pick-embedder
 # Non-interactive profile selection (model download remains explicit):
 AICX_INSTALL_MODE=release bash install.sh --with-embeddings=max
-# Equivalent: --with-embeddings=4b or --embedder-profile=max
+# For the smaller 4B model, select --with-embeddings=large instead.
 ```
 
-Manual hydration:
+To download weights with the Hugging Face CLI, run only the command for
+your selected profile.
 
 ```bash
 hf download mradermacher/F2LLM-v2-0.6B-GGUF F2LLM-v2-0.6B.Q4_K_M.gguf
 hf download mradermacher/F2LLM-v2-1.7B-GGUF F2LLM-v2-1.7B.Q4_K_M.gguf
 hf download mradermacher/F2LLM-v2-1.7B-GGUF F2LLM-v2-1.7B.Q6_K.gguf
 hf download Codefuse-AI/F2LLM-v2-4B-GGUF F2LLM-v2-4B.Q4_K_M.gguf
+hf download Codefuse-AI/F2LLM-v2-8B-GGUF F2LLM-v2-8B.Q4_K_M.gguf
 ```
 
-Changing from a 1024/2048-dimensional profile to Max requires rebuilding the
-semantic index with the selected model. Existing vectors cannot be mixed with
-2560-dimensional vectors.
+Changing models or vector dimensions requires rebuilding the semantic
+index. Large uses 2,560 dimensions and Max uses 4,096.
 
 Lookup paths:
 
@@ -224,52 +194,13 @@ Lookup paths:
 - `~/.aicx/embeddings`
 - `~/.aicx/embeddings/hub`
 
-## Hybrid Generations — One Dense Payload
+## Published files
 
-Hybrid retrieval artifacts are generation-scoped and the dense
-vectors are materialized exactly once per generation.
-
-Layout under each bucket:
-
-```text
-<AICX_HOME>/indexed/<bucket>/embeddings.ndjson        # canonical committed semantic index (build source)
-<AICX_HOME>/indexed/<bucket>/hybrid/
-├── CURRENT                                           # pointer file naming the published generation
-└── generations/<generation>/
-    ├── tantivy_lex/                                  # lexical index
-    ├── dense.exact_mmap_v1.bin                       # THE dense payload (aicx.dense.exact_mmap.v1)
-    └── manifest.json                                 # generation authority, written last
-```
-
-Contract:
-
-- **One dense payload per generation.** Vectors are written once, into the
-  versioned mmap artifact. The old `hybrid/dense_brute_force.ndjson` twin
-  (a near-copy of `embeddings.ndjson`, 15 GB + 15 GB on the live `_all`
-  bucket) is never written by new builds; existing copies remain on disk as
-  migration read input only.
-- **Manifest last, pointer flip publishes.** A build writes lexical and dense
-  payloads first, `manifest.json` after them, and only then atomically
-  renames the `CURRENT` pointer. A build killed at any earlier boundary
-  leaves an unreferenced generation directory; readers keep resolving the
-  previous complete generation. Incomplete directories are quarantinable and
-  never alter current-generation resolution.
-- **Manifest binds the payload.** `manifest.json` carries the generation id,
-  the blake3 source hash of the committed semantic index, embedder model /
-  url hash / dimension / distance, dense kind + row count, and the lexical
-  commit id + doc count. Validation rejects drift on source, model,
-  dimension, distance, lexical generation, and partial-build divergence
-  (kind or count mismatch between manifest and artifacts).
-- **Legacy stores migrate on the next full build.** A bucket without a
-  `CURRENT` pointer resolves to the legacy root layout for reads; the next
-  `aicx index` full rebuild materializes a single-payload generation and
-  publishes it. No index files are deleted by the migration.
-
-After a successful pointer flip, AICX keeps the live complete generation and
-one complete rollback, then prunes older complete generations. Interrupted
-directories without `manifest.json` stay quarantined because an active writer
-may still own them; an offline cleanup must stop all AICX writers before
-removing those directories.
+`<AICX_HOME>/indexed/_all/hybrid/CURRENT` identifies the active generation.
+The generation directory contains the Tantivy index and `manifest.json`.
+When semantic indexing is enabled, it also contains `dense.exact_mmap_v1.bin`.
+Use `aicx index status` to inspect readiness. See the
+[home layout](AICX_HOME_LAYOUT.md) for retention and recovery.
 
 ## Testing
 
@@ -281,9 +212,3 @@ cargo test -p aicx --features native-embedder --test native_embedder
 
 The integration test self-skips when the configured GGUF model is not present
 in the local cache, so the command is safe on clean CI runners.
-
-## Credits
-
-Codescribe proved the in-process local model shape is comfortable in Rust.
-AICX keeps that architectural lesson but switches the production model format
-to GGUF because quantized F2LLM is the sharper distribution path here.

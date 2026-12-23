@@ -102,16 +102,9 @@ The normative case is Claude `queue-operation`:
 - Empty bodies and `<task-notification` heads are harness chatter, not input.
   `remove` / `dequeue` / `popAll` repeat text `enqueue` already carried.
 
-**Why this is normative and not a projection-layer nicety:** a message the
-operator submits while a turn is running exists in the JSONL *only* as this
-record. The harness writes a `type:"user"` row only for what it delivers
-between turns, so a mid-turn submission that is interrupted or superseded
-never becomes one. Dropping the body therefore loses literal operator input
-permanently and silently — the loss class is invisible to coverage, because
-the record was faithfully consumed.
-
-Two dedupe layers keep the projection from doubling a message, both observed
-on live sessions:
+A message submitted while a turn is running may exist only in the enqueue
+record. If delivery is interrupted, no later user row is guaranteed.
+Account for the message at enqueue time and deduplicate it in two cases.
 
 1. the same text enqueued more than once (interrupt, then re-submit) — the
    first enqueue is the message;
@@ -135,11 +128,9 @@ A unit over its bound terminates as `skipped(oversized)` with full evidence
 `oversized_unit` warning — the same contract for a line, a document and a
 nested block. The reader hashes the whole unit and keeps at most the bound.
 
-The rule this encodes: **an oversized unit costs exactly itself.** A whole-file
-Gemini session is one physical unit however large it is, so applying the line
-bound to it made one 298 MB tool result refuse a 39-message conversation as
-`Fatal`. The document bound admits the file; the adapter then bounds the
-nested blocks and drops only the one that is over. Concretely, for Gemini:
+For a Gemini session stored as one JSON document, the document bound
+applies to the file. The adapter then applies the smaller limit to nested
+blocks so one oversized tool result can be skipped independently.
 
 - an oversized `toolCalls[i]` (or `parts[i]`) is skipped under the locator it
   would have consumed under (`<ordinal>:blk:<msg*1000+i+1>`), and the parent

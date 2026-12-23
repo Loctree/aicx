@@ -8,6 +8,17 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 hook="$root/tools/git-hooks/commit-msg"
 prepare="$root/tools/git-hooks/prepare-commit-msg"
 
+# Enable session measurements only in the opt-in cases below.
+test_dir="$(mktemp -d)"
+trap 'rm -rf "$test_dir"' EXIT
+cd "$test_dir"
+unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+test_config="$test_dir/gitconfig"
+export GIT_CONFIG_GLOBAL="$test_config" GIT_CONFIG_NOSYSTEM=1
+git init -q
+git config --file "$test_config" aicx.sessionTrailers true
+git config --file "$test_config" aicx.sample.email sample@example.invalid
+
 # Measurement env must not leak from the shell running the test into the
 # hooks. An inherited CODEX_THREAD_ID or a live `aicx` would rewrite fixtures.
 hook_env() {
@@ -42,7 +53,7 @@ hook_env() {
         VC_SESSION_PID=0 \
         VC_GIT_VERSION= \
         VC_COMMIT_CLEANUP= \
-        GIT_CONFIG_GLOBAL=/dev/null \
+        GIT_CONFIG_GLOBAL="$test_config" \
         GIT_CONFIG_SYSTEM=/dev/null \
         GIT_CONFIG_NOSYSTEM=1 \
         PATH="/usr/bin:/bin" \
@@ -58,7 +69,7 @@ pass() {
     printf '%s\n' "$body" >"$tmp"
     if ! hook_env "$hook" "$tmp" >/dev/null 2>&1; then
         printf 'FAIL accept: %s\n' "$name" >&2
-        "$hook" "$tmp" >&2 || true
+        hook_env "$hook" "$tmp" >&2 || true
         rm -f "$tmp"
         exit 1
     fi
@@ -89,15 +100,15 @@ reject() {
 
 # --- validator: accepted shapes -------------------------------------------
 
-pass human-void "$(
+pass human-configured "$(
     cat <<'EOF'
-[maciej/manual] feat: Skip session re-scan during install
+[sample/manual] feat: show plot totals
 
-Install no longer runs aicx all -H 10000.
+Group orchard rows by plot in the daily report.
 
-Authored-By: maciej <void@div0.space>
+Authored-By: sample <sample@example.invalid>
 session_id: fa000001-0000-7000-8000-000000000001
-time: 2026-08-18T21:16:04+02:00
+time: 2020-08-18T21:16:04+02:00
 runtime: vibecrafted
 EOF
 )"
@@ -110,7 +121,7 @@ Why this commit exists.
 
 Authored-By: codex <agents@vetcoders.io>
 session_id: fa000001-0000-7000-8000-000000000001
-time: 2026-06-04T14:08:27-06:00
+time: 2020-06-04T14:08:27-06:00
 runtime: iterm2
 EOF
 )"
@@ -124,7 +135,7 @@ Why this commit exists.
 
 Authored-By: claude <agents@vetcoders.io>
 session_id: fa000001-0000-7000-8000-000000000001
-time: 2026-06-04T14:08:27-06:00
+time: 2020-06-04T14:08:27-06:00
 runtime: iterm2
 session_pid: 35432
 EOF
@@ -138,7 +149,7 @@ Why this commit exists.
 
 Authored-By: codex <agents@vetcoders.io>
 session_id: fa000001-0000-7000-8000-000000000001
-time: 2026-06-04T20:08:27Z
+time: 2020-06-04T20:08:27Z
 runtime: github-actions
 EOF
 )"
@@ -148,7 +159,7 @@ EOF
 # A derivable mailbox is a measurement, so the generator corrects it and the
 # validator then accepts the file. What stays a rejection is a human lane
 # whose address cannot be derived (agent name + runtime manual).
-reject human-lane-underivable-mailbox "$(
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.email GIT_CONFIG_VALUE_0=agents@vetcoders.io reject human-lane-underivable-mailbox "$(
     cat <<'EOF'
 [codex/manual] feat: describe the change
 
@@ -156,7 +167,7 @@ Why this commit exists.
 
 Authored-By: codex <agents@vetcoders.io>
 session_id: fa000001-0000-7000-8000-000000000001
-time: 2026-06-04T14:08:27-06:00
+time: 2020-06-04T14:08:27-06:00
 runtime: iterm2
 EOF
 )" "human lane"
@@ -169,13 +180,13 @@ Why this commit exists.
 
 Authored-By: codex <agents@vetcoders.io>
 session_id: fa000001-0000-7000-8000-000000000001
-time: 2026-06-04T14:08:27-06:00
-timestamp: 2026_0604_1408_MDT
+time: 2020-06-04T14:08:27-06:00
+timestamp: 2020_0604_1408_MDT
 runtime: iterm2
 EOF
 )" "legacy"
 
-# The fleet agreed on one write-path time key. Legacy keys are named in the
+# Only one time key is allowed. Legacy keys are named in the
 # error so the author is told how to migrate, not merely that they failed.
 reject legacy-timestamp-key "$(
     cat <<'EOF'
@@ -185,7 +196,7 @@ Why this commit exists.
 
 Authored-By: codex <agents@vetcoders.io>
 session_id: fa000001-0000-7000-8000-000000000001
-timestamp: 2026_0604_1408_MDT
+timestamp: 2020_0604_1408_MDT
 runtime: iterm2
 EOF
 )" "legacy"
@@ -198,7 +209,7 @@ Why this commit exists.
 
 Authored-By: codex <agents@vetcoders.io>
 session_id: fa000001-0000-7000-8000-000000000001
-date: 2026-06-04T15:36:27 MDT
+date: 2020-06-04T15:36:27 MDT
 runtime: iterm2
 EOF
 )" "legacy"
@@ -214,7 +225,7 @@ Why this commit exists.
 
 Authored-By: claude <agents@vetcoders.io>
 session_id: fa000001-0000-7000-8000-000000000001
-time: 2026-06-04T14:08:27-06:00
+time: 2020-06-04T14:08:27-06:00
 runtime: iterm2
 session_pid: not-a-pid
 EOF
@@ -232,17 +243,15 @@ fi
 rm -f "$tmp" "$err"
 printf 'ok reject: session-pid-not-numeric\n'
 
-# A legacy trailer must not be mistaken for an explanatory body. Before the
-# fleet agreed on `time:`, an unrecognized key counted as body text and let a
-# bodyless commit through the one check vc-trust calls decisive.
+# Legacy trailers must never satisfy the body requirement.
 reject legacy-trailer-is-not-a-body "$(
     cat <<'EOF'
 [codex/interactive] chore: describe the change
 
 Authored-By: codex <agents@vetcoders.io>
 session_id: fa000001-0000-7000-8000-000000000001
-timestamp: 2026_0604_1408_MDT
-date: 2026-06-04T15:36:27 MDT
+timestamp: 2020_0604_1408_MDT
+date: 2020-06-04T15:36:27 MDT
 runtime: iterm2
 EOF
 )" "explanatory body"
@@ -281,15 +290,15 @@ expect_absent() {
     printf 'ok generator: %s\n' "$name"
 }
 
-real_session="fa000001-0000-7000-8000-000000000001"
+sample_session="fa000001-0000-7000-8000-000000000001"
 subject_agent='[codex/interactive] chore: describe the change'
-subject_human='[maciej/manual] feat: describe the change'
+subject_human='[sample/manual] feat: describe the change'
 
 out="$(gen "$subject_agent
 
-Why this commit exists." CODEX_SESSION_ID="$real_session" VC_SESSION_PID=0)"
+Why this commit exists." CODEX_SESSION_ID="$sample_session" VC_SESSION_PID=0)"
 expect_line fills-agent-mailbox "$out" "Authored-By: codex <agents@vetcoders.io>"
-expect_line fills-session-id "$out" "session_id: $real_session"
+expect_line fills-session-id "$out" "session_id: $sample_session"
 expect_line fills-time-key "$out" "time: "
 expect_absent no-legacy-key "$out" "timestamp: "
 
@@ -300,8 +309,8 @@ out="$(gen "$subject_agent
 Why this commit exists.
 
 session_id: 00000000-0000-4000-8000-deadbeef0000" \
-    CODEX_SESSION_ID="$real_session" VC_SESSION_PID=0)"
-expect_line measured-overwrites-claim "$out" "session_id: $real_session"
+    CODEX_SESSION_ID="$sample_session" VC_SESSION_PID=0)"
+expect_line measured-overwrites-claim "$out" "session_id: $sample_session"
 expect_absent measured-drops-stale-claim "$out" "deadbeef0000"
 
 # ...but an unmeasurable value never invents one and never destroys a declaration
@@ -312,7 +321,7 @@ Why this commit exists.
 
 session_id: fa000001-0000-7000-8000-000000000001" \
     PATH=/usr/bin:/bin CLAUDE_CODE_SESSION_ID= CODEX_SESSION_ID= ATUIN_SESSION= VC_SESSION_PID=0)"
-expect_line unmeasured-keeps-declaration "$out" "session_id: $real_session"
+expect_line unmeasured-keeps-declaration "$out" "session_id: $sample_session"
 
 out="$(gen "$subject_agent
 
@@ -323,8 +332,8 @@ expect_absent unmeasured-invents-nothing "$out" "session_id:"
 # The human lane keeps a human address; the generator must not force agents@.
 out="$(gen "$subject_human
 
-Why this commit exists." CLAUDE_CODE_SESSION_ID="$real_session" CODEX_THREAD_ID="$real_session" VC_SESSION_PID=0)"
-expect_line human-lane-keeps-human-mailbox "$out" "Authored-By: maciej <void@div0.space>"
+Why this commit exists." CLAUDE_CODE_SESSION_ID="$sample_session" CODEX_THREAD_ID="$sample_session" VC_SESSION_PID=0)"
+expect_line human-lane-keeps-human-mailbox "$out" "Authored-By: sample <sample@example.invalid>"
 expect_absent human-lane-ignores-agent-session "$out" "session_id:"
 
 # A human commit must never inherit an agent's transcript. With no session in
@@ -340,13 +349,13 @@ expect_absent human-lane-never-borrows-agent-session "$out" "session_id:"
 # just because that variable is also exported.
 out="$(gen "$subject_agent
 
-Why this commit exists." CODEX_SESSION_ID="$real_session" CODEX_PID=222 CLAUDE_PID=111 VC_SESSION_PID=1)"
+Why this commit exists." CODEX_SESSION_ID="$sample_session" CODEX_PID=222 CLAUDE_PID=111 VC_SESSION_PID=1)"
 expect_line session-pid-matches-subject "$out" "session_pid: 222"
 expect_absent session-pid-ignores-other-agent "$out" "session_pid: 111"
 
 out="$(gen "$subject_agent
 
-Why this commit exists." CODEX_SESSION_ID="$real_session" CLAUDE_PID=35432 VC_SESSION_PID=1)"
+Why this commit exists." CODEX_SESSION_ID="$sample_session" CLAUDE_PID=35432 VC_SESSION_PID=1)"
 expect_absent session-pid-omits-unmatched "$out" "session_pid:"
 
 # The opt-out removes a pid already in the message. An enabled toggle with no
@@ -355,7 +364,7 @@ out="$(gen "$subject_agent
 
 Why this commit exists.
 
-session_pid: 111" CODEX_SESSION_ID="$real_session" VC_SESSION_PID=0)"
+session_pid: 111" CODEX_SESSION_ID="$sample_session" VC_SESSION_PID=0)"
 expect_absent session-pid-off-clears-existing "$out" "session_pid:"
 
 out="$(gen "$subject_agent
@@ -363,7 +372,7 @@ out="$(gen "$subject_agent
 Why this commit exists.
 
 session_pid: 111" \
-    CODEX_SESSION_ID="$real_session" VC_SESSION_PID= \
+    CODEX_SESSION_ID="$sample_session" VC_SESSION_PID= \
     GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=vetcoders.sessionPid GIT_CONFIG_VALUE_0=FALSE)"
 expect_absent session-pid-git-bool-false "$out" "session_pid:"
 
@@ -371,7 +380,7 @@ out="$(gen "$subject_agent
 
 Why this commit exists.
 
-session_pid: 111" CODEX_SESSION_ID="$real_session" CLAUDE_PID=222 VC_SESSION_PID=1)"
+session_pid: 111" CODEX_SESSION_ID="$sample_session" CLAUDE_PID=222 VC_SESSION_PID=1)"
 expect_line session-pid-keeps-declaration-without-match "$out" "session_pid: 111"
 
 # Trailers must land as one compact block. (Git's own parser rejects the block
@@ -379,7 +388,7 @@ expect_line session-pid-keeps-declaration-without-match "$out" "session_pid: 111
 # and stable diffs.)
 tmp="$(mktemp)"
 printf '%s\n\nWhy this commit exists.\n' "$subject_agent" >"$tmp"
-hook_env CODEX_SESSION_ID="$real_session" CODEX_PID=35432 VC_SESSION_PID=1 \
+hook_env CODEX_SESSION_ID="$sample_session" CODEX_PID=35432 VC_SESSION_PID=1 \
     TERM_PROGRAM=iTerm.app \
     "$prepare" "$tmp" message >/dev/null 2>&1 || true
 if awk '/^Authored-By: /{inblock=1} inblock && !NF {found=1} END{exit !found}' "$tmp"; then
@@ -392,20 +401,20 @@ rm -f "$tmp"
 printf 'ok generator: trailer block is compact\n'
 
 # Git-generated subjects are commit-msg's business, not the generator's.
-out="$(gen "Merge branch 'main' into agent/example" CLAUDE_CODE_SESSION_ID="$real_session")"
+out="$(gen "Merge branch 'main' into agent/example" CLAUDE_CODE_SESSION_ID="$sample_session")"
 expect_absent merge-subject-untouched "$out" "Authored-By:"
 
 # What the generator writes must satisfy the validator it feeds.
 tmp="$(mktemp)"
 printf '%s\n\nWhy this commit exists.\n' "$subject_agent" >"$tmp"
-hook_env CODEX_SESSION_ID="$real_session" CODEX_PID=35432 VC_SESSION_PID=1 \
+hook_env CODEX_SESSION_ID="$sample_session" CODEX_PID=35432 VC_SESSION_PID=1 \
     TERM_PROGRAM=iTerm.app \
     "$prepare" "$tmp" message >/dev/null 2>&1 || true
-if ! hook_env CODEX_SESSION_ID="$real_session" CODEX_PID=35432 VC_SESSION_PID=1 \
+if ! hook_env CODEX_SESSION_ID="$sample_session" CODEX_PID=35432 VC_SESSION_PID=1 \
     TERM_PROGRAM=iTerm.app \
     "$hook" "$tmp" >/dev/null 2>&1; then
     printf 'FAIL generator: output rejected by validator\n' >&2
-    "$hook" "$tmp" >&2 || true
+    hook_env "$hook" "$tmp" >&2 || true
     rm -f "$tmp"
     exit 1
 fi
@@ -437,7 +446,7 @@ Why this commit exists.
 
 Authored-By: codex <agents@vetcoders.io>
 session_id: $other_id
-time: 2026-10-20T01:15:39+02:00
+time: 2020-10-20T01:15:39+02:00
 runtime: headless"
 replay_gen() {
     local tmp
@@ -453,7 +462,7 @@ git -C "$replay_repo" rev-parse HEAD >/dev/null 2>&1 || \
 git -C "$replay_repo" rev-parse HEAD >"$replay_repo/.git/CHERRY_PICK_HEAD"
 out="$(replay_gen)"
 expect_line replay-keeps-recorded-session "$out" "session_id: $other_id"
-expect_line replay-keeps-recorded-time "$out" "time: 2026-10-20T01:15:39+02:00"
+expect_line replay-keeps-recorded-time "$out" "time: 2020-10-20T01:15:39+02:00"
 expect_absent replay-does-not-measure-replayer "$out" "$thread_id"
 rm -f "$replay_repo/.git/CHERRY_PICK_HEAD"
 out="$(replay_gen)"
@@ -614,9 +623,9 @@ Why this commit exists.
 diff --git a/README.md b/README.md
 Co-Authored-By: Vendor <bot@openai.com>
 EOF
-hook_env CODEX_SESSION_ID="$real_session" TERM_PROGRAM=iTerm.app \
+hook_env CODEX_SESSION_ID="$sample_session" TERM_PROGRAM=iTerm.app \
     "$prepare" "$tmp" message >/dev/null 2>&1 || true
-if hook_env CODEX_SESSION_ID="$real_session" TERM_PROGRAM=iTerm.app \
+if hook_env CODEX_SESSION_ID="$sample_session" TERM_PROGRAM=iTerm.app \
     "$hook" "$tmp" >/dev/null 2>"$err"; then
     printf 'FAIL validator: commit -F patch excerpt hid a vendor footer\n' >&2
     rm -f "$tmp" "$tmp.vc-noneditor" "$err"
@@ -749,7 +758,7 @@ Authored-By: codex <agents@vetcoders.io>
 session_id: $other_id
 time: 2020-01-01T00:00:00Z
 runtime: github-actions" \
-    CODEX_SESSION_ID="$real_session" TERM_PROGRAM=iTerm.app VC_SESSION_PID=0)"
+    CODEX_SESSION_ID="$sample_session" TERM_PROGRAM=iTerm.app VC_SESSION_PID=0)"
 expect_line body-citation-survives "$out" "runtime: legacy-backend"
 expect_line measured-runtime-in-footer "$out" "runtime: iterm2"
 legacy_hits="$(printf '%s\n' "$out" | grep -c 'runtime: legacy-backend' || true)"
@@ -769,7 +778,7 @@ out="$(gen "$subject_agent
 Why this commit exists.
 
 runtime: github-actions" \
-    CLAUDE_CODE_SESSION_ID="$real_session" VC_SESSION_PID=0)"
+    CLAUDE_CODE_SESSION_ID="$sample_session" VC_SESSION_PID=0)"
 expect_line unmeasured-runtime-kept "$out" "runtime: github-actions"
 expect_absent unmeasured-runtime-not-invented "$out" "runtime: interactive"
 
@@ -792,9 +801,9 @@ out="$(gen "$subject_human
 
 Why this commit exists." \
     PATH="$fake_bin:/usr/bin:/bin" ATUIN_SESSION="$atuin_id" \
-    CLAUDE_CODE_SESSION_ID="$real_session" VC_SESSION_PID=0)"
+    CLAUDE_CODE_SESSION_ID="$sample_session" VC_SESSION_PID=0)"
 expect_line human-atuin-fallback "$out" "session_id: $atuin_id"
-expect_absent human-atuin-not-agent "$out" "$real_session"
+expect_absent human-atuin-not-agent "$out" "$sample_session"
 expect_absent human-atuin-not-aicx "$out" "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 rm -f "$fake_bin/aicx"
 rmdir "$fake_bin"
@@ -810,9 +819,9 @@ session_id: $other_id
 time: 2020-01-01T00:00:00Z
 runtime: github-actions
 Signed-off-by: Ada <ada@example.com>" \
-    CODEX_SESSION_ID="$real_session" TERM_PROGRAM=iTerm.app VC_SESSION_PID=0)"
+    CODEX_SESSION_ID="$sample_session" TERM_PROGRAM=iTerm.app VC_SESSION_PID=0)"
 expect_line keeps-signed-off-by "$out" "Signed-off-by: Ada <ada@example.com>"
-expect_line signed-off-overwrites-session "$out" "session_id: $real_session"
+expect_line signed-off-overwrites-session "$out" "session_id: $sample_session"
 expect_absent signed-off-drops-stale-session "$out" "$other_id"
 session_lines="$(printf '%s\n' "$out" | grep -c '^session_id: ' || true)"
 signed_lines="$(printf '%s\n' "$out" | grep -c '^Signed-off-by: ' || true)"
@@ -912,7 +921,7 @@ Co-Authored-By: Vendor <bot@openai.com>
 EOF
 if hook_env \
     GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.commentChar GIT_CONFIG_VALUE_0=auto \
-    CODEX_SESSION_ID="$real_session" TERM_PROGRAM=iTerm.app \
+    CODEX_SESSION_ID="$sample_session" TERM_PROGRAM=iTerm.app \
     "$hook" "$tmp" >/dev/null 2>"$err"; then
     printf 'FAIL validator: authored semicolon scissors hid a vendor footer\n' >&2
     rm -f "$tmp" "$err"
@@ -939,7 +948,7 @@ Why this commit exists.
 # ------------------------ >8 ------------------------
 Co-Authored-By: Vendor <bot@openai.com>
 EOF
-if hook_env CODEX_SESSION_ID="$real_session" TERM_PROGRAM=iTerm.app \
+if hook_env CODEX_SESSION_ID="$sample_session" TERM_PROGRAM=iTerm.app \
     "$hook" "$tmp" >/dev/null 2>"$err"; then
     printf 'FAIL validator: commit -F scissors hid a vendor footer\n' >&2
     rm -f "$tmp" "$err"
@@ -1007,7 +1016,7 @@ Co-Authored-By: Vendor <bot@openai.com>
 # Do not modify or remove the line above.
 diff --git a/README.md b/README.md
 EOF
-if hook_env CODEX_SESSION_ID="$real_session" TERM_PROGRAM=iTerm.app \
+if hook_env CODEX_SESSION_ID="$sample_session" TERM_PROGRAM=iTerm.app \
     "$hook" "$tmp" >/dev/null 2>"$err"; then
     printf 'FAIL validator: short scissors shape hid a vendor footer\n' >&2
     rm -f "$tmp" "$err"
@@ -1107,11 +1116,11 @@ $subject_agent
 EOF
 if ! hook_env \
     GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.commentChar GIT_CONFIG_VALUE_0=auto \
-    CODEX_SESSION_ID="$real_session" TERM_PROGRAM=iTerm.app \
+    CODEX_SESSION_ID="$sample_session" TERM_PROGRAM=iTerm.app \
     "$hook" "$tmp" >/dev/null 2>&1; then
     printf 'FAIL validator: auto mode rejected a hash body line\n' >&2
     hook_env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.commentChar GIT_CONFIG_VALUE_0=auto \
-        CODEX_SESSION_ID="$real_session" TERM_PROGRAM=iTerm.app "$hook" "$tmp" >&2 || true
+        CODEX_SESSION_ID="$sample_session" TERM_PROGRAM=iTerm.app "$hook" "$tmp" >&2 || true
     rm -f "$tmp"
     exit 1
 fi
@@ -1122,12 +1131,12 @@ printf 'ok validator: auto mode keeps a hash line as body\n'
 out="$(gen "$subject_agent
 
 Why this commit exists.
-timestamp: 2026_0604_1408_MDT
+timestamp: 2020_0604_1408_MDT
 is how the old key looked.
 
 Authored-By: codex <agents@vetcoders.io>
-session_id: $real_session
-time: 2026-06-04T14:08:27-06:00
+session_id: $sample_session
+time: 2020-06-04T14:08:27-06:00
 runtime: iterm2" \
     PATH=/usr/bin:/bin VC_SESSION_PID=0)"
 tmp="$(mktemp)"
@@ -1194,7 +1203,7 @@ rm -f "$fake_bin/aicx"
 rmdir "$fake_bin"
 
 subject_junie='[junie/interactive] fix: keep the native session id'
-junie_id="260408-214715-abcd"
+junie_id="200101-120000-demo"
 out="$(gen "$subject_junie
 
 Why this commit exists." JUNIE_SESSION_ID="$junie_id" VC_SESSION_PID=0)"
@@ -1211,7 +1220,7 @@ rm -f "$tmp"
 printf 'ok validator: native Junie session id accepted\n'
 
 subject_gemini='[gemini/interactive] fix: keep the native session id'
-gemini_id="session-gemini-marble-l1-coverage"
+gemini_id="session-gemini-example"
 out="$(gen "$subject_gemini
 
 Why this commit exists." GEMINI_SESSION_ID="$gemini_id" VC_SESSION_PID=0)"
@@ -1252,8 +1261,8 @@ expect_absent codex-does-not-record-kimi "$out" "session_id:"
 subject_cursor='[cursor-agent/interactive] fix: keep the cursor transcript'
 out="$(gen "$subject_cursor
 
-Why this commit exists." CURSOR_CONVERSATION_ID="$real_session" VC_SESSION_PID=0)"
-expect_line cursor-agent-alias-session "$out" "session_id: $real_session"
+Why this commit exists." CURSOR_CONVERSATION_ID="$sample_session" VC_SESSION_PID=0)"
+expect_line cursor-agent-alias-session "$out" "session_id: $sample_session"
 expect_line cursor-agent-alias-mailbox "$out" "Authored-By: cursor-agent <agents@vetcoders.io>"
 
 out="$(gen "$subject_claude
@@ -1273,13 +1282,13 @@ printf 'ok validator: native Claude session id accepted\n'
 
 out="$(gen "$subject_agent
 
-Why this commit exists." CODEX_SESSION_ID="019c09d5-codex" VC_SESSION_PID=0)"
-expect_line codex-native-id "$out" "session_id: 019c09d5-codex"
+Why this commit exists." CODEX_SESSION_ID="sample-codex" VC_SESSION_PID=0)"
+expect_line codex-native-id "$out" "session_id: sample-codex"
 tmp="$(mktemp)"
 printf '%s\n' "$out" >"$tmp"
-if ! hook_env CODEX_SESSION_ID="019c09d5-codex" TERM_PROGRAM=iTerm.app "$hook" "$tmp" >/dev/null 2>&1; then
+if ! hook_env CODEX_SESSION_ID="sample-codex" TERM_PROGRAM=iTerm.app "$hook" "$tmp" >/dev/null 2>&1; then
     printf 'FAIL validator: native Codex session id rejected\n' >&2
-    hook_env CODEX_SESSION_ID="019c09d5-codex" TERM_PROGRAM=iTerm.app "$hook" "$tmp" >&2 || true
+    hook_env CODEX_SESSION_ID="sample-codex" TERM_PROGRAM=iTerm.app "$hook" "$tmp" >&2 || true
     rm -f "$tmp"
     exit 1
 fi
@@ -1295,7 +1304,7 @@ out="$(gen "$subject_agent
 
 Why this commit exists.
 
-authored-by: vendor <vendor@example.test>" CODEX_SESSION_ID="$real_session" VC_SESSION_PID=0)"
+authored-by: vendor <vendor@example.test>" CODEX_SESSION_ID="$sample_session" VC_SESSION_PID=0)"
 expect_line canonical-authored-by "$out" "Authored-By: codex <agents@vetcoders.io>"
 expect_absent lowercase-authored-by-kept "$out" "authored-by:"
 expect_absent lowercase-authored-by-vendor "$out" "vendor@example.test"
@@ -1321,7 +1330,7 @@ out="$(gen "$subject_agent
 
 Why this commit exists.
 
-# authored note" CODEX_SESSION_ID="$real_session" VC_SESSION_PID=0)"
+# authored note" CODEX_SESSION_ID="$sample_session" VC_SESSION_PID=0)"
 if ! printf '%s\n' "$out" | awk '
     /^# authored note$/ { saw=1 }
     /^session_id: / { if (saw) found=1; else below=1 }
@@ -1344,7 +1353,7 @@ Co-Authored-By: Vendor <bot@openai.com>
 
 Authored-By: codex <agents@vetcoders.io>
 session_id: fa000001-0000-7000-8000-000000000001
-time: 2026-06-04T14:08:27-06:00
+time: 2020-06-04T14:08:27-06:00
 runtime: iterm2
 EOF
 )" "vendor footers"
@@ -1357,7 +1366,7 @@ Why this commit exists.
 
 Authored-By: codex <agents@vetcoders.io>
 session_id: 11111111-1111-4111-8111-111111111111:worker
-time: 2026-06-04T14:08:27-06:00
+time: 2020-06-04T14:08:27-06:00
 runtime: iterm2
 EOF
 )" "session_id"
@@ -1371,14 +1380,14 @@ session_id: 00000000-0000-4000-8000-deadbeef0000
 is a citation, not the footer.
 
 Authored-By: codex <agents@vetcoders.io>
-time: 2026-06-04T14:08:27-06:00
+time: 2020-06-04T14:08:27-06:00
 runtime: iterm2
 EOF
 )" "session_id"
 
 # --- pre-push contract (single hook home: tools/git-hooks) -------------------
 
-# pre-push also owns the compile-embargo gate. It must map a develop symref to
+# The first push must map a stale develop symref to
 # origin/main and must not merge-base against origin/develop directly.
 for copy in "$root/tools/git-hooks/pre-push"; do
     if grep -q 'merge-base "$lsha" origin/develop' "$copy"; then

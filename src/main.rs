@@ -119,7 +119,7 @@ fn first_subcommand_index(args: &[String]) -> Option<usize> {
 /// StructuredFailure)` pair when the canonical bad shape is present,
 /// `None` otherwise.
 ///
-/// Covers (Wave C §3.2):
+/// Covers:
 /// - `aicx ingest` with no `--source <SOURCE>`
 /// - `aicx conversations` with no `--out-dir <DIR>`
 /// - `aicx sources` with no subcommand
@@ -312,7 +312,7 @@ fn main() -> Result<()> {
         )
         .init();
 
-    // Pre-parse intercept (B-P1-12): `aicx config --show` is a common
+    // Pre-parse intercept: `aicx config --show` is a common
     // discoverability mistake — `--show` is a subcommand-positional, not
     // a flag. Catch it before clap and emit the structured hint pointing
     // at `aicx config show`. We only fire when the args follow the
@@ -323,9 +323,9 @@ fn main() -> Result<()> {
         std::process::exit(2);
     }
 
-    // Pre-parse intercept (B-P1-08): clap-default "missing required
+    // Pre-parse intercept: clap-default "missing required
     // argument" rendering doesn't match the structured failure-as-state
-    // identity (Wave B §1.2). For the boundary cases where the surface
+    // identity. For the boundary cases where the surface
     // is most likely to be hit by new operators — `aicx ingest`,
     // `aicx conversations`, `aicx sources` — emit the structured
     // envelope and exit 2 instead of letting clap own the output.
@@ -550,9 +550,7 @@ fn run_command(command: Option<Commands>, project_fuzzy: bool) -> Result<()> {
         }) => {
             let json = aicx::cli::failure::want_json_envelope(false);
 
-            // `--agent <a>` is a DEPRECATED ALIAS for the agent subcommand
-            // (restored 2026-07-16: hard removal broke fleet-wide silent
-            // consumers — hooks with `|| true` never read the migration hint).
+            // Keep the deprecated `--agent` alias for existing scripted clients.
             // `--format` stays removed; `hours`/`include_assistant` have no
             // new-grammar equivalent, so they still route to the hard error.
             let alias_eligible = agent.is_some()
@@ -1457,7 +1455,7 @@ fn run_command(command: Option<Commands>, project_fuzzy: bool) -> Result<()> {
                     // historical `--prune-empty-bodies` crash class (chunk
                     // path outside aicx root) and any other run failure
                     // here so the surface stays uniform with the rest of
-                    // the family (per Wave B §1.2 / Cut D2 contract).
+                    // the family.
                     let json = aicx::cli::failure::want_json_envelope(format == "json");
                     let message = format!("{err:#}");
                     let kind = if message.contains("outside aicx canonical root")
@@ -1571,7 +1569,7 @@ fn run_claims_command(command: ClaimsCommand) -> Result<()> {
 }
 
 /// Everything the lane CLIs (claims / results / clarify) share: the session's
-/// claims plus the temporal export-envelope context (P0 contract).
+/// claims plus the temporal export-envelope context.
 struct LaneSessionContext {
     canonical_id: String,
     agent: String,
@@ -1636,7 +1634,7 @@ fn lane_time_coverage<Tz: TimeZone>(
 }
 
 /// Locate a session (catalog-first, zero body reads), parse exactly the one
-/// resolved source, and run Lane 2 claim extraction with full temporal
+/// resolved source, and run agent claim extraction with full temporal
 /// metadata. Shared by claims/results/clarify.
 fn load_session_claims(
     session: &str,
@@ -1694,8 +1692,8 @@ fn load_session_claims(
     // Role filtering happens HERE, at the source build — not only inside the
     // lane stages (which re-guard as defense in depth, using the SAME shared
     // predicates). enumerate() runs BEFORE the filter so `source_ref` indices
-    // keep pointing at positions in the full entry stream. Lane 1 takes the
-    // strict user allowlist, Lane 2 the agent predicate — system/tool rows
+    // keep pointing at positions in the full entry stream. human attribution takes the
+    // strict user allowlist, claim extraction the agent predicate — system/tool rows
     // enter neither lane.
     let to_source = |i: usize, e: &timeline::TimelineEntry| intents::ClaimSource {
         role: e.role.clone(),
@@ -1713,7 +1711,7 @@ fn load_session_claims(
         .filter(|(_, e)| intents::is_agent_role(&e.role))
         .map(|(i, e)| to_source(i, e))
         .collect();
-    // Lane 1 reuses the SAME harness-noise gate as `--conversation` denoising:
+    // human attribution reuses the SAME harness-noise gate as `--conversation` denoising:
     // a "user"-role row that is really an injected skill body, `! command`
     // stdout, or a hook reminder must never feed the human-intent lane.
     let user_sources: Vec<intents::ClaimSource> = entries
@@ -1809,7 +1807,7 @@ fn run_results_command(command: ResultsCommand) -> Result<()> {
     }
 }
 
-/// Lane 3 chain shared by `results collect` and `clarify`: extract claims,
+/// Verification chain shared by `results collect` and `clarify`: extract claims,
 /// collect artifact evidence against the repo, fold it into verification.
 fn collect_and_verify(
     session: &str,
@@ -2032,7 +2030,7 @@ fn run_session_report(
         println!("- warning: {w}");
     }
 
-    println!("\n## Lane 1 — human intent ({})\n", ctx.user_intents.len());
+    println!("\n## human intent ({})\n", ctx.user_intents.len());
     if ctx.user_intents.is_empty() {
         println!(
             "(no classified user intent lines; raw user text may still carry direction — see `aicx extract <agent> --session <id> --conversation --user-only`)"
@@ -2047,10 +2045,7 @@ fn run_session_report(
         );
     }
 
-    println!(
-        "\n## Lanes 2-3 — agent claims vs evidence ({})\n",
-        ctx.claims.len()
-    );
+    println!("\n## agent claims vs evidence ({})\n", ctx.claims.len());
     for c in &ctx.claims {
         let status = format!("{:?}", c.verification_status).to_lowercase();
         let flag = if c.risk_flags.is_empty() {
@@ -2084,7 +2079,7 @@ fn run_session_report(
         );
     }
 
-    println!("\n## Lane 4 — contract fractures ({})\n", fractures.len());
+    println!("\n## contract fractures ({})\n", fractures.len());
     for f in &fractures {
         println!(
             "- [{:?}] {} — promised: {} | runtime: {}",
@@ -2095,10 +2090,7 @@ fn run_session_report(
         );
     }
 
-    println!(
-        "\n## Lane 5 — clarify ({} question(s), cap 5)\n",
-        questions.len()
-    );
+    println!("\n## clarify ({} question(s), cap 5)\n", questions.len());
     if questions.is_empty() {
         println!("No unresolved human decisions detected from this session's claims.");
     }
@@ -3102,7 +3094,7 @@ fn catalog_lag_hours() -> Option<f64> {
     Some(age.as_secs_f64() / 3600.0)
 }
 
-/// P0 live-window report header: never let a hot query masquerade as a pure
+/// Live-window report header: never let a hot query masquerade as a pure
 /// census read. Printed on text surfaces only (JSON carries the same truth
 /// inside `completeness.live_sessions`).
 fn print_live_window_header(live_sessions: usize) {
@@ -3182,7 +3174,7 @@ fn run_intents(
         _ => unreachable!("clap validates this"),
     });
 
-    // F2 / dead `--unresolved`: the unresolved filter marks a session "resolved"
+    // The unresolved filter marks a session "resolved"
     // when it contains an Outcome. If a `--kind` filter strips Outcomes at
     // extraction time, the filter sees none and silently no-ops (output is
     // byte-identical to unfiltered). When `--unresolved` is active we defer the
@@ -3243,7 +3235,7 @@ fn run_intents(
             // Score sort isn't meaningful for intents (no score field); fall back to newest.
             SortOrder::Score => intents::IntentSortOrder::Newest,
         }),
-        // F3 / default-limit clip (P2-11): `--limit` is a true Option now.
+        // `--limit` is a true Option now.
         // None means "no limit" so a full intents roadmap (often 20-30
         // planned items) survives by default, while an explicit `--limit 10`
         // is honored instead of being mistaken for a default sentinel.
@@ -3258,7 +3250,7 @@ fn run_intents(
     unbounded_display_filters.limit = None;
     let mut records = intents::apply_display_filters(records, &unbounded_display_filters);
 
-    // F2: re-apply the kind filter we deferred so `--unresolved` could see Outcomes.
+    // Re-apply the kind filter we deferred so `--unresolved` could see Outcomes.
     if let Some(k) = post_kind {
         records.retain(|r| r.kind == k);
     }
@@ -3267,7 +3259,7 @@ fn run_intents(
         records.truncate(limit);
     }
 
-    // P2.8 fail-closed: an empty result served from a census older than half
+    // Fail closed: an empty result served from a census older than half
     // the requested window, with nothing admitted live, is indistinguishable
     // from "nothing happened" — and that silence is a lie. Refuse it.
     if records.is_empty()
@@ -3752,7 +3744,7 @@ fn run_tail(
 ) -> Result<()> {
     if !follow {
         // One-shot mode: default to 20 when no explicit --limit was passed
-        // (an explicit `--limit 10` now means 10 — P2-11).
+        // (an explicit `--limit 10` now means 10.
         if filters.limit.is_none() {
             filters.limit = Some(20);
         }
@@ -3882,12 +3874,12 @@ struct ExtractFileOptions {
     max_message_chars: usize,
     redact_secrets: bool,
     conversation: bool,
-    /// The one decision record for what leaves the substrate (W2-T13).
+    /// The one decision record for what leaves the substrate.
     /// `include_assistant` / `max_message_chars` above are the legacy axes
     /// the same flags also feed; the spec is what the render paths consult.
     projection: ProjectionSpec,
     /// `--brief`: distilled handoff rendering instead of the timeline
-    /// projection (W2-01; brief and card read the same distillate).
+    /// projection (brief and card read the same distillate).
     brief: bool,
     /// `now` captured once when the command started. Every session, and every
     /// `--lineage` parent, is windowed against this same instant — re-reading
@@ -4090,7 +4082,7 @@ fn run_conversations_batch(mut options: ConversationsBatchOptions) -> Result<()>
 
     let batch = sources::extract_agent_sessions(agent, &config)?;
     emit_session_batch_summary(agent.as_str(), &batch);
-    // Unified all-skipped contract (O4): every batch surface exits 3 when
+    // Unified all-skipped contract: every batch surface exits 3 when
     // every selected session was skipped by diagnostics, with the same
     // condition as `run_extraction` (`skipped == selected`;
     // `-p`-filtered sessions live outside `selected`). An empty window
@@ -4108,10 +4100,7 @@ fn run_conversations_batch(mut options: ConversationsBatchOptions) -> Result<()>
     }
     let entries = batch.entries;
 
-    // Pre-compute discovery-aware histograms so dry-run can emit a
-    // pipe-friendly JSON envelope alongside the human banner (Wave D
-    // Cut D1 / B-P0-04 dual-channel parity with
-    // `migrate-intent-schema --dry-run`).
+    // Dry runs emit machine-readable JSON separately from the human banner.
     let by_kind = conversations_discovery_by_kind(&entries);
     let by_agent = conversations_discovery_by_agent(&entries);
 
@@ -4132,7 +4121,7 @@ fn run_conversations_batch(mut options: ConversationsBatchOptions) -> Result<()>
     })?;
 
     if dry_run {
-        // Dual-channel emission (B-P0-04): JSON envelope on stdout for
+        // Dual-channel emission: JSON envelope on stdout for
         // pipeline consumers (`aicx conversations --dry-run | jq .`),
         // styled human banner on stderr for operators. Mirror the
         // `migrate-intent-schema --dry-run` gold-pattern.
@@ -4185,7 +4174,7 @@ fn run_conversations_batch(mut options: ConversationsBatchOptions) -> Result<()>
 
 /// Frame-kind histogram across the extracted timeline entries.
 ///
-/// Used by the dry-run JSON envelope (B-P0-04). Entries without a
+/// Used by the dry-run JSON envelope. Entries without a
 /// `frame_kind` are bucketed under `"unknown"` so operators see the
 /// "noise floor" for sessions where the parser could not classify.
 fn conversations_discovery_by_kind(entries: &[timeline::TimelineEntry]) -> BTreeMap<String, usize> {
@@ -4429,7 +4418,7 @@ fn single_project_label(projects: &[String]) -> Option<String> {
 /// locate-before-parse) or `--file <path>` (direct handle, no discovery).
 fn run_extract_target(agent: ExtractAgent, args: ExtractAgentArgs) -> Result<()> {
     let json = aicx::cli::failure::want_json_envelope(false);
-    // One clock read for the whole command (Decision 4).
+    // One clock read for the whole command.
     let cutoff = Utc::now();
     let projection = match projection_spec_for_extract(&args) {
         Ok(spec) => spec,
@@ -4461,7 +4450,7 @@ fn run_extract_target(agent: ExtractAgent, args: ExtractAgentArgs) -> Result<()>
             // central store, `<AICX_HOME>/extracts/<agent>/<source_id>[…].md`,
             // keyed by the file's own identity (stem plus a short path hash,
             // or the Grok session-dir UUID). An explicit -o keeps direct-file
-            // mode free of any global AICX state, which the C7H compact-recall
+            // mode free of any global AICX state, which the compact-recall
             // contract relies on.
             let output = match args.output {
                 Some(path) => path,
@@ -4508,7 +4497,7 @@ fn run_extract_all(args: ExtractAllArgs) -> Result<()> {
     use aicx::extraction::bulk;
 
     let json_failure = aicx::cli::failure::want_json_envelope(false);
-    // Decision 4: one clock read, shared by every session in the run.
+    // one clock read, shared by every session in the run.
     let cutoff = Utc::now();
 
     let agents = match resolve_bulk_agents(&args.provider) {
@@ -5189,7 +5178,7 @@ fn emit_catalog_failure(agent: ExtractAgent, error: aicx::session_catalog::Catal
 
 /// Build a direct `SourceHandle` for one already-selected artifact path.
 ///
-/// This is the bounded first-class consumer contract (C0A §7): after the path
+/// This is the bounded first-class consumer contract (parser contract §7): after the path
 /// is supplied there is no discovery, no corpus scan, and no store access.
 ///
 /// Note: multi-artifact Grok handles (chat_history + summary.json) currently
@@ -5276,25 +5265,8 @@ fn grok_direct_source_id(agent: ExtractAgent, path: &Path) -> Option<String> {
     }
 }
 
-/// Parse the artifacts of one resolved `SourceHandle` exactly once.
-///
-/// This is the single C7-owned parse seam: session mode and direct-file mode
-/// both come through here after resolution, so one handle can never be parsed
-/// twice. Runtime dispatch currently routes through the sealed session
-/// boundary (fail-closed until the per-agent adapter cuts land); C5X rewires
-/// this seam to `ParserEngine::parse` + registered adapters without touching
-/// the callers.
-/// Parse one already-selected source exactly once.
-///
-/// This is the single C7-owned parse seam: session mode, direct-file mode, and
-/// the claims/results/clarify lanes all come through here AFTER resolution, so
-/// one selected source is never parsed twice and no bulk `extract(all) ->
-/// retain(one)` path exists. `SourceHandle` seals its validated path inside
-/// the parser crate, so the CLI carries the resolved path alongside the handle
-/// it validated. Runtime dispatch currently routes through the sealed session
-/// boundary (fail-closed until the per-agent adapter cuts land); C5X rewires
-/// this seam to `ParserEngine::parse` + registered adapters without touching
-/// the callers.
+/// Parse one resolved source exactly once. Session, direct-file and report
+/// commands share this path so selecting one session never parses its siblings.
 fn parse_selected_source_once(
     handle: &aicx::parser::engine::SourceHandle,
     projection: &ProjectionSpec,
@@ -5306,7 +5278,7 @@ fn parse_selected_source_once(
 }
 
 /// The projected entries of one source plus the evidence a typed refusal
-/// needs when the projection comes back empty (W2-T12 guardian on the
+/// needs when the projection comes back empty (guardian on the
 /// `extract --file` / `--session` seam: no silent `Wrote 0 entries`).
 struct ProjectedSource {
     entries: Vec<timeline::TimelineEntry>,
@@ -5363,7 +5335,7 @@ fn parse_selected_source_with_basis(
     let turns_before_filter = entries.len() as u64;
     // Shell actions fold with their retained result first (so the stub /
     // head / full rendering is one entry), then the spec decides what stays.
-    // No role-string reducer here (W2-T13).
+    // No role-string reducer here.
     let mut entries = conv::fold_shell_results(entries, projection);
     conv::apply_projection_at(&mut entries, projection, cutoff);
     Ok(ProjectedSource {
@@ -5385,7 +5357,7 @@ struct LineageHop {
 }
 
 /// Bounded header read: the provider's own statement of which conversation
-/// a source is (W2-R1 `ProviderConversationRef`). Codex: `session_meta`
+/// a source is (`ProviderConversationRef`). Codex: `session_meta`
 /// (`session_id`, `id`, `forked_from_id`, `parent_thread_id`,
 /// `context_window.window_id`). Claude: first row's `sessionId` / `agentId`
 /// — no session-level parent pointer exists (`parentUuid` is a per-record
@@ -5865,7 +5837,7 @@ fn run_extract_direct_file(
     let parsed = parse_selected_source_with_basis(&handle, &options.projection, options.cutoff)
         .map_err(anyhow::Error::from)?;
     if let Some(refusal) = parsed.refusal_if_empty(&options.projection) {
-        // Typed refusal instead of a silent `Wrote 0 entries` (W2-T12 on the
+        // Typed refusal instead of a silent `Wrote 0 entries` (on the
         // direct-file seam; oracle `grok-fac599d8-typed-refusal`).
         return Err(anyhow::Error::new(refusal));
     }
@@ -6214,8 +6186,7 @@ const MUTATION_WARN_DELAY_SECONDS_DEFAULT: u64 = 3;
 /// artifacts under AICX home. Operators occasionally
 /// trigger them by accident (typoed subcommand, muscle-memory from a
 /// different repo, etc.). This warning gives a 3-second confirmation
-/// window without changing the dry-run-default polarity (that lands in
-/// D4 if approved).
+/// window without changing the command defaults.
 ///
 /// Suppressed entirely when `AICX_NO_MUTATION_WARN=1` is set so shipped
 /// scripts (`vc-init`, `vibecrafted-mcp`, `install.sh`, automation) can
@@ -7546,7 +7517,7 @@ fn resolve_project_filters_or_error(
         });
     }
     let aicx_home = aicx::aicx_home::ensure()?;
-    // Search doctrine: never stream retired multi-GB embeddings.ndjson for
+    // Never stream retired multi-GB embeddings.ndjson for
     // `-p` resolution. Exact `owner/repo` forms pass through; bare names use
     // shallow store dirs + indexed bucket names + durable catalog.
     let corpus = if include_index {
@@ -7621,7 +7592,7 @@ struct SearchRunArgs<'a> {
     rerank: bool,
     decide: bool,
     project_match: legacy_archive::ProjectMatchMode,
-    /// Output projection for hit rendering (W2-T13). Retrieval flags stay
+    /// Output projection for hit rendering. Retrieval flags stay
     /// retrieval; this only decides how an admitted hit looks.
     projection: ProjectionSpec,
 }
@@ -7829,7 +7800,7 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
         anyhow::bail!("search --evidence requires semantic search; remove --no-semantic");
     }
     // card.v3 distill axes bypass the document-class vocabulary: they
-    // translate to flat metadata scalars the index materializes (W2-02).
+    // translate to flat metadata scalars the index materializes.
     let distill_kind = matches!(kind, Some("decision" | "decisions"));
     if distill_kind {
         eprintln!(
@@ -8030,7 +8001,7 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
         let source_paths_verified = aicx::oracle::verify_paths(
             aicx::evidence::evidence_source_paths(&report).map(Path::to_path_buf),
         );
-        // One typed retrieval outcome (W1-01); the JSON oracle_status and the
+        // One typed retrieval outcome; the JSON oracle_status and the
         // stderr status line below both render from this same value.
         let retrieval = {
             let base = match semantic_status.as_ref() {
@@ -8177,7 +8148,7 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
         eprintln!("{note}");
     }
 
-    // One typed retrieval outcome (W1-01); CLI JSON oracle_status and the
+    // One typed retrieval outcome; CLI JSON oracle_status and the
     // stderr status line both render from this same value.
     let source_paths_verified = aicx::oracle::verify_paths(
         results
@@ -8329,13 +8300,7 @@ impl SemanticFallbackNotice {
     }
 }
 
-/// Build (or preview) the source-driven lexical index.
-///
-/// The catalog plus live sources are the corpus. The producer renders one
-/// in-memory extract per session and publishes Tantivy directly; it writes
-/// readable extract files only with `--cache-extracts`, and never materializes
-/// per-frame cards or embedding NDJSON intermediates.
-/// Hot window for the census `aicx index` runs before parsing. Mirrors the
+/// Time window for the incremental catalog refresh before indexing.
 /// wizard's refresh screen so both entry points admit the same sessions.
 const INDEX_CENSUS_HOURS: u64 = 48;
 
@@ -9174,7 +9139,7 @@ fn run_state(
     };
 
     if info {
-        // B-P1-13: honor `--project` filter on --info as well as on --reset.
+        // honor `--project` filter on --info as well as on --reset.
         // When set, narrow the seen-hash listing (and totals) to buckets that
         // match the filter via the canonical project_filter_matches resolver
         // (`<owner>/<repo>` strict, `<owner>/` org wildcard, `/<repo>` repo

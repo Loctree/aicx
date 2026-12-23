@@ -20,19 +20,19 @@
 //!   kernel keeps full turn text (previews are projection-layer, and literal
 //!   operator content is never dropped by the parser).
 //! - Donor consumes Cowork/desktop `rate_limit_event`/`result` rows; the
-//!   frozen C0A taxonomy does not declare them for the session adapter, so
+//!   frozen normative taxonomy does not declare them for the session adapter, so
 //!   they terminate as skipped(unknown_payload_type) with a typed warning.
 //! - Donor does not model usage; `message.usage` becomes typed `UsageEvent`s
-//!   with delta semantics per the C0A §4 normative extension.
+//!   with delta semantics per the parser contract §4 normative extension.
 //! - Donor drops `queue-operation` bodies; the kernel keeps the record's
-//!   `metadata_record` consumption AND hands `enqueue` text to the throne as a
+//!   `metadata_record` consumption AND hands `enqueue` text to the frame classifier as a
 //!   `queue_operation` frame (classified `EchoSeal{channel: Queue}`, sealed
 //!   with the enqueue timestamp). Operator messages typed while a turn is
 //!   running exist in the JSONL only as that record — they never become a
 //!   `type:"user"` row unless the harness delivers them after the turn ends —
 //!   so dropping the body is a silent loss of literal operator input.
 //!
-//! Throne contract (W2-T8): this adapter never decides what is human speech.
+//! Frame classifier contract: this adapter never decides what is human speech.
 //! Every conversational payload (user/assistant/system text, queued text,
 //! harness injections) is normalized into an `engine::frames::TransportFrame`
 //! and classified by `engine::frames::classify`; the resulting `turn_kind`
@@ -41,7 +41,7 @@
 //! Tool-use / tool-result / thinking blocks are not speech and stay on the
 //! direct tool lane. One exception carries a class: a `tool_use` with a
 //! verbatim `input.command` is the agent's shell action, classified by the
-//! throne as `ShellAction { executor: Agent }`; its `tool_result` (a separate
+//! frame classifier as `ShellAction { executor: Agent }`; its `tool_result` (a separate
 //! row) is joined into that class by `tool_use` id and stays on the lane as
 //! the class-less result twin.
 
@@ -160,7 +160,7 @@ struct Analysis {
     skill_invocations: Vec<SkillInvocation>,
     segments: Vec<SegmentDraft>,
     session_id_seen: bool,
-    /// `sessionId` as the rows write it (provider identity, W2-R1). The
+    /// `sessionId` as the rows write it (provider identity). The
     /// store id stays the resolver's; this is what the file says about
     /// itself.
     row_session_id: Option<String>,
@@ -665,15 +665,9 @@ fn walk_content_block(
                         analysis,
                     );
                 }
-                // Signature-only block: since 2026-07 the harness writes
-                // `{"type":"thinking","thinking":"","signature":"..."}` — the
-                // reasoning text never reaches the JSONL, only its signature.
-                // (Live evidence 2026-07-31: 400 of 400 thinking blocks in one
-                // session were empty.) A known block with no body is consumed
-                // silently, exactly like an empty text block in
-                // `emit_text_turn`; treating it as an unknown payload made
-                // `unsupported_visible_event` fire on every reasoning session,
-                // which drained the flag of meaning.
+                // A signature-only block contains no visible reasoning. Consume
+                // it as an empty text block so the unsupported-event flag stays
+                // reserved for payloads the parser cannot interpret.
                 Some(_) => {}
                 None => {
                     analysis.unsupported_visible_event = true;
@@ -706,10 +700,10 @@ fn walk_content_block(
             // shell-action projection render `$ cmd [N lines, sha256:…]`
             // instead of an empty `$ `. Other tools keep an empty body —
             // a synthesized summary would be heuristic, and heuristics
-            // never enter the kernel (C0A §1.1).
+            // never enter the kernel (parser contract §1.1).
             //
             // The same command makes the turn the agent's shell action: a
-            // `tool_use` block is the agent's own invocation, so the throne
+            // `tool_use` block is the agent's own invocation, so the frame classifier
             // classifies it from `AgentToolCall` and `--agent-commands` can
             // prove the executor. Its result is joined by `tool_use` id when
             // the `tool_result` row arrives (`pair_shell_result`).
@@ -843,7 +837,7 @@ fn transport_role(role: &str) -> TransportRole {
 ///
 /// Pure transport-shape recognition: the tag list is data owned by
 /// `engine::frames_rules` (`# claude` block); what an injection *means* is
-/// the throne's decision. A payload is an injection only when it opens with
+/// the frame classifier's decision. A payload is an injection only when it opens with
 /// `<tag>` or `<tag ` — a mention later in prose is content.
 fn inject_tag(text: &str) -> Option<&'static str> {
     rules_for(AgentKind::Claude)
@@ -892,9 +886,9 @@ fn text_frame(
 
 /// The only path from a conversational payload to `push_turn`.
 ///
-/// The throne classifies; this records what it said: class (carried whole
+/// The frame classifier classifies; this records what it said: class (carried whole
 /// on the turn), lane (`turn_kind`), role (`turn_role`), sealed timestamp
-/// and content. No role or lane is decided here (W2-R1).
+/// and content. No role or lane is decided here.
 fn emit_frame(
     frame: &TransportFrame,
     refs: Vec<RawUnitRef>,
@@ -929,7 +923,7 @@ fn emit_frame(
     Some(turn_idx)
 }
 
-/// Normalize one direct-message text payload and hand it to the throne.
+/// Normalize one direct-message text payload and hand it to the frame classifier.
 fn emit_text_turn(
     role: &str,
     text: &str,
@@ -951,7 +945,7 @@ fn emit_text_turn(
     }
 }
 
-/// Hand a compaction summary to the throne as injected context.
+/// Hand a compaction summary to the frame classifier as injected context.
 ///
 /// The tag is assigned from the row's `isCompactSummary` structure, never
 /// read off the text, so the summary cannot leak onto the human lane however
@@ -984,7 +978,7 @@ fn emit_compaction_summary(
 }
 
 /// Hand the operator text carried by a `queue-operation` enqueue to the
-/// throne as a `queue_operation` frame.
+/// frame classifier as a `queue_operation` frame.
 ///
 /// The record itself stays consumed as `metadata_record` (frozen taxonomy);
 /// this only recovers its body. A message submitted while a turn is running
@@ -998,7 +992,7 @@ fn emit_compaction_summary(
 /// arrives in batches sharing one timestamp seconds later (batch delivery at
 /// turn end). Both are consumption bookkeeping over text already enqueued —
 /// neither is a cancellation, neither is a new utterance. Only `enqueue`
-/// becomes a frame; the throne seals it with the enqueue timestamp.
+/// becomes a frame; the frame classifier seals it with the enqueue timestamp.
 fn emit_queued_user_turn(
     raw: &RawUnit,
     object: &serde_json::Map<String, Value>,
@@ -1037,9 +1031,9 @@ fn emit_queued_user_turn(
 }
 
 /// The agent's shell action for a command-bearing `tool_use` (`Bash`,
-/// `Monitor`, …), decided by the throne. The transport proves the executor:
+/// `Monitor`, …), decided by the frame classifier. The transport proves the executor:
 /// a `tool_use` block is the agent's own invocation (`AgentToolCall`), never
-/// a command the operator typed. `None` when the throne answers with any
+/// a command the operator typed. `None` when the frame classifier answers with any
 /// other class; the turn then stays class-less, exactly as before.
 fn agent_shell_class(
     command: &str,
@@ -1614,7 +1608,7 @@ impl Analysis {
             original_source_bytes: read.source_bytes,
         };
         let mut model = SessionModel::new(session_id, provenance, coverage);
-        // Provider identity as the rows state it (W2-R1). The store id above
+        // Provider identity as the rows state it. The store id above
         // is the resolver's handle; `sessionId` is what the file says.
         let mut unobserved = Vec::new();
         if self.row_agent_id.is_none() {
@@ -1759,7 +1753,7 @@ fn tool_result_text(content: Option<&Value>) -> String {
             let mut text = parts.join("\n\n").trim().to_owned();
             if !non_text_kinds.is_empty() {
                 // Recognized non-text result blocks stay visible via a
-                // descriptive sentinel (donor FIX F2), never silently dropped.
+                // descriptive sentinel, never silently dropped.
                 let note = format!(
                     "[tool_result non-text content: {}]",
                     non_text_kinds.join(", ")

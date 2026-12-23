@@ -1,33 +1,16 @@
 # aicx-parser
 
-Transcript parser, chunker, and slicer for AI session transcripts (Claude,
-Codex, Gemini, Junie). Companion crate of
-[aicx](https://github.com/Loctree/aicx).
+Use this crate to parse coding-agent logs, divide timelines into searchable
+chunks, or group entries by project. The [AICX command-line application](https://github.com/Loctree/aicx)
+uses the same parser for its catalog and search index.
 
-`aicx-parser` is the reusable transcript processing core extracted from the
-`aicx` 0.6.2 workspace. It contains the shared timeline types, chunking logic,
-semantic segmentation, frontmatter parsing, and sanitization helpers used by
-the `aicx` CLI and MCP server.
-
-The crate is intentionally lean. It does not own filesystem walking, source
-discovery, embedding, retrieval, networking, async runtimes, CLIs, or TUIs.
-Consumers load transcript data through their own adapters, convert it into
-`TimelineEntry`, and hand those entries to the parser APIs.
-
-The main chunking path is frame-aware: user messages, agent replies, internal
-thoughts, and tool calls can be preserved as separate frame kinds while still
-supporting turn-pair windows and onion-layer slicing for retrieval workflows.
-
-## Status
-
-`aicx-parser` v0.1.0 is prepared path-first. The crate artifacts are ready for
-`cargo publish --dry-run`, while the real publish is intentionally held until
-downstream integration verification is complete.
+The `adapters` module handles provider formats. Applications with normalized
+`TimelineEntry` values can use the chunker directly.
 
 ## Quickstart
 
 ```rust
-use aicx_parser::{chunk_entries, ChunkerConfig, TimelineEntry};
+use aicx_parser::{chunker::chunk_entries, ChunkerConfig, TimelineEntry};
 
 fn main() {
     let entries: Vec<TimelineEntry> = vec![
@@ -94,52 +77,12 @@ The `json-schema` feature is useful for tools that expose parser types over MCP,
 HTTP, or generated contract documentation. Consumers that only chunk or segment
 in process can leave it disabled.
 
-## Source Format Support
+## Provider adapters
 
-The parser is source-format agnostic. It currently supports normalized timeline
-entries produced from these source families in the companion `aicx` crate:
-
-- Claude JSONL sessions
-- Codex session transcripts
-- Gemini JSONL sessions
-- Junie session transcripts
-
-The filesystem walkers, JSON readers, session discovery logic, and
-source-specific adapters live in `aicx`. This crate starts after that boundary:
-given `TimelineEntry` values, it performs sanitization, segmentation, chunking,
-classification, and frontmatter interpretation.
-
-## Companion To aicx
-
-`aicx-parser` is published as a companion library for
-[aicx](https://github.com/Loctree/aicx), the operator CLI and MCP server for
-AI session context ingestion and retrieval.
-
-Use `aicx` when you want the full product surface: local corpus discovery,
-commands, MCP tooling, optional embedding materialization, and operator-facing
-workflows. Use `aicx-parser` when you want the reusable pure-compute transcript
-core inside another Rust application.
-
-## Dependency Budget
-
-The v0.1.0 crate depends on:
-
-- `anyhow`
-- `chrono`
-- `serde`
-- `serde_json`
-- `regex`
-- optional `schemars`
-
-It does not bring in async runtimes, HTTP stacks, terminal UI crates, model
-runtimes, vector databases, or embedding clients.
-
-## Release Strategy
-
-The first public crate version is prepared as `0.1.0`, but publication is
-path-first: downstream integration gets verified before the actual
-`cargo publish` step. This avoids publishing a public API that immediately
-needs a breaking correction after real consumer use.
+The built-in registry includes Antigravity, Claude, Codex, Copilot, Cursor,
+Gemini, Grok, Junie, Kimi and oh-my-pi. For a custom application, use the
+`engine` and `adapters` modules to parse selected inputs. The AICX application
+handles session discovery, indexing, retrieval and the MCP interface.
 
 ## License
 

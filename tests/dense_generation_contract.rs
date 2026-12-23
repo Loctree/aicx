@@ -2,7 +2,7 @@
 // App-only integration surface: compiled to an empty target under the slim
 // `loctree-consumer` profile (`--no-default-features`).
 #![cfg(feature = "app")]
-//! W2-03 contract: one dense payload per hybrid generation.
+//! contract: one dense payload per hybrid generation.
 //!
 //! A hybrid generation materializes vectors exactly once, into the versioned
 //! mmap dense artifact (`aicx.dense.exact_mmap.v1`). The generation directory

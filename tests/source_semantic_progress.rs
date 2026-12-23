@@ -169,8 +169,8 @@ fn semantic_progress_model_drift_and_failed_rebuild_preserve_current() {
         let rows = [
             json!({"timestamp":"2026-10-01T10:00:00Z","type":"session_meta","payload":{"id":sid,"cwd":cwd,"timestamp":"2026-10-01T10:00:00Z"}}),
             json!({"timestamp":"2026-10-01T10:00:01Z","type":"turn_context","payload":{"turn_id":"t1","cwd":cwd}}),
-            json!({"timestamp":"2026-10-01T10:00:02Z","type":"event_msg","payload":{"type":"user_message","message":"Please implement truthful source indexing progress and retain the last valid generation."}}),
-            json!({"timestamp":"2026-10-01T10:00:03Z","type":"event_msg","payload":{"type":"agent_message","message":"The source indexing implementation is ready for review."}}),
+            json!({"timestamp":"2026-10-01T10:00:02Z","type":"event_msg","payload":{"type":"user_message","message":"Please add a counter to the parcel scanner and keep the last valid weight."}}),
+            json!({"timestamp":"2026-10-01T10:00:03Z","type":"event_msg","payload":{"type":"agent_message","message":"The parcel display shows four crates."}}),
         ];
         std::fs::write(
             &path,

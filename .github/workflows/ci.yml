@@ -109,14 +109,14 @@ jobs:
         if: runner.os != 'Linux'
         working-directory: aicx
         # Keep serialized until remaining AICX_HOME-mutating tests share one
-        # root-crate lock or move to explicit-home helpers (Wave F).
+        # root-crate lock or move to explicit-home helpers.
         run: cargo test --locked --all-targets --no-fail-fast -- --test-threads=2
 
       - name: cargo test with coverage
         if: runner.os == 'Linux'
         working-directory: aicx
         # Keep serialized until remaining AICX_HOME-mutating tests share one
-        # root-crate lock or move to explicit-home helpers (Wave F).
+        # root-crate lock or move to explicit-home helpers.
         run: |
           cargo install cargo-llvm-cov --locked
           cargo llvm-cov --locked --all-targets --no-fail-fast --cobertura --output-path coverage.xml -- --test-threads=2

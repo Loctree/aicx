@@ -1,4 +1,4 @@
-//! Claude Code lane distiller (W1-01).
+//! Claude Code lane distiller.
 //!
 //! Reads the parsed [`SessionModel`] of a Claude Code session and projects
 //! per-segment handoff signals per `docs/DISTILL_CONTRACT.md`. Lane-specific

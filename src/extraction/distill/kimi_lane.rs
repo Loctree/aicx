@@ -1,4 +1,4 @@
-//! Kimi lane distiller (W1-06).
+//! Kimi lane distiller.
 //!
 //! Reads the kimi [`SessionModel`] produced by the wire adapter
 //! (`crates/aicx-parser/src/adapters/kimi.rs`) and projects one
@@ -257,7 +257,7 @@ mod tests {
     fn parse_fixture() -> SessionModel {
         let source = SourceHandle::new(
             AgentKind::Kimi,
-            "kimi-w1-06-fixture",
+            "kimi-wire-example",
             Some("fa49ef7a-0000-4000-8000-db7d3b049c4e".to_owned()),
             vec![
                 SourceArtifact::memory("wire.jsonl", FIXTURE.to_vec(), SourceFraming::JsonLines)

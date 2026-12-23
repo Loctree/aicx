@@ -675,16 +675,8 @@ fn store_cli_codex_emits_repo_and_non_repo_canonical_roots() {
         "repo-sess",
         Some(&repo_root),
         &[
-            (
-                "user",
-                now - 120,
-                "Please inspect the repo-centric store seam.",
-            ),
-            (
-                "assistant",
-                now - 110,
-                "Reviewing the runtime store truth now.",
-            ),
+            ("user", now - 120, "Count the boxes on the green shelf."),
+            ("assistant", now - 110, "The shelf holds five boxes."),
         ],
     );
     write_codex_history(
@@ -692,16 +684,8 @@ fn store_cli_codex_emits_repo_and_non_repo_canonical_roots() {
         "nonrepo-sess",
         None,
         &[
-            (
-                "user",
-                now - 100,
-                "Draft a migration plan before we know the repo.",
-            ),
-            (
-                "assistant",
-                now - 90,
-                "Working without repository identity for now.",
-            ),
+            ("user", now - 100, "Draft a plan for a second shelf."),
+            ("assistant", now - 90, "A spare shelf fits beside the door."),
         ],
     );
 
@@ -1206,7 +1190,7 @@ fn session_batch_drops_duplicate_physical_source_and_counts_it() {
     let _ = fs::remove_dir_all(&root);
 }
 
-// Focused coverage for the W0-02 conflict resolution of 6049e664: the
+// Focused coverage for the conflict resolution of 6049e664: the
 // duplicate-source guard composes with the `-p` discovery filter. Order is
 // project filter first (filtered copies never reach the guard), then the
 // duplicate check; a dropped duplicate still counts as selected, never as
@@ -1297,7 +1281,7 @@ fn session_batch_returns_exit_three_when_every_session_is_quarantined() {
 
 #[test]
 fn conversations_batch_all_skipped_exits_three_like_other_batches() {
-    // O4 (transplant P3-01): three divergent all-skipped paths — the
+    // Three divergent all-skipped paths — the
     // conversations batch used a generic bail (exit 1) while extraction
     // and store batches exit 3. One contract: all-skipped → exit 3.
     let root = unique_test_dir("conversations-all-skipped");
@@ -1361,7 +1345,7 @@ fn conversations_batch_empty_window_exits_zero() {
 
 #[test]
 fn project_filter_narrows_batch_discovery() {
-    // O1 (`~/.aicx/aicx-problems.md` 2026-07-17 15:12 UTC): `aicx claude -p X`
+    // `aicx claude -p X`
     // promises "narrows session discovery before repo segmentation", but batch
     // discovery ignored the filter and ingested every session in the window.
     let root = unique_test_dir("claude-batch-project-filter");

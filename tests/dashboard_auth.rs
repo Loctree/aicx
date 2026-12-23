@@ -153,7 +153,7 @@ async fn test_dashboard_correct_token_passes() {
 
 #[tokio::test]
 async fn test_disabled_auth_does_not_gate_requests() {
-    // D2: disabled auth now fails closed with 401 on every protected route.
+    // Disabled auth now fails closed with 401 on every protected route.
     let app = auth::require_auth_layer(
         Router::new().route("/api/browse", get(|| async { "open-ok" })),
         AuthConfig::disabled(),
@@ -176,7 +176,7 @@ fn test_dashboard_non_loopback_without_token_refuses_bind() {
         source: AuthSource::Cli,
     };
 
-    // D2: loopback bind also requires Bearer auth.
+    // Loopback bind also requires Bearer auth.
     assert!(
         validate_dashboard_host_policy(
             "127.0.0.1".parse().expect("loopback"),

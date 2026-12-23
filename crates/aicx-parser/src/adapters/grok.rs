@@ -1,4 +1,4 @@
-//! Grok adapter implementation for the deterministic parser kernel (C2G).
+//! Grok adapter implementation for the deterministic parser kernel.
 //!
 //! Implements Grok session layouts (summary.json + chat_history.jsonl primarily,
 //! plus support for events/hunk variants) as first-class adapter on the frozen
@@ -8,7 +8,7 @@
 //! - Separate from Codex; re-derives Grok-specific shapes from historical
 //!   the historical Grok chat-history shape plus summary and tool extensions.
 //! - Produces deterministic SessionModel with stable evidence ids, coverage,
-//!   ParseStatus per C0A contract.
+//!   ParseStatus per normative contract.
 //!
 //! Receipts: every consumed/skipped decision and metadata extraction is
 //! explicitly classified; tool records, title, cwd, model, timestamps are
@@ -231,9 +231,9 @@ impl AgentAdapter for GrokAdapter {
             Known::unknown()
         };
 
-        // Transport records become frames; the throne (`frames::classify`)
+        // Transport records become frames; the frame classifier (`frames::classify`)
         // is the only speech decision. Empty `turns` is refused by
-        // `validate_model` as `RefusalReason::EmptyConversation` (W1-T5),
+        // `validate_model` as `RefusalReason::EmptyConversation`,
         // never as a validated empty session.
         let mut turns: Vec<Turn> = Vec::new();
         let mut tool_events: Vec<ToolEvent> = Vec::new();
@@ -826,7 +826,7 @@ fn push_classified_turn(
         return;
     };
     let evidence = classified.origin.evidence.clone();
-    // Role is the throne's (`turn_role`, W2-R1); only the shell lane still
+    // Role is the frame classifier's (`turn_role`); only the shell lane still
     // chooses its text/tool name here.
     let role = classified.class.turn_role();
     let (role, text, tool_name, kind) = match &classified.class {
@@ -837,7 +837,7 @@ fn push_classified_turn(
             (role, classified.content.clone(), Known::unknown(), kind)
         }
         FrameClass::ShellAction { cmd, result, .. } => {
-            // Throne maps every ShellAction to ToolCall (no call/result pair
+            // Frame classifier maps every ShellAction to ToolCall (no call/result pair
             // in FrameClass). Result text stays on the turn for Decision 6;
             // ToolEventKind distinguishes call vs result without rewriting
             // classified.turn_kind.

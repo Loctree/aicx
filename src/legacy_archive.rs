@@ -1479,7 +1479,7 @@ pub fn project_identities_in_store_or_index_at(store_root: &Path) -> Result<Vec<
 /// Fast corpus for search `-p` resolution: shallow store dirs + indexed
 /// bucket directory names. Never opens `embeddings.ndjson` (multi-GB).
 ///
-/// Doctrine 2026-07-23: project is a metadata filter on the hybrid
+/// project is a metadata filter on the hybrid
 /// generation, not a precondition that may stream 19 GB of retired NDJSON.
 pub fn project_identities_for_search_at(store_root: &Path) -> Result<Vec<String>> {
     let mut identities: BTreeSet<String> = project_identities_in_store_at(store_root)?

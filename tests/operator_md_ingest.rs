@@ -158,7 +158,7 @@ Decision: naprawiamy najpierw syntax error, potem MIME.
 
     let config = ExtractionConfig {
         project_filter: vec!["leafview".to_string()],
-        // cutoff before the export's Created date (5/27): oś 5 now dates the
+        // cutoff before the export's Created date (5/27): now dates the
         // conversation to Created, not the 6/17 mtime, so a 6/1 cutoff would
         // (correctly) exclude it. This test exercises section parsing, not date
         // filtering.
@@ -209,7 +209,7 @@ Decision: naprawiamy najpierw syntax error, potem MIME.
 
 #[test]
 fn operator_markdown_chatgpt_dates_from_created_header_not_mtime() {
-    // Round II / oś 5: a ChatGPT export carries a "**Created:**" timestamp. The
+    // a ChatGPT export carries a "**Created:**" timestamp. The
     // conversation must be dated to that (its real start), not to the file mtime
     // (the download time), which previously flattened weeks-old conversations to
     // "today".
@@ -250,7 +250,7 @@ fn operator_markdown_chatgpt_dates_from_created_header_not_mtime() {
 
 #[test]
 fn operator_markdown_emits_structural_import_provenance() {
-    // Round II / oś 3+5 cut 2: every extracted entry leads with a frontmatter
+    // every extracted entry leads with a frontmatter
     // block carrying source_file, source_format and a content-hash import_id.
     // The chunker lifts these into the sidecar (see aicx-parser chunker test
     // test_chunk_entries_extracts_foreign_import_provenance) and strips the

@@ -1,11 +1,8 @@
 //! Per-agent lane distillation over the parsed
 //! [`SessionModel`](aicx_parser::engine::SessionModel).
 //!
-//! This module is the shared W0 contract for the per-agent distiller lanes
-//! (W1). It is a **projection layer**: distillers read the substrate and
-//! emit heuristic handoff signals; they never mutate the model, never feed
-//! the canonical fingerprint (PARSER_NORMATIVE_CONTRACT C0A §1.1), and never
-//! act as a second reducer (OUTPUT_PROJECTION_CONTRACT).
+//! Distillers read the session model and produce heuristic handoff signals.
+//! They do not change the model or contribute to its canonical fingerprint.
 //!
 //! Field names are ported from the Transcript Builder `index_payload.v1`
 //! schema (`decision_candidates`, `gates`, `open_questions`, `agent_outcome`,
@@ -13,11 +10,7 @@
 //! (`tests/tb_oracle_harness.rs`) can compare common fields name-for-name.
 //! The full TB→aicx mapping lives in `docs/DISTILL_CONTRACT.md`.
 //!
-//! # Append-only etiquette (W1 waves)
-//!
-//! Seven parallel workers extend this file. Re-read it immediately before
-//! editing; add new lane modules and registry entries at the marked spots;
-//! never rewrite or reorder someone else's additions.
+//! Register new providers in [`LaneRegistry::with_default_lanes`].
 
 use aicx_parser::engine::{AgentKind, ScopeStatus, Segment, SessionModel};
 use serde::{Deserialize, Serialize};
@@ -231,8 +224,7 @@ impl AgentLaneDistiller for GenericLane {
     }
 }
 
-/// All parser-supported agents, in registry iteration order. W1 lanes cover
-/// this list; anything absent from the registry falls back to [`GenericLane`].
+/// Supported agents. Missing registrations use [`GenericLane`].
 const ALL_AGENTS: [AgentKind; 10] = [
     AgentKind::Claude,
     AgentKind::Codex,
@@ -280,13 +272,9 @@ impl LaneRegistry {
         }
     }
 
-    /// The registry every consumer should start from: all W1 lanes wired in.
-    ///
-    /// W1 workers: append your lane's `registry.register(...)` line below,
-    /// keeping existing registrations untouched (append-only etiquette).
+    /// Register the built-in provider distillers.
     pub fn with_default_lanes() -> Self {
         let mut registry = Self::new();
-        // W1 append zone — one `registry.register(Box::new(...))` per lane.
         registry.register(Box::new(claude_lane::ClaudeLane));
         registry.register(Box::new(codex_lane::CodexLane));
         registry.register(Box::new(gemini::GeminiLane::new()));
@@ -306,11 +294,9 @@ impl Default for LaneRegistry {
     }
 }
 
-/// card.v3 materialization for the index document (W2-02) — not a lane.
+/// card.v3 materialization for the index document — not a lane.
 pub mod materialize;
 
-// W1 append zone — one `pub mod <agent>_lane;` per worker, added below this
-// line without touching the shared contract above.
 pub mod claude_lane;
 pub mod codex_lane;
 pub mod gemini;

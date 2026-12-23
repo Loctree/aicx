@@ -658,7 +658,7 @@ mod tests {
 
     #[test]
     fn init_alone_creates_no_log_file() {
-        // W2-04 red-first: a read-only command (health/doctor without
+        // red-first: a read-only command (health/doctor without
         // records) must not materialize `diagnostics-<run-id>.log`. The
         // log file may only appear once something is actually written.
         let dir = std::env::temp_dir().join(format!(
@@ -708,7 +708,7 @@ mod tests {
 
     #[test]
     fn retention_below_current_size_rotates_only_eligible_closed_runs() {
-        // W2-04 red-first: limits set below the current directory size must
+        // red-first: limits set below the current directory size must
         // rotate ONLY eligible closed runs — never the active run, never a
         // log owned by a live process, never an unparsable name.
         let dir = retention_dir("eligible");

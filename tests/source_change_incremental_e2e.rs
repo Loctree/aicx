@@ -2,8 +2,6 @@
 // `loctree-consumer` profile (`--no-default-features`).
 #![cfg(feature = "app")]
 
-//! Audit P0 regression (audi-260723-115708-81000):
-//!
 //! Incremental index must re-parse when an EXISTING session source changes
 //! (append a unique frame), not only when a new session id appears.
 //!
@@ -17,16 +15,16 @@ use std::process::{Command, Output};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const CODEX_SESSION_ID: &str = "019c578c-source-change-marble-l1-0001";
-const LAYOUT_SESSION_ID: &str = "019c578c-layout-identity-marble-l3-0001";
+const CODEX_SESSION_ID: &str = "fa000030-source-change-depot-0001";
+const LAYOUT_SESSION_ID: &str = "fa000031-layout-identity-depot-0001";
 const INITIAL_TOKEN: &str = "SOURCE_CHANGE_INITIAL_TOKEN_marble_a1b2c3";
 const APPENDED_TOKEN: &str = "AUDIT_CHANGED_SESSION_ONLY_7f4d9c31_marble_l1";
 const FOLDED_FIXTURE: &str =
-    "Raport AICX: zółte AI opisuje zimna wojna jako projekt wojnaelektroniczna.";
+    "Mapa magazynu: łuki QR prowadzą do strefy zielona półka oznaczonej kodem półkanarożna.";
 const FOLDED_QUERIES: [&str; 3] = [
-    "żółte ai zimna wojna",
-    "zółte ai wojnaelektroniczna",
-    "zolte ai wojna elektroniczna",
+    "łuki qr zielona półka",
+    "łuki qr półkanarożna",
+    "luki qr polka narozna",
 ];
 
 fn unique_root(label: &str) -> PathBuf {
@@ -421,7 +419,7 @@ fn source_append_without_catalog_rebuild_still_indexes_token() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// Audit P1-01/02 (PR #86): scope verdicts read the repository layout on this
+/// (PR #86): scope verdicts read the repository layout on this
 /// host, which no source byte, catalog row or privacy rule records. The
 /// generation short-circuit answered `unchanged` without ever reaching the
 /// per-session layout gate, and that gate hashed only the cwds left after
@@ -531,8 +529,7 @@ fn folded_polish_queries_converge_cli() {
         );
         let matches = payload["items"][0]["matches"].clone();
         assert!(
-            matches.to_string().contains("zółte AI")
-                && matches.to_string().contains("wojnaelektroniczna"),
+            matches.to_string().contains("łuki QR") && matches.to_string().contains("półkanarożna"),
             "{query:?} must preserve the original fixture passage: {payload}"
         );
         if let Some(expected) = &accepted_match {
