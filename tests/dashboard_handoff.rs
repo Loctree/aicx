@@ -871,3 +871,17 @@ fn another_account_cannot_redeem_or_spend_the_code() {
         );
     }
 }
+
+/// C1. "localhost" covers two addresses and the server owns only one. Another
+/// account can listen on the other and receive the code, so a link must name
+/// the address the server is bound to.
+#[test]
+fn a_link_never_names_an_address_the_server_does_not_own() {
+    let home = Home::new();
+    let server = Server::start(&home);
+    let headers = format!("Host: localhost:{}\r\n", server.port);
+    server.send("GET", "/api/auth/local", &headers, "");
+    for launch in home.launches() {
+        assert_eq!(link_authority(&launch), server.authority());
+    }
+}
