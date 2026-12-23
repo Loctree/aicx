@@ -255,33 +255,71 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
-/// Lock a stable object across inspection, creation and repair. Locking the
-/// credential itself would lose exclusion when an atomic rename replaces it.
-/// Unix directory handles also work on read-only homes and exFAT. Windows
-/// needs a regular handle for LockFileEx. Neither lock writes holder metadata.
+/// Use one stable private file across credential renames. Startup takes this
+/// lock at most twice (master and session key), with a total budget below 2 s.
 fn credential_lock(path: &Path) -> Result<std::fs::File> {
+    let lock_path = path.with_file_name(".credentials.lock");
+    try_credential_lock(&lock_path)
+        .with_context(|| format!("Lock credentials at {}", lock_path.display()))
+}
+
+fn try_credential_lock(path: &Path) -> Result<std::fs::File> {
+    use std::fs::TryLockError;
+
     let home = crate::sanitize::validate_write_path(
         path.parent().context("Missing credential directory")?,
     )?;
     std::fs::create_dir_all(&home)?;
-    #[cfg(not(windows))]
-    let lock = crate::sanitize::open_file_validated(&home)?;
-    #[cfg(windows)]
+    let path = home.join(".credentials.lock");
+    #[cfg(unix)]
     let lock = {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
         let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(home.join(".credentials.lock"))?;
-        anyhow::ensure!(file.metadata()?.is_file(), "Invalid credential lock");
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&path)?;
+        let meta = file.metadata()?;
+        // exFAT may report 0700 even for a file created with 0600.
+        // SAFETY: geteuid has no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        anyhow::ensure!(
+            meta.is_file() && meta.uid() == uid && meta.mode() & 0o077 == 0,
+            "Expected a private regular lock file"
+        );
         file
     };
-    lock.lock()?;
-    Ok(lock)
+    #[cfg(windows)]
+    let lock = {
+        let file = match windows_acl::create_lock(&path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => open_credential(&path)?,
+            Err(err) => return Err(err.into()),
+        };
+        anyhow::ensure!(
+            windows_acl::private_session_file(&file)?,
+            "Expected a private lock file"
+        );
+        file
+    };
+    #[cfg(not(any(unix, windows)))]
+    let lock = open_credential(&path)?;
+
+    let deadline = Instant::now() + Duration::from_millis(750);
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(lock),
+            Err(TryLockError::WouldBlock) => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                anyhow::ensure!(!left.is_zero(), "Timed out waiting for credential lock");
+                std::thread::sleep(left.min(Duration::from_millis(10)));
+            }
+            Err(TryLockError::Error(err)) => return Err(err.into()),
+        }
+    }
 }
 
 fn regular_metadata(path: &Path) -> Result<Option<std::fs::Metadata>> {
@@ -644,6 +682,15 @@ mod windows_acl {
     /// `create_new(true).mode(0o600)` open: a pre-existing target yields
     /// [`io::ErrorKind::AlreadyExists`] so callers share the recovery path.
     pub fn create_new_restricted(path: &Path) -> io::Result<File> {
+        create_private(path, 0)
+    }
+
+    pub fn create_lock(path: &Path) -> io::Result<File> {
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+        create_private(path, FILE_SHARE_READ | FILE_SHARE_WRITE)
+    }
+
+    fn create_private(path: &Path, sharing: u32) -> io::Result<File> {
         let sddl: Vec<u16> = TOKEN_SDDL
             .encode_utf16()
             .chain(std::iter::once(0))
@@ -675,7 +722,7 @@ mod windows_acl {
             CreateFileW(
                 wpath.as_ptr(),
                 GENERIC_WRITE,
-                0, // no sharing while the token is being written
+                sharing,
                 &mut sa,
                 CREATE_NEW,
                 FILE_ATTRIBUTE_NORMAL,
@@ -831,7 +878,13 @@ impl SessionSecret {
     }
 
     fn load_or_repair(path: &Path) -> Result<Self> {
-        let _guard = credential_lock(path)?;
+        let _guard = match credential_lock(path) {
+            Ok(lock) => lock,
+            Err(err) => {
+                // A failed lock permits only a read of an already valid key.
+                return Self::read_private(path).ok().flatten().ok_or(err);
+            }
+        };
         if regular_metadata(path)?.is_none() {
             publish_private_file(path, &generate_token()?, false)?;
         }
