@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Dashboard Setup now guides you through five keyboard-accessible tabs with
+  progress badges and direct links. Sources marks capped counts while fetching
+  totals. Setup and Build index share failure details and retry guidance.
 - Direct local dashboard visits open a one-time sign-in link in the server
   user's default browser. Local `localhost` visits first redirect to the
   server's numeric loopback address, where the link also opens. Remote
@@ -14,6 +17,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Sessions expire after 30 days and renew on use after 15 days. They survive
   restarts unless the server cannot store a private session key. In that case
   the server warns once and asks you to sign in again after restart.
+
+### Fixed
+
+- A successful index run clears previous dashboard errors, even when nothing
+  changed. A failed refresh leaves a usable setup configured and shows how to retry.
+- Build index discovers sessions before indexing, including on the first run.
+- With no local model, Build index publishes keyword search and gives download
+  instructions. Existing semantic indexes stay intact until the model is restored.
+- Automatic refresh no longer releases an active index writer’s lock when
+  both operations run in the same process.
 
 ## [0.17.5] - 2026-12-22
 
