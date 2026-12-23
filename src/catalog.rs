@@ -726,7 +726,11 @@ pub(crate) fn prime_live_delta_cache_for_tests(
     });
 }
 
-fn live_delta_uncached(home: &Path, user_home: &Path, cutoff_unix_ns: u128) -> Result<LiveDelta> {
+pub(crate) fn live_delta_uncached(
+    home: &Path,
+    user_home: &Path,
+    cutoff_unix_ns: u128,
+) -> Result<LiveDelta> {
     let started = Instant::now();
     let catalog_by_key: BTreeMap<(String, String), CatalogEntry> = read_entries_at(home)?
         .into_iter()

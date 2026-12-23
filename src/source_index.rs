@@ -36,19 +36,6 @@ pub use semantic::{
     SourceDenseCheckpointRow, source_chunk_content_hash, source_dense_checkpoint_path,
 };
 
-#[derive(Debug)]
-struct AdmissionSourceDrift(Vec<String>);
-
-impl std::fmt::Display for AdmissionSourceDrift {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "sources changed before generation admission; CURRENT retained"
-        )
-    }
-}
-impl std::error::Error for AdmissionSourceDrift {}
-
 type AfterSourceReadHook = Arc<dyn Fn(&Path) + Send + Sync>;
 
 thread_local! {
@@ -573,6 +560,7 @@ fn record_activity(
     spans.insert(key.to_owned(), span);
 }
 
+const AFTER_READ: &str = "source_changed_after_read";
 const CHANGED: &str = "source_changed_during_read";
 const CARRIED: &str = "source_changed_using_prior_extract";
 
@@ -590,7 +578,12 @@ impl SourceCoverageReceipt {
             .iter()
             .filter(|(key, details)| details.uncertain.contains_key(CARRIED) && in_scope(key))
             .count();
-        [(CHANGED, omitted), (CARRIED, carried)]
+        let later = self
+            .details
+            .iter()
+            .filter(|(key, details)| details.uncertain.contains_key(AFTER_READ) && in_scope(key))
+            .count();
+        [(CHANGED, omitted), (CARRIED, carried), (AFTER_READ, later)]
             .into_iter()
             .filter(|(_, count)| *count != 0)
             .map(|(reason, count)| (reason.to_owned(), count))
@@ -1077,12 +1070,28 @@ pub enum SourceIndexMode {
 }
 
 fn current_source_manifest() -> Result<Option<aicx_retrieve::Manifest>> {
-    let path = crate::vector_index::hybrid_manifest_path(None)?;
+    let root = crate::vector_index::hybrid_root_dir(None)?;
+    let pointer = root.join("CURRENT");
+    let dir = crate::vector_index::resolve_hybrid_generation_dir(&root);
+    let path = dir.join("manifest.json");
+    if pointer.is_symlink() || pointer.try_exists()? {
+        anyhow::ensure!(
+            dir != root
+                && !pointer.is_symlink()
+                && !dir.is_symlink()
+                && !root.join("generations").is_symlink()
+                && !path.is_symlink()
+                && path.is_file(),
+            "damaged CURRENT pointer or manifest; refusing to replace it"
+        );
+    }
     if !path.try_exists()? {
         return Ok(None);
     }
     let manifest = aicx_retrieve::Manifest::read_from_path(&path)?;
-    manifest.validate_against(&manifest)?;
+    manifest
+        .validate_against(&manifest)
+        .context("CURRENT uses an unsupported generation contract")?;
     Ok(Some(manifest))
 }
 
@@ -1108,6 +1117,22 @@ pub fn build_with_mode(
              drop --dry-run to embed, or run lexical `aicx index --dry-run` alone"
         );
     }
+    let manifest = if dry_run {
+        None
+    } else {
+        current_source_manifest()?
+    };
+    let sync_rules = || -> Result<_> {
+        let path = aicx_home.join(".megaignore");
+        if path.try_exists()? {
+            Ok(Some(crate::source_path::read_bytes_under_aicx_home(
+                aicx_home, &path,
+            )?))
+        } else {
+            Ok(None)
+        }
+    };
+    let initial_rules = sync_rules()?;
     let catalog_path = crate::catalog::sessions_path_for(aicx_home);
     let catalog_before_read =
         crate::source_path::read_bytes_under_aicx_home(aicx_home, &catalog_path)?;
@@ -1120,6 +1145,12 @@ pub fn build_with_mode(
         );
     }
 
+    anyhow::ensure!(
+        entries
+            .iter()
+            .all(|e| e.schema == crate::catalog::CATALOG_SCHEMA),
+        "unsupported catalog schema"
+    );
     let selected: Vec<CatalogEntry> = entries
         .into_iter()
         .filter(|entry| project_selected(entry.project.as_deref(), project_filters))
@@ -1136,7 +1167,7 @@ pub fn build_with_mode(
         catalog_snapshot == catalog_before_read,
         "source catalog changed during indexing setup; retry index"
     );
-    let source_snapshot: Vec<_> = selected
+    let mut source_snapshot: Vec<_> = selected
         .iter()
         .map(|entry| source_observation(entry, &source_allow))
         .collect();
@@ -1170,12 +1201,9 @@ pub fn build_with_mode(
     let dense_missing = crate::vector_index::current_dense_not_built().unwrap_or(true);
     #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
     let mut prepared_engine = None;
-    let manifest = if mode == SourceIndexMode::Maintain && !dry_run {
-        current_source_manifest()?
-    } else {
-        None
-    };
-    let maintain_passages = manifest.as_ref().filter(|m| m.schema_version == "3.0");
+    let maintain_passages = manifest
+        .as_ref()
+        .filter(|m| mode == SourceIndexMode::Maintain && m.schema_version == "3.0");
     let semantic = mode == SourceIndexMode::Semantic || maintain_passages.is_some();
     if !full_rescan
         && project_filters.is_empty()
@@ -1335,12 +1363,14 @@ pub fn build_with_mode(
             "parsed=0 reused={sources_reused} skipped=0 (reused matching lexical generation)"
         ));
     } else {
-        for (entry, observed) in selected.iter().zip(&source_snapshot) {
+        for (entry, observed) in selected.iter().zip(&mut source_snapshot) {
             parse_phase
                 .tick((sources_parsed + sources_reused + sources_skipped + deferred.len()) as u64);
             let session_key = session_state_key(&entry.agent, &entry.session_id);
-            if source_observation(entry, &source_allow) != *observed {
-                record_activity(&mut activity, &session_key, entry.date.as_deref(), None);
+            // A busy source may already have grown since the no-op probe.
+            // Start the read window here so it can still make progress.
+            let initial = std::mem::replace(observed, source_observation(entry, &source_allow));
+            if initial.0 && !observed.0 {
                 deferred.insert(session_key);
                 continue;
             }
@@ -1373,6 +1403,10 @@ pub fn build_with_mode(
                     }
                 });
             if let Some((record, mut chunk)) = reused {
+                if source_observation(entry, &source_allow) != *observed {
+                    deferred.insert(session_key);
+                    continue;
+                }
                 let mut record = record.clone();
                 normalize_legacy_coverage(&mut record, chunk.as_mut());
                 raw_frames += record.raw_frames;
@@ -1402,10 +1436,24 @@ pub fn build_with_mode(
                     continue;
                 }
             };
+            // Capture the baseline before the parser resolves repository boundaries.
+            if let Some(cwd) = &entry.cwd {
+                layout.layout(cwd);
+            }
+            if crate::catalog::live_source_bundle_fingerprint(&source_path).as_ref()
+                != Some(&observed.1)
+            {
+                deferred.insert(session_key);
+                continue;
+            }
             let (parsed_source, coverage) =
                 match parse_catalog_source_checked(entry, &source_path, &source_allow) {
                     Ok(parsed) => parsed,
                     Err(error) => {
+                        if source_observation(entry, &source_allow) != *observed {
+                            deferred.insert(session_key);
+                            continue;
+                        }
                         crate::diagnostics::log_describe(&format!(
                             "source_index_skip agent={} session_id={} path={} error={error:#}",
                             entry.agent,
@@ -1421,7 +1469,20 @@ pub fn build_with_mode(
                     }
                 };
             notify_after_source_read(&source_path);
-            if source_observation(entry, &source_allow) != *observed {
+            let unstable_scope = layout
+                .fingerprint(entry.cwd.as_deref(), &parsed_source.recorded_workdirs)
+                != ScopeLayoutProbe::default()
+                    .fingerprint(entry.cwd.as_deref(), &parsed_source.recorded_workdirs);
+            if unstable_scope
+                || crate::catalog::live_source_bundle_fingerprint(&source_path).as_ref()
+                    != Some(&observed.1)
+                || !observed.0
+                || source_observation(entry, &source_allow) != *observed
+                || coverage
+                    .details()
+                    .uncertain
+                    .contains_key("unfinished_source_tail")
+            {
                 // A changed source cannot publish a ledger row. Keep only its
                 // observed days for the generation's coverage calculation.
                 let last = parsed_source
@@ -1444,7 +1505,7 @@ pub fn build_with_mode(
             let indexed = index_parsed_session(
                 aicx_home,
                 entry,
-                &source_path,
+                (&source_path, observed.1.clone()),
                 (parsed_source, coverage),
                 &ignore,
                 dry_run,
@@ -1475,6 +1536,16 @@ pub fn build_with_mode(
             }
         }
         coverage_receipt.activity = Some(activity);
+        // Settle paths that changed while other sessions were being parsed
+        // before embedding. Prior extracts must pass the fresh scope gate too.
+        let mut current_layout = ScopeLayoutProbe::default();
+        for (key, record) in &next_state.sessions {
+            if record.scope_environment
+                != current_layout.fingerprint(record.cwd.as_deref(), &record.scope_paths)
+            {
+                deferred.insert(key.clone());
+            }
+        }
         // Parse-time defers are not in `chunks` yet. Put a reusable prior
         // extract back before embedding so a semantic run can keep its vectors.
         restore_deferred_priors(
@@ -1484,7 +1555,7 @@ pub fn build_with_mode(
             &mut carried,
             &carry_ledger,
             &repo_path_ignore_fingerprint,
-            &mut layout,
+            &mut current_layout,
             &mut chunks,
             &mut next_state,
             true,
@@ -1505,6 +1576,31 @@ pub fn build_with_mode(
         );
     }
 
+    let source_fingerprint = fingerprint_snapshot(
+        &catalog_snapshot,
+        &selected,
+        &source_snapshot,
+        &repo_path_ignore_fingerprint,
+    );
+    let mut pending = deferred.clone();
+    let check_contract = || -> Result<()> {
+        let current = current_source_manifest()?;
+        anyhow::ensure!(
+            manifest.as_ref().map(|m| &m.generation_id)
+                == current.as_ref().map(|m| &m.generation_id),
+            "CURRENT changed during maintenance; retaining the newer generation; retry index"
+        );
+        let live_ignore = crate::legacy_archive::load_repo_path_ignore(aicx_home, &user_home)?;
+        anyhow::ensure!(
+            live_ignore.fingerprint() == repo_path_ignore_fingerprint
+                && sync_rules()? == initial_rules,
+            "privacy policy changed before generation admission; CURRENT retained; retry index"
+        );
+        Ok(())
+    };
+    if !dry_run {
+        check_contract()?;
+    }
     let semantic_payload = if semantic && !dry_run {
         Some(embed_chunks_for_semantic(
             aicx_home,
@@ -1531,61 +1627,6 @@ pub fn build_with_mode(
                 crate::locks::lance_lock_path()?,
             )?)
         };
-        if !dry_run && mode == SourceIndexMode::Maintain {
-            // Dashboard and repair writers can publish while maintenance embeds.
-            // Compare under the common publication lock before any pointer flip.
-            let current = current_source_manifest()?;
-            anyhow::ensure!(
-                manifest.as_ref().map(|m| &m.generation_id)
-                    == current.as_ref().map(|m| &m.generation_id),
-                "CURRENT changed during maintenance; retaining the newer generation; retry index"
-            );
-        }
-        if !dry_run {
-            // Privacy and catalog are global contracts; unlike a live append,
-            // changing either invalidates every parsed scope decision.
-            let live_ignore = crate::legacy_archive::load_repo_path_ignore(aicx_home, &user_home)?;
-            anyhow::ensure!(
-                live_ignore.fingerprint() == repo_path_ignore_fingerprint,
-                "privacy policy changed during indexing; CURRENT retained; retry index"
-            );
-            anyhow::ensure!(
-                crate::source_path::read_bytes_under_aicx_home(aicx_home, &catalog_path)?
-                    == catalog_snapshot,
-                "source catalog changed during indexing; CURRENT retained; retry index"
-            );
-            for (entry, observed) in selected.iter().zip(&source_snapshot) {
-                if source_observation(entry, &source_allow) != *observed {
-                    deferred.insert(session_state_key(&entry.agent, &entry.session_id));
-                }
-            }
-            // A deferred session with a reusable prior extract stays in this
-            // generation. Its ledger row keeps that extract's source fingerprint,
-            // so the next run's live-fingerprint gate fails and the source is
-            // read again. A deferred session with no prior extract is omitted.
-            // After embedding, only an already-embedded text can be swapped in.
-            restore_deferred_priors(
-                aicx_home,
-                &selected,
-                &deferred,
-                &mut carried,
-                &carry_ledger,
-                &repo_path_ignore_fingerprint,
-                &mut layout,
-                &mut chunks,
-                &mut next_state,
-                semantic_payload.is_none(),
-            )
-            .account(&mut raw_frames, &mut signal_frames, &mut filtered_frames);
-            anyhow::ensure!(
-                !chunks.is_empty(),
-                "all signal sources changed during indexing; CURRENT retained; retry index"
-            );
-            anyhow::ensure!(
-                ScopeLayoutProbe::default().ledger_is_current(&next_state),
-                "repository scope layout changed during indexing; CURRENT retained; retry index"
-            );
-        }
         if dry_run {
             return Ok((
                 None,
@@ -1597,173 +1638,150 @@ pub fn build_with_mode(
                 },
             ));
         }
-        // Each attempt builds a new immutable generation. If further sources
-        // change while it is being built, discard that candidate and retry
-        // with their sessions removed; never repeat parsing or embedding.
-        for attempt in 0..3 {
-            restore_deferred_priors(
-                aicx_home,
-                &selected,
-                &deferred,
-                &mut carried,
-                &carry_ledger,
-                &repo_path_ignore_fingerprint,
-                &mut layout,
-                &mut chunks,
-                &mut next_state,
-                semantic_payload.is_none(),
-            )
-            .account(&mut raw_frames, &mut signal_frames, &mut filtered_frames);
-            anyhow::ensure!(
-                !chunks.is_empty(),
-                "all signal sources changed during indexing; CURRENT retained; retry index"
-            );
-            let published_fingerprint = if deferred.is_empty() {
-                source_fingerprint.clone()
-            } else {
-                // A partial generation must not match the live corpus digest.
-                format!("deferred:{}", source_fingerprint)
-            };
-            let validate_admission =
-                |(_, generation): (&aicx_retrieve::Manifest, &Path)| -> Result<()> {
-                    // Also exposes this final boundary to progress consumers.
-                    let phase = Phase::start(reporter.clone(), "index_admission", None);
-                    let checked = (|| -> Result<()> {
-                        let live_ignore =
-                            crate::legacy_archive::load_repo_path_ignore(aicx_home, &user_home)?;
-                        anyhow::ensure!(
-                            live_ignore.fingerprint() == repo_path_ignore_fingerprint,
-                            "privacy policy changed before generation admission; CURRENT retained; retry index"
-                        );
-                        anyhow::ensure!(
-                            crate::source_path::read_bytes_under_aicx_home(
-                                aicx_home,
-                                &catalog_path
-                            )? == catalog_snapshot,
-                            "source catalog changed before generation admission; CURRENT retained; retry index"
-                        );
-                        anyhow::ensure!(
-                            ScopeLayoutProbe::default().ledger_is_current(&next_state),
-                            "repository scope layout changed before generation admission; CURRENT retained; retry index"
-                        );
-                        let changed: Vec<_> = selected
-                            .iter()
-                            .zip(&source_snapshot)
-                            .filter_map(|(entry, observed)| {
-                                let key = session_state_key(&entry.agent, &entry.session_id);
-                                (!deferred.contains(&key)
-                                    && source_observation(entry, &source_allow) != *observed)
-                                    .then_some(key)
-                            })
-                            .collect();
-                        if !changed.is_empty() {
-                            return Err(AdmissionSourceDrift(changed).into());
-                        }
-                        let mut receipt = coverage_receipt.clone();
-                        for key in &deferred {
-                            if !carried.contains(key) {
-                                receipt.empty.remove(key);
-                                receipt.details.remove(key);
-                                receipt.omitted.insert(key.clone(), CHANGED.into());
-                            }
-                        }
-                        for chunk in &chunks {
-                            let details = chunk
-                                .metadata
-                                .get("source_coverage")
-                                .cloned()
-                                .and_then(|value| {
-                                    serde_json::from_value::<CoverageDetails>(value).ok()
-                                })
-                                .unwrap_or_else(|| CoverageDetails::uncertain("legacy_coverage"));
-                            receipt.details.insert(chunk.id.clone(), details);
-                            if carried.contains(&chunk.id) {
-                                receipt
-                                    .details
-                                    .entry(chunk.id.clone())
-                                    .or_default()
-                                    .uncertain
-                                    .insert(CARRIED.into(), 1);
-                            }
-                        }
-                        write_if_changed(
-                            aicx_home,
-                            &generation.join(COVERAGE_RECEIPT),
-                            &serde_json::to_vec(&receipt)?,
-                        )?;
-                        Ok(())
-                    })();
-                    match &checked {
-                        Ok(()) => {
-                            phase.finish_ok("source snapshot validated");
-                        }
-                        Err(error) if error.downcast_ref::<AdmissionSourceDrift>().is_some() => {
-                            phase.finish_ok("source changes deferred; retrying admission");
-                        }
-                        Err(error) => {
-                            phase.finish_err(error, None);
+        check_contract()?;
+        let published_fingerprint = if deferred.is_empty() {
+            source_fingerprint.clone()
+        } else {
+            // A partial generation must not match the live corpus digest.
+            format!("deferred:{}", source_fingerprint)
+        };
+        let validate_admission =
+            |(_, generation): (&aicx_retrieve::Manifest, &Path)| -> Result<()> {
+                // Also exposes this final boundary to progress consumers.
+                let phase = Phase::start(reporter.clone(), "index_admission", None);
+                let checked = (|| -> Result<()> {
+                    // This immutable candidate describes completed reads. A later
+                    // append invalidates reuse on the next pass, never this read.
+                    let live = crate::catalog::read_entries_at(aicx_home)?;
+                    anyhow::ensure!(
+                        live.iter()
+                            .all(|e| e.schema == crate::catalog::CATALOG_SCHEMA),
+                        "unsupported catalog schema"
+                    );
+                    let mut rows: BTreeMap<_, _> = live
+                        .iter()
+                        .map(|e| (session_state_key(&e.agent, &e.session_id), e))
+                        .collect();
+                    let mut fresh_layout = ScopeLayoutProbe::default();
+                    for (entry, observed) in selected.iter().zip(&source_snapshot) {
+                        let key = session_state_key(&entry.agent, &entry.session_id);
+                        let moved = next_state.sessions.get(&key).is_some_and(|r| {
+                            r.scope_environment
+                                != fresh_layout.fingerprint(r.cwd.as_deref(), &r.scope_paths)
+                        });
+                        if rows.remove(&key) != Some(entry)
+                            || moved
+                            || source_observation(entry, &source_allow) != *observed
+                        {
+                            pending.insert(key);
                         }
                     }
-                    checked
-                };
-            let candidate = if semantic {
-                let payload = semantic_payload
-                    .as_ref()
-                    .expect("semantic payload prepared");
-                crate::vector_index::publish_source_hybrid_generation_checked(
-                    &chunks,
-                    payload.dense_rows(&chunks)?,
-                    &published_fingerprint,
-                    &payload.fingerprint,
-                    Some(&payload.contract),
-                    Some(&repo_path_ignore_fingerprint),
-                    validate_admission,
-                )
-            } else {
-                crate::vector_index::publish_source_lexical_generation_checked(
-                    &chunks,
-                    &published_fingerprint,
-                    Some(&repo_path_ignore_fingerprint),
-                    validate_admission,
-                )
-            };
-            let manifest = match candidate {
-                Ok(manifest) => manifest,
-                Err(error) => {
-                    if let Some(changed) = error.downcast_ref::<AdmissionSourceDrift>() {
-                        deferred.extend(changed.0.iter().cloned());
-                        if attempt < 2 {
-                            continue;
+                    pending.extend(rows.into_keys());
+                    for entry in crate::catalog::live_delta_uncached(
+                        aicx_home,
+                        &crate::source_path::discovery_home().unwrap_or_else(|| user_home.clone()),
+                        0,
+                    )?
+                    .unadmitted
+                    {
+                        pending.insert(session_state_key(&entry.agent, &entry.session_id));
+                    }
+                    check_contract()?;
+                    let mut receipt = coverage_receipt.clone();
+                    for key in &deferred {
+                        if !carried.contains(key) {
+                            receipt.empty.remove(key);
+                            receipt.details.remove(key);
+                            receipt.omitted.insert(key.clone(), CHANGED.into());
                         }
                     }
-                    return Err(error);
+                    for chunk in &chunks {
+                        let details = chunk
+                            .metadata
+                            .get("source_coverage")
+                            .cloned()
+                            .and_then(|value| serde_json::from_value::<CoverageDetails>(value).ok())
+                            .unwrap_or_else(|| CoverageDetails::uncertain("legacy_coverage"));
+                        receipt.details.insert(chunk.id.clone(), details);
+                        if carried.contains(&chunk.id) {
+                            receipt
+                                .details
+                                .entry(chunk.id.clone())
+                                .or_default()
+                                .uncertain
+                                .insert(CARRIED.into(), 1);
+                        }
+                    }
+                    for key in pending.difference(&deferred) {
+                        receipt
+                            .details
+                            .entry(key.clone())
+                            .or_default()
+                            .uncertain
+                            .insert(AFTER_READ.into(), 1);
+                    }
+                    write_if_changed(
+                        aicx_home,
+                        &generation.join(COVERAGE_RECEIPT),
+                        &serde_json::to_vec(&receipt)?,
+                    )?;
+                    Ok(())
+                })();
+                match &checked {
+                    Ok(()) => {
+                        phase.finish_ok("source snapshot validated");
+                    }
+                    Err(error) => {
+                        phase.finish_err(error, None);
+                    }
                 }
+                checked
             };
-            // Compaction is an optimization. Only an admitted complete run
-            // can prove that omitted checkpoint rows are obsolete; a partial
-            // run retains both previous and newly appended embedding work.
-            if deferred.is_empty()
-                && let Some(payload) = semantic_payload.as_ref()
-                && let Err(error) = payload.compact(&chunks)
-            {
-                crate::diagnostics::log_describe(&format!(
-                    "source_index_checkpoint_compaction_failed error={error:#}"
-                ));
-            }
-            // A ledger never leads CURRENT: failed candidates do not update it.
-            if project_filters.is_empty() {
-                write_parse_state(aicx_home, &next_state)?;
-            }
-            let path = crate::vector_index::hybrid_manifest_path(None)?
-                .display()
-                .to_string();
-            return Ok((
-                Some(path).filter(|_| manifest.lexical_doc_count == chunks.len()),
-                manifest.dense_count,
-                manifest.dense_kind,
+        let candidate = if semantic {
+            let payload = semantic_payload
+                .as_ref()
+                .expect("semantic payload prepared");
+            crate::vector_index::publish_source_hybrid_generation_checked(
+                &chunks,
+                payload.dense_rows(&chunks)?,
+                &published_fingerprint,
+                &payload.fingerprint,
+                Some(&payload.contract),
+                Some(&repo_path_ignore_fingerprint),
+                validate_admission,
+            )
+        } else {
+            crate::vector_index::publish_source_lexical_generation_checked(
+                &chunks,
+                &published_fingerprint,
+                Some(&repo_path_ignore_fingerprint),
+                validate_admission,
+            )
+        };
+        let manifest = candidate?;
+        // Compaction is an optimization. Only an admitted complete run
+        // can prove that omitted checkpoint rows are obsolete; a partial
+        // run retains both previous and newly appended embedding work.
+        if pending.is_empty()
+            && let Some(payload) = semantic_payload.as_ref()
+            && let Err(error) = payload.compact(&chunks)
+        {
+            crate::diagnostics::log_describe(&format!(
+                "source_index_checkpoint_compaction_failed error={error:#}"
             ));
         }
-        unreachable!("the final admission attempt returns its result")
+        // A ledger never leads CURRENT: failed candidates do not update it.
+        if project_filters.is_empty() {
+            write_parse_state(aicx_home, &next_state)?;
+        }
+        let path = crate::vector_index::hybrid_manifest_path(None)?
+            .display()
+            .to_string();
+        Ok((
+            Some(path).filter(|_| manifest.lexical_doc_count == chunks.len()),
+            manifest.dense_count,
+            manifest.dense_kind,
+        ))
     })();
     publish_hb.stop();
     let (manifest_path, dense_docs, dense_kind) = match publication {
@@ -1787,7 +1805,7 @@ pub fn build_with_mode(
     publish_phase.finish_ok(format!(
         "lexical_docs={} dense_docs={dense_docs} deferred={} carried_forward={}{}",
         chunks.len(),
-        deferred.len(),
+        pending.len(),
         carried.len(),
         if dry_run { " (dry run)" } else { "" }
     ));
@@ -1798,7 +1816,7 @@ pub fn build_with_mode(
         sources_parsed,
         sources_reused,
         sources_skipped,
-        sources_deferred: deferred.len(),
+        sources_deferred: pending.len(),
         sources_carried_forward: carried.len(),
         raw_frames,
         signal_frames,
@@ -1846,7 +1864,7 @@ struct IndexedSession {
 fn index_parsed_session(
     aicx_home: &Path,
     entry: &CatalogEntry,
-    source_path: &Path,
+    (source_path, fingerprint): (&Path, crate::session_catalog::SourceFingerprint),
     (parsed, mut coverage): (ParsedCatalogSource, ConversationCoverage),
     ignore: &crate::legacy_archive::RepoPathIgnoreMatcher,
     dry_run: bool,
@@ -1981,11 +1999,7 @@ fn index_parsed_session(
             date,
         ))
     };
-    // Always stamp LIVE stats into the parse ledger so reuse survives
-    // catalog lag (append without catalog rebuild still reuses later
-    // once CURRENT has the new extract).
-    let fingerprint = crate::catalog::live_source_bundle_fingerprint(source_path)
-        .unwrap_or_else(|| resolve_entry_fingerprint(entry, source_path));
+    // The verified read owns this signature even if the extract write raced an append.
     let withheld = published.is_none();
     let (extract_relpath, extract_sha256, date) = published.unwrap_or_default();
     indexed.record = Some(SessionParseRecord {
@@ -2964,6 +2978,20 @@ fn parse_catalog_source_with_budget(
 
 fn coverage_from_model(model: &aicx_parser::engine::SessionModel) -> ConversationCoverage {
     let mut details = CoverageDetails::default();
+    // Some adapters warn about every missing terminator, including a complete
+    // JSON object at EOF. Require positive consumption of that exact unit.
+    if model.coverage.status.malformed_tail_present
+        && !model.coverage.warnings.iter().any(|w| {
+            w.kind == aicx_parser::engine::WarningKind::UnterminatedTail
+                && model
+                    .coverage
+                    .consumed
+                    .iter()
+                    .any(|unit| unit.ordinal == w.first_ordinal)
+        })
+    {
+        details.uncertain.insert("unfinished_source_tail".into(), 1);
+    }
     for skipped in &model.coverage.skipped {
         use aicx_parser::engine::SkippedReason;
         if !skipped.reason.is_known_content()
@@ -3345,6 +3373,8 @@ fn parse_large_codex_signal_checked(
         stable = last[0] == b'\n';
         file.seek(SeekFrom::Start(0))?;
     }
+    let unterminated = !stable;
+    let mut tail_parsed = false;
     let mut reader = BufReader::new(file);
     let mut frames = Vec::new();
     let mut line_no = 0u64;
@@ -3416,9 +3446,13 @@ fn parse_large_codex_signal_checked(
     loop {
         line_no += 1;
         let record = match crate::sanitize::read_line_capped(&mut reader, MAX_JSONL_RECORD_BYTES) {
-            Ok(Some(record)) => record,
+            Ok(Some(record)) => {
+                tail_parsed = false;
+                record
+            }
             Ok(None) => break,
             Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                tail_parsed = false;
                 malformed_records += 1;
                 stable = false;
                 if !window_workdirs.contains(&WorkdirEvidence::Opaque) {
@@ -3453,6 +3487,7 @@ fn parse_large_codex_signal_checked(
             }
             continue;
         };
+        tail_parsed = true;
         if value.get("type").and_then(serde_json::Value::as_str) == Some("turn_context") {
             if window_frames.is_empty() {
                 window_frames.extend(call_frame(window_call, baseline_cwd.clone()));
@@ -3649,6 +3684,9 @@ fn parse_large_codex_signal_checked(
             ConversationCoverage::BoundedProjection { skipped_records }.with_details(truncated)
         } else {
             let mut details = CoverageDetails::default();
+            if unterminated && !tail_parsed {
+                details.uncertain.insert("unfinished_source_tail".into(), 1);
+            }
             if skipped_records > 0 {
                 details
                     .partial_records
@@ -4652,6 +4690,7 @@ fn live_or_catalog_fingerprint(
     }
 }
 
+#[cfg(test)]
 fn resolve_entry_fingerprint(
     entry: &CatalogEntry,
     source_path: &Path,
@@ -7118,7 +7157,10 @@ mod aicxignore_index_lane {
             index_parsed_session(
                 &self.root,
                 &self.entry,
-                Path::new(&self.entry.source_path),
+                (
+                    Path::new(&self.entry.source_path),
+                    resolve_entry_fingerprint(&self.entry, Path::new(&self.entry.source_path)),
+                ),
                 (parsed, ConversationCoverage::CompleteVisible),
                 &self.ignore,
                 true,

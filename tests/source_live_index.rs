@@ -105,10 +105,15 @@ fn live_sources_are_deferred_then_indexed_and_policy_changes_refuse_publication(
         aicx::source_index::build_with_reporter(&root, &[], false, false, false, changing).unwrap();
     assert_eq!(first.sources_deferred, 1);
     assert_eq!(first.sources_carried_forward, 0);
-    assert_eq!(first.lexical_docs, 1);
+    assert_eq!(first.lexical_docs, 2);
     let chunks = aicx::vector_index::current_lexical_chunks().unwrap();
-    assert_eq!(chunks.len(), 1);
-    assert!(chunks[0].text.contains("Original message 1"));
+    assert_eq!(chunks.len(), 2);
+    assert!(
+        chunks
+            .iter()
+            .all(|c| c.text.contains("Original message")
+                && !c.text.contains("fresh appended message"))
+    );
     let second = aicx::source_index::build_with_reporter(
         &root,
         &[],
@@ -142,12 +147,12 @@ fn live_sources_are_deferred_then_indexed_and_policy_changes_refuse_publication(
         third.sources_deferred, 1,
         "physical replacement must be deferred"
     );
-    assert_eq!(third.sources_carried_forward, 1);
+    assert_eq!(third.sources_carried_forward, 0);
     assert_eq!(third.lexical_docs, 2);
     let third_chunks = aicx::vector_index::current_lexical_chunks().unwrap();
     assert!(third_chunks.iter().any(|chunk| {
         chunk.text.contains("fresh appended message")
-            && chunk.metadata.get("carried_forward") == Some(&json!(true))
+            && chunk.metadata.get("carried_forward").is_none()
     }));
     let fourth = aicx::source_index::build_with_reporter(
         &root,
@@ -414,20 +419,6 @@ fn command(store: &Path, binary: &str) -> Command {
     command
 }
 
-/// Run maintenance while `source` grows during admission of the first candidate.
-fn publish_with_admission_drift(store: &Path, source: &Path, message: &str) -> SourceIndexReport {
-    let row = json!({"timestamp":"2026-10-01T10:00:05Z","type":"event_msg","payload":{"type":"user_message","message":message}});
-    let drift = Arc::new(AtPublish {
-        path: source.to_path_buf(),
-        phase: "index_admission",
-        replacement: false,
-        bytes: format!("{row}\n").into_bytes(),
-        fired: AtomicBool::new(false),
-    });
-    aicx::source_index::build_with_mode(store, &[], false, true, SourceIndexMode::Maintain, drift)
-        .unwrap()
-}
-
 /// Trigger real source drift after parsing so the receipt records the signal
 /// span observed before publication rejects that source.
 fn publish_with_post_read_drift(store: &Path, source: &Path, message: &str) -> SourceIndexReport {
@@ -501,7 +492,7 @@ fn doctor_warns_about_one_deferred_source_with_and_without_a_prior_extract() {
     let _stable = write_codex_session(&store, 1, "Stable session");
     let changing = write_codex_session(&store, 2, "Changing session");
 
-    let omitted = publish_with_admission_drift(&store, &changing, "First drift");
+    let omitted = publish_with_post_read_drift(&store, &changing, "First drift");
     assert_eq!(
         (omitted.sources_deferred, omitted.sources_carried_forward),
         (1, 0)
@@ -526,7 +517,7 @@ fn doctor_warns_about_one_deferred_source_with_and_without_a_prior_extract() {
         assert!(!detail.contains("deferred"), "{pass}: {detail}");
     }
 
-    let carried = publish_with_admission_drift(&store, &changing, "Second drift");
+    let carried = publish_with_post_read_drift(&store, &changing, "Second drift");
     assert_eq!(
         (carried.sources_deferred, carried.sources_carried_forward),
         (1, 1)
@@ -565,7 +556,7 @@ fn doctor_separates_size_and_parse_skips_from_drift_and_keeps_critical() {
     let malformed = write_claude_session(&store, 4, "Malformed session");
     std::fs::write(malformed, [0xff, 0xfe, b'\n']).unwrap();
 
-    let report = publish_with_admission_drift(&store, &changing, "Drift");
+    let report = publish_with_post_read_drift(&store, &changing, "Drift");
     assert_eq!((report.sources_deferred, report.sources_skipped), (1, 2));
     let findings = [
         "deferred sources: 1 (changed during indexing, 0 using prior extracts)",
@@ -612,7 +603,7 @@ fn search_cli(store: &Path, query: &str, scope: &[&str]) -> Value {
 }
 
 #[test]
-fn scheduled_pass_indexes_a_source_deferred_during_admission() {
+fn scheduled_pass_indexes_a_source_deferred_during_read() {
     let home = test_home::isolated_home!();
     let store = private_store(&home);
     // The scheduled pass refreshes the catalog itself, so the sessions live
@@ -632,7 +623,7 @@ fn scheduled_pass_indexes_a_source_deferred_during_admission() {
         ("xylophone", "source_changed_during_read"),
         ("zeppelin", "source_changed_using_prior_extract"),
     ] {
-        let report = publish_with_admission_drift(&store, &changing, token);
+        let report = publish_with_post_read_drift(&store, &changing, token);
         assert_eq!(report.sources_deferred, 1, "{token}");
         let deferred = search_cli(&store, token, &[]);
         assert_eq!(deferred["results"], 0, "{token} is not indexed yet");
@@ -857,7 +848,7 @@ fn search_reports_a_deferral_only_inside_the_requested_scope() {
         if carried {
             aicx::source_index::build(&store, &[], false, false, false).unwrap();
         }
-        let report = publish_with_admission_drift(&store, &changing, "Drift");
+        let report = publish_with_post_read_drift(&store, &changing, "Drift");
         assert_eq!(
             (report.sources_deferred, report.sources_carried_forward),
             (1, usize::from(carried))
@@ -1178,7 +1169,7 @@ fn deferred_unknown_end_is_bounded_by_the_served_publication_day() {
         )],
     );
     let source = store.join(format!("{session_id}.jsonl"));
-    let report = publish_with_admission_drift(&store, &source, "changed during publication");
+    let report = publish_with_post_read_drift(&store, &source, "changed during publication");
     assert_eq!(report.sources_deferred, 1);
     let generation = served_generation(&store);
     let manifest_path = generation.join("manifest.json");
