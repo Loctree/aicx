@@ -476,6 +476,11 @@ fn a_held_lock_does_not_stop_an_existing_token() {
         let server = Server::start_with(home, |_| {});
         (server, begun.elapsed())
     };
+    // About 2 s for the locks, on top of what a start takes on this machine.
+    // The rest is room for a busy one.
+    let (free, usual) = timed(&Home::new());
+    drop(free.unwrap());
+    let limit = usual + Duration::from_secs(4);
     for stored in [Some(secret.as_str()), Some("damaged"), None] {
         let home = Home::new();
         home.write(".credentials.lock", "", 0o600);
@@ -486,8 +491,7 @@ fn a_held_lock_does_not_stop_an_existing_token() {
         let _directory = hold(home.aicx());
         let (server, waited) = timed(&home);
         let server = server.unwrap_or_else(|log| panic!("{stored:?}: {log}"));
-        // About 2 s for the locks. The rest is room for a busy machine.
-        assert!(waited < Duration::from_secs(5), "{stored:?}: {waited:?}");
+        assert!(waited < limit, "{stored:?}: {waited:?}");
         assert_eq!(server.bearer("/api/status"), 200, "{stored:?}");
         assert_ne!(server.bearer("/mcp"), 401, "{stored:?}");
         let login = server.login();
@@ -510,7 +514,7 @@ fn a_held_lock_does_not_stop_an_existing_token() {
     let lock = hold(home.aicx().join(".credentials.lock"));
     let (server, waited) = timed(&home);
     let log = server.err().expect("started without a token");
-    assert!(waited < Duration::from_secs(5), "{waited:?}");
+    assert!(waited < limit, "{waited:?}");
     assert!(log.contains(".credentials.lock"), "{log}");
     assert!(!home.aicx().join("auth-token").exists());
     drop(lock);
@@ -695,16 +699,23 @@ fn the_link_uses_a_known_loopback_name() {
             } else {
                 format!("{name}:{port}")
             };
-            let headers = format!("Host: {opened}\r\n");
-            let reply = server.send("GET", "/api/auth/local", &headers, "");
-            assert_eq!(reply.status(), 202, "{opened}");
+            // The server may first send the browser to another name.
+            let mut waiting = opened.clone();
+            let mut page = server.send("GET", "/", &format!("Host: {opened}\r\n"), "");
+            if let Some(target) = page.header("location") {
+                let target = target.strip_prefix("http://").expect(&opened);
+                waiting = target.trim_end_matches('/').to_string();
+                page = server.send("GET", "/", &format!("Host: {waiting}\r\n"), "");
+            }
+            assert!(page.0.contains(WAITING_PAGE), "{opened}");
             let launch = home.launches().join("");
             let link = link_authority(&launch);
-            if name.is_empty() {
-                assert_eq!(link, literal);
-            } else {
-                assert!(link == localhost || link == literal, "{opened}: {link}");
-            }
+            assert_eq!(
+                link,
+                waiting.to_lowercase(),
+                "the waiting tab cannot sign in"
+            );
+            assert!([&localhost, &literal].contains(&&link.to_string()));
             let path = format!("/auth/exchange?code={}", home.code());
             let signed_in = server.send("GET", &path, &format!("Host: {link}\r\n"), "");
             assert!(server.opens_data(signed_in.cookie().expect(&opened)));
