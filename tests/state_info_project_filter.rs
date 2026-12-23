@@ -1,4 +1,3 @@
-//! Regression: B-P1-13
 //!
 //! `aicx state --info --project X` previously ignored the `--project`
 //! filter entirely — only `--reset` honored it. The fix routes the

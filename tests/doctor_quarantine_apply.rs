@@ -3,9 +3,8 @@
 #![cfg(feature = "app")]
 
 //! Integration test for `doctor --prune-empty-bodies --apply` quarantine
-//! pathway. Closes audit gap H-1 (P2): the production
-//! `apply_empty_body_quarantine` path had no dedicated integration test
-//! verifying the rename-not-delete contract from outside the crate.
+//! pathway. Verify from outside the crate that the command moves files
+//! into quarantine instead of deleting them.
 //!
 //! Contract under test:
 //! - empty-body chunk + sidecar are moved (renamed) into the recoverable
@@ -185,7 +184,7 @@ fn apply_empty_body_quarantine_moves_to_recoverable_dir_not_delete() {
         })
         .expect("empty-bodies-<timestamp> quarantine root must exist");
 
-    // After D1 (B-P0-02), quarantine layout mirrors paths relative to the
+    // The quarantine layout mirrors paths relative to the
     // aicx canonical root (base) instead of `base/store/` only. This lets
     // chunks under `non-repository-contexts/` survive the rename instead
     // of crashing with `outside store root`. Existing store/ chunks
@@ -249,7 +248,7 @@ fn apply_empty_body_quarantine_moves_to_recoverable_dir_not_delete() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
-/// Regression for B-P0-02 (Wave D Cut D1): `aicx doctor --prune-empty-bodies`
+/// `aicx doctor --prune-empty-bodies`
 /// used to hard-crash with `empty-body chunk is outside store root` the
 /// moment a candidate came from `<base>/non-repository-contexts/...`
 /// rather than `<base>/store/...`. On prod the operator had ~4418 such
@@ -342,7 +341,7 @@ fn apply_empty_body_quarantine_accepts_non_repository_contexts() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
-/// W1-03 (projection stage lease): a killed projection writer leaves a
+/// (projection stage lease): a killed projection writer leaves a
 /// classifiable stage; `doctor --fix-buckets` quarantines it recoverably
 /// (rename + manifest, never delete), the pass is idempotent, and restore
 /// brings the stage back byte-for-byte.
@@ -492,7 +491,7 @@ fn doctor_quarantines_dead_projection_stage_recoverably_and_idempotently() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
-/// W2-02: identity migration and projection-stage recovery are one store
+/// identity migration and projection-stage recovery are one store
 /// transaction from the operator's point of view. Exercise both against one
 /// copied home, including a pure preview followed by recoverable apply.
 #[cfg(unix)]
@@ -627,8 +626,8 @@ fn doctor_store_reconciliation_composes_identity_apply_with_stage_quarantine() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
-/// Regression for B-P0-02 dry-run path: `aicx doctor --prune-empty-bodies`
-/// (no `--apply`) renders a reviewable bash script. Before D1 the script
+/// dry-run path: `aicx doctor --prune-empty-bodies`
+/// (no `--apply`) renders a reviewable bash script. Previously the script
 /// rendering also crashed on `non-repository-contexts` candidates because
 /// the same prefix check was used. Verify the script renders cleanly and
 /// references the non-repo chunk path.

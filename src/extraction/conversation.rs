@@ -13,7 +13,7 @@ const EXACT_SHORT_DUP_MAX_CHARS: usize = 1000;
 const EXACT_SHORT_DUP_WINDOW_MS: i64 = 2_000;
 
 /// Label carried in `ConversationExtractStats.conversation_projection` once the
-/// transcript is a view over [`ProjectionSpec`] (W2-T13) instead of the old
+/// transcript is a view over [`ProjectionSpec`] instead of the old
 /// hard-coded `user_assistant_only` reducer.
 pub const PROJECTION_LABEL: &str = "projection_spec";
 
@@ -23,16 +23,16 @@ pub const PROJECTION_LABEL: &str = "projection_spec";
 pub const LINEAGE_ROLE: &str = "lineage";
 
 // ---------------------------------------------------------------------------
-// Bridge: model -> throne vocabulary (single speech decision, W2-T13 / W2-R1)
+// Bridge: model -> frame classifier vocabulary (single speech decision)
 // ---------------------------------------------------------------------------
 //
-// Since W2-R1 every throne-owned turn carries its `FrameClass` on
+// Every classified turn carries its `FrameClass` on
 // `TimelineEntry::frame_class`; the projection kind is read from the class
 // (`ProjectionKind::from_frame_class`) — `EchoSeal`, `LineageMeta` and
 // `InterAgent` are distinguishable here without any local reducer. The
 // role / `frame_kind` fallback below exists ONLY for entries that never went
 // through the model (store chunks, importers, legacy archives, lanes the
-// throne does not own: tool call/result, reasoning, harness events). This
+// frame classifier does not own: tool call/result, reasoning, harness events). This
 // bridge stays the one place that turns a role / frame-kind string into a
 // projection decision; consumers ask the spec, never compare role strings.
 
@@ -54,7 +54,7 @@ pub fn projection_role_for_role(role: &str) -> Option<ProjectionRole> {
     }
 }
 
-/// Throne kind for a role string alone (entries without `frame_kind`).
+/// Frame kind for a role string alone (entries without `frame_kind`).
 pub fn projection_kind_for_role(role: &str) -> Option<ProjectionKind> {
     if role.eq_ignore_ascii_case(LINEAGE_ROLE) {
         Some(ProjectionKind::LineageMeta)
@@ -71,8 +71,8 @@ pub fn projection_kind_for_role(role: &str) -> Option<ProjectionKind> {
     }
 }
 
-/// Throne kind for one timeline entry: the carried `FrameClass` first
-/// (W2-R1), then `frame_kind`, then role as the last fallback.
+/// Frame kind for one timeline entry: the carried `FrameClass` first
+/// then `frame_kind`, then role as the last fallback.
 pub fn projection_kind_for_entry(entry: &TimelineEntry) -> Option<ProjectionKind> {
     if let Some(class) = &entry.frame_class {
         return Some(ProjectionKind::from_frame_class(class));
@@ -89,7 +89,7 @@ pub fn projection_kind_for_entry(entry: &TimelineEntry) -> Option<ProjectionKind
     }
 }
 
-/// Speaker axis for one timeline entry: the throne's `turn_role` when the
+/// Speaker axis for one timeline entry: the frame classifier's `turn_role` when the
 /// class is carried, the role string otherwise.
 pub fn projection_role_for_entry(entry: &TimelineEntry) -> Option<ProjectionRole> {
     if let Some(class) = &entry.frame_class {
@@ -157,11 +157,11 @@ pub fn is_shell_result_entry(entry: &TimelineEntry) -> bool {
 pub fn spec_admits_entry(spec: &ProjectionSpec, entry: &TimelineEntry) -> bool {
     let role_ok = projection_role_for_entry(entry).is_some_and(|role| spec.emits_role(role));
     let kind_ok = projection_kind_for_entry(entry).is_some_and(|kind| spec.emits_kind(kind));
-    // Human channel (Decision 7): delayed speech (echo bus / queue) is a
+    // Human channel: delayed speech (echo bus / queue) is a
     // channel the spec may withhold even when the kind is admitted.
     let channel_ok =
         human_channel_for_entry(entry).is_none_or(|channel| spec.emits_human_channel(channel));
-    // Executor axis (Decision 5): only shell actions carry it. When the axis
+    // Executor axis: only shell actions carry it. When the axis
     // is unnarrowed an unprovable executor is admitted; when the caller asked
     // for one executor specifically, an entry that cannot prove which one it
     // is stays out — showing an agent tool run under `--user-commands` would
@@ -347,7 +347,7 @@ pub fn parse_result_body_token(token: &str) -> Result<ResultBody, String> {
     }
 }
 
-/// Parse the `--kind` tokens into throne kinds; the first unknown token is
+/// Parse the `--kind` tokens into frame kinds; the first unknown token is
 /// returned as the error so the CLI can refuse loudly instead of silently
 /// widening or narrowing the view.
 pub fn parse_kind_tokens(tokens: &[String]) -> Result<Vec<ProjectionKind>, String> {
@@ -366,7 +366,7 @@ pub fn parse_kind_tokens(tokens: &[String]) -> Result<Vec<ProjectionKind>, Strin
                 }
                 None => {
                     return Err(format!(
-                        "--kind `{piece}` is not a throne kind (human | echo_seal | shell_action | inject | assistant_final | lineage_meta | inter_agent)"
+                        "--kind `{piece}` is not a frame kind (human | echo_seal | shell_action | inject | assistant_final | lineage_meta | inter_agent)"
                     ));
                 }
             }
@@ -375,7 +375,7 @@ pub fn parse_kind_tokens(tokens: &[String]) -> Result<Vec<ProjectionKind>, Strin
     Ok(kinds)
 }
 
-/// Roles a set of throne kinds speaks with. `--kind` names lanes, and a lane
+/// Roles a set of frame kinds speaks with. `--kind` names lanes, and a lane
 /// carries its speaker: asking for `inter_agent` (system lane) while the
 /// role axis still says "human + assistant" would admit nothing. The role
 /// axis therefore follows the kinds; `--user-only` narrows it afterwards.
@@ -469,7 +469,7 @@ pub fn apply_axis_flags(spec: &mut ProjectionSpec, flags: &AxisFlags) -> Result<
             AxisConflict::new(
                 "invalid_kind_token",
                 reason,
-                "pass throne kinds: human, echo_seal, shell_action, inject, assistant_final, lineage_meta, inter_agent",
+                "pass frame kinds: human, echo_seal, shell_action, inject, assistant_final, lineage_meta, inter_agent",
             )
         })?;
         spec.roles = roles_for_kinds(&spec.kinds);
@@ -543,7 +543,7 @@ pub fn roles_for_kinds(kinds: &[ProjectionKind]) -> Vec<ProjectionRole> {
 }
 
 // ---------------------------------------------------------------------------
-// Lineage: a graph of tagged conversation refs, not a list of ids (W2-R1)
+// Lineage: a graph of tagged conversation refs, not a list of ids
 // ---------------------------------------------------------------------------
 
 /// How a child conversation is attached to its parent.
@@ -856,7 +856,7 @@ pub fn merge_inherited(
 }
 
 // ---------------------------------------------------------------------------
-// Scope: is this span one workstream? (W2-R1)
+// Scope: is this span one workstream?
 // ---------------------------------------------------------------------------
 
 /// Structural scope of a span of entries, with the evidence that produced it.
@@ -1166,9 +1166,9 @@ pub fn to_conversation_with_stats(
     project_conversation(entries, project_filter, &ProjectionSpec::default())
 }
 
-/// Project timeline entries through one [`ProjectionSpec`] (W2-T13).
+/// Project timeline entries through one [`ProjectionSpec`].
 ///
-/// The spec is the only speech decision: which roles, which throne kinds,
+/// The spec is the only speech decision: which roles, which frame kinds,
 /// which window, how a retained shell result renders, whether dialogue is
 /// truncated. What remains here is transcript denoising that is not a role
 /// decision — harness-injected turns and the 2 s exact-short-duplicate drop —
@@ -1399,7 +1399,7 @@ mod harness_noise_tests {
     }
 
     #[test]
-    fn bridge_maps_flattened_model_onto_throne_kinds() {
+    fn bridge_maps_flattened_model_onto_classifier_kinds() {
         assert_eq!(
             projection_kind_for_entry(&entry("user", "hi", 1)),
             Some(ProjectionKind::Human)
@@ -1483,7 +1483,7 @@ mod harness_noise_tests {
         use aicx_parser::engine::{HumanChannel, Known};
         // EchoSeal used to arrive as `UserMsg` and was indistinguishable
         // from direct human speech; with the class carried it is its own
-        // kind. The razor admits it (it is the operator's speech, W4
+        // kind. The razor admits it (it is the operator's speech,
         // recovery); `--kind human` narrows to the direct channel.
         let echo = classed(
             "user",
@@ -1561,10 +1561,7 @@ mod harness_noise_tests {
         );
     }
 
-    /// Fixture shaped after `fork-vs-parent-user-messages-side-by-side.md`
-    /// (2026-08-27): parent `b92324bf` and fork `fbf5c7b2` share a 12-record
-    /// prefix with identical UUIDs; the fork continues with its own turns
-    /// and the parent with its own. The shared prefix is counted once.
+    /// Count a shared 12-record prefix once when parent and fork diverge.
     #[test]
     fn fork_prefix_is_inherited_once_and_parent_branch_is_tagged() {
         let shared: Vec<TimelineEntry> = (0..12)
@@ -2003,10 +2000,10 @@ mod harness_noise_tests {
         let entries = vec![
             entry(
                 "user",
-                "<command-message>vc-init</command-message>\n<command-name>/vc-init</command-name>\n\nBase directory for this skill: /Users/user/.claude/skills/vc-init\n# vc-init — Technical Due Diligence",
+                "<command-message>crate-count</command-message>\n<command-name>/crate-count</command-name>\n\nBase directory for this skill: /Users/user/.claude/skills/crate-count\n# crate-count — Count the Crates",
                 1,
             ),
-            entry("assistant", "Sure, here is the plan.", 2),
+            entry("assistant", "The rack holds six blue crates.", 2),
         ];
         let projection = to_conversation_with_stats(&entries, &[]);
         assert_eq!(projection.messages.len(), 1);
@@ -2097,10 +2094,10 @@ mod harness_noise_tests {
 
     #[test]
     fn drops_standalone_skill_body_but_keeps_pasted_transcript_quoting_it() {
-        let standalone_skill_body = "Base directory for this skill: /Users/user/.claude/skills/vc-init\n\n# vc-init — Technical Due Diligence\n\nThis is harness-injected skill content.";
+        let standalone_skill_body = "Base directory for this skill: /Users/user/.claude/skills/crate-count\n\n# crate-count — Count the Crates\n\nThis is harness-injected skill content.";
         // A pasted transcript that QUOTES a skill body deeper in the body must
         // survive: it does not start with the skill-body signature.
-        let pasted = "1\t# Conversation Transcript\n2\t\n3\tBase directory for this skill: /Users/user/.claude/skills/vc-init\nPASTED_KEEP";
+        let pasted = "1\t# Conversation Transcript\n2\t\n3\tBase directory for this skill: /Users/user/.claude/skills/crate-count\nPASTED_KEEP";
         let entries = vec![
             entry("user", standalone_skill_body, 1),
             entry("user", pasted, 2),
@@ -2131,9 +2128,7 @@ mod harness_noise_tests {
 /// `--agent-commands` / `--user-commands` / `--kind shell_action` over real
 /// Claude and Codex records, through the path `extract` runs: parse ->
 /// `timeline_entries_from_model` -> `fold_shell_results` ->
-/// `apply_projection_at` (aicx-problems 2026-10-13: the agent lane admitted
-/// nothing for any provider, and Codex agent runs never reached
-/// `shell_action` at all).
+/// `apply_projection_at`. Both providers must preserve the executor.
 #[cfg(all(test, feature = "app"))]
 mod agent_command_lane_tests {
     use super::*;
@@ -2284,7 +2279,7 @@ mod agent_command_lane_tests {
     fn codex_rows() -> String {
         [
             r#"{"timestamp":"2026-10-13T17:00:00Z","type":"session_meta","payload":{"id":"codex-agent-lane","cwd":"/repo"}}"#,
-            r#"{"timestamp":"2026-10-13T17:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"odpal testy"}]}}"#,
+            r#"{"timestamp":"2026-10-13T17:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"policz skrzynki"}]}}"#,
             r#"{"timestamp":"2026-10-13T17:00:02Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"c1","arguments":"{\"cmd\":\"cargo test\"}"}}"#,
             r#"{"timestamp":"2026-10-13T17:00:03Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"c2","arguments":"{\"cmd\":\"echo done\"}"}}"#,
             r#"{"timestamp":"2026-10-13T17:00:04Z","type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"c3","input":"await tools.exec_command({cmd:\"git status\"});"}}"#,
@@ -2322,7 +2317,7 @@ mod agent_command_lane_tests {
         // what the operator typed.
         assert_eq!(
             extract(&entries, kinds(&["human", "echo_seal"])),
-            vec!["odpal testy".to_owned()]
+            vec!["policz skrzynki".to_owned()]
         );
     }
 }

@@ -383,8 +383,8 @@ pub(super) async fn get_semantic_search(
 }
 
 // Cross-namespace rust-memex CLI fork removed: `aicx` no longer shells out to
-// `rust-memex` / `rmcp-memex`. AICX is the canonical corpus surface
-// (operator decision 2026-05-23). The `/api/search/cross` route is kept
+// `rust-memex` / `rmcp-memex`. AICX is the canonical corpus surface.
+// The `/api/search/cross` route is kept
 // so a client polling the endpoint gets a clean Gone surface instead of
 // a 404 that looks like a routing mistake.
 pub(super) async fn cross_search_gone() -> Response {

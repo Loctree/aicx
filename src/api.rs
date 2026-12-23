@@ -724,10 +724,8 @@ fn hybrid_current_index_status_scoped(
         .collect();
     let catalog_in_scope = in_scope.len();
 
-    // Census fingerprints are the zero-walk freshness truth: the newest
-    // session mtime recorded at last rebuild, and how many in-scope sessions
-    // are newer than this CURRENT generation. `<none>`/0 while agents are
-    // visibly active was the P0 "freshness lie" — never fake these again.
+    // Use census fingerprints to report the newest session timestamp and
+    // the count of sessions newer than CURRENT without walking the disk.
     let newest_session_mtime_ns = in_scope.iter().filter_map(|(_, mtime_ns)| *mtime_ns).max();
     let build_completed_ns = manifest
         .build_completed_at
@@ -1193,7 +1191,7 @@ mod tests {
 
     #[test]
     fn index_status_missing_is_immediate_without_live_source_census() {
-        // Audit P1: empty AICX home must not hang scanning agent trees.
+        // empty AICX home must not hang scanning agent trees.
         let root = std::env::temp_dir().join(format!(
             "aicx-api-index-status-fast-missing-{}-{}",
             std::process::id(),

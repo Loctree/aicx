@@ -590,7 +590,7 @@ pub fn format_intents_markdown_with(records: &[IntentRecord], full: bool) -> Str
         ClaimHonesty::canonical().display_line()
     ));
 
-    // P0 live window: never blend in-flight claims into the closed timeline.
+    // Never blend in-flight claims into the closed timeline.
     // Live records get their own labeled section (and honesty line) first;
     // when nothing is live the output is byte-identical to the classic form.
     if !live.is_empty() {

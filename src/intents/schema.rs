@@ -1,25 +1,11 @@
-//! Lane 2-5 schema anchor for the vc-intents truth pipeline.
-//!
-//! These are the stable, serializable record shapes that the downstream lanes
-//! converge on (MASTER Phase 2 §3 "Define stable JSON schemas"). Lane 1 (human
-//! intent) already exists as [`super::IntentRecord`]; this module adds the four
-//! remaining lanes as the single anchor every lane stage must agree on:
-//!
-//! - Lane 2 — Agent Claim ([`ClaimRecord`]): what an agent asserted was done.
-//! - Lane 3 — Evidence / Result ([`ResultRecord`]): what evidence proves.
-//! - Lane 4 — Contract Fracture ([`ContractFracture`]): doc/contract vs runtime.
-//! - Lane 5 — Clarify ([`ClarifyQuestion`]): a bounded human decision prompt.
-//!
-//! Doctrine carried in the types themselves: a claim is never a result
-//! (`verification_status` defaults to `Unverified`); a result needs evidence
-//! pointers; clarify asks decisions, not discoverable facts.
-//!
-//! Vibecrafted with AI Agents by Vetcoders (c)2026 Vetcoders
+//! Serializable claim, result, discrepancy and clarification records.
+//! Claims start as unverified. Results link to evidence. See
+//! [`super::IntentRecord`] for the corresponding human request.
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-// ── Export envelope (P0 temporal contract) ───────────────────────
+// ── Export envelope (timestamp contract) ───────────────────────
 
 /// Earliest/latest source-message timestamps covered by an export, RFC3339.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -63,7 +49,7 @@ pub const LANE_SCHEMA_VERSION: &str = "aicx.lanes.v1";
 pub const UTC_TIMEZONE_ASSUMPTION: &str =
     "all timestamps normalized to UTC (RFC3339, full date+year) at source";
 
-// ── Lane 2 — Agent Claim ─────────────────────────────────────────
+// ── Agent Claim ─────────────────────────────────────────
 
 /// A claim is an agent-originated assertion that something was done. Claims are
 /// audit targets, never truth — every claim needs evidence or stays unverified.
@@ -101,7 +87,7 @@ pub struct ClaimRecord {
 /// Claim taxonomy (MASTER §305). Note `Green`/`ReadyToPush`/`Shippable`/
 /// `NoBlockers` are the highest-risk claims — the "all green" / "production
 /// ready" applause verdict — and must never be promoted to a Result without
-/// Lane 3 evidence.
+/// supporting evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClaimType {
@@ -139,7 +125,7 @@ impl ClaimType {
     }
 
     /// The applause claims ("production ready", "all green") that must never
-    /// be promoted to a Result without Lane 3 evidence. `Green` is included:
+    /// be promoted to a Result without supporting evidence. `Green` is included:
     /// "all green" is the classic evidence-free applause verdict.
     pub fn is_high_risk(self) -> bool {
         matches!(
@@ -160,13 +146,13 @@ pub enum VerificationStatus {
 }
 
 impl Default for VerificationStatus {
-    /// A fresh claim is unverified until Lane 3 proves otherwise.
+    /// A fresh claim is unverified until verification proves otherwise.
     fn default() -> Self {
         Self::Unverified
     }
 }
 
-// ── Lane 3 — Evidence / Result ───────────────────────────────────
+// ── Evidence / Result ───────────────────────────────────
 
 /// A result exists only when backed by evidence (passing command, test result,
 /// committed file, observable behavior...). No evidence means no result — it
@@ -225,7 +211,7 @@ pub struct EvidenceRecord {
     pub files_touched: Option<Vec<String>>,
 }
 
-// ── Lane 4 — Contract Fracture ───────────────────────────────────
+// ── Contract Fracture ───────────────────────────────────
 
 /// A mismatch between a promised surface (docs/contract) and the runtime
 /// surface: docs promise `spotlight.md` but runtime never emits it; a canonical
@@ -234,7 +220,7 @@ pub struct EvidenceRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContractFracture {
     /// Stable id of the [`ClaimRecord`] this fracture was detected on — the
-    /// machine-readable link Lane 5 uses for `linked_claims`.
+    /// machine-readable link clarification uses for `linked_claims`.
     pub claim_id: String,
     /// Human-readable provenance ("agent claim ... (session ...)"); display
     /// only, never used as a join key.
@@ -267,7 +253,7 @@ pub enum FractureSeverity {
     Critical,
 }
 
-// ── Lane 5 — Clarify ─────────────────────────────────────────────
+// ── Clarify ─────────────────────────────────────────────
 
 /// A bounded human decision prompt, generated only AFTER intents, claims, and
 /// results are known. Clarify asks decisions (keep contract or reduce it? ship
@@ -290,7 +276,7 @@ pub struct ClarifyQuestion {
     pub linked_results: Vec<String>,
 }
 
-// ── Lane 2 classification primitive ──────────────────────────────
+// ── claim extraction classification primitive ──────────────────────────────
 
 /// Lowercased word tokens, split on non-alphanumeric boundaries. Unicode
 /// letters (Polish diacritics included) count as word characters, so
@@ -331,7 +317,7 @@ fn contains_phrase(tokens: &[String], phrase: &str) -> bool {
 ///
 /// `Green` / `ReadyToPush` / `Shippable` / `NoBlockers` are the highest-risk
 /// claims (the "production ready" / "all green" applause verdict);
-/// classification only labels them — Lane 3 must still demand evidence before
+/// classification only labels them — verification must still demand evidence before
 /// any of them becomes a Result.
 pub fn classify_claim(text: &str) -> Option<ClaimType> {
     let tokens = claim_tokens(text);
@@ -400,7 +386,7 @@ pub fn classify_claim(text: &str) -> Option<ClaimType> {
         .map(|(_, kind)| *kind)
 }
 
-/// A minimal source row for Lane 2 claim extraction: one message with its role
+/// A minimal source row for agent claim extraction: one message with its role
 /// and provenance. Decoupled from any store/session reader so the pure transform
 /// is testable without a corpus.
 #[derive(Debug, Clone)]
@@ -418,7 +404,7 @@ pub struct ClaimSource {
     pub timestamp_partial: bool,
 }
 
-/// True when `role` names an agent-originated row. Lane 2 doctrine: claims
+/// True when `role` names an agent-originated row. Claims
 /// are agent-originated, so user/system/tool/developer rows never become
 /// claim sources. Public as THE single role predicate shared by the source
 /// build in the CLI (`load_session_claims`) and the in-lane re-guard in
@@ -430,17 +416,17 @@ pub fn is_agent_role(role: &str) -> bool {
     )
 }
 
-/// True when `role` names a human/operator-originated row. Lane 1 doctrine:
+/// True when `role` names a human/operator-originated row. For attribution:
 /// intents belong to humans — a strict allowlist (not merely "not an agent"),
 /// so tool/system/unknown rows never enter the intent lane.
 pub fn is_user_role(role: &str) -> bool {
     matches!(role.to_lowercase().as_str(), "user" | "human" | "operator")
 }
 
-// ── Lane 1 — Human Intent (per-session view) ─────────────────────
+// ── Human Intent (per-session view) ─────────────────────
 
 /// One classified user-originated line from a session, for the per-session
-/// truth report. Corpus-level Lane 1 stays `aicx intents` (user frames by
+/// truth report. Corpus-level human attribution stays `aicx intents` (user frames by
 /// default); this is the same-classifier per-session view.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct UserIntentLine {
@@ -516,7 +502,7 @@ impl CodescribeParser {
     }
 }
 
-/// Lane 1 stage (pure, per-session): classify user-originated lines into
+/// Human attribution stage (pure, per-session): classify user-originated lines into
 /// intent-bearing entries. Doctrine enforced here:
 /// - intents are user-originated — agent/tool/system rows never produce one
 ///   ([`is_user_role`] allowlist, re-guarded in-lane like [`extract_claims`]);
@@ -605,12 +591,12 @@ fn claim_hash8(claim_text: &str, source_ref: &str) -> String {
     format!("{:08x}", (h ^ (h >> 32)) as u32)
 }
 
-/// Lane 2 stage (pure): turn agent/assistant source rows into Unverified
+/// Claim extraction stage (pure): turn agent/assistant source rows into Unverified
 /// [`ClaimRecord`]s. Doctrine enforced here:
 /// - claims are agent-originated — user rows never produce a claim;
 /// - a row whose text carries no claim marker is skipped — no manufactured
 ///   claims (absence of a marker is not a claim);
-/// - every claim is `Unverified` until Lane 3 supplies evidence;
+/// - every claim is `Unverified` until verification supplies evidence;
 /// - the applause claims (green/ready/shippable/no-blockers) are flagged
 ///   high-risk.
 ///
@@ -672,7 +658,7 @@ pub fn extract_claims(sources: &[ClaimSource], extracted_at: &str) -> Vec<ClaimR
         .collect()
 }
 
-// ── Lane 3 stages — evidence collection + claim verification ─────
+// ── verification stages — evidence collection + claim verification ─────
 
 /// Pull path-looking tokens out of a claim sentence: backtick-quoted spans and
 /// bare tokens containing `/` that look like repo-relative file paths. These are
@@ -754,7 +740,7 @@ fn redact_home(path: &str) -> String {
     }
 }
 
-/// Lane 3 stage (deterministic, read-only): for every file path a claim names,
+/// Verification stage (deterministic, read-only): for every file path a claim names,
 /// check whether the artifact actually exists under `repo_root` (or absolutely).
 /// Existence yields a `Pass` result, absence a `Fail` — both are evidence; a
 /// claim that names no artifact gets no result here and stays unverified.
@@ -897,8 +883,8 @@ fn is_unambiguous_overlap(claim: &ClaimRecord, ev: &EvidenceRecord) -> bool {
     false
 }
 
-/// Lane 3 verification stage: audit claims against evidence records.
-/// Turns agent claims (Lane 2 output) into evidence-backed ResultRecords.
+/// Verification stage: audit claims against evidence records.
+/// Turns agent claims (claim extraction output) into evidence-backed ResultRecords.
 /// Pure function.
 pub fn audit_claims_against_evidence(
     claims: &[ClaimRecord],
@@ -1031,7 +1017,7 @@ pub fn audit_claims_against_evidence(
     results
 }
 
-/// Lane 3 verification (pure): fold evidence into claims. Pass evidence
+/// Verification (pure): fold evidence into claims. Pass evidence
 /// verifies, Fail evidence contradicts, mixed evidence is Partial; a claim
 /// nothing points at stays exactly as it was (Unverified by default — no
 /// evidence means no result, and no result means no promotion).
@@ -1059,9 +1045,9 @@ pub fn verify_claims(claims: &mut [ClaimRecord], results: &[ResultRecord]) {
     }
 }
 
-// ── Lane 4 stage — contract fracture detection ───────────────────
+// ── discrepancy detection stage — contract fracture detection ───────────────────
 
-/// Lane 4 stage (pure): surface promise-vs-runtime fractures from verified
+/// Discrepancy detection stage (pure): surface promise-vs-runtime fractures from verified
 /// claims. A contradicted claim IS a fracture (the agent said X, the repo says
 /// not-X); an applause claim (green/ready/shippable/no-blockers) with no evidence is
 /// a fracture-in-waiting and gets surfaced at Medium so it cannot pass as truth.
@@ -1128,7 +1114,7 @@ pub fn detect_fractures(claims: &[ClaimRecord]) -> Vec<ContractFracture> {
     fractures
 }
 
-/// Lane 4 stage (pure): detect contract fractures by analyzing user intents,
+/// Discrepancy detection stage (pure): detect contract fractures by analyzing user intents,
 /// agent claims, and verified result records. Surfaces:
 /// 1. Contradicted claims (evidence failure).
 /// 2. Unsupported high-risk claims (unverified status but high risk claim type).
@@ -1328,7 +1314,7 @@ pub fn detect_contract_fractures(
     fractures
 }
 
-// ── Lane 5 stage — clarify generation ────────────────────────────
+// ── clarification stage — clarify generation ────────────────────────────
 
 /// Hard ceiling on clarify questions per run — clarify is a decision-gathering
 /// mechanism, not a questionnaire.
@@ -1373,7 +1359,7 @@ fn validate_and_sanitize_options(options: &[String]) -> Vec<String> {
     }
 }
 
-/// Lane 5 stage (pure): turn the sharpest fractures into bounded A/B/C
+/// Clarification stage (pure): turn the sharpest fractures into bounded A/B/C
 /// decision questions. Questions ask what the human must DECIDE (keep the
 /// promise, retract it, or ship with the gap) — never facts the system already
 /// determined (the known facts ride along in `known_facts`). At most
@@ -1469,7 +1455,7 @@ mod tests {
             source_agent: Some("codex".into()),
             source_role: "assistant".into(),
             source_span: None,
-            claim_text: "fixed F2 dead --unresolved".into(),
+            claim_text: "fixed --unresolved filtering".into(),
             claim_type: ClaimType::Fixed,
             claimed_status: "done".into(),
             timestamp: Some("2026-06-08T18:06:26Z".into()),
@@ -1612,7 +1598,7 @@ mod tests {
 
         let ready = &claims[1];
         assert_eq!(ready.claim_type, ClaimType::ReadyToPush);
-        // the applause verdict is flagged so Lane 3 must demand evidence
+        // the applause verdict is flagged so verification must demand evidence
         assert_eq!(
             ready.risk_flags,
             vec!["high_risk_unverified_claim".to_string()]
@@ -1623,7 +1609,7 @@ mod tests {
     fn user_intent_lines_keep_user_rows_and_drop_agent_and_tool_text() {
         let sources = vec![
             mk_source("user", "Decision: ship the lanes envelope first", "u1"),
-            // agent text with an intent-shaped marker must NEVER enter Lane 1
+            // agent text with an intent-shaped marker must NEVER enter human attribution
             mk_source(
                 "assistant",
                 "Decision: I delivered everything already",
@@ -1641,7 +1627,7 @@ mod tests {
         assert_eq!(line.source_role, "user");
         assert_eq!(line.entry_type, "decision");
         assert_eq!(line.session_id, "s1");
-        // P0 temporal: absolute source timestamp + extraction stamp, explicit
+        // absolute source timestamp + extraction stamp, explicit
         // partial marker
         assert_eq!(line.timestamp.as_deref(), Some("2026-06-09T20:41:00Z"));
         assert!(!line.timestamp_partial);
@@ -1650,8 +1636,8 @@ mod tests {
 
     #[test]
     fn assistant_completion_text_becomes_claim_never_intent() {
-        // Lane separation: the same assistant row feeds Lane 2 and is invisible
-        // to Lane 1.
+        // Lane separation: the same assistant row feeds claim extraction and is invisible
+        // to human attribution.
         let sources = vec![mk_source(
             "assistant",
             "implemented the report command, suite is green",
@@ -1660,7 +1646,10 @@ mod tests {
         let claims = extract_claims(&sources, "2026-06-09T21:00:00Z");
         let lines = extract_user_intent_lines(&sources, "2026-06-09T21:00:00Z");
         assert_eq!(claims.len(), 1, "completion text is an audit target");
-        assert!(lines.is_empty(), "agent text must never enter Lane 1");
+        assert!(
+            lines.is_empty(),
+            "agent text must never enter human attribution"
+        );
     }
 
     #[test]
@@ -1677,7 +1666,7 @@ mod tests {
 
     #[test]
     fn claims_carry_absolute_time_and_mark_partial_explicitly() {
-        // P0 temporal: a claim must carry the absolute source timestamp (with
+        // a claim must carry the absolute source timestamp (with
         // year) AND the extraction timestamp; a missing source time is marked
         // partial — never silently presented as full temporal truth.
         let mut with_time = mk_source("assistant", "fixed the parser", "a1");
@@ -1802,7 +1791,7 @@ mod tests {
         assert_eq!(fractures[1].claim_id, claims[1].id);
         assert!(fractures[0].contract_source.contains(&claims[0].id));
 
-        // Lane 5 links questions to claims via claim_id, not contract_source
+        // clarification links questions to claims via claim_id, not contract_source
         let questions = generate_clarify(&fractures, 5);
         assert_eq!(questions[0].linked_claims, vec![claims[0].id.clone()]);
     }
@@ -1871,7 +1860,7 @@ mod tests {
 
     #[test]
     fn classify_claim_matches_word_boundaries_not_substrings() {
-        // P2-12: substring matching produced false positives; token-boundary
+        // Substring matching produced false positives; token-boundary
         // matching must not see a marker inside a larger word.
         assert_eq!(classify_claim("the spec is incomplete"), None);
         assert_eq!(classify_claim("abandoned the approach"), None);
@@ -1920,7 +1909,7 @@ mod tests {
 
     #[test]
     fn green_claim_is_high_risk_applause() {
-        // P2-14: "all green" is the classic applause verdict without evidence.
+        // "all green" is the classic applause verdict without evidence.
         assert!(ClaimType::Green.is_high_risk());
         assert!(ClaimType::ReadyToPush.is_high_risk());
         assert!(!ClaimType::Fixed.is_high_risk());
@@ -1945,7 +1934,7 @@ mod tests {
 
     #[test]
     fn claim_ids_are_deterministic_and_content_scoped() {
-        // P2-02: claim-<sid>-<i> collided across separate extract_claims calls;
+        // Claim-<sid>-<i> collided across separate extract_claims calls;
         // the content hash disambiguates while staying deterministic.
         let a = vec![mk_source("assistant", "fixed the parser", "a1")];
         let b = vec![mk_source("assistant", "fixed the linter", "a1")];
@@ -1972,7 +1961,7 @@ mod tests {
 
     #[test]
     fn clarify_breaks_severity_ties_deterministically_by_claim_id() {
-        // P3-10: >cap fractures of the same severity must yield a stable,
+        // >cap fractures of the same severity must yield a stable,
         // input-order-independent selection (secondary sort key: claim_id).
         let mk = |id: &str| ContractFracture {
             claim_id: id.to_string(),
@@ -2008,7 +1997,7 @@ mod tests {
 
     #[test]
     fn artifact_evidence_redacts_home_prefix_in_excerpt() {
-        // P2-03: absolute paths under the user's home must not leak the local
+        // Absolute paths under the user's home must not leak the local
         // username into exported excerpts. Uses the real home dir (read-only,
         // no env mutation) with a path that is guaranteed not to exist.
         let home = dirs::home_dir().expect("home dir resolvable in tests");
@@ -2040,7 +2029,7 @@ mod tests {
 
     #[test]
     fn empty_inputs_yield_empty_outputs() {
-        // P3-14 edge: empty pipelines stay empty, no panics, no manufactured
+        // Empty pipelines stay empty, no panics, no manufactured
         // records.
         assert!(extract_claims(&[], "2026-06-09T21:00:00Z").is_empty());
         assert!(generate_clarify(&[], 5).is_empty());

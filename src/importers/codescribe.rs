@@ -24,7 +24,7 @@ const CODESCRIBE_NO_SPEECH_MARKERS: &[&str] = &[
 
 /// Transcription roots under the operator home, the current product first.
 ///
-/// The app has written under `~/.x9bus` since the x9bus rename (2026-11-12);
+/// The app has written under `~/.x9bus` since the x9bus rename;
 /// `~/.codescribe` keeps the takes recorded before it. Both are read, and a
 /// file reachable under both (one root linked to the other) counts once.
 /// Each root is also an approved source root.

@@ -1,6 +1,6 @@
 //! Typed parser model. Heuristic intent/outcome/title fields do not live here.
 //!
-//! W2-R1 (identity re-entry): the model separates three things the old
+//! (identity re-entry): the model separates three things the old
 //! `session_id: String` collapsed into one word —
 //! * [`ProviderConversationRef`]: which conversation the provider says this
 //!   is, in the provider's own vocabulary (Claude `session_id`; Codex tree
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the `SessionModel` contract.
 ///
-/// `v2` (W2-R1 follow-up) widens [`ScopeStatus`] with `unattributed` and adds
+/// `v2` widens [`ScopeStatus`] with `unattributed` and adds
 /// [`Segment::scope_root`]. Both are additive, but a decoder written against
 /// the `v1` grammar treats `ScopeStatus` as closed and rejects the new value
 /// outright, so the widening is announced rather than slipped in. The emitted
@@ -287,10 +287,10 @@ pub struct Turn {
     pub tool_name: Known<String>,
     pub segment_id: u32,
     pub raw_unit_refs: Vec<RawUnitRef>,
-    /// The throne's class for this turn (`engine::frames::classify`), carried
+    /// The frame classifier's class for this turn (`engine::frames::classify`), carried
     /// unchanged so consumers read `EchoSeal` / `InterAgent` / `LineageMeta`
     /// from the model instead of re-deriving them from `kind` + `role`.
-    /// `None` only for lanes the throne does not own yet (tool call/result,
+    /// `None` only for lanes the frame classifier does not own yet (tool call/result,
     /// reasoning, harness events) — those keep `kind` as their lane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame_class: Option<FrameClass>,
@@ -360,7 +360,7 @@ pub struct UsageEvent {
 /// Claude `session_id` names a saved conversation (a fork copies the prefix
 /// and mints a new id), a Codex `session_id` names the tree root while
 /// `thread.id` names the branch and `parent_thread_id` a sub-agent thread.
-/// Flattening these into one string was the W2 hole this type closes.
+/// Flattening these into one string was the hole this type closes.
 ///
 /// Fields the rollout did not carry are `None` and listed in `unobserved`
 /// — an absent field is bookkept, never defaulted to a guess.

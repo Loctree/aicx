@@ -59,7 +59,7 @@ fn index_path_collapses_slashes_to_underscores() {
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
 #[test]
 fn partition_incremental_files_keeps_only_unembedded_and_fresh() {
-    // G-3 partition logic on a synthetic corpus. The committed
+    // Partition logic on a synthetic corpus. The committed
     // baseline knows about ids `a` and `b`; chunk `c` is brand new.
     // `a` is older than cutoff AND committed -> skip; `b` is newer
     // than cutoff but already committed -> skip (crash-recovery
@@ -187,7 +187,7 @@ fn partition_incremental_files_reembeds_missing_id_with_old_mtime() {
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
 #[test]
 fn copy_committed_body_into_streams_data_rows_only() {
-    // G-3 incremental seed: existing committed index has 5 data rows
+    // Incremental seed: existing committed index has 5 data rows
     // plus a header. The seed helper must write exactly those 5 rows
     // into the tmp writer (header dropped because the caller writes a
     // fresh placeholder of its own).
@@ -219,7 +219,7 @@ fn copy_committed_body_into_streams_data_rows_only() {
         // Caller writes its own placeholder first.
         writeln!(writer, "{{\"placeholder\":true}}").unwrap();
         let rows = copy_committed_body_into(&mut writer, &target).unwrap();
-        assert_eq!(rows, 5, "seed must surface row count for D-2 math");
+        assert_eq!(rows, 5, "seed must surface row count for the header");
     }
 
     let content = std::fs::read_to_string(&tmp).unwrap();
@@ -291,7 +291,7 @@ fn incremental_round_trip_appends_only_new_rows() {
         }
     }
 
-    // 3. Truthful header rewrite (D-2 contract) + atomic rename
+    // 3. Truthful header rewrite + atomic rename
     //    onto the canonical target.
     let truthful = IndexHeader {
         entry_count: 8,
@@ -310,7 +310,7 @@ fn incremental_round_trip_appends_only_new_rows() {
     let final_header: IndexHeader = serde_json::from_str(lines[0]).unwrap();
     assert_eq!(
         final_header.entry_count, 8,
-        "D-2 entry_count truthful after incremental append"
+        "entry_count truthful after incremental append"
     );
     let old_count = (1..=3).filter(|i| lines[*i].contains("old-")).count();
     let new_count = (4..=8).filter(|i| lines[*i].contains("new-")).count();
@@ -496,7 +496,7 @@ fn resume_appends_new_rows_without_truncating_checkpoint() {
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
 #[test]
 fn rewrite_index_with_truthful_header_replaces_placeholder_and_preserves_entries() {
-    // D-2: rewrite swap-and-rename helper produces a file whose first
+    // Rewrite swap-and-rename helper produces a file whose first
     // line carries the truthful entry_count and whose data lines are
     // byte-for-byte identical to the placeholder tmp.
     let dir = tempdir_for_test();

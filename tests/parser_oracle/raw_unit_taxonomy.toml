@@ -1,4 +1,4 @@
-# Per-agent raw-unit taxonomy — physical vs logical units, frozen by C0A.
+# Per-agent raw-unit taxonomy — physical vs logical units.
 # Machine truth for docs/PARSER_NORMATIVE_CONTRACT.md §2.
 #
 # level:      "physical" (independently addressable region: line / whole file)
@@ -10,7 +10,7 @@
 #             logical locator token, contract §5.1).
 # provenance: donor_spec | donor_adapter | aicx_history | recon.
 #             recon kinds are honest best-current-knowledge; the owning
-#             adapter cut (C2/C2G/C3/C4/C5) must confirm or amend them with
+#             adapter must confirm or amend them with
 #             native goldens WITHOUT widening this file's match ambiguity.
 # match:      AND-combined rules — any=true | field+equals | field+equals_any |
 #             has_field | lacks_field. Every fixture unit must terminate in

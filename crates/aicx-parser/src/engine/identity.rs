@@ -1,12 +1,12 @@
 //! Deterministic content and evidence identity.
 //!
-//! Package identity (W1-T5) is the pair (store id, content hash of the
+//! Package identity is the pair (store id, content hash of the
 //! source). A store id alone is a handle the resolver may substitute; the
-//! hash pins which bytes the handle stood for. Frame identity (A2) is the
+//! hash pins which bytes the handle stood for. Frame identity is the
 //! content hash of the body — transport ids such as codex `msg_*` rotate
 //! after compaction while the body stays identical.
 //!
-//! W2-R1: [`PackageIdentity`] is the identity of a **snapshot** (which
+//! [`PackageIdentity`] is the identity of a **snapshot** (which
 //! bytes), not of a conversation. Two files can share a 12-record prefix
 //! with identical UUIDs (Claude fork) and have different hashes; one file
 //! changes its hash every time a turn is appended, without any fork.
@@ -81,7 +81,7 @@ pub struct FrameIdentity {
     /// SHA-256 of the frame body bytes. This is the identity.
     pub body_hash: String,
     /// Transport-level id (`msg_*`, `uuid`, …) if the transport had one.
-    /// Informational: never used for equality or dedup (A2).
+    /// Informational: never used for equality or dedup.
     pub transport_id: Option<String>,
 }
 

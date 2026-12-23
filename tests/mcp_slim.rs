@@ -191,7 +191,7 @@ fn test_mcp_slim_defaults() {
 }
 
 // ----------------------------------------------------------------------------
-// MCP HTTP transport auth — F-P0/P1-1
+// MCP HTTP transport auth
 // ----------------------------------------------------------------------------
 //
 // These tests exercise the same `auth::require_auth_layer` shared with the

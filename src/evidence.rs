@@ -883,7 +883,7 @@ mod tests {
         FuzzyResult {
             file: path.file_name().unwrap().to_string_lossy().to_string(),
             path: path.display().to_string(),
-            project: "tb14d-anchor-v4/aicx".to_string(),
+            project: "sample-garden/aicx".to_string(),
             kind: "conversations".to_string(),
             frame_kind: Some("agent_reply".to_string()),
             agent: "codex".to_string(),
@@ -917,7 +917,7 @@ mod tests {
 
     #[test]
     fn evidence_json_carries_claim_honesty_frame_additively() {
-        // B2: `aicx search --evidence` (CLI and MCP both render through
+        // `aicx search --evidence` (CLI and MCP both render through
         // `render_evidence_json`) must stamp the honesty frame while leaving
         // every pre-existing top-level key in place.
         let report = build_evidence_report("czemu honesty frame", Vec::new(), 5);
@@ -961,11 +961,11 @@ mod tests {
     #[test]
     fn evidence_query_classifier_detects_explanation() {
         assert_eq!(
-            classify_evidence_query("czemu przenieslismy embeddingi na host-b"),
+            classify_evidence_query("czemu sortujemy paczki wedlug koloru"),
             EvidenceQueryClass::Explanation
         );
         assert_eq!(
-            classify_evidence_query("daj mi komende jak searchowac"),
+            classify_evidence_query("podaj komende wyszukiwania etykiet"),
             EvidenceQueryClass::Operational
         );
     }
@@ -974,7 +974,7 @@ mod tests {
     fn evidence_rerank_prefers_reasoned_answer_over_meta_search_round() {
         let supported_path = write_fixture(
             "supported",
-            "[project: x]\nUser intent:\nczemu przenieslismy embeddingi na host-b?\n\nAgent answered:\nPrzenieslismy embeddingi na host-b, bo indeksowanie store jest ciezkim workloadem. Decyzja: host-a zostaje maszyna operatorska, a host-b wykonawcza.\n",
+            "[project: x]\nUser intent:\nczemu sortujemy paczki wedlug koloru?\n\nAgent answered:\nPaczki sortujemy wedlug koloru, bo skaner rozpoznaje barwe etykiety. Decyzja: czerwone paczki trafiaja do hali numer dwa.\n",
             serde_json::json!({
                 "artifact_family": "tb-spotlight-rounds",
                 "round_id": "round-supported",
@@ -985,7 +985,7 @@ mod tests {
         );
         let meta_path = write_fixture(
             "meta",
-            "[project: x]\nUser intent:\ndaj mi komende jak searchowac\n\nAgent answered:\nAICX_HOME=/tmp/aicx aicx search -p aicx \"status\". Stopka pokaze oracle_status backend=hybrid_rrf.\n",
+            "[project: x]\nUser intent:\npodaj komende wyszukiwania etykiet\n\nAgent answered:\naicx search -p sample/depot \"status\". Stopka pokaze oracle_status backend=hybrid_rrf.\n",
             serde_json::json!({
                 "artifact_family": "tb-spotlight-rounds",
                 "round_id": "round-meta",
@@ -996,10 +996,10 @@ mod tests {
         );
 
         let report = build_evidence_report(
-            "czemu przenieslismy embeddingi na host-b",
+            "czemu sortujemy paczki wedlug koloru",
             vec![
-                fake_result(&meta_path, 99, vec!["aicx search embeddingi host-b"]),
-                fake_result(&supported_path, 78, vec!["Decyzja: host-b wykonawcza"]),
+                fake_result(&meta_path, 99, vec!["aicx search paczki wedlug koloru"]),
+                fake_result(&supported_path, 78, vec!["Decyzja: czerwone paczki"]),
             ],
             2,
         );
@@ -1019,7 +1019,7 @@ mod tests {
     fn evidence_does_not_label_answer_overlap_with_search_trace_as_meta() {
         let path = write_fixture(
             "overlap-with-trace",
-            "[project: x]\nUser intent:\nczemu przenieslismy embeddingi na host-b?\n\nAgent answered:\nAICX_HOME=/tmp/aicx aicx search -p aicx \"embeddingi host-b\". Smoke pokazal backend=hybrid_rrf.\n",
+            "[project: x]\nUser intent:\nczemu sortujemy paczki wedlug koloru?\n\nAgent answered:\naicx search -p sample/depot \"paczki wedlug koloru\". Smoke pokazal backend=hybrid_rrf.\n",
             serde_json::json!({
                 "artifact_family": "tb-spotlight-rounds",
                 "round_id": "round-overlap-with-trace",
@@ -1030,7 +1030,7 @@ mod tests {
         );
 
         let report = build_evidence_report(
-            "czemu przenieslismy embeddingi na host-b",
+            "czemu sortujemy paczki wedlug koloru",
             vec![fake_result(&path, 92, vec!["backend=hybrid_rrf"])],
             1,
         );
@@ -1045,7 +1045,7 @@ mod tests {
     fn evidence_does_not_label_decision_with_search_trace_as_meta() {
         let path = write_fixture(
             "decision-with-trace",
-            "[project: x]\nUser intent:\nczemu przenieslismy embeddingi na host-b?\n\nAgent answered:\nDecyzja: przenieslismy embeddingi na host-b, bo indeksowanie store jest ciezkim workloadem. Smoke przez aicx search pokazal backend=hybrid_rrf, wiec trace jest dowodem wykonania, a nie meta-only odpowiedzia.\n",
+            "[project: x]\nUser intent:\nczemu sortujemy paczki wedlug koloru?\n\nAgent answered:\nDecyzja: sortujemy paczki wedlug koloru, bo skaner rozpoznaje barwe etykiety. Smoke przez aicx search pokazal backend=hybrid_rrf, wiec trace jest dowodem wykonania, a nie meta-only odpowiedzia.\n",
             serde_json::json!({
                 "artifact_family": "tb-spotlight-rounds",
                 "round_id": "round-decision-with-trace",
@@ -1056,7 +1056,7 @@ mod tests {
         );
 
         let report = build_evidence_report(
-            "czemu przenieslismy embeddingi na host-b",
+            "czemu sortujemy paczki wedlug koloru",
             vec![fake_result(&path, 92, vec!["backend=hybrid_rrf"])],
             1,
         );
@@ -1084,8 +1084,8 @@ mod tests {
         );
 
         let report = build_evidence_report(
-            "dlaczego zmienilismy ranking searcha",
-            vec![fake_result(&path, 90, vec!["ranking searcha"])],
+            "dlaczego wymieniono drukarki etykiet",
+            vec![fake_result(&path, 90, vec!["drukarki etykiet"])],
             1,
         );
 
@@ -1097,7 +1097,7 @@ mod tests {
     fn evidence_operational_query_can_surface_command_trace() {
         let path = write_fixture(
             "operational-command",
-            "[project: x]\nUser intent:\njaką komendę odpaliłam do searchowania embeddingów?\n\nAgent answered:\nKomende: AICX_HOME=/tmp/aicx aicx search --evidence -p tb14d-anchor-v4/aicx \"embeddingow\". Smoke pokazal oracle_status backend=hybrid_rrf.\n",
+            "[project: x]\nUser intent:\nJaką komendę wpisać, aby znaleźć zwroty z magazynu?\n\nAgent answered:\nUżyj aicx search --evidence -p sample/depot \"zwroty z magazynu\". Wynik zawiera oracle_status backend=hybrid_rrf.\n",
             serde_json::json!({
                 "artifact_family": "tb-spotlight-rounds",
                 "round_id": "round-command",
@@ -1108,11 +1108,11 @@ mod tests {
         );
 
         let report = build_evidence_report(
-            "jaką komendę odpaliłam do searchowania embeddingów",
+            "Jaką komendę wpisać, aby znaleźć zwroty z magazynu",
             vec![fake_result(
                 &path,
                 100,
-                vec!["AICX_HOME=/tmp/aicx aicx search --evidence"],
+                vec!["aicx search --evidence -p sample/depot"],
             )],
             1,
         );

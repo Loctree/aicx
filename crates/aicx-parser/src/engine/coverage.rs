@@ -1,6 +1,6 @@
 //! Exhaustive raw-unit accounting and orthogonal parse status.
 //!
-//! Totality contract (W1-T5): every raw unit is either consumed or knowingly
+//! Totality contract: every raw unit is either consumed or knowingly
 //! skipped, and the ledger says *by kind* and *by reason*:
 //!
 //! ```text
@@ -9,7 +9,7 @@
 //! consumed_count + skipped_count == raw_unit_count
 //! ```
 //!
-//! A2 (codex compaction): frame identity is the content hash of the body, not
+//! After Codex compaction, frame identity is the content hash of the body, not
 //! the rotating `msg_*` id. `compaction_replay` and `duplicate_body` are
 //! counted by hash, never by id.
 
@@ -74,10 +74,10 @@ pub enum SkippedReason {
     EncryptedOpaque,
     Unsupported,
     /// Body replayed by a compaction marker (`compacted.replacement_history`).
-    /// Known, accounted, never projected as new speech (A2 / Decision 9).
+    /// Known, accounted, never projected as new speech.
     CompactionReplay,
     /// Same body hash already consumed under a different transport id
-    /// (A2: `msg_*` ids rotate after compact while the body is identical).
+    /// (`msg_*` ids rotate after compact while the body is identical).
     DuplicateBody,
 }
 
@@ -321,7 +321,7 @@ pub fn known_skipped(skipped: &[SkippedUnit]) -> BTreeMap<SkippedReason, u64> {
 }
 
 /// Count bodies whose content hash was already seen, in evidence order.
-/// This is the A2 measure: identity by hash, not by transport id. Adapters
+/// Measure identity by hash, not by transport id. Adapters
 /// use it to decide `SkippedReason::DuplicateBody` for the repeats.
 pub fn duplicate_bodies<'a>(evidence: impl IntoIterator<Item = &'a RawUnitRef>) -> u64 {
     let mut seen = BTreeSet::new();

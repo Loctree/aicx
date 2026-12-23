@@ -194,7 +194,7 @@ fn cli_and_mcp_render_identical_search_items() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// W1-01 falsification fixture: a dense-only semantic outcome (hits exist,
+/// falsification fixture: a dense-only semantic outcome (hits exist,
 /// hybrid manifest absent → `retrieval_status: None`) must NOT serialize as a
 /// healthy `content_semantic` oracle status without a fallback_reason. This is
 /// the known JSON false-green: the CLI text surface says `[degraded]` while
@@ -240,7 +240,7 @@ fn dense_only_semantic_json_is_not_false_green() {
     assert_eq!(json["retrieval"]["requested_mode"], "hybrid");
 }
 
-/// W1-01 acceptance: the six retrieval scenarios serialize distinctly, and
+/// acceptance: the six retrieval scenarios serialize distinctly, and
 /// identically across CLI and MCP — both surfaces construct `oracle_status`
 /// through the same single owner (`search_oracle_status_from_retrieval`), so
 /// one typed value yields one serialization everywhere.

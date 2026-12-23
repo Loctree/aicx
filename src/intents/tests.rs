@@ -1327,12 +1327,12 @@ fn frontmatter_header_chunk_extracts_intents_like_bracket_header() {
     let bracket_records = extract_demo_records(
         "bracket-header-parity",
         "[project: demo | agent: codex | date: 2026-03-15 | frame_kind: user_msg]\n\n\
-         [12:00:00] user: Let's ship the header-agnostic reader\n",
+         [12:00:00] user: Let's ship the second crate\n",
     );
     let frontmatter_records = extract_demo_records(
         "frontmatter-header-parity",
         "---\nproject: demo\nagent: codex\ndate: 2026-03-15\nframe_kind: user_msg\n---\n\n\
-         [12:00:00] user: Let's ship the header-agnostic reader\n",
+         [12:00:00] user: Let's ship the second crate\n",
     );
 
     assert!(
@@ -1415,17 +1415,17 @@ fn pasted_skill_doc_outline_does_not_become_intent() {
 
 [signals]
 Intent:
-- 10. Use `cron` to keep heartbeat and schedule the next step when the session
-- Input: "You drive. I want this local AI stack to feel production-ready."
+- 10. Use `cron` to print the crate labels on the first day of each month
+- Input: "I want a red stripe on the crates for the north depot."
 Notes:
-- Base directory for this skill: /Users/user/.claude/skills/vc-ownership
+- Base directory for this skill: /Users/user/.claude/skills/crate-printing
 [/signals]
 
-[12:00:00] user: Base directory for this skill: /Users/user/.claude/skills/vc-ownership
+[12:00:00] user: Base directory for this skill: /Users/user/.claude/skills/crate-printing
 
-# vc-ownership
+# crate-printing
 
-10. Use `cron` to keep heartbeat and schedule the next step when the session
+10. Use `cron` to print the crate labels on the first day of each month
 "#,
     );
 
@@ -1456,36 +1456,34 @@ fn charter_block_does_not_become_intent_or_outcome() {
         "charter-block-filter",
         r#"[project: demo | agent: codex | date: 2026-03-15 | frame_kind: user_msg]
 
-[12:00:00] user: # AGENTS.md instructions for /Users/user/vc-workspace/vetcoders/aicx
+[12:00:00] user: # AGENTS.md instructions for /Users/user/example/depot
 <INSTRUCTIONS>
 <!-- loctree-doctrine: v1 -->
-## **LOCTREE + AICX + VIBECRAFTED — ZŁOTE RUNO**
-Done Is A Market Condition
-Code is not done because a narrow check turned green
-Product truth beats local elegance.
+## Storage instructions
+We ship. Task: print green labels
+We craft. Outcome: forty labels printed
+We converge. Decision: store spare rolls inside.
 </INSTRUCTIONS>
-[12:01:00] user: Task: keep the real user directive visible after charter
+[12:01:00] user: Task: move the rolls to the front shelf
 "#,
     );
 
     assert!(
         records.iter().any(|record| {
             record.kind == IntentKind::Task
-                && record
-                    .summary
-                    .contains("keep the real user directive visible after charter")
+                && record.summary.contains("move the rolls to the front shelf")
         }),
         "real user directive after charter was not preserved: {records:?}",
     );
     assert!(
         !records.iter().any(|record| {
-            record.summary.contains("Done Is A Market Condition")
+            record.summary.contains("We ship. Task: print green labels")
                 || record
                     .summary
-                    .contains("Code is not done because a narrow check turned green")
+                    .contains("We craft. Outcome: forty labels printed")
                 || record
                     .summary
-                    .contains("Product truth beats local elegance")
+                    .contains("We converge. Decision: store spare rolls inside")
         }),
         "charter block leaked intent/outcome records: {records:?}",
     );
@@ -1500,11 +1498,11 @@ fn repeated_charter_signal_lines_do_not_multiply_across_sessions() {
 
 [signals]
 Intent:
-- Done Is A Market Condition
-- Code is not done because a narrow check turned green
+- We ship. Task: print green labels
+- We craft. Outcome: forty labels printed
 [/signals]
 
-[12:00:00] user: Done Is A Market Condition
+[12:00:00] user: We ship. Task: print green labels
 "#;
 
     write_chunk_with_session(
@@ -1547,10 +1545,10 @@ Intent:
     let charter_count = records
         .iter()
         .filter(|record| {
-            record.summary.contains("Done Is A Market Condition")
+            record.summary.contains("We ship. Task: print green labels")
                 || record
                     .summary
-                    .contains("Code is not done because a narrow check turned green")
+                    .contains("We craft. Outcome: forty labels printed")
         })
         .count();
     assert!(
@@ -1939,14 +1937,14 @@ fn user_question_and_why_lines_bridge_into_main_intents_view() {
             record.kind == IntentKind::Intent
                 && record.summary == "should leaf-map keep the current storage model?"
         }),
-        "user question did not surface as Lane 1 intent: {records:?}"
+        "user question did not surface as human intent: {records:?}"
     );
     assert!(
         records.iter().any(|record| {
             record.kind == IntentKind::Intent
                 && record.summary == "human intent must stay visible before agent outcomes"
         }),
-        "user why-line did not surface as Lane 1 intent: {records:?}"
+        "user why-line did not surface as human intent: {records:?}"
     );
 }
 
@@ -2021,7 +2019,7 @@ fn md_radar_style_user_messages_surface_in_main_intents_view() {
             record.kind == IntentKind::Intent
                 && record.summary.contains("Proszę uruchom /vc-init dla sadu")
         }),
-        "human /vc-init request disappeared from Lane 1: {records:?}"
+        "human /vc-init request disappeared from human attribution: {records:?}"
     );
     assert!(
         records.iter().any(|record| {
@@ -2030,14 +2028,14 @@ fn md_radar_style_user_messages_surface_in_main_intents_view() {
                     .summary
                     .contains("Czy plik JSONL pomieści opisy jabłoni?")
         }),
-        "human question disappeared from Lane 1: {records:?}"
+        "human question disappeared from human attribution: {records:?}"
     );
     assert!(
         records.iter().any(|record| {
             matches!(record.kind, IntentKind::Intent | IntentKind::Decision)
                 && record.summary.contains("Usuń stare etykiety z listy")
         }),
-        "human cleanup request disappeared from Lane 1: {records:?}"
+        "human cleanup request disappeared from human attribution: {records:?}"
     );
     let _ = fs::remove_dir_all(root);
 }
@@ -2220,17 +2218,17 @@ fn extracts_and_dedups_signal_records() {
 
 [signals]
 Decision:
-- [decision] Reuse normalize_key from src/chunker.rs:508 for overlap dedup
+- [decision] Reuse crate_code from src/depot.rs:207 for parcel sorting
 Intent:
-- Let's ship the intention engine this week
+- Let's ship the parcel tracker this week
 Outcome:
 - [skill_outcome] p0=0 after cargo test
 RED LIGHT: checklist detected (open: 1, done: 0)
 - [ ] wire CLI
 [/signals]
 
-[12:00:00] user: Let's ship the intention engine this week
-[12:01:00] user: [decision] Reuse normalize_key from src/chunker.rs:508 for overlap dedup
+[12:00:00] user: Let's ship the parcel tracker this week
+[12:01:00] user: [decision] Reuse crate_code from src/depot.rs:207 for parcel sorting
 [12:02:00] assistant: [skill_outcome] p0=0 after cargo test
 "#;
 
@@ -2238,7 +2236,7 @@ RED LIGHT: checklist detected (open: 1, done: 0)
 
 [signals]
 Decision:
-- [decision] Reuse normalize_key from src/chunker.rs:508 for overlap dedup
+- [decision] Reuse crate_code from src/depot.rs:207 for parcel sorting
 Outcome:
 - outcome: p0=0 after cargo test
 RED LIGHT: checklist detected (open: 0, done: 1)
@@ -2273,15 +2271,15 @@ RED LIGHT: checklist detected (open: 0, done: 1)
     assert_eq!(records.len(), 3);
     assert!(records.iter().any(|record| {
         record.kind == IntentKind::Decision
-            && record.summary.contains("Reuse normalize_key")
+            && record.summary.contains("Reuse crate_code")
             && record
                 .evidence
                 .iter()
-                .any(|item| item == "src/chunker.rs:508")
+                .any(|item| item == "src/depot.rs:207")
     }));
     assert!(records.iter().any(|record| {
         record.kind == IntentKind::Intent
-            && record.summary == "Let's ship the intention engine this week"
+            && record.summary == "Let's ship the parcel tracker this week"
     }));
     assert!(
         records.iter().any(|record| {
@@ -2412,8 +2410,8 @@ fn extracts_raw_lines_and_keeps_surviving_open_tasks() {
 
     let chunk = r#"[project: demo | agent: claude | date: 2026-03-14]
 
-[11:00:00] user: Proponuję uprościć parser chunków
-Bo overlap robi bałagan.
+[11:00:00] user: Proponuję otworzyć drugą rampę
+Bo ciężarówki blokują wyjazd.
 [11:01:00] user: decision: keep parser flat around src/intents.rs:1
 commit abcdef1 proves the old path was wrong.
 [11:02:00] assistant: validation: p1=0 and score=9 after checks
@@ -2443,11 +2441,11 @@ commit abcdef1 proves the old path was wrong.
 
     assert!(records.iter().any(|record| {
         record.kind == IntentKind::Intent
-            && record.summary == "Proponuję uprościć parser chunków"
+            && record.summary == "Proponuję otworzyć drugą rampę"
             && record
                 .context
                 .as_deref()
-                .is_some_and(|ctx| ctx.contains("Bo overlap robi bałagan"))
+                .is_some_and(|ctx| ctx.contains("Bo ciężarówki blokują wyjazd"))
     }));
     assert!(records.iter().any(|record| {
         record.kind == IntentKind::Decision
@@ -2478,7 +2476,7 @@ fn tool_call_and_agent_reply_do_not_become_outcomes() {
 
 [12:00:00] tool_call: (mcp__aicx__aicx_intents completed with no output)
 [12:01:00] agent_reply: validation: p0=0 and cargo test passed
-[12:02:00] user: Why keep the canonical index path for first users?
+[12:02:00] user: Why keep bulky parcels on the top shelf?
 "#;
 
     write_chunk(&tmp, "demo", "2026-03-15", "120000_codex-001.md", chunk);
@@ -2509,8 +2507,7 @@ fn tool_call_and_agent_reply_do_not_become_outcomes() {
     );
     assert!(
         records.iter().any(|record| {
-            record.kind == IntentKind::Intent
-                && record.summary.contains("Why keep the canonical index path")
+            record.kind == IntentKind::Intent && record.summary.contains("Why keep bulky parcels")
         }),
         "human why/question should remain visible as intent truth: {records:?}"
     );
@@ -2528,7 +2525,7 @@ fn strict_mode_filters_heuristic_only_intents() {
 
     let chunk = r#"[project: demo | agent: codex | date: 2026-03-15]
 
-[12:00:00] user: Let's keep only the sharp path.
+[12:00:00] user: Let's keep only the outer wrapping.
 "#;
 
     write_chunk(&tmp, "demo", "2026-03-15", "120000_codex-001.md", chunk);
@@ -2567,7 +2564,7 @@ fn frame_kind_filter_keeps_only_matching_chunks() {
         "demo",
         "2026-03-15",
         "120000_codex-001.md",
-        "[project: demo | agent: codex | date: 2026-03-15]\n\n[12:00:00] user: Let's keep only user intent truth.\n",
+        "[project: demo | agent: codex | date: 2026-03-15]\n\n[12:00:00] user: Let's keep only unopened parcels.\n",
         Some(FrameKind::UserMsg),
     );
     write_chunk_with_sidecar(
@@ -2599,7 +2596,7 @@ fn frame_kind_filter_keeps_only_matching_chunks() {
     let records = extract_intents_from_root_at(&config, &tmp, now).expect("extract intents");
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].kind, IntentKind::Intent);
-    assert_eq!(records[0].summary, "Let's keep only user intent truth.");
+    assert_eq!(records[0].summary, "Let's keep only unopened parcels.");
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -2634,7 +2631,7 @@ fn default_frame_kind_admits_user_chunk() {
         "demo",
         "2026-03-15",
         "120000_codex-001.md",
-        "[project: demo | agent: codex | date: 2026-03-15]\n\n[12:00:00] user: Let's keep only user intent truth.\n",
+        "[project: demo | agent: codex | date: 2026-03-15]\n\n[12:00:00] user: Let's keep only unopened parcels.\n",
         Some(FrameKind::UserMsg),
     );
 
@@ -2658,7 +2655,7 @@ fn default_frame_kind_admits_user_chunk() {
     let records = extract_intents_from_root_at(&config, &tmp, now).expect("extract intents");
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].kind, IntentKind::Intent);
-    assert_eq!(records[0].summary, "Let's keep only user intent truth.");
+    assert_eq!(records[0].summary, "Let's keep only unopened parcels.");
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -2676,7 +2673,7 @@ fn default_frame_kind_admits_user_chunk_and_rejects_agent_chunk() {
         "demo",
         "2026-03-15",
         "120000_codex-001.md",
-        "[project: demo | agent: codex | date: 2026-03-15]\n\n[12:00:00] user: Let's keep only user intent truth.\n",
+        "[project: demo | agent: codex | date: 2026-03-15]\n\n[12:00:00] user: Let's keep only unopened parcels.\n",
         Some(FrameKind::UserMsg),
     );
     write_chunk_with_sidecar(
@@ -2708,7 +2705,7 @@ fn default_frame_kind_admits_user_chunk_and_rejects_agent_chunk() {
     let records = extract_intents_from_root_at(&config, &tmp, now).expect("extract intents");
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].kind, IntentKind::Intent);
-    assert_eq!(records[0].summary, "Let's keep only user intent truth.");
+    assert_eq!(records[0].summary, "Let's keep only unopened parcels.");
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -2726,7 +2723,7 @@ fn explicit_agent_frame_kind_override_still_admits_agent_chunk() {
         "demo",
         "2026-03-15",
         "120000_codex-001.md",
-        "[project: demo | agent: codex | date: 2026-03-15]\n\n[12:00:00] user: Let's keep only user intent truth.\n",
+        "[project: demo | agent: codex | date: 2026-03-15]\n\n[12:00:00] user: Let's keep only unopened parcels.\n",
         Some(FrameKind::UserMsg),
     );
     write_chunk_with_sidecar(
@@ -2861,11 +2858,11 @@ fn formats_oracle_json_as_canonical_corpus_not_semantic_fallback() {
 
 #[test]
 fn strip_case_prefix_is_utf8_safe() {
-    let text = "Działa pięknie — pełny artifact pack z Rust flow...";
+    let text = "Wózek skręca — ślad kół na żwirze...";
     assert_eq!(strip_case_insensitive_prefix(text, "validation:"), text);
 }
 
-// ── B2 claim-honesty threading (cards v2, SCAFFOLD §4.5) ─────────────────
+// ── Claim attribution for version 2 cards ─────────────────
 //
 // Every intent/decision/outcome shown by aicx is a HISTORICAL claim valid at
 // session close, never runtime truth. These tests lock the honesty frame on
@@ -2913,7 +2910,7 @@ fn markdown_timeline_opens_with_header_level_honesty_notice() {
 
 #[test]
 fn oracle_json_envelope_adds_claim_honesty_without_touching_existing_keys() {
-    // Additive-only proof: the pre-B2 key sets are pinned here as fixtures.
+    // Additive-only proof: the original key sets are pinned here as fixtures.
     // A v1 record (no sidecar honesty) must serialize the EXACT legacy key
     // set, and the envelope may grow by `claim_honesty` and nothing else.
     let records = vec![honesty_probe_record(Default::default())];
@@ -3021,19 +3018,10 @@ fn build_candidate_threads_sidecar_honesty_into_record() {
     );
 }
 
-// ── C0.1 native regression anchors ───────────────────────────────
-//
-// Born as falsifying RED tests that locked the then-broken behavior of the
-// native intent stream (plan C0.1, A/B/C drift finding: "native intent
-// stream jest częściowo lustrem własnego szumu"). The underlying fixes have
-// since landed on this branch, so these now run GREEN as permanent
-// regression guards for the post-fix invariants: agent chunks yield no
-// operator intents, frame_kind filtering defaults sanely, and limit
-// semantics stay honest. The `_drift_red` names are kept for history.
-
+// Regression cases for speaker attribution, default filters and limits.
 #[test]
 fn agent_chunk_still_yields_intents_drift_red() {
-    // F1 / role-drift.
+    // Check role attribution.
     // RED: CURRENT behavior = a pure agent-authored chunk (assistant role,
     // FrameKind::AgentReply) still produces intent records — agent meta-chatter
     // drifts into operator intents (records.len() > 0).
@@ -3085,7 +3073,7 @@ fn agent_chunk_still_yields_intents_drift_red() {
 
 #[test]
 fn unresolved_filter_narrows_when_session_resolved() {
-    // F2 anchor (was `unresolved_filter_is_noop_without_outcomes_red`).
+    // Verify the unresolved filter uses outcomes.
     // `--unresolved` must drop Intents whose session is resolved by a matching
     // Outcome and keep Intents whose session has none. With one resolved session
     // (Intent + its Outcome) and one open Intent, the filtered output must DIFFER
@@ -3177,7 +3165,7 @@ fn unresolved_filter_narrows_when_session_resolved() {
 
 #[test]
 fn none_limit_does_not_clip_roadmap() {
-    // F3 anchor (was `default_limit_clips_below_explicit_limit_red`).
+    // Verify explicit limits override the default.
     // `apply_display_filters` must treat `limit: None` as unlimited so the intents
     // CLI can map its `--limit` default to None and stop silently clipping a 12+
     // item roadmap; an explicit `Some(n)` still truncates to n.
@@ -3345,36 +3333,31 @@ mod classifier {
 
     #[test]
     fn classifies_question_prefix() {
-        let result = classify_line_entry_type("question: can we reuse normalize_key?", false);
+        let result = classify_line_entry_type("question: can we reuse crate_code?", false);
         assert_eq!(result.map(|r| r.0), Some(EntryType::Question));
     }
 
     #[test]
     fn classifies_assumption() {
-        let result =
-            classify_line_entry_type("assumption: the store root is always ~/.aicx", false);
+        let result = classify_line_entry_type("assumption: the upper shelf is always empty", false);
         assert_eq!(result.map(|r| r.0), Some(EntryType::Assumption));
     }
 
     #[test]
     fn classifies_polish_assumption() {
-        let result = classify_line_entry_type("zakładam że ścieżka zawsze istnieje", false);
+        let result = classify_line_entry_type("zakładam że magazyn jest czynny", false);
         assert_eq!(result.map(|r| r.0), Some(EntryType::Assumption));
     }
 
     #[test]
     fn classifies_ascii_polish_assumption() {
-        let result =
-            classify_line_entry_type("zakladam, ze cwd mozna wywnioskowac z tresci", false);
+        let result = classify_line_entry_type("zakladam, ze paczka zmiesci sie w szafce", false);
         assert_eq!(result.map(|r| r.0), Some(EntryType::Assumption));
     }
 
     #[test]
     fn classifies_insight_marker() {
-        let result = classify_line_entry_type(
-            "insight: aicx is an intention engine not a formatter",
-            false,
-        );
+        let result = classify_line_entry_type("insight: pressure labels fade in sunlight", false);
         assert_eq!(result.map(|r| r.0), Some(EntryType::Insight));
     }
 
@@ -3386,7 +3369,7 @@ mod classifier {
 
     #[test]
     fn classifies_result_from_keywords() {
-        let result = classify_line_entry_type("tests 276/276 passed, 0 warnings", false);
+        let result = classify_line_entry_type("tests 144/144 passed, 0 warnings", false);
         assert_eq!(result.map(|r| r.0), Some(EntryType::Result));
     }
 
@@ -3398,17 +3381,14 @@ mod classifier {
 
     #[test]
     fn classifies_file_completion_report_as_outcome() {
-        let result = classify_line_entry_type(
-            "plik docs/INTENTS_CLASSIFICATION_RULES.md zostal dodany",
-            false,
-        );
+        let result = classify_line_entry_type("plik docs/RAMPS.md zostal dodany", false);
         assert_eq!(result.map(|r| r.0), Some(EntryType::Outcome));
     }
 
     #[test]
     fn classifies_observed_batch_counts_as_outcome() {
         let result = classify_line_entry_type(
-            "batch 10 plikow dal 66 records: 48 intent, 14 outcome, 4 decision",
+            "skaner 7 palet dal 35 records: 21 paczek, 11 workow, 3 skrzynie",
             true,
         );
         assert_eq!(result.map(|r| r.0), Some(EntryType::Outcome));
@@ -3432,41 +3412,39 @@ mod classifier {
 
     #[test]
     fn classifies_user_intent() {
-        let result = classify_line_entry_type("Let's ship the intention engine this week", true);
+        let result = classify_line_entry_type("Let's ship the parcel tracker this week", true);
         assert_eq!(result.map(|r| r.0), Some(EntryType::Intent));
     }
 
     #[test]
     fn classifies_polish_user_intent() {
-        let result = classify_line_entry_type("Proponuję uprościć parser chunków", true);
+        let result = classify_line_entry_type("Proponuję otworzyć drugą rampę", true);
         assert_eq!(result.map(|r| r.0), Some(EntryType::Intent));
     }
 
     #[test]
     fn classifies_polish_operator_requirement_as_intent() {
-        let result = classify_line_entry_type(
-            "Nie może być tak, że ostatnie słowo gubi kolor akcentu",
-            true,
-        );
+        let result =
+            classify_line_entry_type("Nie może być tak, że palety zasłaniają wyjście", true);
         assert_eq!(result.map(|r| r.0), Some(EntryType::Intent));
     }
 
     #[test]
     fn classifies_polish_musimy_requirement_as_intent() {
-        let result = classify_line_entry_type("musimy dodac parser dla obcych md", true);
+        let result = classify_line_entry_type("musimy oznaczyc wolne regaly", true);
         assert_eq!(result.map(|r| r.0), Some(EntryType::Intent));
     }
 
     #[test]
     fn classifies_polish_trzeba_requirement_as_intent() {
-        let result = classify_line_entry_type("trzeba sprawdzic outcomes i claims", true);
+        let result = classify_line_entry_type("trzeba sprawdzic liczbe paczek", true);
         assert_eq!(result.map(|r| r.0), Some(EntryType::Intent));
     }
 
     #[test]
     fn classifies_operator_import_policy_as_decision() {
         let result = classify_line_entry_type(
-            "obce md importujemy tylko przez operator-md, bez zgadywania cwd",
+            "liste paczek importujemy tylko przez skaner, bez zgadywania wagi",
             true,
         );
         assert_eq!(result.map(|r| r.0), Some(EntryType::Decision));
@@ -3474,46 +3452,43 @@ mod classifier {
 
     #[test]
     fn classifies_operator_scope_rejection_as_decision() {
-        let result = classify_line_entry_type("nie fixujemy tego teraz", true);
+        let result = classify_line_entry_type("nie fixujemy drukarki na rampie", true);
         assert_eq!(result.map(|r| r.0), Some(EntryType::Decision));
     }
 
     #[test]
     fn classifies_required_artifact_property_as_decision() {
-        let result =
-            classify_line_entry_type("Raport ma być powtarzalny — musi mieć source_hash", true);
+        let result = classify_line_entry_type("Paczka ma być ważona — musi mieć weight_kg", true);
         assert_eq!(result.map(|r| r.0), Some(EntryType::Decision));
     }
 
     #[test]
     fn classifies_canonical_question_as_question_not_decision() {
-        let result =
-            classify_line_entry_type("Why keep the canonical index path for first users?", true);
+        let result = classify_line_entry_type("Why keep bulky parcels on the top shelf?", true);
         assert_eq!(result.map(|r| r.0), Some(EntryType::Question));
     }
 
     #[test]
     fn classifies_task_directive_as_task() {
-        let result = classify_line_entry_type("task: stworz plik z zasadami klasyfikacji", true);
+        let result = classify_line_entry_type("task: stworz plik z numerami ramp", true);
         assert_eq!(result.map(|r| r.0), Some(EntryType::Task));
     }
 
     #[test]
     fn classifies_polish_action_request_as_task() {
-        let result = classify_line_entry_type("stworz prosze plik z zasadami klasyfikacji", true);
+        let result = classify_line_entry_type("stworz prosze plik z numerami ramp", true);
         assert_eq!(result.map(|r| r.0), Some(EntryType::Task));
     }
 
     #[test]
     fn classifies_bare_checkbox_as_task() {
-        let result =
-            classify_line_entry_type("[ ] stworz prosze plik z zasadami klasyfikacji", true);
+        let result = classify_line_entry_type("[ ] stworz prosze plik z numerami ramp", true);
         assert_eq!(result.map(|r| r.0), Some(EntryType::Task));
     }
 
     #[test]
     fn classifies_future_promise_as_commitment() {
-        let result = classify_line_entry_type("zrobie to zaraz", false);
+        let result = classify_line_entry_type("zrobie spis palet rano", false);
         assert_eq!(result.map(|r| r.0), Some(EntryType::Commitment));
     }
 
@@ -3535,23 +3510,23 @@ mod classifier {
 
 [signals]
 Decision:
-- [decision] Use 11-type taxonomy
+- [decision] Use three crate sizes
 Intent:
-- Let's ship intent engine
+- Let's ship parcel tracker
 Task:
-- task: add semantic fixture coverage
+- task: add barcode coverage
 Outcome:
 - outcome: migration completed successfully
 [/signals]
 
-[12:00:00] user: Proponuję dodać link graph
-[12:01:00] assistant: assumption: store root always at ~/.aicx
-[12:02:00] assistant: insight: aicx is an intention retrieval engine
-[12:03:00] assistant: result: tests 276/276 passed
-[12:04:00] user: How does the chunker handle overlap?
-[12:05:00] assistant: because the old approach created duplicates
-[12:06:00] assistant: on the other hand, flat parsing is simpler
-[12:07:00] assistant: promise: zrobie to zaraz
+[12:00:00] user: Proponuję oznaczyć każde pudło
+[12:01:00] assistant: assumption: upper shelf always empty
+[12:02:00] assistant: insight: rain smudges the blue labels
+[12:03:00] assistant: result: tests 144/144 passed
+[12:04:00] user: How does the scanner handle duplicates?
+[12:05:00] assistant: because two parcels shared a label
+[12:06:00] assistant: on the other hand, counting by hand is simpler
+[12:07:00] assistant: promise: zrobie spis palet rano
 "#;
 
         let entries = classify_chunk_entries(
@@ -3587,7 +3562,7 @@ Outcome:
 
     #[test]
     fn stable_ids_are_deterministic() {
-        let content = "[12:00:00] user: Let's ship intent engine\n";
+        let content = "[12:00:00] user: Let's ship parcel tracker\n";
         let a = classify_chunk_entries(content, "/chunk.md", None, None, None, "2026-04-15");
         let b = classify_chunk_entries(content, "/chunk.md", None, None, None, "2026-04-15");
         assert_eq!(a.len(), b.len());
@@ -3621,7 +3596,7 @@ Outcome:
         assert_eq!(initial_state(EntryType::Argue), EntryState::Active);
     }
 
-    // Area E.7: keyword classifier must respect word boundaries, negation,
+    // Keyword classifier must respect word boundaries, negation,
     // inline code spans, and fenced code blocks.
 
     #[test]
@@ -3640,8 +3615,8 @@ Outcome:
     fn test_intent_polish_nie_mam_pomyslu_is_not_intent() {
         // Diacritic-aware word boundary: `pomysłu` should not match keyword
         // `pomysł` because the following `u` is alphanumeric.
-        assert!(!looks_like_intent_line("nie mam pomysłu na ten task"));
-        let classified = classify_line_entry_type("nie mam pomysłu na ten task", true);
+        assert!(!looks_like_intent_line("nie mam pomysłu na znak bramy"));
+        let classified = classify_line_entry_type("nie mam pomysłu na znak bramy", true);
         assert!(
             classified.map(|r| r.0) != Some(EntryType::Intent),
             "Polish negation `nie mam` + suffixed `pomysłu` must not classify as intent"
@@ -3693,10 +3668,10 @@ Outcome:
     #[test]
     fn test_intent_polish_chce_zrobic_still_classifies() {
         assert!(
-            looks_like_intent_line("chcę zrobić nowy parser"),
+            looks_like_intent_line("chcę znaleźć pusty wózek"),
             "positive Polish intent should still match keyword `chcę`"
         );
-        let result = classify_line_entry_type("chcę zrobić nowy parser", true);
+        let result = classify_line_entry_type("chcę znaleźć pusty wózek", true);
         assert_eq!(result.map(|r| r.0), Some(EntryType::Intent));
     }
 }
@@ -3737,14 +3712,14 @@ mod session_level {
         let mut entries = vec![
             make_entry(
                 EntryType::Intent,
-                "ship the new intent engine soon with basic features",
+                "ship the new parcel tracker soon with basic features",
                 "2026-04-10",
                 "s1",
                 "demo",
             ),
             make_entry(
                 EntryType::Intent,
-                "ship the new intent engine soon with full taxonomy",
+                "ship the new parcel tracker soon with full taxonomy",
                 "2026-04-15",
                 "s2",
                 "demo",
@@ -3821,7 +3796,7 @@ mod session_level {
 
     #[test]
     fn supersedes_chain_final_state_is_input_order_independent() {
-        // P2-01: in a 3-link chain A <- B <- C, B both supersedes A and is
+        // In a 3-link chain A <- B <- C, B both supersedes A and is
         // superseded by C. The final state must be A=Superseded(by B),
         // B=Superseded(by C), C=Active — regardless of input order. The old
         // pairwise action loop got this right only by accident of ascending
@@ -3830,21 +3805,21 @@ mod session_level {
             (
                 make_entry(
                     EntryType::Intent,
-                    "ship the new intent engine basic skeleton",
+                    "ship the new parcel tracker basic skeleton",
                     "2026-04-10",
                     "s1",
                     "demo",
                 ),
                 make_entry(
                     EntryType::Intent,
-                    "ship the new intent engine with retries",
+                    "ship the new parcel tracker with retries",
                     "2026-04-12",
                     "s2",
                     "demo",
                 ),
                 make_entry(
                     EntryType::Intent,
-                    "ship the new intent engine final form",
+                    "ship the new parcel tracker final form",
                     "2026-04-15",
                     "s3",
                     "demo",
@@ -3948,7 +3923,7 @@ mod session_level {
         let mut entries = vec![
             make_entry(
                 EntryType::Result,
-                "tests 276/276 passed",
+                "tests 144/144 passed",
                 "2026-04-15",
                 "s1",
                 "demo",
@@ -3962,7 +3937,7 @@ mod session_level {
             ),
             make_entry(
                 EntryType::Insight,
-                "aicx is an intention engine",
+                "green labels dry faster",
                 "2026-04-15",
                 "s1",
                 "demo",
@@ -4026,8 +4001,8 @@ mod quality {
 
     #[test]
     fn metadata_only_summary_dropped() {
-        assert!(is_metadata_only_summary("1 Wierność źródłu"));
-        assert!(is_metadata_only_summary("4 Powtarzalność transformacji"));
+        assert!(is_metadata_only_summary("1 Dostęp do rampy"));
+        assert!(is_metadata_only_summary("4 Pojemność regału"));
         assert!(is_metadata_only_summary("2."));
         assert!(is_metadata_only_summary("3) Section heading"));
         assert!(is_metadata_only_summary("..."));
@@ -4039,22 +4014,22 @@ mod quality {
     #[test]
     fn real_decision_summary_kept() {
         assert!(!is_metadata_only_summary(
-            "Materiał nie może dopowiadać, streszczać ani interpretować rozmowy",
+            "Regał nie może wystawać za linię oznaczoną żółtą farbą",
         ));
         assert!(!is_metadata_only_summary(
             "Keep canonical corpus as the source of truth",
         ));
         assert!(!is_metadata_only_summary(
-            "P1.2 — cache_scope_authority zawsze RepoVerified",
+            "P1.2 — Warehouse zones and shelves",
         ));
     }
 
     #[test]
     fn pipe_separated_numeric_headings_classified_as_noise() {
         assert!(is_section_heading_noise(
-            "1 Wierność źródłu | 2 Retrieval quality",
+            "1 Dostęp do rampy | 2 Retrieval quality",
         ));
-        assert!(is_section_heading_noise("4 Powtarzalność | 5 Dedup"));
+        assert!(is_section_heading_noise("4 Pojemność | 5 Dedup"));
         // Real prose with pipes is not noise:
         assert!(!is_section_heading_noise(
             "He said X and we agreed | She replied Y so we shipped Z",
@@ -4118,7 +4093,7 @@ mod quality {
         let _ = fs::remove_dir_all(&tmp);
 
         let body = "[project: demo | agent: codex | date: 2026-05-02]\n\n\
-                    [11:00:00] user: Raport ma być powtarzalny — musi mieć source_hash i być wygenerowany z raw JSONL.\n";
+                    [11:00:00] user: Paczka ma być ważona — musi mieć weight_kg i numer alejki.\n";
 
         // Same operator-decision text appearing in two distinct sessions.
         write_chunk_with_session(&tmp, "demo", "2026-05-02", "codex", "fa000124-000", 3, body);
@@ -4188,9 +4163,9 @@ mod quality {
         let _ = fs::remove_dir_all(&tmp);
 
         let body_a = "[project: demo | agent: codex | date: 2026-05-02]\n\n\
-                    [11:00:00] user: Raport ma być powtarzalny — musi mieć source_hash.\n";
+                    [11:00:00] user: Paczka ma być ważona — musi mieć weight_kg.\n";
         let body_b = "[project: demo | agent: codex | date: 2026-05-04]\n\n\
-                    [11:00:00] user: Raport ma być czytelny — musi mieć source_manifest.\n";
+                    [11:00:00] user: Paczka ma być opisana — musi mieć label_id.\n";
 
         write_chunk_with_session(
             &tmp,
@@ -4238,12 +4213,8 @@ mod quality {
             2,
             "distinct human decisions collapsed too aggressively: {decisions:?}",
         );
-        assert!(decisions.iter().any(|r| r.summary.contains("source_hash")));
-        assert!(
-            decisions
-                .iter()
-                .any(|r| r.summary.contains("source_manifest"))
-        );
+        assert!(decisions.iter().any(|r| r.summary.contains("weight_kg")));
+        assert!(decisions.iter().any(|r| r.summary.contains("label_id")));
 
         let _ = fs::remove_dir_all(tmp);
     }
@@ -4257,8 +4228,8 @@ mod quality {
         let _ = fs::remove_dir_all(&tmp);
 
         let body = "[project: demo | agent: codex | date: 2026-05-04]\n\n\
-                    [10:00:00] user: 4 Powtarzalność transformacji\n\
-                    [10:01:00] user: Raport musi mieć source_hash oraz datę zbioru każdej odmiany.\n";
+                    [10:00:00] user: 4 Pojemność regału\n\
+                    [10:01:00] user: Koszyk musi mieć weight_kg oraz datę ważenia.\n";
 
         write_chunk_with_session(
             &tmp,
@@ -4289,12 +4260,10 @@ mod quality {
 
         let records = extract_intents_from_root_at(&config, &tmp, now).expect("extract intents");
 
-        // Numeric-list heading "4 Powtarzalność transformacji" must
+        // Numeric-list heading "4 Pojemność regału" must
         // not appear as the top decision/intent.
         assert!(
-            !records
-                .iter()
-                .any(|r| r.summary.starts_with("4 Powtarzalność")),
+            !records.iter().any(|r| r.summary.starts_with("4 Pojemność")),
             "metadata-only heading leaked into records: {records:?}",
         );
 
@@ -4302,7 +4271,7 @@ mod quality {
         assert!(
             records
                 .iter()
-                .any(|r| r.summary.starts_with("Raport musi mieć source_hash")),
+                .any(|r| r.summary.starts_with("Koszyk musi mieć weight_kg")),
             "real decision line dropped: records={records:?}",
         );
 
@@ -4418,7 +4387,7 @@ mod quality {
         assert!(!records[0].summary.contains("...[truncated]"));
     }
 
-    // Area E.3: dedup must scale linearly. The quadratic shape blew up on
+    // Dedup must scale linearly. The quadratic shape blew up on
     // 10k-record sessions (100M comparisons); the indexed version stays
     // O(N).
 
@@ -4545,7 +4514,7 @@ mod quality {
     }
 }
 
-// ── Area E.4 / E.9 / E.10 / E.11 regression coverage ────────────────
+// ── Signal filtering and merge regressions ────────────────
 
 #[cfg(test)]
 mod area_e_regressions {
@@ -4574,7 +4543,7 @@ mod area_e_regressions {
 
     #[test]
     fn dedup_intent_records_collapses_zero_width_variants() {
-        // "fix au\u{200B}th" must dedup against "fix auth" — E.11 + E.12.
+        // "fix au\u{200B}th" must dedup against "fix auth".
         let mut records = vec![
             make_record(IntentKind::Intent, "fix auth"),
             make_record(IntentKind::Intent, "fix au\u{200B}th"),
@@ -4605,7 +4574,7 @@ mod area_e_regressions {
 
     #[test]
     fn merge_evidence_deduplicates_without_quadratic_rebuild() {
-        // E.4: merge of large additions must succeed without exploding;
+        // Merge of large additions must succeed without exploding;
         // we cannot directly measure complexity but we can assert the
         // logical behavior — final vector has no normalized duplicates.
         let mut existing: Vec<String> = (0..200).map(|i| format!("evidence line {i}")).collect();
@@ -4625,7 +4594,7 @@ mod area_e_regressions {
 
     #[test]
     fn classify_line_entry_type_rejects_tests_meta_discussion() {
-        // E.9: bare "we need to write tests for the auth flow" — no digits,
+        // Bare "we need to write tests for the auth flow" — no digits,
         // no PASS/FAIL — must NOT classify as Result.
         let result = classify_line_entry_type("we need to write tests for the auth flow", false);
         assert!(
@@ -4636,8 +4605,8 @@ mod area_e_regressions {
 
     #[test]
     fn classify_line_entry_type_accepts_tests_with_shape() {
-        // E.9: same soft marker but with digits → Result is acceptable.
-        let result = classify_line_entry_type("tests 276/276 passed", false);
+        // Same soft marker but with digits → Result is acceptable.
+        let result = classify_line_entry_type("tests 144/144 passed", false);
         assert!(
             matches!(result, Some((EntryType::Result, _))),
             "tests + digits should classify as Result, got {result:?}"
@@ -4656,7 +4625,7 @@ mod area_e_regressions {
 
     #[test]
     fn is_outcome_line_skips_bare_affirmation() {
-        // E.10: "Zrobione" alone is not an outcome.
+        // "Zrobione" alone is not an outcome.
         assert!(!is_outcome_line("Zrobione"));
         assert!(!is_outcome_line("- Done"));
         assert!(!is_outcome_line("Gotowe."));
@@ -4687,7 +4656,7 @@ mod area_e_regressions {
 
     #[test]
     fn detect_contradicted_assumptions_groups_by_session() {
-        // E.5: assumption + result in the SAME session should link;
+        // Assumption + result in the SAME session should link;
         // a result in a DIFFERENT session must not contradict.
         let mut entries = vec![
             make_entry(
@@ -4742,7 +4711,7 @@ mod area_e_regressions {
     }
 }
 
-// ── P3-09: flexible UTC date parsing for mixed-format comparisons ────
+// ── Flexible UTC date parsing for mixed-format comparisons ────
 
 mod flexible_dates {
     use super::*;
@@ -4862,8 +4831,8 @@ mod flexible_dates {
 
         // Single line tag
         let (cleaned, is_voice) =
-            parser.process("<codescribe mode=\"voice\" lang=\"pl\">Pamiętaj o tym</codescribe>");
-        assert_eq!(cleaned, "Pamiętaj o tym");
+            parser.process("<codescribe mode=\"voice\" lang=\"pl\">Pamiętaj o rampie</codescribe>");
+        assert_eq!(cleaned, "Pamiętaj o rampie");
         assert!(is_voice);
 
         // Multi-line tag
@@ -4880,8 +4849,8 @@ mod flexible_dates {
         assert_eq!(cleaned3, "");
         assert!(is_voice3);
 
-        let (cleaned4, is_voice4) = parser_multi.process("zwykły tekst");
-        assert_eq!(cleaned4, "zwykły tekst");
+        let (cleaned4, is_voice4) = parser_multi.process("pusty wózek");
+        assert_eq!(cleaned4, "pusty wózek");
         assert!(!is_voice4);
     }
 
@@ -4945,10 +4914,10 @@ mod flexible_dates {
 
     #[test]
     fn signals_revalidation_gate_classifier_wins_on_disagreement() {
-        // Round II / oś 1: [signals] section headers are a strong HINT, not
+        // [signals] section headers are a strong HINT, not
         // ground truth. A line whose section says `Results:`/`Outcome:` must
         // still pass the shared classifier; on confident disagreement the
-        // classifier wins (operator decision 2026-06-21).
+        // classifier wins.
         use super::{IntentKind, StoredChunkFile, extract_signal_candidates};
         use chrono::Utc;
         use std::path::PathBuf;
@@ -4979,7 +4948,7 @@ mod flexible_dates {
             "- result: cargo test 825 passed, 0 failed".to_string(),
             "Outcome:".to_string(),
             // (c) an assumption wrongly filed under Outcome: must be dropped
-            "- zakladam ze to zadziala bez problemow".to_string(),
+            "- zakladam ze paleta pasuje do windy".to_string(),
         ];
 
         let (candidates, _tasks) =
@@ -5033,14 +5002,14 @@ mod flexible_dates {
 
     #[test]
     fn record_project_is_canonical_not_query_filter() {
-        // Round II / oś 3 cut 1: a record's project must be the chunk's canonical
+        // a record's project must be the chunk's canonical
         // bucket (file.project), not the query filter. An empty filter previously
         // stamped every record with an empty project.
         let tmp = migration_test_root("record-project-canonical");
         let _ = fs::remove_dir_all(&tmp);
 
         let chunk = "[project: demo | agent: codex | date: 2026-03-15 | frame_kind: user_msg]\n\n\
-[12:00:00] user: dodaj walidacje do importera operator-md\n";
+[12:00:00] user: dodaj walidacje numeru przesylki\n";
         write_chunk(&tmp, "demo", "2026-03-15", "120000_codex-001.md", chunk);
 
         let config = IntentsConfig {
@@ -5082,8 +5051,8 @@ mod flexible_dates {
 
         // a run of >=2 commit-log lines -> all suppressed
         let block = commit_block_indices(&to_lines(&[
-            "Add Windows-compatible file locking",
-            "Fix migration artifact path validation",
+            "Add barcode scanning for blue crates",
+            "Fix dispatch label alignment",
             "feat(search): anchored ranking",
         ]));
         assert_eq!(block.len(), 3);
@@ -5105,18 +5074,18 @@ mod flexible_dates {
 
     #[test]
     fn commit_list_block_is_not_classified_as_tasks() {
-        // Round II / oś 2 cut 2 — document-role awareness: a pasted run of
+        // document-role awareness: a pasted run of
         // commit/changelog lines (>=2 consecutive) is historical reference, not
         // operator tasks. A lone real task in another turn must still survive.
         let tmp = migration_test_root("commit-block-not-tasks");
         let _ = fs::remove_dir_all(&tmp);
 
         let chunk = "[project: demo | agent: codex | date: 2026-03-15 | frame_kind: user_msg]\n\n\
-[12:00:00] user: dodaj prosze walidacje do importera operator-md\n\
-[12:01:00] user: ostatnie commity ktore wrzucam dla kontekstu:\n\
-Add Windows-compatible file locking and process checking\n\
-Fix migration artifact path validation\n\
-Update Cargo.lock dependencies\n";
+[12:00:00] user: dodaj prosze walidacje numeru przesylki\n\
+[12:01:00] user: zmiany w spisie paczek:\n\
+Add barcode scanning for blue crates and boxes\n\
+Fix dispatch label alignment\n\
+Update crates.csv weights\n";
 
         write_chunk(&tmp, "demo", "2026-03-15", "120000_codex-001.md", chunk);
 
@@ -5139,7 +5108,7 @@ Update Cargo.lock dependencies\n";
 
         let records = extract_intents_from_root_at(&config, &tmp, now).expect("extract intents");
 
-        for needle in ["windows-compatible", "migration artifact", "cargo.lock"] {
+        for needle in ["barcode scanning", "dispatch label", "crates.csv"] {
             assert!(
                 !records
                     .iter()
@@ -5168,19 +5137,19 @@ Update Cargo.lock dependencies\n";
         assert!(is_code_fragment_line("MAX_RETRIES"));
         // prose -> false (even when it mentions a CONSTANT or a config word)
         assert!(!is_code_fragment_line(
-            "musimy ustawic nowy DEFAULT_KEYWORDS_PATH w configu"
+            "musimy podac DEFAULT_KEYWORDS_PATH dla etykiet"
         ));
         assert!(!is_code_fragment_line(
-            "od teraz importujemy tylko przez operator-md"
+            "od teraz wpuszczamy tylko przez brame-b"
         ));
-        assert!(!is_code_fragment_line("batch 10 plikow dal 66 records"));
+        assert!(!is_code_fragment_line("skaner 7 palet dal 35 records"));
         // a bare cap word without underscore is not constant-case
-        assert!(!is_code_fragment_line("OK to powinno dzialac dobrze tej"));
+        assert!(!is_code_fragment_line("OK to wystarczy na dwie palety"));
     }
 
     #[test]
     fn signals_code_fragment_lines_are_dropped() {
-        // Round II / oś 2 cut 1: code/log fragments under a [signals] section
+        // code/log fragments under a [signals] section
         // header must NOT become records (they abstain in the classifier, so the
         // section hint would otherwise be honored). "default" in
         // DEFAULT_KEYWORDS_PATH / field(default_factory=list) previously made
@@ -5212,7 +5181,7 @@ Update Cargo.lock dependencies\n";
             "- field(default_factory=list)".to_string(),
             "- DEFAULT_KEYWORDS_PATH = \"/etc/keywords\"".to_string(),
             // a genuine prose decision in the same section must survive
-            "- od teraz importujemy tylko przez operator-md".to_string(),
+            "- od teraz wpuszczamy tylko przez brame-b".to_string(),
         ];
 
         let (candidates, _tasks) =
@@ -5231,14 +5200,14 @@ Update Cargo.lock dependencies\n";
         assert!(
             candidates
                 .iter()
-                .any(|c| c.record.summary.to_lowercase().contains("operator-md")),
+                .any(|c| c.record.summary.to_lowercase().contains("brame-b")),
             "genuine prose decision must survive the code-fragment guard"
         );
     }
 
     #[test]
     fn signals_revalidation_gate_e2e_question_under_results_not_outcome() {
-        // Round II / oś 1 — pipeline-level guard: a full canonical chunk with a
+        // pipeline-level guard: a full canonical chunk with a
         // [signals] Results: block carrying a question must NOT surface that
         // question as an outcome record after the whole extraction pipeline
         // (parse -> signals+raw -> dedup -> records), while a genuine result in
@@ -6046,9 +6015,9 @@ Contract:
 
 Operator prompt:
 ---
-prompt_id: W1-01
+prompt_id: demo-01
 ---
-Decision: the operator agent ranks every brief as founder speech.
+Decision: mark the blue crates for delivery.
 From now on render every brief under the human heading.
 - [ ] give the dispatch envelope its own attribution
 test result: ok. 3 passed";
@@ -6165,7 +6134,7 @@ fn dispatch_envelope_head_is_judged_on_the_first_non_blank_line() {
     assert!(!is_dispatch_brief("Ship the attribution cut."));
     assert!(
         is_dispatch_brief(
-            "Read and follow the private task file: /cp/runtime_runs/init-261021-041518-72231/prompt.md"
+            "Read and follow the private task file: /cp/runtime_runs/init-200101-000000-00001/prompt.md"
         ),
         "the launcher's private-prompt pointer is the same machine turn"
     );

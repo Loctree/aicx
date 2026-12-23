@@ -1,5 +1,5 @@
 #![cfg(feature = "app")]
-//! W3-05: `--for-inject` keeps a floor of NOW lines while OPEN WORK and
+//! `--for-inject` keeps a floor of NOW lines while OPEN WORK and
 //! ADDRESSED TO are still over budget. The omission marker names those
 //! sections with the number of rows it dropped. A pack that fits is left
 //! byte-identical.

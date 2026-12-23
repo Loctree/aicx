@@ -334,7 +334,7 @@ fn structured_reporter_emits_phase_markers_for_every_pre_write_phase() {
 }
 
 // ---------------------------------------------------------------------------
-// W2-04: bounded fast health vs deep forensic doctor.
+// bounded fast health vs deep forensic doctor.
 //
 // The doctor deep pass reuses the progress surface guarded by this file:
 // phase markers, heartbeats, and cooperative cancellation. Fast health is
@@ -492,7 +492,7 @@ impl Reporter for TimedReporter {
 
 #[test]
 fn fast_health_is_bounded_reports_unknown_and_leaves_the_tree_untouched() {
-    // W2-04 falsification: on a large synthetic tree the fast pass must
+    // falsification: on a large synthetic tree the fast pass must
     // (1) meet the two-second latency bound, (2) refuse to certify facts
     // that need the recursive scan (unknown, with the exact deep command),
     // and (3) leave a recursive digest of the base — including state
@@ -622,7 +622,7 @@ fn deep_doctor_emits_phase_progress_within_two_seconds_and_in_order() {
 
 #[test]
 fn deep_doctor_cancels_cleanly_in_every_phase_and_leaves_the_tree_recoverable() {
-    // W2-04 falsification: flip the cancel flag the moment each phase
+    // falsification: flip the cancel flag the moment each phase
     // starts; the run must return Ok(None) (clean cancellation), close the
     // cancelled phase with a failure marker, start nothing afterwards, and
     // leave the fixture tree byte-for-byte intact.

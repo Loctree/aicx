@@ -1,4 +1,3 @@
-//! Regression: B-P3-24
 //!
 //! `aicx tail --help` previously read "Stream newly-arriving intents/chunks
 //! in a follow-like mode", which described the `--follow` mode as if it

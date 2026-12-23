@@ -32,7 +32,7 @@ pub(crate) struct Cli {
     /// Default behavior aggregates warnings into a per-extractor SUMMARY
     /// (≤5 lines) at end of run; structured per-run detail is always written
     /// to `~/.aicx/state/diagnostics-<run-id>.log`. Pass `--verbose` to
-    /// restore the pre-G-4 per-file echo for debugging individual sessions.
+    /// display each warning for debugging individual sessions.
     #[arg(long, short = 'v', global = true)]
     pub(crate) verbose: bool,
 
@@ -281,7 +281,7 @@ pub(crate) struct ExtractAllArgs {
     #[arg(long)]
     pub(crate) agent_commands: bool,
 
-    /// Throne kind filter (repeatable / comma list), same vocabulary as
+    /// Frame kind filter (repeatable / comma list), same vocabulary as
     /// `aicx extract <agent> --kind`.
     #[arg(long, value_delimiter = ',', value_name = "KIND")]
     pub(crate) kind: Vec<String>,
@@ -376,7 +376,7 @@ pub(crate) struct ExtractAgentArgs {
     #[arg(short = 'H', long, default_value = "0")]
     pub(crate) hours: u64,
 
-    /// Throne kind filter (repeatable / comma list): human | echo_seal |
+    /// Frame kind filter (repeatable / comma list): human | echo_seal |
     /// shell_action | inject | assistant_final | lineage_meta | inter_agent.
     /// `inter_agent` opens the inter-agent lane; it is never rendered as
     /// assistant and stays outside --conversation / --dialog by default.
@@ -545,9 +545,8 @@ pub(crate) enum SessionsCommand {
         json: bool,
     },
 
-    /// Unified truth report for one session: human intents (Lane 1), agent
-    /// claims + evidence verification (Lanes 2-3), contract fractures (Lane 4)
-    /// and clarify decisions (Lane 5) in a single rendering.
+    /// Report human requests, agent claims, supporting evidence, discrepancies
+    /// and clarification questions for one session.
     Report {
         /// Session id (or a unique prefix).
         session_id: String,
@@ -577,7 +576,7 @@ pub(crate) enum SessionsCommand {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum ClaimsCommand {
-    /// Extract Unverified claims (Lane 2) from a session's conversation.
+    /// Extract unverified claims from a session's conversation.
     Extract {
         /// Session id (or unique prefix).
         #[arg(long)]
@@ -601,7 +600,7 @@ pub(crate) enum ClaimsCommand {
 #[derive(Debug, Subcommand)]
 pub(crate) enum ResultsCommand {
     /// Collect repo evidence (artifact existence) for a session's claims and
-    /// fold it into verification statuses (Lane 3).
+    /// fold it into verification statuses.
     Collect {
         /// Session id (or unique prefix).
         #[arg(long)]
@@ -652,7 +651,7 @@ pub(crate) enum SourcesCommands {
     },
 }
 
-/// Shared retrieval grammar (B-P1-11) used by `aicx search`,
+/// Shared retrieval grammar used by `aicx search`,
 /// `aicx steer`, `aicx intents`, and `aicx tail`. One struct, one
 /// set of `help` bodies — so every retrieval command renders the same
 /// vocabulary in `--help` output.
@@ -1123,10 +1122,8 @@ pub(crate) enum Commands {
 
     /// Join catalog typed intents to the current Loctree anchor catalog.
     ///
-    /// Emits `loctree.overlay.intent.v1`. Primary feed is extract-era catalog
-    /// sessions → typed intent records (`aicx catalog rebuild`). Residual C6
-    /// `canonical-projection-v1` fixtures are a fallback only — the write mill
-    /// is **retired**. There is no palette command named "canonical ingest".
+    /// Emits `loctree.overlay.intent.v1` from catalog intents. Existing
+    /// `canonical-projection-v1` fixtures are read-only fallbacks.
     /// Recovery: `aicx catalog rebuild` then `aicx intents -p <owner/repo>`,
     /// then re-run overlay. `aicx ingest` is operator-md / loct-context-pack only.
     #[command(hide = true)]
@@ -1376,7 +1373,7 @@ pub(crate) enum Commands {
     ///
     /// Projection axes (identical on both forms): `--user-only` / `--agent-only`
     /// select a speaker; `--user-commands` / `--agent-commands` select the
-    /// shell lane by who executed; `--kind` and `--result` stay the throne
+    /// shell lane by who executed; `--kind` and `--result` use the frame
     /// vocabulary. Contradictory combinations fail with a named reason rather
     /// than returning an empty result.
     #[command(display_order = 5)]
@@ -1384,7 +1381,7 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         target: Option<ExtractTarget>,
 
-        /// Removed flag grammar (pre-C7). Present only to emit a structured
+        /// Removed flag grammar. Present only to emit a structured
         /// migration hint instead of a bare clap error.
         #[arg(long, hide = true)]
         agent: Option<String>,
@@ -1542,21 +1539,21 @@ pub(crate) enum Commands {
         command: SessionsCommand,
     },
 
-    /// Lane 2: extract agent claims (audit targets) from a session.
+    /// Extract agent claims (audit targets) from a session.
     #[command(hide = true, display_order = 6)]
     Claims {
         #[command(subcommand)]
         command: ClaimsCommand,
     },
 
-    /// Lane 3: collect repo evidence for a session's claims and verify them.
+    /// Collect repo evidence for a session's claims and verify them.
     #[command(hide = true, display_order = 6)]
     Results {
         #[command(subcommand)]
         command: ResultsCommand,
     },
 
-    /// Lane 5: generate at most 5 A/B/C decision questions from verified gaps.
+    /// Generate at most 5 A/B/C decision questions from verified gaps.
     #[command(hide = true, display_order = 6)]
     Clarify {
         /// Session id (or unique prefix).
@@ -1665,7 +1662,7 @@ pub(crate) enum Commands {
     #[command(hide = true)]
     Dashboard(#[command(flatten)] DashboardArgs),
 
-    /// Extract Vibecrafted workflow and marbles reports into a standalone HTML explorer.
+    /// Browse workflow reports in a standalone HTML explorer.
     #[command(hide = true)]
     Reports(#[command(flatten)] ReportsArgs),
 
@@ -2049,13 +2046,8 @@ pub(crate) enum Commands {
     /// Build the source-driven lexical index (default) or opt-in dense CURRENT
     /// with `--semantic`. Use `--dry-run` to preview lexical parsing only.
     ///
-    /// Default behaviour is incremental by catalog snapshot: when the catalog
-    /// is unchanged, AICX reuses CURRENT without parsing session bodies. Run
-    /// `aicx catalog rebuild` to admit new or changed source sessions; the next
-    /// index run parses that snapshot, filters tool/internal/system noise, and
-    /// atomically publishes a fresh Tantivy generation. With no `-p`, this is
-    /// the `_all` index used by both global search and project-scoped
-    /// `search -p` queries. Dense vectors require `--semantic` on an owner host.
+    /// Indexing refreshes the session catalog and reuses unchanged entries.
+    /// Global and project-filtered searches share the published index.
     #[command(display_order = 14)]
     Index {
         #[command(subcommand)]
@@ -2379,7 +2371,7 @@ pub(crate) enum Commands {
 
         /// Report AICX Oracle readiness: ready | degraded | unsafe_for_loctree_scope.
         ///
-        /// Severity vocabulary mapping (B-P1-06):
+        /// Severity vocabulary mapping:
         ///   ready                    ← all checks Green
         ///   degraded                 ← any Warning, or non-Green dashboard route
         ///   unsafe_for_loctree_scope ← any Critical in canonical / sidecars / content

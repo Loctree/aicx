@@ -1,4 +1,4 @@
-//! W4-T15 — falsify production `aicx extract` against the frozen oracle
+//! falsify production `aicx extract` against the frozen oracle
 //! manifest `tests/fixtures/parser_engine/assertions.toml`.
 //!
 //! The harness invokes the worktree binary (`CARGO_BIN_EXE_aicx`) and
@@ -779,11 +779,11 @@ fn oracle_assertions_against_production_extract() {
     rows.push(extra_dialog_seals(&home, &scratch));
     rows.push(extra_mixed_candidate());
 
-    print_table("oracle assertions (frozen + mission extras)", &rows);
+    print_table("oracle assertions and output checks", &rows);
 
     let hypothesis: Vec<&Eval> = rows.iter().filter(|r| r.hypothesis).collect();
     print_table(
-        "hypothesis (reported separately; do not block W4 on meaning)",
+        "hypothesis (reported separately)",
         &hypothesis.into_iter().cloned().collect::<Vec<_>>(),
     );
 
@@ -822,8 +822,6 @@ fn oracle_assertions_against_production_extract() {
     let _ = fs::remove_dir_all(&scratch);
 
     if blocking_fail > 0 {
-        panic!(
-            "{blocking_fail} non-hypothesis assertion(s) failed against production extract (W4 red is a legal verdict)"
-        );
+        panic!("{blocking_fail} non-hypothesis assertion(s) failed against production extract");
     }
 }

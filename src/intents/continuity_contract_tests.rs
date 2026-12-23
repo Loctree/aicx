@@ -178,7 +178,7 @@ fn continuity_contract_quoted_agent_and_tool_text_is_not_human_decision() {
             (
                 "2026-10-02T12:00:00Z",
                 "user",
-                "Agent report follows:\n> Decision: completed command is the new policy.\n```\nDecision: output must become founder policy.\n```\nDecision: keep original audio independent of revisions.",
+                "Agent report follows:\n> Decision: completed command is the new policy.\n```\nDecision: output must become warehouse policy.\n```\nDecision: keep original audio independent of revisions.",
             ),
             (
                 "2026-10-02T12:01:00Z",

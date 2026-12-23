@@ -1,5 +1,5 @@
 #![cfg(feature = "app")]
-//! W3-03: under `--for-inject`, OPEN WORK keeps branches whose newest open
+//! under `--for-inject`, OPEN WORK keeps branches whose newest open
 //! commit sits in the pack window, and any branch a worktree still holds.
 //! Every other branch folds into one line. Without `--for-inject` each
 //! branch stays on its own row.

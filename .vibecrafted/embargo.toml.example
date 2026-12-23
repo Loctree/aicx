@@ -1,9 +1,0 @@
-# Copy to .vibecrafted/embargo.toml only when the operator opens W1 or W2.
-plan_id = "sample-orchard"
-phase = "W1"
-deferred = ["cargo check", "cargo clippy", "cargo test"]
-attestation = "open"
-branch = "feat/sample-orchard"
-recovery_ref = "refs/heads/embargo/sample-orchard"
-signed_by = ""
-commit = ""

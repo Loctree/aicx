@@ -45,11 +45,10 @@ Contributors, from a checkout:
 
 ```bash
 cargo install --path . --locked --force --bin aicx --bin aicx-mcp
-
-# Native GGUF embedder support:
-cargo install --path . --locked --force --features native-embedder \
-  --bin aicx --bin aicx-mcp
 ```
+
+The default build includes native GGUF and cloud embedding support.
+Download model weights separately. See [native embeddings](docs/EMBEDDINGS.md).
 
 Channel order and shadow checks: [install-paths.md](docs/install-paths.md).
 
@@ -59,8 +58,8 @@ Channel order and shadow checks: [install-paths.md](docs/install-paths.md).
    agent, date, cwd, canonical source path, title, machine, and live source
    fingerprint.
 2. **Extract** — `aicx extract <agent> --session <id> --conversation` renders a
-   readable user/assistant transcript. Caching under `~/.aicx/extracts/` is
-   optional.
+   readable user/assistant transcript. Indexing also caches extracts under
+   `~/.aicx/extracts/` for reuse on subsequent runs.
 3. **Index** — `aicx index` incrementally parses changed sources, removes
    tool/internal/system noise, and atomically publishes the global `_all`
    Tantivy generation.
@@ -172,8 +171,8 @@ The intent surface remains available over cataloged/indexed evidence:
 
 ```bash
 aicx intents --kind decision --unresolved
-aicx claims --session <id>
-aicx results --session <id> --repo .
+aicx claims extract --session <id>
+aicx results collect --session <id> --repo .
 aicx clarify --session <id> --max 5
 ```
 
@@ -202,9 +201,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Repository work starts with Loctree structural mapping. Security fixes close
-the path, ownership, or taint boundary directly; production silencers are not
-accepted.
+See [Contributing](CONTRIBUTING.md) for installing the Git hooks, running
+checks and submitting a change.
 
 ## Documentation
 

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 /// Lookup verdict used when the cache directory exists but the snapshot it
-/// contains is unusable (D-8). Returned via the verbose lookup so callers
+/// contains is unusable. Returned via the verbose lookup so callers
 /// can emit an actionable message instead of the bland "model not hydrated"
 /// generic. Only the `gguf` backend consumes the `Partial` payload today;
 /// the public surface stays compiled in the default build so embedder

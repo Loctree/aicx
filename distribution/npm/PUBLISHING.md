@@ -34,11 +34,8 @@ hosted runner:
 5. checks suffixes, executable mode, and both `--version` results;
 6. inspects `npm pack` contents and uploads the resulting tgz as an attested CI artifact.
 
-Publish jobs consume those immutable tgz artifacts rather than repacking a
-checkout. Platform packages publish first; the wrapper publishes after registry
-propagation (up to 15 minutes — the ~50 MB platform tarballs have taken more
-than 5 minutes to become visible through `npm view`). The workflow never
-creates a release, tag, or version bump.
+Publish jobs consume the packaged artifacts. The wrapper is published
+after all platform packages are available from the registry.
 
 Re-dispatching is safe after a partial run: packaging always runs from the
 dispatched workflow revision (only the release assets are tag-addressed), and
@@ -74,19 +71,8 @@ for p in @loctree/aicx @loctree/aicx-darwin-arm64 @loctree/aicx-darwin-x64 \
 done
 ```
 
-**New package names (`@loctree/aicx-darwin-x64`, `@loctree/aicx-linux-arm64-gnu`)
-must exist on the registry with both trusted publishers before the first
-release that lists them.** The trusted-publisher settings live on the package
-page, and the wrapper only publishes after every platform job succeeds, so a
-publish job that npm rejects for a missing trust entry also holds back the
-wrapper and the three existing packages. Bootstrap each new name once, from
-the staged release tgz of that version or a placeholder, then run the
-`npm trust` loop above before tagging.
-
-Tokens that bypass 2FA cannot manage trusted publishers (the registry answers
-403 on the trust endpoint). After the first OIDC publish succeeds, switch each
-package's publishing access to "Require two-factor authentication and disallow
-bypass 2fa tokens" — that retires the old `NPM_TOKEN` path for good.
+Before adding another platform, register its package and configure both
+trusted publishers. A missing platform package blocks the wrapper.
 
 ## Local metadata gate
 
@@ -110,8 +96,3 @@ After publication, the workflow runs ten isolated npm 11.17.0 jobs: normal and
 (`ubuntu-24.04-arm`), and real Windows x64.
 Each job uses a fresh prefix and cache, rejects any `allow-scripts` text in the
 verbose log, runs both version commands, and executes `aicx config inspect --json`.
-
-This migration intentionally makes platform tgz files much larger: they now
-carry the product binaries instead of a downloader. Record the exact byte sizes
-from the workflow job summaries in the release PR before pressing the publish
-button.

@@ -1,9 +1,7 @@
-//! Claude adapter differential + contract suite (C3).
+//! Claude adapter differential + contract suite.
 //!
-//! Wave convention: the adapter source is compiled into this test crate via
-//! `#[path]` behind a shadow of the frozen `adapters::mod` boundary, so the
-//! cut never edits the shared boundary file. C5X convergence registers the
-//! module in-crate; the shadow below is byte-compatible with the frozen trait.
+//! Compile the adapter behind a local copy of the adapter trait to test
+//! its behavior independently of shared dispatch.
 
 mod engine {
     pub use aicx_parser::engine::*;
@@ -155,7 +153,7 @@ fn status(model: &SessionModel) -> ParseStatus {
 }
 
 // ---------------------------------------------------------------------------
-// Differential oracle envelope (donor golden, frozen by C0)
+// Differential oracle envelope (reference golden)
 // ---------------------------------------------------------------------------
 
 fn envelope_from(parse: &ValidatedParse, agent: &str) -> serde_json::Value {
@@ -350,7 +348,7 @@ fn claude_rich_session_models_blocks_tools_usage_segments() {
 
     // A Bash tool_use surfaces its verbatim `input.command` as the turn
     // body — the shell-action projection renders it as `$ cargo test [...]`.
-    // An empty body here regresses every extract to `$ ` (2026-09-17 hak).
+    // An empty body here regresses every extract to `$ `.
     assert_eq!(model.turns[3].text, "cargo test");
 
     // Tool pair correlated by tool_use id, result resolves the tool name.
@@ -442,7 +440,7 @@ fn claude_rich_session_models_blocks_tools_usage_segments() {
 }
 
 // ---------------------------------------------------------------------------
-// Status truth table on native inputs (C0A §3.3)
+// Status truth table on native inputs (parser contract §3.3)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -1021,7 +1019,7 @@ fn claude_queue_enqueue_of_a_task_notification_is_not_operator_input() {
     );
     let model = session_model(QUEUE_SESSION, &body);
 
-    // W2-T8: the throne classifies the queued body as an injection
+    // the frame classifier classifies the queued body as an injection
     // (`# claude` rule `task-notification` → TransportControl), so it lands
     // on the system lane with total accounting — never on the operator lane.
     assert!(
@@ -1206,7 +1204,7 @@ fn claude_queued_text_delivered_before_the_enqueue_is_a_separate_message() {
 }
 
 // ---------------------------------------------------------------------------
-// W2-T8 — throne contract (structural; not run under the W2 embargo)
+// Queued messages and system injections
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -1258,7 +1256,7 @@ fn claude_system_reminder_block_in_the_user_lane_is_an_injection() {
                 "role": "user",
                 "content": [
                     {"type": "text", "text": "<system-reminder>\nhook output\n</system-reminder>"},
-                    {"type": "text", "text": "a teraz naprawdę: popraw ten plik"},
+                    {"type": "text", "text": "zaznacz kredą pustą półkę"},
                 ]
             },
             "sessionId": QUEUE_SESSION,
@@ -1269,7 +1267,7 @@ fn claude_system_reminder_block_in_the_user_lane_is_an_injection() {
 
     assert_eq!(
         user_turn_texts(&model),
-        vec!["a teraz naprawdę: popraw ten plik"],
+        vec!["zaznacz kredą pustą półkę"],
         "only the operator's own block is speech"
     );
     let notes: Vec<&str> = model
@@ -1288,31 +1286,31 @@ fn claude_system_reminder_block_in_the_user_lane_is_an_injection() {
 #[test]
 fn claude_tag_mentioned_inside_prose_stays_operator_speech() {
     let body = user_row(
-        "dlaczego <system-reminder> pojawia się w moim extractcie?",
+        "czy etykieta <system-reminder> mieści się na paczce?",
         "2026-07-30T10:24:23.406Z",
     );
     let model = session_model(QUEUE_SESSION, &body);
 
     assert_eq!(
         user_turn_texts(&model),
-        vec!["dlaczego <system-reminder> pojawia się w moim extractcie?"],
+        vec!["czy etykieta <system-reminder> mieści się na paczce?"],
         "an injection is recognized only at the head of the payload"
     );
 }
 
 #[test]
-fn claude_direct_user_text_is_human_direct_through_the_throne() {
+fn claude_direct_user_text_is_human_direct_through_the_classifier() {
     use aicx_parser::engine::{
         AgentKind, FrameClass, HumanChannel, TransportFrame, TransportKind, TransportPayload,
         TransportRole, classify,
     };
-    let body = user_row("zwykła wiadomość", "2026-07-30T10:24:23.406Z");
+    let body = user_row("zielona skrzynka", "2026-07-30T10:24:23.406Z");
     let model = session_model(QUEUE_SESSION, &body);
     let turn = &model.turns[0];
     assert_eq!(turn.kind, TurnKind::UserMsg);
     assert_eq!(turn.role, TurnRole::User);
 
-    // The adapter's frame and the throne's verdict agree: same content hash,
+    // The adapter's frame and the frame classifier's verdict agree: same content hash,
     // same seal, `Human{Direct}` for a delivered row.
     let frame = TransportFrame {
         agent: AgentKind::Claude,
@@ -1336,11 +1334,8 @@ fn claude_direct_user_text_is_human_direct_through_the_throne() {
     assert_eq!(classified.turn_kind, Some(TurnKind::UserMsg));
 }
 
-/// A command-bearing `tool_use` is the agent's shell action — the lane
-/// `--agent-commands` reads (aicx-problems 2026-10-13: it admitted nothing,
-/// because no Claude turn carried an executor). The throne classifies it from
-/// the transport; the `tool_result` that answers it is a later row, often not
-/// adjacent, and is joined into the class by `tool_use` id.
+/// `--agent-commands` selects commands carried by `tool_use`. Join the
+/// corresponding `tool_result` by ID even when other rows intervene.
 #[test]
 fn claude_command_tool_use_is_the_agents_shell_action_with_its_result_joined() {
     use aicx_parser::engine::{FrameClass, ShellExecutor};

@@ -6,7 +6,7 @@ usage() {
 Smoke-test an existing AICX streamable HTTP MCP endpoint.
 
 Required:
-  AICX_MCP_URL      MCP endpoint, e.g. http://100.75.30.90:8067/mcp
+  AICX_MCP_URL      MCP endpoint, e.g. http://100.64.0.1:8067/mcp
 
 Bearer token for /mcp (Bearer auth is enforced on every bind, loopback included):
   AICX_MCP_TOKEN        token value; when unset it is read from
@@ -23,7 +23,7 @@ Optional assertions:
   AICX_MCP_SKIP_NOAUTH_CHECK=1      skip unauthenticated /mcp rejection check
 
 Example:
-  AICX_MCP_URL=http://100.75.30.90:8067/mcp \
+  AICX_MCP_URL=http://100.64.0.1:8067/mcp \
   AICX_MCP_TOKEN="$AICX_HTTP_AUTH_TOKEN" \
   AICX_MCP_EXPECT_ROWS=3918 \
   AICX_MCP_EXPECT_BACKEND=hybrid_rrf \

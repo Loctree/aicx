@@ -3,7 +3,7 @@
 //!
 //! Supports shapes from AICX legacy Antigravity and Gemini session exports without
 //! filesystem discovery. Whole-file roots and nested logical units (messages, parts,
-//! thoughts, tool calls) are modeled explicitly per C0A taxonomy and C4 contract.
+//! thoughts, tool calls) are modeled explicitly by the frame taxonomy.
 //! Raw accounting stays honest: physical units reflect framing (1 for WholeDocument,
 //! 1-per-line for JsonLines); logical ordinals are post-physical with parent links.
 //!
@@ -484,7 +484,7 @@ fn emit_message(
         analysis.opaque_reasoning_present = true;
     }
 
-    // Delivery of normalized message text to the throne classifier
+    // Delivery of normalized message text to the frame classifier
     if !text.is_empty() || transport_role == TransportRole::Assistant {
         let (transport_kind, payload) = match transport_role {
             TransportRole::User => (
@@ -663,7 +663,7 @@ fn push_classified_frame(
     let Some(turn_kind) = classified.turn_kind else {
         return;
     };
-    // Role and lane are the throne's (W2-R1); the class rides on the turn.
+    // Role and lane are the frame classifier's; the class rides on the turn.
     let role = classified.class.turn_role();
     let turn_idx = analysis.turns.len() as u64;
     let refs = vec![classified.origin.evidence.clone()];

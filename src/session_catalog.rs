@@ -156,10 +156,7 @@ impl AgentKind {
     /// `chats/session-*.json[l]` or, for resumed sessions, `chats/<uuid>/<id>.json`.
     /// The same project directory also holds `logs.json`, `checkpoint-*.json`,
     /// `.extraction-state.json` and `formatted_context.json`, which are JSON but
-    /// were never a session. Measured on a real tree (2026-09-10) they were 32
-    /// of 397 candidates and every one of them reached the adapter as an
-    /// `unknown_payload_type` refusal. Discovery decides here, by shape of the
-    /// path, so the adapter is never asked about them.
+    /// are not sessions. Filter by path before invoking the adapter.
     ///
     /// Kimi session dirs hold one `wire.jsonl` per agent lane
     /// (`session_<uuid>/agents/<agentId>/wire.jsonl`) plus non-conversation

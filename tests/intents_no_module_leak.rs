@@ -1,4 +1,3 @@
-//! Regression: B-P3-23
 //!
 //! Module-prefix stderr leak `aicx::intents:` was visible to end-users when
 //! the MAX_CANDIDATES cap (5000 per bucket) was reached. End-user-facing

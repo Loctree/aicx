@@ -1,4 +1,4 @@
-//! Continuity pack — the multi-agent session-resume surface (P1).
+//! Continuity pack — the multi-agent session-resume surface.
 //!
 //! `aicx continuity show|write` renders one deterministic markdown pack per
 //! project bucket + time window: open work (NOW), what each peer agent did
@@ -72,8 +72,8 @@ pub struct ContinuityPack {
     pub records: Vec<IntentRecord>,
     pub sources: Vec<SourceLine>,
     pub index_health: IndexHealthLine,
-    /// Sessions whose structural scope is a mixed-workstream candidate
-    /// (W2-R1). Their records are NOT distilled into NOW/DECISIONS unless
+    /// Sessions whose structural scope is a mixed-workstream candidate.
+    /// Their records are NOT distilled into NOW/DECISIONS unless
     /// the caller passed `distill_mixed`; they are listed instead.
     pub mixed_scope: Vec<crate::intents::MixedScopeSession>,
     /// Whether mixed candidates were distilled on explicit request.
@@ -116,11 +116,11 @@ pub struct IndexHealthLine {
     pub note: Option<String>,
 }
 
-/// Collect the continuity pack for one window. Source order is the doctrine:
+/// Collect the continuity pack for one window. Sources are read in this order:
 /// live parse (intents live window) → census fingerprints → index status.
 /// No embedder involvement anywhere on this path.
 ///
-/// Default = do not distill a mixed workstream into one history (W2-R1):
+/// Default = do not distill a mixed workstream into one history:
 /// a session that proves more than one scope — a workdir conflict, a scope
 /// hidden by `.aicxignore`, or more than one repository — or whose work ran
 /// in a checkout other than its cataloged one is withheld. When the window
@@ -260,7 +260,7 @@ fn refuse_unread_only_window(records: &[IntentRecord], source_errors: usize) -> 
     )
 }
 
-/// Scope gate (W2-R1): a mixed candidate is not distilled into one history by
+/// Scope gate: a mixed candidate is not distilled into one history by
 /// default. Records from those sessions are withheld from the narrative (the
 /// sessions stay listed), and when nothing homogeneous is left the pack
 /// refuses loudly rather than rendering an empty NOW.
@@ -481,7 +481,7 @@ fn push_honesty_preface(out: &mut String, pack: &ContinuityPack) {
     if pack.hours == 0 {
         out.push_str("unbounded history: undated claims can be retained as unknown-time candidates; no timestamp is inferred.\n");
     }
-    out.push_str("labels: Decision, Intent, Outcome, and Task are classifier candidates, not verified Founder decisions or completed work (verification_state=not_verified_by_aicx). A user role alone does not authenticate quoted instructions.\n");
+    out.push_str("labels: Decision, Intent, Outcome, and Task are classifier candidates, not verified user decisions or completed work (verification_state=not_verified_by_aicx). A user role alone does not authenticate quoted instructions.\n");
     out.push_str("now: open means a retained live_open record; missing records do not prove thread absence. Session ids and project handles are stored identities; truncated ids, aliases, renames and splits are not resolved here.\n");
     out.push_str("time: a later record or unrelated Outcome does not retire an earlier request; no explicit resolution links are available. Human requests and constraint candidates precede peer claims.\n");
     out.push_str("rank: human-turn weight, then recency. A newer session with fewer user turns does not outrank a heavier one. human=N is the user-role turn count this extraction kept.\n");
@@ -2352,7 +2352,7 @@ mod tests {
 
     use aicx_parser::engine::{RefusalReason, ScopeStatus};
 
-    /// Finding (P1-05): a session mixed only by a proven conflict or by a
+    /// A session mixed only by a proven conflict or by a
     /// scope `.aicxignore` hid has at most one visible cwd. The refusal was
     /// rebuilt from cwds alone, so it no longer read as mixed, and the
     /// `expect` on it panicked the whole command.
@@ -2437,7 +2437,7 @@ mod tests {
             ),
             "{error:#}"
         );
-        // Finding (Issue #88, round 8): this refusal named `distill_mixed` as
+        // This refusal named `distill_mixed` as
         // the override, yet the gate had withheld nothing, so the override
         // could only lead to an empty pack or a second refusal.
         let message = format!("{error:#}");
@@ -2620,7 +2620,7 @@ mod tests {
             assert!(honesty < now, "preface must precede NOW:\n{rendered}");
             for line in [
                 "by qualifying frame timestamp; file mtime and catalog date do not admit a claim",
-                "classifier candidates, not verified Founder decisions or completed work",
+                "classifier candidates, not verified user decisions or completed work",
                 "A user role alone does not authenticate quoted instructions",
                 "Session ids and project handles are stored identities",
                 "unrelated Outcome does not retire an earlier request",
@@ -3115,7 +3115,7 @@ mod tests {
         refuse_unplaced_only_window(&[], &[]).expect("an empty window with nothing withheld");
     }
 
-    /// Finding (Issue #88, round 10): `source_errors` was counted and shown in
+    /// Issue #88: `source_errors` was counted and shown in
     /// HONESTY, but a window with nothing distilled still returned a pack
     /// whose NOW read as a quiet window — over sources it never read.
     #[test]

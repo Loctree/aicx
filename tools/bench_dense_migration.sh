@@ -156,10 +156,10 @@ def write_legacy_index(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     header = {
         "schema_version": "1.0",
-        "model_id": "w4-bench-deterministic",
+        "model_id": "bench-deterministic",
         "model_profile": "benchmark",
         "dimension": dim,
-        "generated_at": "2026-07-22T00:00:00Z",
+        "generated_at": "2020-01-01T00:00:00Z",
         "entry_count": rows,
     }
     with path.open("w", encoding="utf-8") as fh:

@@ -1709,7 +1709,7 @@ pub(crate) fn list_indexed_buckets(indexed_root: &Path) -> Vec<String> {
 /// `steer_db` / `steer_bm25` mtimes (metadata steer indexes), so it
 /// reported "fresh" while the real semantic corpus was missing or stale.
 ///
-/// Recovery hint uses the post-A-1 canonical flag set: `aicx index` for
+/// Recovery hint uses the canonical flag set: `aicx index` for
 /// incremental refresh, `aicx index --full-rescan` for a from-zero
 /// rebuild. Path interpolation flows through `doctor_home_label` so the
 /// recommendation tracks `$AICX_HOME` like the other 8 doctor strings.
@@ -2633,19 +2633,8 @@ pub(crate) fn count_corpus_buckets(store_root: &Path) -> Result<usize> {
 /// Scan top-level corpus buckets and return only the **suspicious** ones —
 /// folder names that fail [`is_valid_repo_bucket_name`] / [`is_valid_repo_project_slug`].
 ///
-/// The validator is intentionally permissive (case-preserving CamelCase,
-/// dot-prefix `.aicx`/`.github`/`.scripts`, underscore-prefix `_internal`)
-/// after the 2026-05-12 relax. What remains "suspicious" is real
-/// extractor-bug evidence: template-placeholder leaks (`${RELEASE_REPO}`,
-/// `<owner>`, `{target_owner}`), and mid-segment shell-metacharacter /
-/// newline / quote garbage (`loctree.git\ncd`,
-/// `vc-skills.git\"><span`).
-///
-/// Pre-2026-05-12 the validator also rejected CamelCase orgs and
-/// dot-prefixed names, which on 2026-05-09 mass-quarantined ~89k
-/// legitimate chunks across `LibraxisAI/`, `vetcoders/`, `Loctree/`,
-/// and other org buckets. Relaxing the validator (not adding
-/// canonicalization magic) was the correct response.
+/// Preserve case and leading dots or underscores. Report template placeholders,
+/// embedded shell punctuation, newlines and invalid path components.
 pub(crate) fn scan_corpus_buckets(store_root: &Path) -> Result<Vec<String>> {
     let mut suspicious = Vec::new();
     if !store_root.exists() {
@@ -2770,7 +2759,7 @@ mod fast_health_budget_tests {
     #[test]
     fn fast_pass_respects_the_fs_call_budget_and_degrades_to_unknown() {
         crate::test_home::isolated_home!();
-        // W2-04 red-first instrumentation: with a budget far below the tree
+        // red-first instrumentation: with a budget far below the tree
         // size the fast pass must stop traversing (bounded call count) and
         // refuse to certify — unknown, never a silent full scan.
         let base = fixture("tiny-budget", 6, 6);

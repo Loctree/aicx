@@ -371,7 +371,7 @@ fn frozen_cli_mcp_inject_census_time_role_and_error_contract() {
         assert!(view.contains("source_errors="));
         assert!(!view.contains("merely mentioning aicx"));
         assert!(!view.contains("exclude pre-window material"));
-        assert!(view.contains("not verified Founder decisions"));
+        assert!(view.contains("not verified user decisions"));
     }
     assert_eq!(cli, aicx::continuity::render(&pack, false));
     let mcp = aicx::mcp_session::continuity_pack(aicx::mcp_session::ContinuityRequest {
@@ -409,10 +409,8 @@ fn frozen_cli_mcp_inject_census_time_role_and_error_contract() {
     );
 }
 
-/// Founder CLI failure (2026-10-20, Issue #88 round 8): a window of only
-/// mixed-workstream work refused with "pass distill_mixed to override", and
-/// `--distill_mixed` was rejected as an unexpected argument — the override
-/// the refusal named existed on no surface.
+/// Both spellings of the override in the mixed-workstream diagnostic
+/// must work when every session in the window contains mixed work.
 #[test]
 fn cli_distill_mixed_overrides_a_mixed_only_window_under_both_spellings() {
     let fixture = Fixture::new();

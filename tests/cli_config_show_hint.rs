@@ -1,11 +1,4 @@
-//! Regression: B-P1-12
-//!
-//! `aicx config --show` is a common discoverability mistake: `--show`
-//! is a positional subcommand (`aicx config show`), not a flag. Pre-Wave-C
-//! the CLI surfaced clap's default `error: unexpected argument '--show'`
-//! which gave the user no idea what to type next. This test pins the
-//! structured hint that replaces it (kind / reason / recommendation /
-//! fallback envelope, identical shape to D2's StructuredFailure module).
+//! Suggest `aicx config show` when a caller uses the nonexistent --show flag.
 
 use std::path::PathBuf;
 use std::process::Command;

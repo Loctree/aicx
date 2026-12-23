@@ -60,7 +60,7 @@ pub struct Chunk {
     /// Optional steering schema/framework version reported by the source frontmatter
     pub framework_version: Option<String>,
     /// Foreign-import provenance (operator-md and similar): originating file,
-    /// its format, and a stable content-hash import id (Round II / oś 3+5).
+    /// its format, and a stable content-hash import id.
     pub source_file: Option<String>,
     pub source_format: Option<String>,
     pub import_id: Option<String>,
@@ -864,7 +864,7 @@ fn format_chunk_text_inner(
     //
     // Turn lines carry only `[HH:MM:SS]`, so a window crossing midnight
     // would read as time running backwards. Anchor every day change with a
-    // standalone `— YYYY-MM-DD —` line (O5). The separator deliberately does
+    // standalone `— YYYY-MM-DD —` line. The separator deliberately does
     // not start with `[`, so `rank.rs::is_conversation_line` and the hook
     // regexes over turn lines never match it; day-partitioned windows (the
     // `chunk_entries` norm) never change dates mid-window and stay
@@ -1718,10 +1718,7 @@ mod tests {
         text.split_once("\n\n").map(|(_, body)| body).unwrap_or("")
     }
 
-    // SYNTHETIC midnight-crossing session (mission O5, operator backlog
-    // 2026-07-16 ~03:10): entries carry only `[HH:MM:SS]`, so a session
-    // crossing midnight reads as time running backwards without a date
-    // anchor between entries.
+    // A session crossing midnight needs a date anchor between time-only entries.
     fn make_entry_on(
         year: i32,
         month: u32,
@@ -2043,7 +2040,7 @@ mod tests {
 
     #[test]
     fn test_chunk_entries_extracts_foreign_import_provenance() {
-        // Round II / oś 3+5 cut 1: foreign-import provenance carried structurally
+        // foreign-import provenance carried structurally
         // from frontmatter through Chunk to the sidecar (not left as body text).
         let entries = vec![make_entry(
             14,
@@ -2495,7 +2492,7 @@ mod tests {
             14,
             30,
             "user",
-            "No i tutaj mam taki pomysł, żeby to zrobić\nPlan mode: enabled\nUser accepted the plan\nUltrathink:\n- [ ] pierwsza rzecz\n- [x] druga rzecz\n\n★ Insight ─ to działa",
+            "Na jutro mam taki pomysł, żeby zważyć paczki\nPlan mode: enabled\nUser accepted the plan\nUltrathink:\n- [ ] pierwsza rzecz\n- [x] druga rzecz\n\n★ Insight ─ waga działa",
         )];
         let refs: Vec<&TimelineEntry> = entries.iter().collect();
 
@@ -2508,12 +2505,12 @@ mod tests {
         assert!(text.contains("Ultrathink:"));
         assert!(text.contains("- Ultrathink:"));
         assert!(text.contains("Insight:"));
-        assert!(text.contains("- ★ Insight ─ to działa"));
+        assert!(text.contains("- ★ Insight ─ waga działa"));
         assert!(text.contains("Plan mode:"));
         assert!(text.contains("- Plan mode: enabled"));
         assert!(text.contains("- User accepted the plan"));
         assert!(text.contains("Intent:"));
-        assert!(text.contains("No i tutaj mam taki pomysł, żeby to zrobić"));
+        assert!(text.contains("Na jutro mam taki pomysł, żeby zważyć paczki"));
         assert!(text.contains("[/signals]"));
     }
 
@@ -2540,7 +2537,7 @@ mod tests {
         assert!(!text.contains("Intent:"));
     }
 
-    // ── Area E.8 + E.12 regression coverage ─────────────────────────────
+    // ── Fenced input and Unicode regression coverage ─────────────────────────────
 
     #[test]
     fn test_normalize_key_strips_zero_width_chars() {
@@ -2588,9 +2585,9 @@ mod tests {
         assert_eq!(open_texts, vec!["honest task"]);
     }
 
-    // ── B1: typed CardSignal records + [signals] rendered from records ──
+    // ── Typed CardSignal records + [signals] rendered from records ──
 
-    /// The exact `[signals]` families the pre-B1 renderer consumed, as plain
+    /// The exact `[signals]` families the legacy renderer consumed, as plain
     /// strings. Kept only for the golden comparison below.
     struct LegacySignalFamilies {
         todo_open: Vec<String>,
@@ -2605,7 +2602,7 @@ mod tests {
         outcomes: Vec<String>,
     }
 
-    /// Verbatim copy of the pre-B1 prose renderer (`format_signals_block`
+    /// Verbatim copy of the legacy prose renderer (`format_signals_block`
     /// before it became a function of `CardSignal` records). Golden reference:
     /// the record-driven renderer must reproduce this byte-for-byte.
     fn legacy_format_signals_block_pre_b1(
@@ -2750,7 +2747,7 @@ mod tests {
                 "Plan mode: enabled".to_string(),
                 "User accepted the plan".to_string(),
             ],
-            intents: vec!["mam pomysł, żeby serializować sygnały".to_string()],
+            intents: vec!["mam pomysł na składane pudła".to_string()],
             results: vec!["all checks passed".to_string()],
             skills: vec!["[SKILL_ENTER] vc-implement".to_string()],
             decisions: vec!["Decision: render prose from records".to_string()],
@@ -2823,7 +2820,7 @@ mod tests {
             14,
             30,
             "user",
-            "mam pomysł, żeby to zrobić\n\nDecision: keep records primary\n\nOutcome: sidecar carries signals\n\n- [ ] open task\n- [x] closed item",
+            "mam pomysł na regał przy rampie\n\nDecision: keep records primary\n\nOutcome: sidecar carries signals\n\n- [ ] open task\n- [x] closed item",
         )];
 
         let chunks = chunk_entries(&entries, "proj", "claude", &ChunkerConfig::default());
@@ -2843,7 +2840,7 @@ mod tests {
         assert_eq!(texts_of(SIGNAL_KIND_TODO_DONE), vec!["closed item"]);
         assert_eq!(
             texts_of(SIGNAL_KIND_INTENT),
-            vec!["mam pomysł, żeby to zrobić"]
+            vec!["mam pomysł na regał przy rampie"]
         );
         assert_eq!(
             texts_of(SIGNAL_KIND_DECISION),
@@ -2855,7 +2852,7 @@ mod tests {
         );
         assert_eq!(
             texts_of(SIGNAL_KIND_HIGHLIGHT),
-            vec!["mam pomysł, żeby to zrobić"]
+            vec!["mam pomysł na regał przy rampie"]
         );
 
         // The rendered block and the records must agree: render(records) is
@@ -2868,7 +2865,7 @@ mod tests {
     fn signal_records_carry_entry_line_span_only_when_known() {
         let mut with_span = make_entry(14, 30, "user", "Decision: span provenance");
         with_span.source_line_span = Some((12, 14));
-        let without_span = make_entry(14, 31, "user", "mam pomysł na kolejny krok");
+        let without_span = make_entry(14, 31, "user", "mam pomysł na opis alejki");
 
         let chunks = chunk_entries(
             &[with_span, without_span],
@@ -2970,12 +2967,12 @@ mod tests {
     #[test]
     fn is_intent_line_and_is_result_line_fold_polish_diacritics_and_mixed_case() {
         // Embedded keywords fold across diacritic, ASCII, and mixed-case variants.
-        assert!(is_intent_line("Mam pomysł na nowy moduł"));
-        assert!(is_intent_line("MAM POMYSL na nowy modul"));
-        assert!(is_intent_line("mam pomysŁ na nowy moduł"));
-        assert!(is_intent_line("Proponuję uprościć parser"));
-        assert!(is_intent_line("PROPONUJE uproscic parser"));
-        assert!(is_result_line("Wszystko działa poprawnie"));
-        assert!(is_result_line("WSZYSTKO DZIALA poprawnie"));
+        assert!(is_intent_line("Mam pomysł na nowy regał"));
+        assert!(is_intent_line("MAM POMYSL na nowy regal"));
+        assert!(is_intent_line("mam pomysŁ na nowy regał"));
+        assert!(is_intent_line("Proponuję oznaczyć bramę"));
+        assert!(is_intent_line("PROPONUJE oznaczyc brame"));
+        assert!(is_result_line("Waga działa na baterie"));
+        assert!(is_result_line("WAGA DZIALA na baterie"));
     }
 }

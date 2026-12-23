@@ -1,6 +1,6 @@
 # aicx-embeddings
 
-Reusable local embedding providers for AICX and, later, rust-memex.
+Embedding providers for AICX and other Rust applications.
 
 The default production direction is GGUF/F2LLM loaded from a local file or
 HuggingFace cache. The crate does not download models on its own and does not

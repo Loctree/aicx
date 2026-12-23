@@ -21,14 +21,14 @@ pub use crate::timeline::{
     CollapseStubKind, ConversationMessage, ExtractionConfig, MessageKind, SourceInfo, TimelineEntry,
 };
 
-/// `extract --brief` rendering over the distill layer (W2-01).
+/// `extract --brief` rendering over the distill layer.
 pub mod brief;
 /// Bulk `extract all` bookkeeping: a CLI surface, absent from the slim
 /// `loctree-consumer` profile (it reaches the `app`-gated session catalog).
 #[cfg(feature = "app")]
 pub mod bulk;
 pub mod conversation;
-/// Per-agent lane distillation contract (W0) — projection layer over the
+/// Per-agent lane distillation contract — projection layer over the
 /// parsed session model; see `docs/DISTILL_CONTRACT.md`.
 pub mod distill;
 pub mod files;
@@ -354,8 +354,7 @@ fn session_skip(
     skip
 }
 
-/// Session-level `-p/--project` discovery filter (O1, problem-log
-/// 2026-07-17 15:12 UTC): a session belongs to the requested project when
+/// The project filter includes a session when
 /// ANY of its known working directories (session provenance or per-segment
 /// cwd) matches the filter, using the same word-boundary path semantics as
 /// per-entry segmentation (`project_filter_matches_path`). Fail-closed: with

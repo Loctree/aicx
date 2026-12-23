@@ -1,12 +1,8 @@
 //! OPEN WORK — local branches carrying commits their checkout's HEAD lacks.
 //!
-//! On 2026-10-21 four finished fleet cuts sat for 30 hours on local branches
-//! held by worktrees, absent from the integration branch, and no surface said
-//! so. The continuity pack now does: for the filtered repository, every local
-//! branch with commits HEAD does not carry by patch identity (`git cherry`),
-//! the worktree holding it, and the newest such commit's subject, author date,
-//! `Authored-By` and `session_id` trailers. Session ids are printed, never
-//! resolved here.
+//! Compare patches with `git cherry` and show the holding worktree,
+//! newest unmatched commit, author date and any author or session trailers.
+//! Session identifiers are displayed without resolving them.
 //!
 //! Read-only, local git only, bounded: [`BRANCH_CAP`] branches and
 //! [`COMMIT_CAP`] commits examined per pack, across at most [`CHECKOUT_CAP`]
@@ -123,7 +119,7 @@ pub struct CommitFacts {
 /// Never fails the pack: an unreadable catalog, a vanished checkout or a git
 /// error is counted and rendered, not raised. Recorded workdirs resolve
 /// through [`normalize_workdir`], which folds a linked worktree into its
-/// principal checkout — the HEAD that matters is the one fleet worktrees
+/// principal checkout — the HEAD that matters is the one linked worktrees
 /// branch from, not the HEAD of whichever worktree a session ran in.
 pub fn collect(aicx_home: &Path, projects: &[String]) -> OpenWork {
     let mut open = OpenWork {

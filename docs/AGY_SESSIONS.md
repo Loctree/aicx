@@ -66,8 +66,8 @@ is the trajectory id when present. AICX does not invent a parent session from
 ## Residual gaps
 
 Steps 5, 7, 8, 9, 17, 21, 33, and 38 appear in live stores. Several of them
-carry tool-shaped fields. This cut projects tool calls only for step 132, which
-is the type measured as a tool call. The others stay covered and unprojected.
+carry tool-shaped fields. The parser projects tool calls only
+for step 132. The others stay covered and unprojected.
 Type 17 can carry strings under field 24. Type 23 can carry large strings under
 field 30. Neither becomes speech or a usage counter.
 

@@ -716,7 +716,7 @@ def self_test() -> int:
 
     check("wildcard host becomes loopback", client_url("0.0.0.0", "8044") == "http://127.0.0.1:8044/mcp")
     check("ipv6 wildcard becomes loopback", client_url("::", "8044") == "http://127.0.0.1:8044/mcp")
-    check("tailscale host kept", client_url("100.82.232.70", "8044") == "http://100.82.232.70:8044/mcp")
+    check("tailscale host kept", client_url("100.64.0.1", "8044") == "http://100.64.0.1:8044/mcp")
     check("ipv6 literal is bracketed", client_url("::1", "8044") == "http://[::1]:8044/mcp")
 
     url = "http://127.0.0.1:8044/mcp"
@@ -947,7 +947,7 @@ def self_test() -> int:
     <string>--transport</string>
     <string>http</string>
     <string>--host</string>
-    <string>100.82.232.70</string>
+    <string>100.64.0.1</string>
     <string>--port</string>
     <string>8044</string>
   </array>
@@ -957,7 +957,7 @@ def self_test() -> int:
         )
         check(
             "plist host/port become client url",
-            url_from_plist(plist) == "http://100.82.232.70:8044/mcp",
+            url_from_plist(plist) == "http://100.64.0.1:8044/mcp",
         )
 
         # --- [storage].home resolution matches aicx::aicx_home::resolve ---

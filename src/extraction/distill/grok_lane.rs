@@ -4,8 +4,8 @@
 //! Gates are read from tool_calls / tool results, never from reasoning.
 //! `encrypted_content` is opaque and never copied into the distillate.
 //! When `summary.json` was consumed, it is the LaneOutcome *source* and is
-//! marked via a `kind = "summary_json"` decision candidate (W0
-//! [`LaneOutcome`] has no provenance field — see the W1-04 report).
+//! marked via a `kind = "summary_json"` decision candidate because
+//! [`LaneOutcome`] has no provenance field.
 
 use super::{
     AgentLaneDistiller, AgentOutcome, DecisionCandidate, EvidenceLocator, GateObservation,
@@ -756,7 +756,7 @@ mod tests {
                 0,
                 TurnRole::User,
                 TurnKind::UserMsg,
-                "Work the aicx parser throne.",
+                "Check the delivery schedule.",
                 "user",
                 "chat_history.jsonl",
                 None,
@@ -765,7 +765,7 @@ mod tests {
                 1,
                 TurnRole::Assistant,
                 TurnKind::AgentReply,
-                "I will port grok through frames::classify.",
+                "I will compare the departure times with the tide table.",
                 "assistant",
                 "chat_history.jsonl",
                 None,
@@ -783,7 +783,7 @@ mod tests {
                 3,
                 TurnRole::Assistant,
                 TurnKind::AgentReply,
-                "Using a second workstream for seedbook; not averaging outcomes.",
+                "The seedbook guide lists beans in the appendix.",
                 "assistant",
                 "chat_history.jsonl",
                 None,
@@ -807,7 +807,7 @@ mod tests {
             Segment {
                 segment_id: 1,
                 cwd: Known::value("/Volumes/demo-workspace/vetcoders/seedbook".to_owned()),
-                branch: Known::value("feat/swift-6-transformation".to_owned()),
+                branch: Known::value("topic/bean-index".to_owned()),
                 started_at: Known::value(TS.to_owned()),
                 ended_at: Known::value(TS.to_owned()),
                 turn_range: TurnRange { start: 2, end: 3 },

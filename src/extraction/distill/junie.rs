@@ -1,4 +1,4 @@
-//! Junie agent lane distiller (`W1-05`).
+//! Junie agent lane distiller (``).
 //!
 //! Extracts per-segment distillates (`DecisionCandidate`, `GateObservation`,
 //! `OpenQuestion`, `HandoffSignal`, `LaneOutcome`) from a Junie `SessionModel`.

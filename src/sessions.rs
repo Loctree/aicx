@@ -5,7 +5,7 @@
 //! remembering session ids. This is the data core behind the `aicx sessions
 //! list` / `aicx session show` CLI surface.
 //!
-//! P0 temporal discipline (vc-intents MASTER): every [`SessionInfo`] carries
+//! Timestamp contract: every [`SessionInfo`] carries
 //! ABSOLUTE time — `started_at` / `updated_at` are full `DateTime<Utc>`
 //! (RFC3339 / ISO-8601 with offset on serialize), never a bare `HH:MM:SS`. When
 //! a session exposes no parseable timestamp the record says so explicitly via
@@ -4638,12 +4638,15 @@ mod tests {
     fn project_label_resolves_worktrees_and_subdirs_to_the_main_repo() {
         let root = temp_root("wtlabel");
         let main = root.join("myrepo");
-        fs::create_dir_all(main.join(".git").join("worktrees").join("W3-T6")).unwrap();
-        let wt = root.join("wt").join("W3-T6-window-mechanics");
+        fs::create_dir_all(main.join(".git").join("worktrees").join("inventory")).unwrap();
+        let wt = root.join("wt").join("inventory-count");
         fs::create_dir_all(&wt).unwrap();
         fs::write(
             wt.join(".git"),
-            format!("gitdir: {}\n", main.join(".git/worktrees/W3-T6").display()),
+            format!(
+                "gitdir: {}\n",
+                main.join(".git/worktrees/inventory").display()
+            ),
         )
         .unwrap();
         let sub = main.join("src").join("nested");
@@ -4667,10 +4670,8 @@ mod tests {
         // Nonexistent fleet-worktree paths (sessions synced from another
         // machine) label as the repo, skipping the date-stamp segment.
         assert_eq!(
-            project_label_from_cwd(
-                "/Users/user/vc-workspace/vetcoders/codescribe/2026_0904/worktrees/W3-T6-window-mechanics"
-            ),
-            Some("codescribe".to_string())
+            project_label_from_cwd("/Users/user/example/depot/2020_0101/worktrees/inventory-count"),
+            Some("depot".to_string())
         );
         assert_eq!(
             project_label_from_cwd("/no/such/repo/worktrees/task-dir"),

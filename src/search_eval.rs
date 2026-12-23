@@ -1115,7 +1115,7 @@ mod tests {
         });
 
         let evaluation =
-            evaluate_evidence_payload(&case, vec!["tb14d-anchor-v4/aicx".to_string()], &payload, 3);
+            evaluate_evidence_payload(&case, vec!["sample-garden/aicx".to_string()], &payload, 3);
 
         assert!(evaluation.passed, "{evaluation:#?}");
         assert_eq!(
@@ -1139,7 +1139,7 @@ mod tests {
         });
 
         let evaluation =
-            evaluate_evidence_payload(&case, vec!["tb14d-anchor-v4/aicx".to_string()], &payload, 3);
+            evaluate_evidence_payload(&case, vec!["sample-garden/aicx".to_string()], &payload, 3);
 
         assert!(!evaluation.passed, "{evaluation:#?}");
         assert!(evaluation.reason.contains("not on the anchored"));
@@ -1270,7 +1270,7 @@ mod tests {
         let root = temp_root("project-discovery");
         let meta_dir = root
             .join("store")
-            .join("tb14d-anchor-v4")
+            .join("sample-garden")
             .join("aicx")
             .join("2026_0619")
             .join("conversations")
@@ -1288,7 +1288,7 @@ mod tests {
 
         assert_eq!(
             projects.get("demo-case").cloned().unwrap_or_default(),
-            vec!["tb14d-anchor-v4/aicx".to_string()]
+            vec!["sample-garden/aicx".to_string()]
         );
 
         let _ = fs::remove_dir_all(root);

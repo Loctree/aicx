@@ -1,4 +1,4 @@
-//! Regression: B-P1-11 — shared retrieval grammar help bodies.
+//! shared retrieval grammar help bodies.
 //!
 //! `RetrievalFilters` is the single struct flattened into `aicx search`,
 //! `aicx steer`, `aicx intents`, and `aicx tail`. Pre-Wave-C, four of
@@ -73,7 +73,7 @@ fn ensure_aicx_binary_exists() -> PathBuf {
         .clone()
 }
 
-/// Per Wave C §3.6 the help body for `--<flag>` must include the
+/// The help body for `--<flag>` must include the
 /// `expected_fragment` so operators can infer accepted values from
 /// `aicx <cmd> --help` alone.
 fn assert_help_contains(stdout: &str, cmd: &str, flag: &str, expected_fragment: &str) {

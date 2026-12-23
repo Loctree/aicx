@@ -1,5 +1,4 @@
-//! Instrumented CLI contract for the canonical `aicx extract <agent>` grammar
-//! (C7 cutover).
+//! Instrumented CLI contract for the canonical `aicx extract <agent>` grammar.
 //!
 //! Frozen surfaces:
 //! - the agent is a required subcommand; `--agent`/`--format` are rejected
@@ -11,15 +10,14 @@
 //!   state (`catalog_files_opened=0`);
 //! - a fatal parse never leaves partial output on disk.
 //!
-//! The direct-file argv below is the compact-recall consumer contract
-//! recorded for C7H intake — do not reshape it.
+//! Preserve the direct-file arguments used by compact recall.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Frozen external-consumer argv (C7H compact-recall hook). `{file}` and
+/// Frozen external-consumer argv (compact-recall hook). `{file}` and
 /// `{out}` are the only variable slots.
 const FROZEN_DIRECT_FILE_ARGV: [&str; 7] = [
     "extract",
@@ -115,10 +113,7 @@ fn help_lists_agent_subcommands_and_hides_flag_grammar() {
 
 #[test]
 fn legacy_agent_flag_is_aliased_with_deprecation_note() {
-    // Restored 2026-07-16: the hard removal of `--agent` silently broke
-    // fleet-wide consumers (hooks with `|| true` never see the migration
-    // hint). The alias must behave EXACTLY like the subcommand form and
-    // announce its deprecation on stderr.
+    // The deprecated alias should emit a warning and match the subcommand.
     let home = unique_test_dir("legacy-agent-alias");
     let rollout = home
         .join(".codex")
@@ -264,8 +259,6 @@ fn session_mode_resolves_catalog_first_and_parses_once() {
     );
 
     // No partial output invariant: output exists iff the parse succeeded.
-    // (The parse seam is fail-closed until the per-agent adapter cuts land;
-    // this assertion holds unchanged before and after C5X wiring.)
     assert_eq!(
         output.status.success(),
         out_path.exists(),
@@ -438,7 +431,7 @@ fn direct_file_mode_with_output_skips_catalog_and_global_state() {
     write_file(&rollout, &rollout_fixture(SESSION_UUID));
     let file_arg = rollout.display().to_string();
 
-    // Frozen compact-recall argv (C7H): direct handle, zero catalog work,
+    // Frozen compact-recall argv: direct handle, zero catalog work,
     // exactly one parse pass, and no global AICX state required.
     let out_path = home.join("recall.md");
     let out_arg = out_path.display().to_string();

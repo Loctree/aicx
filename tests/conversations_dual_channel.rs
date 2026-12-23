@@ -1,12 +1,4 @@
-//! Regression: B-P0-04 — `aicx conversations --dry-run` dual-channel.
-//!
-//! Pre-D1: dry-run wrote `key=value` to stderr only, exit 0 with empty
-//! stdout. Pipelines like `aicx conversations --dry-run | jq .` got an
-//! empty stream — the same anti-pattern the rest of the family already
-//! healed via `migrate-intent-schema --dry-run` (JSON on stdout, human
-//! banner on stderr).
-//!
-//! Wave D Cut D1 task 4 promotes that gold pattern to `conversations`:
+//! The conversations dry run must separate structured output and progress.
 //! - stdout carries a JSON envelope with `dry_run`, `sessions_discovered`,
 //!   `by_kind`, `by_agent`, `filters_applied`, `output_dir`, …
 //! - stderr carries the human banner `=== Conversations Dry-Run ===` plus
@@ -158,7 +150,7 @@ fn conversations_dry_run_emits_json_on_stdout() {
 fn conversations_dry_run_preserves_human_summary_on_stderr() {
     // Back-compat: the styled banner must still appear on stderr so
     // operators reading the terminal see the same human surface they
-    // had before D1. The flat `sessions_discovered=N` lines on stderr
+    // previously exposed. The flat `sessions_discovered=N` lines on stderr
     // are intentionally not pinned anymore — that contract has shifted
     // to the JSON channel.
     let bin = ensure_aicx_binary_exists();

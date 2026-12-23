@@ -8,18 +8,8 @@ use std::{env, fs};
 // ──────────────────────────────────────────────────────────────────
 // AICX-home / legacy archive / chunks-dir contract tests.
 //
-// The legacy tests asserted `path.contains(".aicx")` which was a
-// literal-pattern relic from before `$AICX_HOME` override existed.
-// Under any pinned `AICX_HOME` (e.g. the operator's
-// `AICX_HOME=/Users/user/aicx`) those asserts silently failed and
-// accumulated as "pre-existing baseline failures" — pass-4
-// operator-agent + operator agreed that is exactly the anti-pattern
-// we refuse to ship.
-//
-// Replacement strategy (pass-4):
-//   * `aicx_home::root_for` / `chunks_dir_for` / `state_path_for`
-//     are pure functions tested with explicit paths — parallel-safe,
-//     deterministic, no env touched.
+// Use explicit roots so a configured home need not contain a fixed directory
+// name and parallel tests do not mutate process-wide environment variables.
 #[test]
 fn test_aicx_home_root_for_is_identity_on_explicit_home() {
     let home = PathBuf::from("/tmp/test-aicx-base");
@@ -1837,7 +1827,7 @@ fn resolve_filters_to_slugs_at_or_error_rejects_unknown_filters() {
 
 #[test]
 fn resolve_filters_to_store_or_index_slugs_supports_index_bucket_dirs() {
-    // Doctrine 2026-07-23: project identities come from bucket directory
+    // project identities come from bucket directory
     // names (and store dirs / catalog), never from streaming embeddings.ndjson.
     let root = migration_test_root("resolve-index-only");
     fs::create_dir_all(root.join("indexed").join("vetcoders_Olive")).unwrap();
@@ -1934,7 +1924,7 @@ fn bare_filter_ambiguity_uses_directory_bucket_identities() {
 
 #[test]
 fn project_identities_for_search_uses_index_dirs_not_ndjson() {
-    // Doctrine 2026-07-23: search `-p` resolution must never stream
+    // search `-p` resolution must never stream
     // multi-GB embeddings.ndjson. Bucket directory names + store dirs only.
     let root = migration_test_root("resolve-index-dirs-only");
     let indexed = root.join("indexed");

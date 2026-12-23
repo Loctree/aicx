@@ -262,7 +262,7 @@ fn parse_operator_markdown_document(
         .as_deref()
         .and_then(|cwd| normalize_operator_frontmatter_cwd(home, cwd))
         .or_else(|| resolve_operator_cwd_hint(home, &document.path, project_hint.as_deref()));
-    // Date precedence (oś 5): explicit operator frontmatter date > the export's
+    // Date precedence: explicit operator frontmatter date > the export's
     // own "Created" header (real conversation start) > file mtime (download time).
     let base_timestamp = frontmatter
         .date
@@ -399,7 +399,7 @@ fn parse_operator_markdown_document(
     Ok(entries)
 }
 
-/// Round II / oś 3+5 cut 2: prepend a frontmatter block carrying structural
+/// prepend a frontmatter block carrying structural
 /// import provenance to every entry, so the chunker lifts source_file /
 /// source_format / import_id into the sidecar (and strips the block from the
 /// chunk body). `import_id` is a blake3 content hash, so re-importing the same
@@ -733,7 +733,7 @@ fn parse_chatgpt_export_timestamp(value: &str) -> Option<DateTime<Utc>> {
 
 /// Pull the conversation start date from a ChatGPT export's `**Created:**`
 /// header so weeks-old conversations are dated to their real start, not the
-/// download mtime (Round II / oś 5).
+/// download mtime.
 fn extract_chatgpt_created_timestamp(content: &str) -> Option<DateTime<Utc>> {
     content.lines().find_map(|line| {
         let line = line.trim();

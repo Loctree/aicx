@@ -1,4 +1,4 @@
-//! Claude Code lane distiller (W1-01).
+//! Claude Code lane distiller.
 //!
 //! Reads the parsed [`SessionModel`] of a Claude Code session and projects
 //! per-segment handoff signals per `docs/DISTILL_CONTRACT.md`. Lane-specific
@@ -146,7 +146,7 @@ fn locator(segment: &Segment, turn: &Turn) -> EvidenceLocator {
 
 /// The assistant-final lane: `AgentReply` turns. `frame_class` is accepted as
 /// confirmation when present but never required — class-less Claude turns
-/// distill from `TurnKind` alone (brief §3).
+/// distill from `TurnKind` alone.
 fn is_assistant_final(turn: &Turn) -> bool {
     turn.kind == TurnKind::AgentReply && turn.role == TurnRole::Assistant
 }

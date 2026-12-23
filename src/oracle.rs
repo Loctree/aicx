@@ -92,7 +92,7 @@ pub enum OracleBackend {
     /// hybrid execution, never a healthy semantic claim.
     SemanticDenseOnly,
     /// Lexical-first path against the published hybrid generation's Tantivy
-    /// artifact (default 2026-07-23). Not filesystem-fuzzy; not dense fusion.
+    /// artifact. Not filesystem-fuzzy; not dense fusion.
     #[serde(rename = "lexical_tantivy")]
     LexicalTantivy,
     /// The caller produced results but carried no execution evidence; health
@@ -145,7 +145,7 @@ pub struct OracleStatus {
     pub lexical_doc_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fusion_algorithm: Option<String>,
-    /// Typed retrieval execution status (W1-01). One value rendered on every
+    /// Typed retrieval execution status. One value rendered on every
     /// surface; additive key so existing JSON consumers are untouched.
     /// App-only: the slim `loctree-consumer` profile does not link
     /// `aicx-retrieve`, and this field is never emitted there.

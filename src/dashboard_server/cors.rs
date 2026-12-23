@@ -287,7 +287,7 @@ mod tests {
             validate_dashboard_host_policy("0.0.0.0".parse().expect("any"), &exact, true, &auth_on)
                 .is_ok()
         );
-        // F-P0-2: non-loopback bind without auth must refuse, regardless of CORS.
+        // non-loopback bind without auth must refuse, regardless of CORS.
         assert!(
             validate_dashboard_host_policy("0.0.0.0".parse().expect("any"), &all, true, &auth_off)
                 .is_err()

@@ -1,4 +1,4 @@
-//! Byte-stable serialization of C0A normative fields only.
+//! Byte-stable serialization of normative fields only.
 
 use super::coverage::{
     BoundaryFlags, CoverageReport, CoverageWarning, OrdinalRange, ParseStatus, SkippedReason,
@@ -41,7 +41,7 @@ struct CanonicalProvenance<'a> {
     original_jsonl_bytes: u64,
 }
 
-/// C0A segment fields only. `Segment::scope_status` (W2-R1) is derived
+/// normative segment fields only. `Segment::scope_status` is derived
 /// evidence and stays out of the frozen fingerprint.
 ///
 /// `cwd` is here because it is the fact the rollout RECORDED.

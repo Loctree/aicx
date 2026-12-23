@@ -2,7 +2,7 @@
 # Machine truth for docs/PARSER_NORMATIVE_CONTRACT.md §1.
 # Classes: normative | heuristic_projection | diagnostic | out_of_scope.
 # kernel_fingerprint = true is legal ONLY for class = "normative" (checker-enforced).
-# Owners: "C1 kernel" (SessionModel), "C6 store", "C7 projections", "A1 overlay",
+# Owners: "parser kernel" (SessionModel), "store", "projections", "overlay",
 #         "diagnostics" (coverage/warning surface), "donor-only" (not adopted).
 
 schema = "aicx.parser.normative_fields.v1"
@@ -16,7 +16,7 @@ path = "schema"
 class = "out_of_scope"
 owner = "donor-only"
 kernel_fingerprint = false
-reason = "Donor discriminator literal; AICX model versioning is owned by C1, not copied from the donor."
+reason = "Donor discriminator literal; AICX model versioning is owned by the parser, not copied from the donor."
 
 [[field]]
 path = "schema_version"
@@ -35,7 +35,7 @@ reason = "Donor output-directory layout identity; AICX identity is evidence_even
 [[field]]
 path = "session_id"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Direct source identity (Codex session_meta.id / Claude sessionId / Gemini session_id or filename / Grok summary.info.id / Junie directory id); participates in evidence_event_id."
 
@@ -72,49 +72,49 @@ reason = "Adapter selector provenance; AICX AgentKind is normative separately vi
 [[field]]
 path = "provenance.agent"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Adapter constant, source truth; participates in evidence_event_id."
 
 [[field]]
 path = "provenance.model"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Direct source field (session_meta.model / first-turn model); unknown stays unknown."
 
 [[field]]
 path = "provenance.cli_version"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Direct source field when present; nullable truth."
 
 [[field]]
 path = "provenance.cwd"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Direct source field (turn_context.cwd / Gemini path-inferred is adapter-declared); session-start cwd is raw truth."
 
 [[field]]
 path = "provenance.branch"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Direct source field (gitBranch / turn_context.branch); NO git subprocess fallback — determinism rule."
 
 [[field]]
 path = "provenance.started_at"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "First source timestamp; raw truth."
 
 [[field]]
 path = "provenance.ended_at"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Last source timestamp; null = open-ended is truth, not a default."
 
@@ -135,14 +135,14 @@ reason = "Derived arithmetic (ended_at - started_at); recomputable, not source t
 [[field]]
 path = "provenance.active_duration_seconds"
 class = "heuristic_projection"
-owner = "C7 projections"
+owner = "projections"
 kernel_fingerprint = false
 reason = "Gap-cap policy metric (parameterized by a 600s cap); policy output, not parser truth."
 
 [[field]]
 path = "provenance.duration_gap_cap_seconds"
 class = "heuristic_projection"
-owner = "C7 projections"
+owner = "projections"
 kernel_fingerprint = false
 reason = "Policy parameter of active_duration_seconds."
 
@@ -156,14 +156,14 @@ reason = "Forensic pointer to L0; absolute path — banned from fingerprint and 
 [[field]]
 path = "provenance.original_jsonl_hash"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Source content hash (sha256 of bytes); normative provenance — but NEVER the sole event identity (evidence rule §5.2)."
 
 [[field]]
 path = "provenance.original_jsonl_bytes"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Source size truth."
 
@@ -179,42 +179,42 @@ reason = "Donor export-bundle reservation, always null in v1."
 [[field]]
 path = "intent.summary"
 class = "heuristic_projection"
-owner = "A1 overlay"
+owner = "overlay"
 kernel_fingerprint = false
-reason = "Title/summary heuristic; intent extraction is A1 territory, never kernel truth."
+reason = "Title/summary heuristic; intent extraction is an overlay concern, never kernel truth."
 
 [[field]]
 path = "intent.body"
 class = "heuristic_projection"
-owner = "A1 overlay"
+owner = "overlay"
 kernel_fingerprint = false
 reason = "Regex mission-slice of the dispatched prompt; deterministic but semantic policy, not parser truth."
 
 [[field]]
 path = "intent.body_source"
 class = "heuristic_projection"
-owner = "A1 overlay"
+owner = "overlay"
 kernel_fingerprint = false
 reason = "Provenance of the heuristic slice."
 
 [[field]]
 path = "intent.body_chars"
 class = "heuristic_projection"
-owner = "A1 overlay"
+owner = "overlay"
 kernel_fingerprint = false
 reason = "Derived from the heuristic slice."
 
 [[field]]
 path = "intent.acceptance_criteria_raw"
 class = "heuristic_projection"
-owner = "A1 overlay"
+owner = "overlay"
 kernel_fingerprint = false
 reason = "Regex section slice; intent layer input."
 
 [[field]]
 path = "intent.out_of_scope_raw"
 class = "heuristic_projection"
-owner = "A1 overlay"
+owner = "overlay"
 kernel_fingerprint = false
 reason = "Regex section slice; intent layer input."
 
@@ -223,14 +223,14 @@ reason = "Regex section slice; intent layer input."
 [[field]]
 path = "dispatched_via.skill_name"
 class = "heuristic_projection"
-owner = "A1 overlay"
+owner = "overlay"
 kernel_fingerprint = false
 reason = "Signal-detection product; kernel keeps raw skill/dispatch markers, classification of 'dispatched workflow' is a projection."
 
 [[field]]
 path = "dispatched_via.skill_source_path"
 class = "heuristic_projection"
-owner = "A1 overlay"
+owner = "overlay"
 kernel_fingerprint = false
 reason = "Derived from the detected marker."
 
@@ -244,21 +244,21 @@ reason = "Reserved-null in donor v1."
 [[field]]
 path = "dispatched_via.dispatch_signals_detected"
 class = "heuristic_projection"
-owner = "A1 overlay"
+owner = "overlay"
 kernel_fingerprint = false
 reason = "Closed-enum pattern scoring over prompt text; projection input, not raw truth."
 
 [[field]]
 path = "dispatched_via.dispatch_prompt_turn_idx"
 class = "heuristic_projection"
-owner = "A1 overlay"
+owner = "overlay"
 kernel_fingerprint = false
 reason = "Derived from signal detection."
 
 [[field]]
 path = "dispatched_via.is_dispatched_workflow"
 class = "heuristic_projection"
-owner = "A1 overlay"
+owner = "overlay"
 kernel_fingerprint = false
 reason = "Threshold rule (≥2 signals AND ≥1000 chars); policy, not truth."
 
@@ -267,63 +267,63 @@ reason = "Threshold rule (≥2 signals AND ≥1000 chars); policy, not truth."
 [[field]]
 path = "segments[].segment_id"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Deterministic ordinal of the cwd-change split; segment split ONLY on cwd change is a frozen rule."
 
 [[field]]
 path = "segments[].source_project"
 class = "heuristic_projection"
-owner = "C6 store"
+owner = "store"
 kernel_fingerprint = false
 reason = "Slug policy over cwd; store/bucket naming with canonical case-normalization is a projection concern."
 
 [[field]]
 path = "segments[].topic_project_candidate"
 class = "heuristic_projection"
-owner = "A1 overlay"
+owner = "overlay"
 kernel_fingerprint = false
 reason = "Hardcoded regex pattern detection; observability only, never structural."
 
 [[field]]
 path = "segments[].project_mismatch"
 class = "heuristic_projection"
-owner = "A1 overlay"
+owner = "overlay"
 kernel_fingerprint = false
 reason = "Derived from topic_project_candidate."
 
 [[field]]
 path = "segments[].cwd"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Raw per-segment cwd truth."
 
 [[field]]
 path = "segments[].branch"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Raw per-segment branch truth from source fields."
 
 [[field]]
 path = "segments[].started_at"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Raw segment boundary timestamp."
 
 [[field]]
 path = "segments[].ended_at"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Raw segment boundary timestamp."
 
 [[field]]
 path = "segments[].turn_range"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Gap-free turn coverage per segment is a validator invariant."
 
@@ -339,35 +339,35 @@ reason = "Reserved-null extension point in donor v1."
 [[field]]
 path = "segments[].decision_candidates[].turn_idx"
 class = "heuristic_projection"
-owner = "A1 overlay"
+owner = "overlay"
 kernel_fingerprint = false
-reason = "Candidate enumeration policy (every assistant text turn); A1 clusters intents, kernel keeps typed turns only."
+reason = "Candidate enumeration policy (every assistant text turn); the overlay clusters intents, kernel keeps typed turns only."
 
 [[field]]
 path = "segments[].decision_candidates[].timestamp"
 class = "heuristic_projection"
-owner = "A1 overlay"
+owner = "overlay"
 kernel_fingerprint = false
 reason = "Belongs to the candidate projection."
 
 [[field]]
 path = "segments[].decision_candidates[].text_excerpt"
 class = "heuristic_projection"
-owner = "A1 overlay"
+owner = "overlay"
 kernel_fingerprint = false
 reason = "200-char slice policy."
 
 [[field]]
 path = "segments[].decision_candidates[].kind"
 class = "heuristic_projection"
-owner = "A1 overlay"
+owner = "overlay"
 kernel_fingerprint = false
 reason = "Candidate classification."
 
 [[field]]
 path = "segments[].decision_candidates[].confidence"
 class = "heuristic_projection"
-owner = "A1 overlay"
+owner = "overlay"
 kernel_fingerprint = false
 reason = "Confidence ladder is enrichment vocabulary."
 
@@ -376,35 +376,35 @@ reason = "Confidence ladder is enrichment vocabulary."
 [[field]]
 path = "segments[].footprint.tool_call_counts"
 class = "heuristic_projection"
-owner = "C6 store"
+owner = "store"
 kernel_fingerprint = false
 reason = "Kernel truth is the typed ToolEvent stream; aggregated counts are a projection."
 
 [[field]]
 path = "segments[].footprint.files_referenced"
 class = "heuristic_projection"
-owner = "C6 store"
+owner = "store"
 kernel_fingerprint = false
 reason = "Mixes structured tool args (deterministic) with command path-token parsing (heuristic); projection over ToolEvents."
 
 [[field]]
 path = "segments[].footprint.files_referenced_count"
 class = "heuristic_projection"
-owner = "C6 store"
+owner = "store"
 kernel_fingerprint = false
 reason = "Derived count."
 
 [[field]]
 path = "segments[].footprint.files_modified"
 class = "heuristic_projection"
-owner = "C6 store"
+owner = "store"
 kernel_fingerprint = false
 reason = "Write/edit-arg subset policy; projection over ToolEvents."
 
 [[field]]
 path = "segments[].footprint.files_modified_count"
 class = "heuristic_projection"
-owner = "C6 store"
+owner = "store"
 kernel_fingerprint = false
 reason = "Derived count."
 
@@ -425,14 +425,14 @@ reason = "Donor-deprecated alias."
 [[field]]
 path = "segments[].footprint.commands_executed"
 class = "heuristic_projection"
-owner = "C6 store"
+owner = "store"
 kernel_fingerprint = false
 reason = "Aggregation policy over shell ToolEvents."
 
 [[field]]
 path = "segments[].footprint.git_diff_stat"
 class = "heuristic_projection"
-owner = "C6 store"
+owner = "store"
 kernel_fingerprint = false
 reason = "Opportunistic extraction from tool output text."
 
@@ -448,7 +448,7 @@ reason = "Donor-deprecated alias of agent_outcome."
 [[field]]
 path = "segments[].outcome.agent_outcome"
 class = "heuristic_projection"
-owner = "A1 overlay"
+owner = "overlay"
 kernel_fingerprint = false
 reason = "Regex/tail-excerpt outcome guess with explicit heuristic confidence; enrichment territory."
 
@@ -462,28 +462,28 @@ reason = "Donor TB verification axis; AICX is not TB."
 [[field]]
 path = "segments[].outcome.deliverables"
 class = "heuristic_projection"
-owner = "A1 overlay"
+owner = "overlay"
 kernel_fingerprint = false
 reason = "Bullet-filter heuristic over the last assistant message."
 
 [[field]]
 path = "segments[].outcome.gates"
 class = "heuristic_projection"
-owner = "A1 overlay"
+owner = "overlay"
 kernel_fingerprint = false
 reason = "Gate command/result pattern classification; kernel keeps raw gate commands + correlated results as typed events, classification is projection."
 
 [[field]]
 path = "segments[].outcome.last_assistant_excerpts"
 class = "heuristic_projection"
-owner = "C7 projections"
+owner = "projections"
 kernel_fingerprint = false
 reason = "Tail-slice presentation policy."
 
 [[field]]
 path = "segments[].outcome.verdict_confidence"
 class = "heuristic_projection"
-owner = "A1 overlay"
+owner = "overlay"
 kernel_fingerprint = false
 reason = "Confidence ladder vocabulary of the heuristic layer."
 
@@ -494,7 +494,7 @@ path = "segments[].boundary[].kind"
 class = "diagnostic"
 owner = "diagnostics"
 kernel_fingerprint = false
-reason = "Session-time observability entries; the normative axis is carried by C0A boundary flags (opaque_reasoning_present / unsupported_visible_event) in the status contract, kind=encrypted_payload maps onto opaque_reasoning_present."
+reason = "Session-time observability entries; the normative axis is carried by boundary flags (opaque_reasoning_present / unsupported_visible_event) in the status contract, kind=encrypted_payload maps onto opaque_reasoning_present."
 
 [[field]]
 path = "segments[].boundary[].count"
@@ -529,14 +529,14 @@ reason = "Forensic recovery hint (may contain a path — banned from fingerprint
 [[field]]
 path = "skill_invocations[].turn_idx"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Deterministic marker location; SessionModel carries skill/dispatch markers."
 
 [[field]]
 path = "skill_invocations[].skill_name"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Deterministic regex + path-validation detection (ported concept from aicx skill_collapse)."
 
@@ -550,21 +550,21 @@ reason = "Recovery pointer; may be absolute — banned from fingerprint."
 [[field]]
 path = "skill_invocations[].payload_hash"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Content hash of the dropped payload; deterministic truth."
 
 [[field]]
 path = "skill_invocations[].payload_bytes"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Size truth of the dropped payload."
 
 [[field]]
 path = "skill_invocations[].first_invoked_at"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Source timestamp of the marker turn."
 
@@ -580,21 +580,21 @@ reason = "Debug echo of the matched marker line."
 [[field]]
 path = "parser_coverage.raw_line_count"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Accounting invariant input: consumed + skipped == raw units."
 
 [[field]]
 path = "parser_coverage.consumed_count"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Accounting invariant."
 
 [[field]]
 path = "parser_coverage.skipped_count"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Accounting invariant."
 
@@ -615,7 +615,7 @@ reason = "Derived subset; recomputable from skipped reasons."
 [[field]]
 path = "parser_coverage.consumed_ranges"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Lossless compact encoding of the consumed set; invariant input."
 
@@ -629,14 +629,14 @@ reason = "Informational breakdown, explicitly NOT an invariant input in the dono
 [[field]]
 path = "parser_coverage.skipped_lines[].line_no"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Typed skip record location; invariant input."
 
 [[field]]
 path = "parser_coverage.skipped_lines[].reason"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Closed-enum skip reason; unknown shapes are data, not silence."
 
@@ -650,35 +650,35 @@ reason = "Free-text sample detail (bounded)."
 [[field]]
 path = "parser_coverage.skipped_lines[].bytes"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Byte accounting of the skipped unit."
 
 [[field]]
 path = "parser_coverage.parse_status"
 class = "normative"
-owner = "C1 kernel (status contract)"
+owner = "parser kernel (status contract)"
 kernel_fingerprint = true
-reason = "Superseded shape: donor enum is replaced by C0A visible completeness (complete_visible|partial_visible|fatal) + orthogonal boundary flags; the mapped status is normative, the donor enum is not re-emitted."
+reason = "Superseded shape: donor enum is replaced by visible completeness (complete_visible|partial_visible|fatal) + orthogonal boundary flags; the mapped status is normative, the donor enum is not re-emitted."
 
 [[field]]
 path = "parser_coverage.warnings[].kind"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Typed warning records are part of parser truth (stable warnings rule)."
 
 [[field]]
 path = "parser_coverage.warnings[].count"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Typed warning accounting."
 
 [[field]]
 path = "parser_coverage.warnings[].first_line_no"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Warning locator."
 
@@ -715,30 +715,30 @@ reason = "Derived count."
 [[field]]
 path = "chat.turns[].turn_idx"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "0-based turn ordinal; ordering truth."
 
 [[field]]
 path = "chat.turns[].role"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Visible conversation role truth."
 
 [[field]]
 path = "chat.turns[].timestamp"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Source timestamp truth (null when the agent does not log per-turn)."
 
 [[field]]
 path = "chat.turns[].kind"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
-reason = "Frame classification; AICX maps onto its FrameKind vocabulary (user_msg/agent_reply/internal_thought/tool_call/system_note) — mapping frozen by C1."
+reason = "Frame classification; AICX maps onto its FrameKind vocabulary (user_msg/agent_reply/internal_thought/tool_call/system_note) — mapping frozen by the parser."
 
 [[field]]
 path = "chat.turns[].text_preview"
@@ -750,56 +750,56 @@ reason = "Donor preview cap; AICX kernel keeps full turn content, projections tr
 [[field]]
 path = "chat.turns[].text_hash"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Full-content hash; integrity + dedup truth."
 
 [[field]]
 path = "chat.turns[].text_chars"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Full-content size truth."
 
 [[field]]
 path = "chat.turns[].tool_name"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Typed tool identity on tool turns; correlation ids are kernel truth."
 
 [[field]]
 path = "chat.turns[].tool_input_summary"
 class = "heuristic_projection"
-owner = "C7 projections"
+owner = "projections"
 kernel_fingerprint = false
 reason = "Summarization policy; kernel keeps typed args on ToolEvent."
 
 [[field]]
 path = "chat.turns[].tool_output_summary"
 class = "heuristic_projection"
-owner = "C7 projections"
+owner = "projections"
 kernel_fingerprint = false
 reason = "Summarization policy."
 
 [[field]]
 path = "chat.turns[].segment_id"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Deterministic turn→segment binding."
 
 [[field]]
 path = "chat.turns[].dispatch_signals_detected"
 class = "heuristic_projection"
-owner = "A1 overlay"
+owner = "overlay"
 kernel_fingerprint = false
 reason = "Per-turn signal scoring; projection input."
 
 [[field]]
 path = "chat.turns[].raw_line_nos"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Turn→raw-unit linkage; the substrate of evidence_event_id references."
 
@@ -808,34 +808,34 @@ reason = "Turn→raw-unit linkage; the substrate of evidence_event_id references
 [[aicx_field]]
 path = "usage_events[]"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Donor does not model usage telemetry; typed UsageEvent (provider/model, token components, reported cost+currency, timestamp/span, snapshot|delta|cumulative semantics) is an AICX normative extension. Unknown stays unknown, never zero."
 
 [[aicx_field]]
 path = "evidence_event_id"
 class = "normative"
-owner = "C1 kernel"
+owner = "parser kernel"
 kernel_fingerprint = true
 reason = "Stable source-event identity, derivation v1 (contract §5): agent + session_id + locator + content hash; append/relocation-stable, no absolute path, never the whole-file hash alone."
 
 [[aicx_field]]
 path = "visible_completeness"
 class = "normative"
-owner = "C1 kernel (status contract)"
+owner = "parser kernel (status contract)"
 kernel_fingerprint = true
-reason = "C0A status contract axis 1: complete_visible | partial_visible | fatal."
+reason = "status contract axis 1: complete_visible | partial_visible | fatal."
 
 [[aicx_field]]
 path = "boundary_flags.opaque_reasoning_present"
 class = "normative"
-owner = "C1 kernel (status contract)"
+owner = "parser kernel (status contract)"
 kernel_fingerprint = true
-reason = "C0A status contract axis 2; alone never degrades visible completeness."
+reason = "status contract axis 2; alone never degrades visible completeness."
 
 [[aicx_field]]
 path = "boundary_flags.unsupported_visible_event"
 class = "normative"
-owner = "C1 kernel (status contract)"
+owner = "parser kernel (status contract)"
 kernel_fingerprint = true
-reason = "C0A status contract axis 2; preservation is not loss, requires a warning record."
+reason = "status contract axis 2; preservation is not loss, requires a warning record."

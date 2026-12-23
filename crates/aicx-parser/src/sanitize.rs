@@ -1209,7 +1209,7 @@ const STABLE_SELF_ECHO_PATTERNS: &[&str] = &[
 /// This subsumes the previous per-method patterns
 /// (`"method":"tools/call"`, `"method":"tools/list"`,
 /// `"method":"initialize"`) — any new method name lands here automatically
-/// without recompile. L36 (c).
+/// without recompile.
 const MCP_JSONRPC_CATCH_ALL: &str = "\"jsonrpc\":\"2.0\"";
 
 /// Retired CLI subcommand names. Kept here so historical traces (operator
@@ -1239,7 +1239,7 @@ const RETIRED_CLI_SUBCOMMANDS: &[&str] = &[
 /// operators type aliases at the shell, and those invocations must be
 /// filtered just like the canonical names).
 ///
-/// L36 (b): used to materialize `aicx <subcommand>` self-echo patterns
+/// used to materialize `aicx <subcommand>` self-echo patterns
 /// for every variant, replacing the prior hand-curated subset.
 pub const CLI_SUBCOMMAND_NAMES: &[&str] = &[
     "all",
@@ -1294,7 +1294,7 @@ pub const CLI_SUBCOMMAND_NAMES: &[&str] = &[
 /// CLI subcommand patterns + caller-supplied extras). Pure function; no
 /// I/O, no globals — keeps the public surface easy to unit-test.
 ///
-/// L36 (b)+(c)+(d): consolidates every axis of self-echo detection
+/// consolidates every axis of self-echo detection
 /// (MCP tools, dashboard HTTP, JSON-RPC envelopes, CLI subcommands,
 /// operator config extras) into one materialized list.
 fn build_self_echo_patterns(extra: &[String]) -> Vec<String> {
@@ -1323,7 +1323,7 @@ fn build_self_echo_patterns(extra: &[String]) -> Vec<String> {
 
 /// Process-cached lowercase pattern list. Hardcoded patterns plus
 /// `[extraction].extra_self_echo_patterns` from `~/.aicx/config.toml`
-/// (L36 (d)). Initialised on first call to [`is_self_echo`].
+///. Initialised on first call to [`is_self_echo`].
 static SELF_ECHO_PATTERNS_CACHE: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
 /// Returns the active self-echo pattern list, lower-cased for
@@ -1349,7 +1349,7 @@ fn active_self_echo_patterns() -> &'static [String] {
 /// is intentional: a typo in the operator's TOML should never disable
 /// the hardcoded patterns that protect extraction from feedback loops.
 ///
-/// L36 (d).
+///
 fn load_extra_self_echo_patterns_from_config() -> Vec<String> {
     #[derive(serde::Deserialize, Default)]
     struct ExtractionFile {
@@ -1462,14 +1462,14 @@ mod echo_tests {
     #[test]
     fn test_search_call_is_echo() {
         assert!(is_self_echo(
-            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aicx_search","arguments":{"query":"deploy olivecare"}}}"#
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aicx_search","arguments":{"query":"deploy depot"}}}"#
         ));
     }
 
     #[test]
     fn test_api_call_is_echo() {
         assert!(is_self_echo(
-            r#"curl -s "http://127.0.0.1:8033/api/search/fuzzy?q=deploy+olivecare&limit=3""#
+            r#"curl -s "http://127.0.0.1:8033/api/search/fuzzy?q=deploy+depot&limit=3""#
         ));
     }
 
@@ -1527,7 +1527,7 @@ mod echo_tests {
     }
 
     // -----------------------------------------------------------------------
-    // L36 (b): CLI subcommand coverage — every Commands::* variant in the
+    // CLI subcommand coverage — every Commands::* variant in the
     // binary surfaces as an `aicx <subcommand>` pattern. Previously only a
     // handful of subcommands (all/claude/codex/store/rank/refs/dashboard/...)
     // were hardcoded; common operator invocations like `aicx state --info`,
@@ -1562,7 +1562,7 @@ mod echo_tests {
     }
 
     // -----------------------------------------------------------------------
-    // L36 (d): config-driven `[extraction].extra_self_echo_patterns`.
+    // config-driven `[extraction].extra_self_echo_patterns`.
     //
     // The pure builder (`build_self_echo_patterns`) is tested here because
     // the cached top-level helper reads `~/.aicx/config.toml` via a process
@@ -1603,7 +1603,7 @@ mod echo_tests {
 
     #[test]
     fn test_build_self_echo_patterns_empty_extras_matches_baseline() {
-        // L36 (d) safety property: a missing or empty `[extraction]`
+        // Safety property: a missing or empty `[extraction]`
         // section must not subtract hardcoded patterns.
         let baseline = build_self_echo_patterns(&[]);
         assert!(
@@ -1708,7 +1708,7 @@ extra_self_echo_patterns = [
 
     #[test]
     fn test_mcp_jsonrpc_catch_all_matches_unknown_method() {
-        // L36 (c): previously only `"method":"tools/call"`,
+        // previously only `"method":"tools/call"`,
         // `"method":"tools/list"`, and `"method":"initialize"` matched.
         // Any other JSON-RPC envelope (notifications, future methods,
         // resource/prompt endpoints) leaked through. The generic

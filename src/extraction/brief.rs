@@ -1,12 +1,8 @@
 //! `extract --brief`: the inverted-pyramid handoff rendering of the
 //! per-agent lane distillate.
 //!
-//! One brief section per [`Segment`] is the binding shape (Design Contract
-//! decision 4): a `mixed_candidate` session gets a multi-workstream header
-//! and per-segment sections instead of averaged outcomes. The renderer is a
-//! **view over [`SegmentDistillate`]** — the same values the card/index
-//! materialization consumes — so search and `--brief` can never drift apart
-//! (one implementation, two consumers; see `docs/DISTILL_CONTRACT.md`).
+//! Render a section per segment. Mixed sessions get a multi-workstream
+//! header. The brief and index read the same [`SegmentDistillate`] values.
 //!
 //! Ordering inside a section is the inverted pyramid: outcome first, then
 //! decisions, gates, open questions, handoff signals. Every claim keeps its

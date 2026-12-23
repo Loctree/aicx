@@ -114,7 +114,7 @@ pub struct SessionListPayload {
 pub struct ConversationPayload {
     pub message_count: usize,
     pub harness_noise_dropped: usize,
-    /// Provider-tagged identity of the conversation (W2-R1): Claude
+    /// Provider-tagged identity of the conversation: Claude
     /// `session_id`, Codex tree `session_id` / `thread_id` /
     /// `forked_from_id` / `parent_thread_id`. The store id is a handle.
     pub conversation: aicx_parser::engine::ProviderConversationRef,
@@ -1120,7 +1120,7 @@ fn extract_conversation(
     .map_err(|error| parser_surface_error(&resolved.source.path, &error))?;
     let mut entries = crate::output::timeline_entries_from_model(parsed.model());
     let turns_before_filter = entries.len() as u64;
-    // One projection decision (W2-T13): the MCP `--user-only` axis is the
+    // One projection decision: the MCP `--user-only` axis is the
     // same `ProjectionSpec` the CLI builds; no string-role reducer here.
     let spec = spec_for_user_only(user_only);
     apply_projection(&mut entries, &spec);
@@ -1623,7 +1623,7 @@ mod tests {
         (home, aicx_home)
     }
 
-    /// Finding (Issue #88, round 8): the refusal told the operator to pass
+    /// The refusal told the operator to pass
     /// `distill_mixed`, and no surface forwarded it — MCP hardcoded `false`.
     #[test]
     fn continuity_pack_distills_a_mixed_only_window_on_request() {

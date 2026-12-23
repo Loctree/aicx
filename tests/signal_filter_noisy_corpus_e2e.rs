@@ -2,7 +2,7 @@
 // `loctree-consumer` profile (`--no-default-features`).
 #![cfg(feature = "app")]
 
-//! Mission A3 filtering-ratio acceptance (audit P1):
+//! Measure the share of filtered input.
 //! Realistic noisy corpus at old-store proportions (~77% tool_call / noise)
 //! must reduce by ≥5× when indexed through the source-driven path.
 
@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const SESSION_ID: &str = "019c578c-noisy-filter-marble-l1-0002";
+const SESSION_ID: &str = "fa000034-noisy-filter-depot-0002";
 const SIGNAL_TOKEN: &str = "NOISY_CORPUS_SIGNAL_TOKEN_marble_f9e8d7";
 
 fn unique_root(label: &str) -> PathBuf {
@@ -187,7 +187,7 @@ fn noisy_corpus_reduces_frames_at_least_5x() {
     );
     assert!(
         reduction >= 5.0,
-        "mission expects ≥5× reduction on noisy corpus; got {reduction:.2}x (raw={raw} signal={signal}) report={report}"
+        "expected ≥5× reduction on noisy corpus; got {reduction:.2}x (raw={raw} signal={signal}) report={report}"
     );
 
     let search = run_aicx(

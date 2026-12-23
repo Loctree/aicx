@@ -79,7 +79,7 @@ fn native_fixture_covers_reasoning_tools_usage_resume_and_injected_context() {
     assert_eq!(
         humans.len(),
         2,
-        "repeated actual prompts survive; subagent input is not a Founder prompt"
+        "repeated actual prompts survive; subagent input is not a user prompt"
     );
     assert_eq!(humans[0].text, humans[1].text);
     assert_ne!(

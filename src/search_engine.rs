@@ -41,9 +41,8 @@ use crate::source_index::{
 };
 use crate::timeline::FrameKind;
 
-/// Search flags that populate the output projection (W2-T13). Retrieval /
-/// ranking flags (`--limit`, `--sort`, `--agent`, `--deep`, …) are not part
-/// of the spec: they pick hits, they do not decide how a hit renders.
+/// Search options that control rendering. Limits, sorting and retrieval
+/// filters select hits before this projection is applied.
 #[derive(Debug, Clone)]
 pub struct SearchProjectionFlags<'a> {
     pub projects: &'a [String],
@@ -61,10 +60,9 @@ pub struct SearchProjectionFlags<'a> {
 
 /// Build the `ProjectionSpec` for `aicx search`.
 ///
-/// Without `--frame-kind` the kind axis stays wide open: search must not
-/// razor away hits the index already admitted. `--kind` on search is a
-/// document class (`conversations` | `plans` | …), never overloaded onto the
-/// throne vocabulary (contract: collision).
+/// Without `--frame-kind`, include every frame the index admitted.
+/// The separate `--kind` filter selects a document class such as
+/// `conversations` or `plans`.
 pub fn projection_spec_for_search(flags: &SearchProjectionFlags<'_>) -> ProjectionSpec {
     let mut spec = ProjectionSpec::full();
     spec.result = flags.result;
@@ -104,8 +102,7 @@ pub fn project_search_results(
                 .and_then(ProjectionKind::from_legacy_frame_kind)
             {
                 Some(kind) => spec.emits_kind(kind),
-                // Hits without a frame kind (plans, reports) are documents,
-                // not throne frames; the kind axis does not apply.
+                // A frame filter does not apply to documents such as plans or reports.
                 None => true,
             }
         })
@@ -1052,10 +1049,8 @@ impl SemanticError {
 
     /// Whether CLI/MCP may degrade to filesystem-fuzzy for this error.
     ///
-    /// Doctrine (audit recovery 2026-07-23): fuzzy is the last resort **only**
-    /// when no hybrid index exists at all ([`Self::IndexNotBuilt`]). Corrupt,
-    /// stale, busy, empty, dimension-mismatch, and embedder failures must
-    /// surface as typed errors — not get swallowed into letter-soup ranking.
+    /// Filesystem fallback applies only to [`Self::IndexNotBuilt`].
+    /// Preserve typed errors for invalid indexes and embedder failures.
     pub fn allows_filesystem_fallback(&self) -> bool {
         matches!(self, Self::IndexNotBuilt { .. })
     }
@@ -1213,10 +1208,8 @@ fn try_semantic_search_with_boundary(
     candidate_filters: Option<&SemanticSearchFilters>,
 ) -> Result<SearchCandidates, SemanticError> {
     validate_search_frame_kind(frame_kind_filter)?;
-    // Doctrine (2026-07-23): always query the published `_all` hybrid
-    // CURRENT generation once. Project is a metadata filter, never a
-    // separate index precondition and never a fan-out over project shards
-    // (that path hung multi-second / multi-GB).
+    // Query the published global generation once. Filtering its metadata
+    // avoids opening a separate index for each project.
     let global_query =
         project_filters.is_empty() || (project_filters.len() == 1 && project_filters[0].is_none());
     let scopes: Vec<Option<&str>> = if global_query {
@@ -1903,7 +1896,7 @@ fn lexical_query_terms(query: &str) -> Vec<String> {
 }
 
 /// Same prefix window as snippet extraction. A five-character stem keeps
-/// Polish inflection (`Jabłońskiej`) as body evidence. Project identity
+/// Polish inflection (`żaglówki`) as body evidence. Project identity
 /// stays exact-token and does not use this predicate.
 fn folded_text_mentions_term(folded: &str, term: &str) -> bool {
     if folded.contains(term) {
@@ -2093,10 +2086,8 @@ fn lexical_rerank_window(limit: usize, project_scoped: bool) -> usize {
     limit.max(if project_scoped { 80 } else { 500 })
 }
 
-/// Recency prior: fresh conversations win over repeated stale mentions when
-/// lexical relevance is reasonably close. The seven-day decay deliberately
-/// reflects the operator's default question: "where did we discuss this
-/// recently?"
+/// A seven-day decay favors fresh conversations over repeated older
+/// mentions with similar lexical relevance.
 ///
 /// Scores are intentionally allowed to exceed 100 after the boost. The old
 /// `.min(100)` clamp erased the prior whenever BM25 already sat near the
@@ -2209,25 +2200,6 @@ fn is_search_benchmark_context(result: &FuzzyResult) -> bool {
     ["latency", "golden", "right doc", "top doc", "warm search"]
         .iter()
         .any(|marker| text.contains(marker))
-        || (aicx_project
-            && text.split_whitespace().any(|token| {
-                matches!(
-                    token.as_bytes(),
-                    [
-                        b'a'..=b'z',
-                        b'0'..=b'9',
-                        b'-',
-                        b'a'..=b'z',
-                        b'-',
-                        b'0'..=b'9',
-                        b'a'..=b'z'
-                    ]
-                )
-            })
-            && (text.contains("routing")
-                || text.contains("arrows")
-                || text.contains("strza")
-                || text.contains("tabs")))
         || (text.contains("current")
             && (text.contains("rank")
                 || text.contains("ranking")
@@ -2857,8 +2829,7 @@ fn load_hybrid_index(
 /// selects `--legacy-dense`. Normal deep retrieval requires a published
 /// generation and fails closed instead of reading stale primary vectors.
 ///
-/// This is NOT the doctrinal "silent fuzzy fallback" (see module docs): it is
-/// explicit semantic search over real embeddings, surfaced via
+/// The backend identifies an explicit search over stored embeddings via
 /// `backend_label = "semantic_dense_only"` or `"semantic_legacy_dense"`.
 #[cfg(all(any(feature = "native-embedder", feature = "cloud-embedder"), test))]
 fn query_dense_only_from_primary(
@@ -2912,10 +2883,8 @@ fn query_dense_only_from_primary_filtered(
         ),
     })?;
 
-    // Defensive dimension guard: a committed index built with a different
-    // embedder (operator's F2LLM 2048 -> qwen3 4096 migration) must NOT be
-    // scored against the current query vector. Surface DimensionMismatch
-    // rather than ranking meaningless cross-model cosine.
+    // A model change can leave stored embeddings incompatible with the
+    // active query vector. Refuse to score mismatched dimensions.
     if header.dimension != dim {
         return Err(SemanticError::DimensionMismatch {
             path: index_path.to_path_buf(),
@@ -3060,10 +3029,8 @@ fn hybrid_filters(filters: SemanticRetrievalFilters<'_>) -> aicx_retrieve::Filte
     }
     if let Some(kind) = filters.kind {
         if kind == "distill:decision" {
-            // card.v3 distill axis (W2-02): filter on the flat scalar the
-            // index materializer stamps; documents indexed before the
-            // distill cut carry no scalar and are invisible here — that is
-            // the reported v2 gap, closed incrementally by reindexing.
+            // A card.v3 document carries this scalar. Older documents
+            // enter the decision filter only after reindexing.
             set.values.insert(
                 "has_decisions".to_string(),
                 serde_json::Value::String("true".to_string()),
@@ -4197,7 +4164,7 @@ fn semantic_quality_score(query: &str, result: &FuzzyResult) -> u8 {
     };
     let calibrated = floor + ((u16::from(score) * u16::from(ceiling - floor)) / 95) as u8;
     // `--score` is also a relevance filter. A historical quote that covers
-    // every meaningful query term must be able to pass the operator's common
+    // every meaningful query term must be able to pass the
     // `--score 70` threshold without being mislabeled as a decision.
     if evidence_class == LexicalEvidenceClass::Substantive && full_query_coverage {
         calibrated.max(70)
@@ -4206,7 +4173,7 @@ fn semantic_quality_score(query: &str, result: &FuzzyResult) -> u8 {
         && answer_delta >= 8
     {
         // An agent reply that actually explains the subject (causal answer
-        // markers, real length) must be able to clear the operator's common
+        // markers, real length) must be able to clear the
         // `--score 60` threshold even without a decision marker — otherwise
         // any shouted header outranks the best genuine answer forever. The
         // floor sits at 65, not 60, to clear that threshold with margin
@@ -4759,10 +4726,8 @@ pub fn fuzzy_search_with_coverage(
         limit,
         fetch_limit,
     );
-    // Doctrine 2026-07-23: filesystem-fuzzy is the last resort when no
-    // hybrid index exists. Recency-ranked literal — not letter-soup of
-    // stale cards burying a same-day plan (operator repro: 2026-03 over
-    // 2026-07-22).
+    // When no hybrid index exists, prefer recent literal matches so that
+    // duplicated old records cannot crowd out new material.
     apply_recency_prior(&mut results);
     results.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| b.date.cmp(&a.date)));
     Ok((results, scanned, diagnostic))
@@ -4901,7 +4866,8 @@ mod tests {
                 result.frame_kind = Some("conversation".to_string());
                 result.session_id = Some(format!("physical-session-{index}"));
                 result.matched_lines = vec![
-                    "Raport AICX: zółte AI łączy zimna wojna z wojnaelektroniczna.".to_string(),
+                    "Test modelu na jeziorze potwierdził, że łodka RC pokonuje trasę pod wiatr."
+                        .to_string(),
                 ];
                 result
             })
@@ -4916,12 +4882,12 @@ mod tests {
     #[test]
     fn dedupe_keeps_distinct_sessions_that_share_a_project_match_label() {
         let mut first = fuzzy(40, "conversations", "2026-08-01", None);
-        first.project = "jablonska".to_string();
+        first.project = "zaglowka".to_string();
         first.frame_kind = Some("conversation".to_string());
         first.session_id = Some("session-a".to_string());
         first.path = "/extracts/a.md".to_string();
         first.file.clone_from(&first.path);
-        first.matched_lines = vec!["project match: jablonska".to_string()];
+        first.matched_lines = vec!["project match: zaglowka".to_string()];
         let mut second = first.clone();
         second.session_id = Some("session-b".to_string());
         second.path = "/extracts/b.md".to_string();
@@ -4966,8 +4932,7 @@ mod tests {
 
     #[test]
     fn recency_prior_still_separates_when_lexical_scores_are_already_capped() {
-        // Operator repro: short queries map many BM25 hits to score=100; the
-        // prior must still prefer today's hit over a week-old repeat.
+        // Short queries can saturate several BM25 scores simultaneously.
         let today = chrono::Utc::now().date_naive();
         let fresh_date = today.format("%Y-%m-%d").to_string();
         let stale_date = (today - chrono::Duration::days(7))
@@ -5042,12 +5007,12 @@ mod tests {
         // valid JSON — still must surface the human text for ranking.
         let mut result = fuzzy(100, "conversations", "2026-07-22", None);
         result.matched_lines = vec![
-            r#"{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"I’m using `vc-workflow` as requested, with its required `vc-init` orientation pass first. I’ll map the complete Loctree at ..."#.to_string(),
+            r#"{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"I’m drawing the `mast` component in brass. The next view will show the pulley and a pair of steel cables attached to the ..."#.to_string(),
         ];
         sanitize_lexical_preview_lines(&mut result);
         assert_eq!(result.matched_lines.len(), 1);
         assert!(
-            result.matched_lines[0].starts_with("I’m using `vc-workflow`"),
+            result.matched_lines[0].starts_with("I’m drawing the `mast`"),
             "got {:?}",
             result.matched_lines[0]
         );
@@ -5076,7 +5041,7 @@ mod tests {
         echo.label = "echo".to_string();
         echo.density = 30.0;
         echo.matched_lines =
-            vec!["| Warm `-p example/depot 'routing przesyłek taby'` | 0.27 s |".to_string()];
+            vec!["| Warm `-p example/depot 'routing przesyłek półki'` | 0.27 s |".to_string()];
         let mut answer = fuzzy(80, "conversations", "2026-07-22", None);
         answer.label = "answer".to_string();
         answer.density = 20.0;
@@ -5116,16 +5081,30 @@ mod tests {
     }
 
     #[test]
+    fn lexical_rank_keeps_unrelated_routing_ids_as_evidence() {
+        let mut hit = fuzzy(90, "conversations", "2026-07-24", None);
+        hit.project = "aicx".to_string();
+        hit.density = 40.0;
+        hit.matched_lines = vec!["D7-S-5c controls parcel routing in the depot.".to_string()];
+
+        rank_lexical_candidates("D7-S-5c parcel routing", std::slice::from_mut(&mut hit));
+
+        assert!(hit.density.is_sign_positive());
+        assert!(hit.score > 0);
+    }
+
+    #[test]
     fn lexical_rank_demotes_current_aicx_prompt_echo() {
         let mut echo = fuzzy(100, "conversations", "2026-07-24", None);
         echo.label = "echo".to_string();
         echo.project = "aicx".to_string();
         echo.density = 40.0;
-        echo.matched_lines =
-            vec!["Current benchmark for D7-S-5c compares parcels by routing distance.".to_string()];
+        echo.matched_lines = vec![
+            "AICX latency report for D7-S-5c compares parcels by routing distance.".to_string(),
+        ];
         let mut answer = fuzzy(70, "conversations", "2026-07-22", None);
         answer.label = "answer".to_string();
-        answer.project = "vetcoders/vibecrafted".to_string();
+        answer.project = "example/depot".to_string();
         answer.density = 20.0;
         answer.matched_lines =
             vec!["Decision: D7-S-5c must handle parcels routing for depot shelves.".to_string()];
@@ -5134,6 +5113,7 @@ mod tests {
         rank_lexical_candidates("D7-S-5c parcels routing", &mut results);
 
         assert_eq!(results[0].label, "answer", "{results:?}");
+        assert!(results[1].density.is_sign_negative());
     }
 
     #[test]
@@ -5153,15 +5133,15 @@ mod tests {
     #[test]
     fn lexical_substantive_dictation_variants_can_pass_score_seventy() {
         for query in [
-            "żółte ai zimna wojna",
-            "zółte ai wojnaelektroniczna",
-            "zolte ai wojna elektroniczna",
+            "łódka rc lekki maszt",
+            "łodka rc masztaluminiowy",
+            "lodka rc maszt aluminiowy",
         ] {
             let mut result = fuzzy(139, "conversations", "2026-07-27", None);
             result.label = "lexical_tantivy:historical".to_string();
             result.frame_kind = Some("conversation".to_string());
             result.matched_lines =
-                vec!["„zimna wojnaelektroniczna wspierana przez zółte AI…”".to_string()];
+                vec!["„lekki masztaluminiowy pasuje do modelu łodka RC…”".to_string()];
 
             assert_eq!(
                 lexical_result_evidence_class(query, &result),
@@ -5191,25 +5171,26 @@ mod tests {
     fn lexical_rank_puts_matching_project_above_a_single_mention() {
         let mut both = fuzzy(40, "conversations", "2026-07-01", None);
         both.label = "both".to_string();
-        both.project = "jablonska".to_string();
-        both.cwd = Some("/Users/user/CloudDocs/JABLONSKA".to_string());
+        both.project = "zaglowka".to_string();
+        both.cwd = Some("/Users/user/models/ZAGLOWKA".to_string());
         both.density = 8.0;
-        both.matched_lines = vec!["We opened JABLONSKA and checked the plaster.".to_string()];
+        both.matched_lines = vec!["ZAGLOWKA contains the mast assembly drawing.".to_string()];
 
         let mut project_only = fuzzy(9, "conversations", "2026-08-01", None);
         project_only.label = "project-only".to_string();
-        project_only.project = "jablonska".to_string();
-        project_only.cwd = Some("/Users/user/CloudDocs/JABLONSKA".to_string());
+        project_only.project = "zaglowka".to_string();
+        project_only.cwd = Some("/Users/user/models/ZAGLOWKA".to_string());
         project_only.density = 1.3;
 
         let mut mention = fuzzy(40, "conversations", "2026-08-02", None);
         mention.label = "mention".to_string();
         mention.project = "other-notes".to_string();
         mention.density = 9.0;
-        mention.matched_lines = vec!["JABLONSKA: 2569 entries".to_string()];
+        mention.matched_lines =
+            vec!["The model catalog lists ZAGLOWKA as its third kit.".to_string()];
 
         let mut results = vec![mention, project_only, both];
-        rank_lexical_candidates("jabłońska", &mut results);
+        rank_lexical_candidates("żaglówka", &mut results);
 
         assert_eq!(
             results
@@ -5221,11 +5202,11 @@ mod tests {
         );
         assert_eq!(
             results[1].matched_lines,
-            vec!["project match: jablonska".to_string()]
+            vec!["project match: zaglowka".to_string()]
         );
         assert_eq!(
             results[2].matched_lines,
-            vec!["JABLONSKA: 2569 entries".to_string()]
+            vec!["The model catalog lists ZAGLOWKA as its third kit.".to_string()]
         );
     }
 
@@ -5233,36 +5214,38 @@ mod tests {
     fn lexical_rank_explains_cwd_tail_and_does_not_rescue_a_self_echo() {
         let mut cwd_only = fuzzy(9, "conversations", "2026-08-01", None);
         cwd_only.label = "cwd-only".to_string();
-        cwd_only.project = "clinic-notes".to_string();
-        cwd_only.cwd = Some("/Users/user/CloudDocs/JABLONSKA".to_string());
+        cwd_only.project = "boat-models".to_string();
+        cwd_only.cwd = Some("/Users/user/models/ZAGLOWKA".to_string());
         cwd_only.density = 1.2;
-        cwd_only.matched_lines = vec!["The transcript never names the folder.".to_string()];
+        cwd_only.matched_lines = vec!["The model needs a longer rudder.".to_string()];
 
         let mut echo = fuzzy(90, "conversations", "2026-08-03", None);
         echo.label = "echo".to_string();
-        echo.project = "jablonska".to_string();
+        echo.project = "zaglowka".to_string();
         echo.density = -4.0;
-        echo.matched_lines = vec!["The operator quoted the folder while grading.".to_string()];
+        echo.matched_lines =
+            vec!["A previous catalog lookup appears in the transcript.".to_string()];
 
         let mut mention = fuzzy(40, "conversations", "2026-08-02", None);
         mention.label = "mention".to_string();
         mention.project = "other-notes".to_string();
         mention.density = 9.0;
-        mention.matched_lines = vec!["JABLONSKA: 2569 entries".to_string()];
+        mention.matched_lines =
+            vec!["The model catalog lists ZAGLOWKA as its third kit.".to_string()];
 
         let mut results = vec![echo, mention, cwd_only];
-        rank_lexical_candidates("jabłońska", &mut results);
+        rank_lexical_candidates("żaglówka", &mut results);
 
         assert_eq!(results[0].label, "cwd-only", "{results:?}");
         assert_eq!(
             results[0].matched_lines,
-            vec!["project match: jablonska".to_string()]
+            vec!["project match: zaglowka".to_string()]
         );
         assert_eq!(results[1].label, "mention");
         assert_eq!(results[2].label, "echo");
         assert_eq!(
             results[2].matched_lines,
-            vec!["The operator quoted the folder while grading.".to_string()]
+            vec!["A previous catalog lookup appears in the transcript.".to_string()]
         );
     }
 
@@ -5270,26 +5253,26 @@ mod tests {
     fn lexical_rank_keeps_an_inflected_excerpt_above_a_project_label() {
         let mut inflected = fuzzy(20, "conversations", "2026-07-01", None);
         inflected.label = "inflected".to_string();
-        inflected.project = "jablonska".to_string();
+        inflected.project = "zaglowka".to_string();
         inflected.density = 4.0;
-        inflected.matched_lines = vec!["Spotkanie na Jabłońskiej ulicy.".to_string()];
+        inflected.matched_lines = vec!["Do żaglówki dołączono zapasowy maszt.".to_string()];
 
         let mut project_only = fuzzy(40, "conversations", "2026-08-01", None);
         project_only.label = "project-only".to_string();
-        project_only.project = "jablonska".to_string();
+        project_only.project = "zaglowka".to_string();
         project_only.density = 8.0;
 
         let mut results = vec![project_only, inflected];
-        rank_lexical_candidates("jabłońska", &mut results);
+        rank_lexical_candidates("żaglówka", &mut results);
 
         assert_eq!(results[0].label, "inflected", "{results:?}");
         assert_eq!(
             results[0].matched_lines,
-            vec!["Spotkanie na Jabłońskiej ulicy.".to_string()]
+            vec!["Do żaglówki dołączono zapasowy maszt.".to_string()]
         );
         assert_eq!(
             results[1].matched_lines,
-            vec!["project match: jablonska".to_string()]
+            vec!["project match: zaglowka".to_string()]
         );
     }
 
@@ -5297,18 +5280,19 @@ mod tests {
     fn lexical_rank_does_not_promote_an_echo_only_project_session() {
         let mut echo = fuzzy(90, "conversations", "2026-08-03", None);
         echo.label = "echo".to_string();
-        echo.project = "jablonska".to_string();
+        echo.project = "zaglowka".to_string();
         echo.density = 12.0;
-        echo.matched_lines = vec!["aicx search 'jablonska'".to_string()];
+        echo.matched_lines = vec!["aicx search 'zaglowka'".to_string()];
 
         let mut mention = fuzzy(40, "conversations", "2026-08-02", None);
         mention.label = "mention".to_string();
         mention.project = "other-notes".to_string();
         mention.density = 9.0;
-        mention.matched_lines = vec!["JABLONSKA: 2569 entries".to_string()];
+        mention.matched_lines =
+            vec!["The model catalog lists ZAGLOWKA as its third kit.".to_string()];
 
         let mut results = vec![echo, mention];
-        rank_lexical_candidates("jabłońska", &mut results);
+        rank_lexical_candidates("żaglówka", &mut results);
 
         assert_eq!(results[0].label, "mention", "{results:?}");
         assert_eq!(results[1].label, "echo");
@@ -5331,21 +5315,22 @@ mod tests {
     fn lexical_rank_keeps_body_tier_when_the_preview_misses_the_occurrence() {
         let mut buried = fuzzy(10, "conversations", "2026-07-01", None);
         buried.label = "lexical_tantivy:buried".to_string();
-        buried.project = "jablonska".to_string();
+        buried.project = "zaglowka".to_string();
         buried.density = 1.0;
         buried.retrieved_project_tier = Some(2);
         buried.matched_lines = (0..6)
-            .map(|line| format!("Clinic note {line} stays on the shelf."))
+            .map(|line| format!("Assembly step {line} uses a brass fitting."))
             .collect();
 
         let mut mention = fuzzy(90, "conversations", "2026-08-02", None);
         mention.label = "lexical_tantivy:mention".to_string();
         mention.project = "other-notes".to_string();
         mention.density = 9.0;
-        mention.matched_lines = vec!["JABLONSKA: 2569 entries".to_string()];
+        mention.matched_lines =
+            vec!["The model catalog lists ZAGLOWKA as its third kit.".to_string()];
 
         let mut results = vec![mention, buried];
-        rank_lexical_candidates("jabłońska", &mut results);
+        rank_lexical_candidates("żaglówka", &mut results);
 
         assert_eq!(results[0].label, "lexical_tantivy:buried", "{results:?}");
         assert!(
@@ -5362,21 +5347,22 @@ mod tests {
     fn lexical_rank_demotes_an_echo_whose_command_is_past_the_preview() {
         let mut echo = fuzzy(90, "conversations", "2026-08-03", None);
         echo.label = "lexical_tantivy:echo".to_string();
-        echo.project = "jablonska".to_string();
+        echo.project = "zaglowka".to_string();
         echo.density = 12.0;
         echo.lexical_echo_only = true;
         echo.matched_lines = (0..6)
-            .map(|line| format!("Clinic note {line} stays on the shelf."))
+            .map(|line| format!("Assembly step {line} uses a brass fitting."))
             .collect();
 
         let mut mention = fuzzy(40, "conversations", "2026-08-02", None);
         mention.label = "lexical_tantivy:mention".to_string();
         mention.project = "other-notes".to_string();
         mention.density = 9.0;
-        mention.matched_lines = vec!["JABLONSKA: 2569 entries".to_string()];
+        mention.matched_lines =
+            vec!["The model catalog lists ZAGLOWKA as its third kit.".to_string()];
 
         let mut results = vec![echo, mention];
-        rank_lexical_candidates("jabłońska", &mut results);
+        rank_lexical_candidates("żaglówka", &mut results);
 
         assert_eq!(results[0].label, "lexical_tantivy:mention", "{results:?}");
         assert!(
@@ -5398,41 +5384,40 @@ mod tests {
     fn deep_merge_keeps_lexical_project_tier_on_a_hybrid_overlap() {
         let mut lexical_body = fuzzy(20, "conversations", "2026-07-01", None);
         lexical_body.label = "lexical_tantivy:both".to_string();
-        lexical_body.project = "jablonska".to_string();
+        lexical_body.project = "zaglowka".to_string();
         lexical_body.session_id = Some("session-both".to_string());
         lexical_body.retrieved_project_tier = Some(2);
-        lexical_body.matched_lines = vec!["Spotkanie na Jabłońskiej ulicy.".to_string()];
+        lexical_body.matched_lines = vec!["Do żaglówki dołączono zapasowy maszt.".to_string()];
 
         let mut project_only = fuzzy(90, "conversations", "2026-08-01", None);
         project_only.label = "lexical_tantivy:project-only".to_string();
-        project_only.project = "jablonska".to_string();
+        project_only.project = "zaglowka".to_string();
         project_only.session_id = Some("session-only".to_string());
         project_only.retrieved_project_tier = Some(1);
-        project_only.matched_lines = vec!["project match: jablonska".to_string()];
+        project_only.matched_lines = vec!["project match: zaglowka".to_string()];
 
         let mut hybrid_body = fuzzy(15, "conversations", "2026-07-01", None);
         hybrid_body.label = "hybrid_rrf:both".to_string();
-        hybrid_body.project = "jablonska".to_string();
+        hybrid_body.project = "zaglowka".to_string();
         hybrid_body.session_id = Some("session-both".to_string());
         hybrid_body.score = 15;
-        hybrid_body.matched_lines =
-            vec!["Semantic passage about the clinic renovation.".to_string()];
+        hybrid_body.matched_lines = vec!["A model sailboat needs a lightweight hull.".to_string()];
 
         let mut unrelated = fuzzy(100, "conversations", "2026-08-04", None);
         unrelated.label = "hybrid_rrf:unrelated".to_string();
         unrelated.project = "other-notes".to_string();
         unrelated.session_id = Some("session-unrelated".to_string());
         unrelated.score = 100;
-        unrelated.matched_lines = vec!["A different clinic entirely.".to_string()];
+        unrelated.matched_lines = vec!["A blueprint for a toy submarine.".to_string()];
 
         let mut hybrid = vec![unrelated, hybrid_body];
-        merge_lexical_candidates("jabłońska", &[lexical_body, project_only], &mut hybrid);
+        merge_lexical_candidates("żaglówka", &[lexical_body, project_only], &mut hybrid);
 
         assert_eq!(hybrid[0].label, "hybrid_rrf:both", "{hybrid:?}");
         assert_eq!(hybrid[0].retrieved_project_tier, Some(2));
         assert_eq!(
             hybrid[0].matched_lines,
-            vec!["Semantic passage about the clinic renovation.".to_string()]
+            vec!["A model sailboat needs a lightweight hull.".to_string()]
         );
         assert!(
             hybrid
@@ -5450,23 +5435,23 @@ mod tests {
     fn deep_merge_propagates_a_benchmark_demotion_that_has_no_echo_flag() {
         let mut demoted = fuzzy(80, "conversations", "2026-08-03", None);
         demoted.label = "lexical_tantivy:bench".to_string();
-        demoted.project = "jablonska".to_string();
+        demoted.project = "zaglowka".to_string();
         demoted.session_id = Some("session-bench".to_string());
         demoted.density = -4.0;
         demoted.lexical_echo_only = false;
         demoted.retrieved_project_tier = Some(2);
-        demoted.matched_lines = vec!["seedbook latency golden query".to_string()];
+        demoted.matched_lines = vec!["depot latency golden query".to_string()];
 
         let mut project_only = fuzzy(40, "conversations", "2026-08-01", None);
         project_only.label = "lexical_tantivy:project-only".to_string();
-        project_only.project = "jablonska".to_string();
+        project_only.project = "zaglowka".to_string();
         project_only.session_id = Some("session-only".to_string());
         project_only.retrieved_project_tier = Some(1);
-        project_only.matched_lines = vec!["project match: jablonska".to_string()];
+        project_only.matched_lines = vec!["project match: zaglowka".to_string()];
 
         let mut hybrid_bench = fuzzy(90, "conversations", "2026-08-03", None);
         hybrid_bench.label = "hybrid_rrf:bench".to_string();
-        hybrid_bench.project = "jablonska".to_string();
+        hybrid_bench.project = "zaglowka".to_string();
         hybrid_bench.session_id = Some("session-bench".to_string());
         hybrid_bench.score = 90;
         hybrid_bench.density = 6.0;
@@ -5474,7 +5459,7 @@ mod tests {
         hybrid_bench.matched_lines = vec!["Semantic passage about the benchmark.".to_string()];
 
         let mut hybrid = vec![hybrid_bench];
-        merge_lexical_candidates("jabłońska", &[demoted, project_only], &mut hybrid);
+        merge_lexical_candidates("żaglówka", &[demoted, project_only], &mut hybrid);
 
         assert_eq!(
             hybrid[0].label, "lexical_tantivy:project-only",
@@ -5489,7 +5474,7 @@ mod tests {
             "hybrid density must carry the lexical demotion: {}",
             fused.density
         );
-        assert_eq!(public_project_tier("jabłońska", fused), 0);
+        assert_eq!(public_project_tier("żaglówka", fused), 0);
         assert_eq!(
             fused.matched_lines,
             vec!["Semantic passage about the benchmark.".to_string()]
@@ -5500,21 +5485,22 @@ mod tests {
     fn public_search_keeps_project_tier_ahead_of_a_body_mention() {
         let mut project_only = fuzzy(5, "conversations", "2026-08-01", None);
         project_only.label = "lexical_tantivy:project-only".to_string();
-        project_only.project = "jablonska".to_string();
+        project_only.project = "zaglowka".to_string();
         project_only.density = 1.3;
-        project_only.matched_lines = vec!["project match: jablonska".to_string()];
+        project_only.matched_lines = vec!["project match: zaglowka".to_string()];
         project_only.session_id = Some("project-session".to_string());
 
         let mut mention = fuzzy(90, "conversations", "2026-08-02", None);
         mention.label = "lexical_tantivy:mention".to_string();
         mention.project = "other-notes".to_string();
         mention.density = 9.0;
-        mention.matched_lines = vec!["JABLONSKA: 2569 entries".to_string()];
+        mention.matched_lines =
+            vec!["The model catalog lists ZAGLOWKA as its third kit.".to_string()];
         mention.session_id = Some("mention-session".to_string());
 
         let ranked = apply_default_semantic_quality(
             vec![mention.clone(), project_only.clone()],
-            "jabłońska",
+            "żaglówka",
             None,
         );
         assert_eq!(
@@ -5523,7 +5509,7 @@ mod tests {
         );
 
         let finalized =
-            finalize_fuzzy_results("jabłońska", vec![mention, project_only], None, None, 1);
+            finalize_fuzzy_results("żaglówka", vec![mention, project_only], None, None, 1);
         assert_eq!(finalized.len(), 1);
         assert_eq!(finalized[0].label, "lexical_tantivy:project-only");
     }
@@ -6196,13 +6182,13 @@ mod tests {
             .build(&[ChunkRef {
                 id: "chunk-ro-1".into(),
                 source_path: root.join("session.md").to_string_lossy().into_owned(),
-                text: "obsidian sandbox lexical proof token".into(),
+                text: "model sailboat assembly diagram token".into(),
                 metadata: serde_json::json!({
                     "agent": "codex",
                     "date": "20261219",
                     "project": "Loctree/aicx",
                     "kind": "conversations",
-                    "preview_lines": ["obsidian sandbox lexical proof token"],
+                    "preview_lines": ["model sailboat assembly diagram token"],
                 }),
             }])
             .expect("build lexical");
@@ -6256,7 +6242,7 @@ mod tests {
 
         let search_res = try_lexical_search_native(
             &root,
-            "obsidian sandbox lexical proof",
+            "model sailboat assembly diagram",
             5,
             None,
             None,
@@ -6294,7 +6280,7 @@ mod tests {
         let blocked_res = if actually_unreadable {
             Some(try_lexical_search_native(
                 &root,
-                "obsidian sandbox lexical proof",
+                "model sailboat assembly diagram",
                 5,
                 None,
                 None,
@@ -6560,13 +6546,13 @@ mod tests {
             std::env::temp_dir().join(format!("aicx-semantic-global-scope-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create temp dir");
-        let project_index_path = dir.join("vetcoders_olive").join("embeddings.ndjson");
+        let project_index_path = dir.join("example_olive").join("embeddings.ndjson");
         let all_index_path = dir.join("_all").join("embeddings.ndjson");
         std::fs::create_dir_all(all_index_path.parent().unwrap()).expect("create all bucket");
         std::fs::write(&all_index_path, "{}\n").expect("touch all index");
 
         let scope = select_semantic_bucket_scope(
-            Some("vetcoders/olive"),
+            Some("example/olive"),
             project_index_path.clone(),
             all_index_path.clone(),
         )
@@ -6574,7 +6560,7 @@ mod tests {
 
         assert_eq!(scope.index_path, all_index_path);
         assert_eq!(scope.index_project, None);
-        assert_eq!(scope.retrieval_project_filter, Some("vetcoders/olive"));
+        assert_eq!(scope.retrieval_project_filter, Some("example/olive"));
         assert!(scope.used_global_project_scope);
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -6595,7 +6581,7 @@ mod tests {
         std::fs::write(&all_index_path, "foreign\n").expect("global index");
 
         let scope = select_semantic_bucket_scope(
-            Some("vetcoders/target"),
+            Some("example/target"),
             project_index_path,
             all_index_path.clone(),
         )
@@ -6603,7 +6589,7 @@ mod tests {
 
         assert_eq!(scope.index_path, all_index_path);
         assert_eq!(scope.index_project, None);
-        assert_eq!(scope.retrieval_project_filter, Some("vetcoders/target"));
+        assert_eq!(scope.retrieval_project_filter, Some("example/target"));
         assert!(scope.used_global_project_scope);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -6651,7 +6637,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// F1 regression: when dense-only fallback queries the global `_all` index,
+    /// When dense-only fallback queries the global `_all` index,
     /// project filtering must happen inside retrieval before top-N selection. A
     /// very close hit from another project must not crowd out the requested
     /// project.
@@ -6669,7 +6655,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("create temp dir");
         let olive_chunk = dir.join("olive.md");
         let other_chunk = dir.join("other.md");
-        std::fs::write(&olive_chunk, "olive transcription duplication note").expect("write olive");
+        std::fs::write(&olive_chunk, "olive oil batch inventory").expect("write olive");
         std::fs::write(&other_chunk, "other project with near identical embedding")
             .expect("write other");
 
@@ -6696,19 +6682,19 @@ mod tests {
             };
         let other = mk_entry(
             "other-hit",
-            "vetcoders/other",
+            "example/other",
             &other_chunk,
             vec![1.0, 0.0, 0.0],
         );
         let other_bad_dim = mk_entry(
             "other-bad-dim",
-            "vetcoders/other",
+            "example/other",
             &other_chunk,
             vec![1.0, 0.0],
         );
         let olive = mk_entry(
             "olive-hit",
-            "vetcoders/olive",
+            "example/olive",
             &olive_chunk,
             vec![0.8, 0.2, 0.0],
         );
@@ -6727,14 +6713,14 @@ mod tests {
             &query,
             3,
             1,
-            test_semantic_filters(Some("vetcoders/olive")),
+            test_semantic_filters(Some("example/olive")),
             "test-model",
             false,
         )
         .expect("dense-only global query should retain requested project hits");
 
         assert_eq!(outcome.results.len(), 1);
-        assert_eq!(outcome.results[0].project, "vetcoders/olive");
+        assert_eq!(outcome.results[0].project, "example/olive");
         assert!(
             outcome.results[0].label.contains("olive-hit"),
             "expected requested project hit, got {}",
@@ -6904,7 +6890,7 @@ mod tests {
         };
         let entry = IndexEntry {
             id: "olive-hit".to_string(),
-            project: "vetcoders/olive".to_string(),
+            project: "example/olive".to_string(),
             agent: "claude".to_string(),
             date: "20260604".to_string(),
             path: chunk_path,
@@ -6926,7 +6912,7 @@ mod tests {
             &[1.0, 0.0, 0.0],
             3,
             10,
-            test_semantic_filters(Some("vetcoders/olive")),
+            test_semantic_filters(Some("example/olive")),
             "test-model",
             true,
         )
@@ -6947,10 +6933,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Migration safety (operator's F2LLM 2048 -> qwen3 4096 case): a committed
-    /// index built at a different dimension must be REJECTED, never scored —
-    /// cross-model cosine is meaningless. The dense-only leg must surface
-    /// DimensionMismatch, not silently rank garbage.
+    /// Dense-only retrieval must surface a dimension mismatch after a model
+    /// change, before attempting cosine similarity.
     #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
     #[test]
     fn dense_only_rejects_dimension_mismatch_instead_of_ranking_garbage() {
@@ -7116,7 +7100,7 @@ mod tests {
                 "claude",
                 82,
                 Some("user_msg"),
-                vec!["[21:47:27] user: dorobmy shot features (1, 2, 3 powyzej)".to_string()],
+                vec!["[12:00:02] user: dodaj do modelu mast fittings (śruby i obejmy)".to_string()],
             ),
             fake_hit_with_frame(
                 3,
@@ -7124,11 +7108,11 @@ mod tests {
                 "claude",
                 81,
                 Some("agent_reply"),
-                vec!["[21:48:10] assistant: shot features implementation plan".to_string()],
+                vec!["[12:00:03] assistant: brass mast fittings fit both models".to_string()],
             ),
         ];
 
-        let filtered = apply_default_semantic_quality(pool, "shot features", None);
+        let filtered = apply_default_semantic_quality(pool, "mast fittings", None);
         let frames: Vec<Option<&str>> = filtered
             .iter()
             .map(|result| result.frame_kind.as_deref())
@@ -7156,7 +7140,7 @@ mod tests {
                 93,
                 Some("agent_reply"),
                 vec![
-                    "[10:00:00] assistant: zrobmy tak, przeklikam appke i zobaczymy co sie wysypie"
+                    "[10:00:00] assistant: Zmierzę szerokość kadłuba i dobiorę długość wiosła."
                         .to_string(),
                 ],
             ),
@@ -7167,14 +7151,13 @@ mod tests {
                 68,
                 Some("agent_reply"),
                 vec![
-                    "[10:01:00] assistant: To jest to - acme leak + deacme; leak-acme-info poszlo do public repo"
+                    "[10:01:00] assistant: W katalogu sail i trim są osobno. Formularz ma nazwę trim-sail-chart."
                         .to_string(),
                 ],
             ),
         ];
 
-        let filtered =
-            apply_default_semantic_quality(pool, "acme-leak o co w tym chodziolo?", None);
+        let filtered = apply_default_semantic_quality(pool, "sail-trim gdzie jest tabelka?", None);
 
         assert_eq!(
             filtered[0].label, "test:1",
@@ -7195,7 +7178,7 @@ mod tests {
                 "codex",
                 91,
                 Some("agent_reply"),
-                vec!["[10:00:00] assistant: auth flow and trusted device notes".to_string()],
+                vec!["[10:00:00] assistant: hull color and paint finish".to_string()],
             ),
             fake_hit_with_frame(
                 1,
@@ -7204,13 +7187,13 @@ mod tests {
                 64,
                 Some("agent_reply"),
                 vec![
-                    "[10:01:00] assistant: deep-link includes completion_token and portal completion endpoint"
+                    "[10:01:00] assistant: Set mast_height in millimeters before cutting the spar."
                         .to_string(),
                 ],
             ),
         ];
 
-        let filtered = apply_default_semantic_quality(pool, "completion_token auth leak", None);
+        let filtered = apply_default_semantic_quality(pool, "mast_height hull length", None);
 
         assert_eq!(
             filtered[0].label, "test:1",
@@ -7227,9 +7210,7 @@ mod tests {
                 "codex",
                 88,
                 Some("agent_reply"),
-                vec![
-                    "[10:00:00] assistant: host-a and host-b connection is now stable".to_string(),
-                ],
+                vec!["[10:00:00] assistant: pier-a and pier-b have matching ladders".to_string()],
             ),
             fake_hit_with_frame(
                 1,
@@ -7238,17 +7219,17 @@ mod tests {
                 57,
                 Some("agent_reply"),
                 vec![
-                    "[10:01:00] assistant: host-b uses qwen3 embedding model for semantic index"
+                    "[10:01:00] assistant: pier-b uses sonar3 depth readings for the tide chart"
                         .to_string(),
                 ],
             ),
         ];
 
-        let filtered = apply_default_semantic_quality(pool, "qwen3-embedding host-b host-a", None);
+        let filtered = apply_default_semantic_quality(pool, "sonar3-depth pier-b pier-a", None);
 
         assert_eq!(
             filtered[0].label, "test:1",
-            "digit/code anchors should prevent generic host mentions from winning"
+            "digit/code anchors should prevent generic pier mentions from winning"
         );
     }
 
@@ -7262,7 +7243,7 @@ mod tests {
                 76,
                 Some("user_msg"),
                 vec![
-                    "[10:00:00] user: spoko, ostatnio w podobny sposob poszlo duzo leak-acme-info"
+                    "[10:00:00] user: Czy w zestawie jest jeszcze jedna karta trim-sail-chart?"
                         .to_string(),
                 ],
             ),
@@ -7273,13 +7254,13 @@ mod tests {
                 60,
                 Some("agent_reply"),
                 vec![
-                    "[10:01:00] assistant: To jest to - acme leak plus deacme; leak-acme-info poszlo do public repo i trzeba zamknac incydent"
+                    "[10:01:00] assistant: Chodzi o ustawienie żagla przy bocznym wietrze. Odczytaj kąt z karty trim-sail-chart i przesuń zaczep na drugi otwór."
                         .to_string(),
                 ],
             ),
         ];
 
-        let filtered = apply_default_semantic_quality(pool, "acme-leak o co w tym chodzilo?", None);
+        let filtered = apply_default_semantic_quality(pool, "sail-trim gdzie szukać tabeli?", None);
 
         assert_eq!(
             filtered[0].label, "test:1",

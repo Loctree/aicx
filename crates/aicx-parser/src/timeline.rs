@@ -135,7 +135,7 @@ pub struct TimelineEntry {
     pub session_id: String,
     pub role: String,
     pub message: String,
-    /// Throne class of the turn this entry projects (W2-R1). `None` for
+    /// Frame classifier class of the turn this entry projects. `None` for
     /// entries that never went through the model (store chunks, importers,
     /// legacy archives); consumers then fall back to `frame_kind` + `role`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

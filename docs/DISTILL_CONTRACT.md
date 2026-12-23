@@ -1,27 +1,30 @@
-# Jak porównać wyniki ekstrakcji
+# Comparing session summaries
 
-Interfejs `AgentLaneDistiller` opisuje sposób, w jaki parser danego agenta
-wybiera sygnały z segmentu rozmowy. Uruchom `cargo test -p aicx --test tb_oracle_harness`
-w katalogu projektu, aby sprawdzić pola wspólne z pakietami referencyjnymi TB.
+An `AgentLaneDistiller` extracts structured signals from one provider's
+session segments. Run `cargo test -p aicx --test tb_oracle_harness` from the
+repository root to compare common metadata in the synthetic Transcript
+Builder (TB) examples. The harness checks the summary and index records.
+For selected providers it also compares them with AICX parser output.
+The distillation tests compare the extracted signals with separate golden files.
 
-## Mapowanie pól TB→aicx
+## TB to AICX field mapping
 
-| TB (`index_payload.v1` / `human.md`) | aicx (`src/extraction/distill`) | Uwagi |
+| TB (`index_payload.v1` / `human.md`) | AICX (`src/extraction/distill`) | Interpretation |
 |---|---|---|
-| `decision_candidates[]` | `SegmentDistillate::decision_candidates: Vec<DecisionCandidate>` | Kandydat, nie werdykt; `kind` to passthrough słownika TB. |
-| `gates[]` | `SegmentDistillate::gates: Vec<GateObservation>` | `GateOutcome::Unknown` ≠ pass; werdykt czytany z substratu, nie zgadywany. |
-| `open_questions[]` (`{kind, text, evidence_locator}`) | `SegmentDistillate::open_questions: Vec<OpenQuestion>` | Kształt itemu 1:1 z rekordu TB. |
-| `human.md` „Handoff Signals" (`signal:`) | `SegmentDistillate::handoff_signals: Vec<HandoffSignal>` | Typowo ostatni `assistant_final` segmentu. |
-| `agent_outcome` (`complete/partial/failed/unknown`) | `LaneOutcome::agent_outcome: AgentOutcome` | Default `Unknown` — upgrade tylko z dowodu. |
-| `ending` (np. `interrupted`) | `LaneOutcome::ending: Option<String>` | Passthrough słownika TB (tail observation). |
-| `evidence_locator` (`{segment_id, turn_idx}`) | `EvidenceLocator { segment_id, turn_idx, timestamp }` | Każde roszczenie destylatu ma lokator do substratu. |
-| `segment_id` | `SegmentDistillate::segment_id` (`Segment::segment_id`) | |
-| `agent` | `SegmentDistillate::agent: AgentKind` | Parserowy `AgentKind`, nie catalogowy. |
-| — | `SegmentDistillate::scope_status` | Kopiowany z `Segment`, nigdy przeliczany w destylacie. |
-| `schema` | `SegmentDistillate::schema = aicx.distill.segment_distillate.v1` | |
+| `decision_candidates[]` | `SegmentDistillate::decision_candidates` | Keep each candidate's kind. Confirm decisions against the source. |
+| `gates[]` | `SegmentDistillate::gates` | An unknown outcome provides no evidence of a pass. |
+| `open_questions[]` | `SegmentDistillate::open_questions` | Preserve kind, text and evidence location. |
+| Handoff signals in `human.md` | `SegmentDistillate::handoff_signals` | Usually the segment's final assistant reply. |
+| `agent_outcome` | `LaneOutcome::agent_outcome` | Defaults to `Unknown` until evidence supports a result. |
+| `ending` | `LaneOutcome::ending` | Optional description of the ending, such as an interruption. |
+| `evidence_locator` | `EvidenceLocator` | Contains the segment ID and optional turn index and timestamp. |
+| `segment_id` | `SegmentDistillate::segment_id` | Copied from the parser segment. |
+| `agent` | `SegmentDistillate::agent` | Uses the parser's `AgentKind`. |
+| — | `SegmentDistillate::scope_status` | Inherits the segment's scope classification. |
+| `schema` | `SegmentDistillate::schema` | `aicx.distill.segment_distillate.v1` |
 
-## Reguła append-only
+## Append-only rule
 
-Dodając obsługę kolejnego agenta, dopisz jego moduł i rejestrację.
-Zachowaj istniejące mapowania oraz znaczenie pól. Nową interpretację
-pola udokumentuj jako zmianę wersji schematu.
+To support a new provider, add its module and register its distiller.
+Preserve existing field mappings and meanings. Document a change in field
+semantics as a schema version change.

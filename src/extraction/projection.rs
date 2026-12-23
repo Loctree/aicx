@@ -1,14 +1,11 @@
 //! Output projection: the single place that decides what leaves the substrate.
 //!
-//! The throne (W1-T4) retains every classified frame, including full
+//! The frame classifier retains every classified frame, including full
 //! `ShellAction` results (`Retained { text, chars, hash }`). This module is
 //! the view over that substrate. Flags populate a [`ProjectionSpec`]; they
 //! never rewrite stored frames, extracts, or the index.
 //!
-//! W1-T6 was structure only; consumers attached in W2-T13. Since W2-R1 the
-//! model carries `FrameClass` on every throne-owned turn, and this module
-//! maps that class — not `role`/`frame_kind` strings — onto
-//! [`ProjectionKind`] (`ProjectionKind::from_frame_class`).
+//! Project each turn using [`ProjectionKind::from_frame_class`].
 
 /// Unbounded parent walk when `--lineage` is passed without a depth.
 pub const LINEAGE_UNBOUNDED: usize = usize::MAX;
@@ -17,8 +14,7 @@ pub const LINEAGE_UNBOUNDED: usize = usize::MAX;
 /// `extract --max-message-chars` default.
 pub const MAX_MESSAGE_CHARS_UNLIMITED: usize = 0;
 
-/// Invariant carried in the type so W2-T13 cannot "rediscover" it in a
-/// consumer. The contract document repeats the same sentence.
+/// Projection flags only change the rendered view.
 pub const FLAGS_NEVER_MUTATE_THE_SUBSTRATE: &str = "flags never mutate the substrate";
 
 /// Speaker axis. Independent of [`ProjectionKind`]: a `Human` kind can still
@@ -40,7 +36,7 @@ impl ProjectionRole {
     }
 }
 
-/// Throne-kind filter (Decision 1 + Decision 9). Tokens are the destination
+/// Frame classifier-kind filter. Tokens are the destination
 /// `--kind` vocabulary. Today's `search --frame-kind` maps through
 /// [`ProjectionKind::from_legacy_frame_kind`]; today's `search --kind`
 /// (conversations|plans|reports) is a **document class**, not this enum.
@@ -81,9 +77,9 @@ impl ProjectionKind {
         }
     }
 
-    /// The throne class → projection kind. Total: every `FrameClass` has
+    /// The frame classifier class → projection kind. Total: every `FrameClass` has
     /// exactly one kind. This is the mapping consumers use once the model
-    /// carries the class (W2-R1); the role/`frame_kind` bridge in
+    /// carries the class; the role/`frame_kind` bridge in
     /// `conversation.rs` is the fallback for class-less entries only.
     pub const fn from_frame_class(class: &aicx_parser::engine::FrameClass) -> Self {
         use aicx_parser::engine::FrameClass;
@@ -98,7 +94,7 @@ impl ProjectionKind {
         }
     }
 
-    /// Map the live `search --frame-kind` tokens onto the throne vocabulary.
+    /// Map the live `search --frame-kind` tokens onto the frame classifier vocabulary.
     pub fn from_legacy_frame_kind(token: &str) -> Option<Self> {
         match token {
             "user_msg" => Some(Self::Human),
@@ -110,13 +106,13 @@ impl ProjectionKind {
     }
 }
 
-/// Human transport channel (Decision 7): the throne's type, re-exported so
+/// Human transport channel: the frame classifier's type, re-exported so
 /// the projection speaks the same vocabulary as the substrate. `--dialog`
-/// reveals EchoBus/Queue as speech with their seals. (W2-R1 removed the
+/// reveals EchoBus/Queue as speech with their seals. (removed the
 /// local twin of this enum.)
 pub use aicx_parser::engine::HumanChannel;
 
-/// Who ran a shell action (Decision 5). Re-exported from the throne for the
+/// Who ran a shell action. Re-exported from the frame classifier for the
 /// same reason as [`HumanChannel`]: the projection must not own a second
 /// definition of an axis the substrate already decided.
 pub use aicx_parser::engine::ShellExecutor;

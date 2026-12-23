@@ -1,8 +1,7 @@
-//! Codex adapter differential and adversarial contract suite (C2).
+//! Codex adapter differential and adversarial contract suite.
 //!
-//! C5X owns registration in the shared adapter boundary. This test shadows the
-//! frozen boundary so the sealed Codex implementation can be verified without
-//! editing shared dispatch during the parallel wave.
+//! The test mirrors the adapter boundary to exercise parsing independently
+//! of shared dispatch.
 
 mod engine {
     pub use aicx_parser::engine::*;
@@ -919,16 +918,14 @@ fn codex_compaction_replay_is_hash_deduplicated_and_not_speech() {
     );
 }
 
-/// Agent exec / shell tool calls are the agent's shell actions (aicx-problems
-/// 2026-10-13: `--kind shell_action` returned only the operator's
-/// `<user_shell_command>` envelopes, none of the agent's runs). The output
-/// record is joined into the call's class by `call_id`, in any order.
+/// Classify both agent tool calls and user shell commands. Join results
+/// by `call_id` independently of delivery order.
 #[test]
 fn codex_agent_shell_calls_are_agent_shell_actions_with_output_joined() {
     use aicx_parser::engine::{FrameClass, ShellExecutor};
 
     let body = br#"{"timestamp":"2026-10-13T17:00:00Z","type":"session_meta","payload":{"id":"agent-shell","cwd":"/repo"}}
-{"timestamp":"2026-10-13T17:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"odpal testy"}]}}
+{"timestamp":"2026-10-13T17:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"policz skrzynki"}]}}
 {"timestamp":"2026-10-13T17:00:02Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"c1","arguments":"{\"cmd\":\"cargo test\",\"yield_time_ms\":1000}"}}
 {"timestamp":"2026-10-13T17:00:03Z","type":"response_item","payload":{"type":"function_call","name":"shell","call_id":"c2","arguments":"{\"command\":[\"bash\",\"-lc\",\"ls -la\"]}"}}
 {"timestamp":"2026-10-13T17:00:04Z","type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"c3","input":"const r = await tools.exec_command({cmd:\"git status\"});\ntext(r.output);"}}
