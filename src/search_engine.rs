@@ -2182,49 +2182,6 @@ fn is_search_benchmark_echo(line: &str) -> bool {
             && (lower.contains(" -p ") || lower.contains("`-p") || lower.contains("aicx")))
 }
 
-/// Three historical benchmark substrings contribute to the ranking contract.
-/// Compare folded byte windows so punctuation, spacing and longer identifiers
-/// behave exactly like `str::contains`. The byte sum skips most windows. Only
-/// the SHA-256 digest decides a match.
-struct BenchmarkMarker {
-    width: usize,
-    byte_sum: u32,
-    digest: &'static str,
-}
-
-impl BenchmarkMarker {
-    fn occurs_in(&self, text: &str) -> bool {
-        text.as_bytes().windows(self.width).any(|window| {
-            window.iter().map(|&b| u32::from(b)).sum::<u32>() == self.byte_sum
-                && aicx_parser::engine::sha256_hex(window) == self.digest
-        })
-    }
-}
-
-const BENCHMARK_SOURCE: BenchmarkMarker = BenchmarkMarker {
-    width: 8,
-    byte_sum: 863,
-    digest: "07af5ceac316a2e12ef3aa07e894fbbf46aad76da7347a95db558ba281597cdf",
-};
-const BENCHMARK_CASE: BenchmarkMarker = BenchmarkMarker {
-    width: 7,
-    byte_sum: 508,
-    digest: "7cc7539d6a9b3f33cafaafd399d1b79ae82f4752925664a5ed86eb9db651093e",
-};
-const BENCHMARK_COMPONENT: BenchmarkMarker = BenchmarkMarker {
-    width: 8,
-    byte_sum: 785,
-    digest: "97b7c71dc6b0d55cac3b0b51485774d6c85cac567e4cc1ec5db33bde25728342",
-};
-
-fn benchmark_case_matches(text: &str, case: &BenchmarkMarker, component: &BenchmarkMarker) -> bool {
-    case.occurs_in(text)
-        && (text.contains("routing")
-            || text.contains("arrows")
-            || text.contains("strza")
-            || component.occurs_in(text))
-}
-
 fn is_search_benchmark_context(result: &FuzzyResult) -> bool {
     if result
         .matched_lines
@@ -2243,8 +2200,6 @@ fn is_search_benchmark_context(result: &FuzzyResult) -> bool {
     ["latency", "golden", "right doc", "top doc", "warm search"]
         .iter()
         .any(|marker| text.contains(marker))
-        || BENCHMARK_SOURCE.occurs_in(&text)
-        || (aicx_project && benchmark_case_matches(&text, &BENCHMARK_CASE, &BENCHMARK_COMPONENT))
         || (text.contains("current")
             && (text.contains("rank")
                 || text.contains("ranking")
@@ -5123,30 +5078,6 @@ mod tests {
         rank_lexical_candidates("routing przesyłek półki", &mut results);
 
         assert_eq!(results[0].label, "answer", "{results:?}");
-    }
-
-    #[test]
-    fn benchmark_markers_match_substrings_but_reject_equal_byte_sums() {
-        let marker = BenchmarkMarker {
-            width: 4,
-            byte_sum: 425,
-            digest: "d0350a6064de840458ae346088ad3082824939283153ff87ded35684f120d1d8",
-        };
-        assert!(marker.occurs_in("łódź (sail)"));
-        assert!(marker.occurs_in("topsails"));
-        assert!(!marker.occurs_in("slai"));
-        assert!(!marker.occurs_in("sai"));
-
-        let case = BenchmarkMarker {
-            width: 7,
-            byte_sum: 512,
-            digest: "ebdc5ad816c5eee9a0fd63ee32ca74f3ab390c119401a3afc900af358ffb612f",
-        };
-        let matches = |line: &str| benchmark_case_matches(&normalize_query(line), &case, &marker);
-        assert!(matches("(D7-S-5c) routing"));
-        assert!(matches("D7-S-5c topsails"));
-        assert!(!matches("D7-S-5c tabs"));
-        assert!(!matches("D8-S-5c routing"));
     }
 
     #[test]

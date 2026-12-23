@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Search no longer ranks relevant notes lower just because they mention certain names or task IDs.
 - A successful index run clears previous dashboard errors, even when nothing
   changed. A failed refresh leaves a usable setup configured and shows how to retry.
 - Build index discovers sessions before indexing, including on the first run.
