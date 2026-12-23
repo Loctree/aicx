@@ -73,6 +73,7 @@ pub const DASHBOARD_URL: &str = "http://127.0.0.1:8044/";
 const SERVICE_ERROR_REL: &str = "state/service-install-error";
 const WHATS_NEW_OFFERED_REL: &str = "state/whats-new-offered";
 const WHATS_NEW_ACKED_REL: &str = "state/whats-new-acked";
+const INDEX_NOTICE_REL: &str = "state/onboarding-index-notice";
 const INDEX_ERROR_REL: &str = "state/onboarding-index-error";
 const REINDEX_UNIT_REL: &str = "Library/LaunchAgents/com.loctree.aicx.reindex.plist";
 
@@ -2204,15 +2205,23 @@ pub struct OnboardingIndex {
     pub catalog_sessions: usize,
     pub index_exists: bool,
     pub indexed_documents: usize,
-    /// Why the last onboarding build failed, when it did.
+    /// A failed build that leaves no usable index.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// A failed refresh leaves an existing, searchable index in place.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refresh_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 /// `GET /api/onboarding/state`.
 #[derive(Debug, Clone, Serialize)]
 pub struct OnboardingReadiness {
     pub survey_required: bool,
+    pub phrases_configured: bool,
+    pub embedder_configured: bool,
+    pub service_configured: bool,
     pub ready: bool,
     pub home_dir: String,
     pub phrases_path: String,
@@ -2242,11 +2251,18 @@ fn inspect_onboarding_readiness_in(
     port: u16,
     rebuilding: bool,
 ) -> OnboardingReadiness {
-    let survey_required = needs_full_survey(home);
+    let phrases_configured = !phrases_missing(home);
+    let backend = embedder_backend(home);
+    let service_configured = service_meets_contract(home);
+    let survey_required =
+        survey_required(!phrases_configured, backend.as_deref(), service_configured);
     let index = inspect_index(home);
     let services = inspect_services(home, user_home, port);
     OnboardingReadiness {
         survey_required,
+        phrases_configured,
+        embedder_configured: backend.is_some(),
+        service_configured,
         ready: !survey_required && index.catalog_exists && index.index_exists,
         home_dir: home.display().to_string(),
         phrases_path: home.join("intent_phrases.toml").display().to_string(),
@@ -2300,15 +2316,20 @@ fn is_source_file(kind: AgentKind, path: &Path) -> bool {
 
 /// Count session files under `roots`. Returns the count and whether a cap cut it.
 fn count_source_files(roots: &[PathBuf], kind: AgentKind) -> (usize, bool) {
+    walk_source_files(roots, kind, true)
+}
+
+fn walk_source_files(roots: &[PathBuf], kind: AgentKind, bounded: bool) -> (usize, bool) {
     let mut files = 0usize;
     let mut entries_seen = 0usize;
+    let mut depth_capped = false;
     let mut pending: Vec<(PathBuf, usize)> = roots.iter().map(|root| (root.clone(), 0)).collect();
     while let Some((dir, depth)) = pending.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
-            if files >= SOURCE_FILE_CAP || entries_seen >= SOURCE_ENTRY_CAP {
+            if bounded && (files >= SOURCE_FILE_CAP || entries_seen >= SOURCE_ENTRY_CAP) {
                 return (files, true);
             }
             entries_seen += 1;
@@ -2318,21 +2339,31 @@ fn count_source_files(roots: &[PathBuf], kind: AgentKind) -> (usize, bool) {
             };
             let path = entry.path();
             if file_type.is_dir() {
-                if depth < SOURCE_WALK_DEPTH {
+                if !bounded || depth < SOURCE_WALK_DEPTH {
                     pending.push((path, depth + 1));
+                } else {
+                    depth_capped = true;
                 }
             } else if file_type.is_file() && is_source_file(kind, &path) {
                 files += 1;
             }
         }
     }
-    (files, false)
+    (files, depth_capped)
 }
 
 fn inspect_sources(user_home: &Path) -> Vec<OnboardingSource> {
+    source_counts(user_home, true)
+}
+
+pub(crate) fn source_counts(user_home: &Path, bounded: bool) -> Vec<OnboardingSource> {
     let agent_row = |kind: AgentKind, label: &'static str| {
         let roots = kind.session_roots(user_home);
-        let (session_files, session_files_truncated) = count_source_files(&roots, kind);
+        let (session_files, session_files_truncated) = if bounded {
+            count_source_files(&roots, kind)
+        } else {
+            walk_source_files(&roots, kind, false)
+        };
         source_row(
             kind.as_str(),
             label,
@@ -2545,19 +2576,41 @@ fn count_catalog_rows(home: &Path) -> usize {
         .count()
 }
 
-/// Documents in the generation `CURRENT` points at, the one search reads.
-fn current_index_documents(home: &Path) -> usize {
-    let hybrid_root = home.join("indexed").join("_all").join("hybrid");
-    let manifest =
-        crate::vector_index::resolve_hybrid_generation_dir(&hybrid_root).join("manifest.json");
-    aicx_retrieve::Manifest::read_from_path(&manifest)
-        .map(|manifest| manifest.lexical_doc_count)
-        .unwrap_or(0)
+/// All writers, including successful no-op runs, settle earlier dashboard errors.
+/// Called under the index writer lock, never from a state read or dry run.
+pub(crate) fn index_succeeded(home: &Path) {
+    for marker in [INDEX_ERROR_REL, INDEX_NOTICE_REL] {
+        if let Err(error) = std::fs::remove_file(home.join(marker))
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(%error, marker, "could not clear the previous dashboard index status");
+        }
+    }
 }
 
 fn inspect_index(home: &Path) -> OnboardingIndex {
     let catalog_exists = crate::catalog::sessions_path_for(home).is_file();
-    let indexed_documents = current_index_documents(home);
+    let hybrid_root = home.join("indexed").join("_all").join("hybrid");
+    let manifest =
+        crate::vector_index::resolve_hybrid_generation_dir(&hybrid_root).join("manifest.json");
+    let indexed_documents = aicx_retrieve::Manifest::read_from_path(&manifest)
+        .map(|manifest| manifest.lexical_doc_count)
+        .unwrap_or(0);
+    let usable = catalog_exists && indexed_documents > 0;
+    // Older writers did not clear the error. Only a strictly newer published
+    // generation supersedes it when inspecting a home from before the upgrade.
+    let path = home.join(INDEX_ERROR_REL);
+    let modified = |file: &Path| std::fs::metadata(file).and_then(|m| m.modified()).ok();
+    let error = std::fs::read_to_string(&path)
+        .ok()
+        .filter(|_| {
+            indexed_documents == 0
+                || !matches!((modified(&manifest), modified(&path)),
+                (Some(published), Some(failed)) if published > failed)
+        })
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty());
+    let (last_error, refresh_error) = if usable { (None, error) } else { (error, None) };
     OnboardingIndex {
         catalog_exists,
         catalog_sessions: if catalog_exists {
@@ -2567,7 +2620,9 @@ fn inspect_index(home: &Path) -> OnboardingIndex {
         },
         index_exists: indexed_documents > 0,
         indexed_documents,
-        last_error: std::fs::read_to_string(home.join(INDEX_ERROR_REL))
+        last_error,
+        refresh_error,
+        notice: std::fs::read_to_string(home.join(INDEX_NOTICE_REL))
             .ok()
             .map(|text| text.trim().to_string())
             .filter(|text| !text.is_empty()),
@@ -3405,23 +3460,90 @@ fn apply_onboarding_request_in(
     })
 }
 
-/// Census, then build, in the order `aicx index` runs them. The build refuses an
-/// empty catalog, and a first run has no catalog yet.
-fn build_initial_index(home: &Path, user_home: &Path) -> Result<()> {
+/// Both dashboard actions run the census under the same writer reservation.
+fn refresh_dashboard_catalog(home: &Path, user_home: &Path) -> Result<()> {
     let total_sessions = if crate::catalog::sessions_path_for(home).is_file() {
         let cutoff = SystemTime::now()
             .checked_sub(INDEX_CENSUS_WINDOW)
             .and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok())
             .map_or(0, |since| since.as_nanos());
-        crate::catalog::refresh_hot(home, user_home, cutoff)?.total_sessions
+        crate::catalog::refresh_hot_for_index(home, user_home, cutoff)?.total_sessions
     } else {
         crate::catalog::rebuild_with_progress(home, user_home, |_| {})?.total_sessions
     };
     anyhow::ensure!(
         total_sessions > 0,
-        "no agent sessions were found on this machine yet"
+        "No agent session files found. Check the directories listed in Sources."
     );
-    let _lock = crate::locks::acquire_exclusive(crate::locks::lance_lock_path()?)?;
+    Ok(())
+}
+
+/// Only an absent local model allows a lexical refresh. Leave partial caches,
+/// load errors and configured HTTP providers to the normal semantic builder.
+#[cfg(feature = "native-embedder")]
+fn missing_model_notice() -> Option<String> {
+    use crate::embedder::{BackendPreference, EmbeddingConfig};
+    use aicx_embeddings::hf_cache::{HfCacheMiss, find_snapshot_with_file_verbose};
+
+    let config = EmbeddingConfig::from_env();
+    match config.backend {
+        BackendPreference::Gguf => {}
+        BackendPreference::Auto if config.cloud.is_none() => {}
+        _ => return None,
+    }
+    let model = config.resolved_model();
+    if let Some(path) = config.model_path {
+        return (path.try_exists().ok() == Some(false)).then(|| format!(
+            "The local model is missing. Restore {} at the configured path or update AICX_EMBEDDER_PATH, then retry Build index.",
+            model.filename
+        ));
+    }
+    match find_snapshot_with_file_verbose(&model.repo, &model.filename) {
+        Err(HfCacheMiss::NotPresent) => Some(format!(
+            "The local model is missing. Run `hf download {} {}` and retry Build index.",
+            model.repo, model.filename
+        )),
+        _ => None,
+    }
+}
+
+pub(crate) fn build_dashboard_index(home: &Path) -> Result<()> {
+    let user_home = crate::source_path::discovery_home().context("No source home directory")?;
+    refresh_dashboard_catalog(home, &user_home)?;
+    #[cfg(feature = "native-embedder")]
+    let missing = missing_model_notice();
+    #[cfg(not(feature = "native-embedder"))]
+    let missing: Option<String> = None;
+
+    // A hybrid generation requires a vector for every lexical session. Stop
+    // before publication if new sessions cannot meet that contract.
+    let preserve = missing.is_some() && crate::vector_index::current_has_semantic_index();
+    if !preserve {
+        crate::source_index::build_with_reporter(
+            home,
+            &[],
+            false,
+            false,
+            missing.is_none(),
+            crate::progress::select_reporter(true),
+        )?;
+    }
+    if let Some(hint) = missing {
+        let outcome = if preserve {
+            "Kept the existing semantic index. Neither keyword nor semantic search was refreshed. New sessions are not indexed."
+        } else {
+            "Keyword index available. Semantic search is unavailable."
+        };
+        let notice = crate::redact::redact_secrets(&format!("{outcome} {hint}"));
+        write_state_line(home, INDEX_NOTICE_REL, &notice)?;
+    }
+    Ok(())
+}
+
+fn build_initial_index(home: &Path, user_home: &Path) -> Result<()> {
+    refresh_dashboard_catalog(home, user_home)?;
+    // The publisher acquires lance.lock itself. Holding it here would make
+    // this worker wait for its own non-reentrant lock.
     crate::source_index::build_with_reporter(
         home,
         &[],
@@ -3436,12 +3558,17 @@ fn build_initial_index(home: &Path, user_home: &Path) -> Result<()> {
 /// The lexical build an onboarding save asks for. It runs after the HTTP
 /// response has gone, so a failure is left where the state endpoint can show it.
 pub fn run_onboarding_index_job(home: &Path) {
-    let _ = std::fs::remove_file(home.join(INDEX_ERROR_REL));
-    let outcome = crate::os_user_home()
-        .context("No home directory")
-        .and_then(|user_home| build_initial_index(home, &user_home));
-    if let Err(error) = outcome {
-        tracing::error!(%error, "onboarding index build failed");
+    track_index_result(home, || {
+        crate::source_path::discovery_home()
+            .context("No source home directory")
+            .and_then(|user_home| build_initial_index(home, &user_home))
+    });
+}
+
+pub(crate) fn track_index_result(home: &Path, build: impl FnOnce() -> Result<()>) {
+    if let Err(error) = build() {
+        let _ = std::fs::remove_file(home.join(INDEX_NOTICE_REL));
+        tracing::error!(%error, "dashboard index build failed");
         let detail = clamp_chars(
             &crate::redact::redact_secrets(&format!("{error:#}")),
             INDEX_ERROR_CHAR_CAP,

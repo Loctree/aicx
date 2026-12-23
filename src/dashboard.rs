@@ -298,21 +298,25 @@ pub fn render_server_shell_html(title: &str) -> String {
     render_server_shell_html_for(title, false, true)
 }
 
-/// Include the optional onboarding card as hidden markup until authenticated status arrives.
+/// Keep the setup hint hidden until authenticated readiness arrives.
 pub fn render_server_shell_html_for(title: &str, _local_open: bool, show_survey: bool) -> String {
     let title = crate::redact::redact_secrets(title);
     let access_line = r#"<p class="meta"><span id="ctx-access">Bearer token required</span> · <a href="/auth">Sign in</a></p>"#;
     let onboarding_card = if show_survey {
-        r#"          <details class="studio-card" id="ctx-onboarding" hidden>
-            <summary>Start here</summary>
-            <p class="meta">Type the phrases you actually use, one per line. Save stores them on this machine. If the background service is missing, Save installs it.</p>
-            <label class="meta" for="ctx-onboarding-phrases">Phrases you type, one per line</label>
-            <textarea id="ctx-onboarding-phrases" rows="4" spellcheck="false" placeholder="I want this&#10;do not ship that"></textarea>
-            <button id="ctx-onboarding-save" type="button">Save</button>
-            <button id="ctx-open-onboarding-studio" type="button">Open Full Onboarding Studio</button>
-            <p id="ctx-onboarding-status" class="meta" role="status" aria-live="polite"></p>
-          </details>
+        r#"          <p class="setup-hint" id="ctx-onboarding" hidden>
+            <span id="ctx-setup-missing"></span>
+            <a id="ctx-open-onboarding-studio" href='#setup'>Open wizard</a>
+          </p>
 "#
+    } else {
+        ""
+    };
+    let service_save = if show_survey {
+        r#"<details hidden>
+              <summary>Start here</summary>
+              <p class="meta">Type the phrases you actually use in the fields above. Save stores them on this machine and installs the MCP service if the background service is missing.</p>
+              <button id="ctx-onboarding-save" type="button" disabled>Save</button>
+            </details>"#
     } else {
         ""
     };
@@ -406,11 +410,11 @@ pub fn render_server_shell_html_for(title: &str, _local_open: bool, show_survey:
             <button id="ctx-phrases-save" type="button">Save phrases</button>
             <p id="ctx-phrases-status" class="meta"></p>
           </details>
-          <div class="studio-card studio-index">
-            <button id="ctx-index" type="button">Build index</button>
-            <p id="ctx-index-status" class="meta"></p>
-          </div>
         </section>
+      </div>
+      <div class="studio-card studio-index">
+        <button id="ctx-index" type="button">Build index</button>
+        <p id="ctx-index-status" class="meta" role="status"></p>
       </div>
     </aside>
 
@@ -443,97 +447,111 @@ pub fn render_server_shell_html_for(title: &str, _local_open: bool, show_survey:
       </section>
       <div class="main-body">
         <section class="onboarding-studio" id="ctx-onboarding-studio" aria-labelledby="ctx-ob-title" hidden>
-          <header class="ob-welcome">
-            <p class="eyebrow">Your sessions, made searchable</p>
-            <h1 id="ctx-ob-title" tabindex="-1">AICX First-Run Onboarding Studio</h1>
-            <p>Find your agent history, see the intentions it already contains, and build your searchable corpus.</p>
-            <p id="ctx-ob-status" class="meta" role="status" aria-live="polite">Loading setup from this machine…</p>
-            <button id="ctx-ob-retry" type="button">Refresh setup status</button>
-          </header>
-          <div class="ob-grid">
-            <article class="ob-pillar-card" id="ctx-ob-sources" aria-labelledby="ctx-ob-sources-title">
-              <p class="eyebrow">Pillar 1</p>
-              <h2 id="ctx-ob-sources-title">Detected Agent Sources &amp; Corpus</h2>
-              <p>Directories and session file counts discovered on this machine. Missing sources stay visible so you can see what AICX looked for.</p>
-              <p class="meta">AICX_HOME: <code id="ctx-ob-home">Checking…</code></p>
-              <ul id="ctx-ob-source-list" class="ob-source-list"></ul>
-            </article>
-            <article class="ob-pillar-card ob-wide" id="ctx-ob-phrases" aria-labelledby="ctx-ob-phrases-title">
-              <p class="eyebrow">Pillar 2</p>
-              <h2 id="ctx-ob-phrases-title">Intent Phrases &amp; Will Declarations</h2>
-              <p>The universal Polish + English dictionary is active out of the box. These matches come from your own sessions on disk.</p>
-              <p id="ctx-ob-discovery-status" class="meta" role="status" aria-live="polite">Reading real session samples…</p>
-              <ul id="ctx-ob-matched-samples" class="ob-sample-list"></ul>
-              <button id="ctx-ob-discover-phrases" type="button">Discover from my sessions</button>
-              <p class="meta">Click a discovered opener to add it to the suggested category below, then save your personal phrases.</p>
-              <div id="ctx-ob-candidates" class="ob-chips" aria-label="Discovered phrase openers"></div>
-              <p class="meta">Personal phrase file: <code id="ctx-ob-phrases-path">Checking…</code>. Add one phrase per line; built-in phrases remain active.</p>
-              <div class="ob-fields">
-                <label for="ctx-ob-intent-keywords">Intent keywords<textarea id="ctx-ob-intent-keywords" rows="3" spellcheck="false"></textarea></label>
-                <label for="ctx-ob-task-heads">Task action heads<textarea id="ctx-ob-task-heads" rows="3" spellcheck="false"></textarea></label>
-                <label for="ctx-ob-decision-policy">Decisions &amp; policy<textarea id="ctx-ob-decision-policy" rows="3" spellcheck="false"></textarea></label>
-                <label for="ctx-ob-requirement-markers">Requirement markers<textarea id="ctx-ob-requirement-markers" rows="3" spellcheck="false"></textarea></label>
-                <label for="ctx-ob-question-markers">Question markers<textarea id="ctx-ob-question-markers" rows="3" spellcheck="false"></textarea></label>
-              </div>
-              <button id="ctx-ob-save-phrases" type="button" disabled>Save personal phrases</button>
-              <p id="ctx-ob-phrase-status" class="meta" role="status" aria-live="polite"></p>
-              <label for="ctx-ob-preview-input">Test phrases on sample lines<textarea id="ctx-ob-preview-input" rows="3" placeholder="Paste your own sample lines here"></textarea></label>
-              <p class="meta">Preview uses the active dictionary. Save personal phrases first to test your additions.</p>
-              <button id="ctx-ob-preview-btn" type="button">Test phrases on sample lines</button>
-              <ul id="ctx-ob-preview-results" class="ob-sample-list" aria-live="polite"></ul>
-            </article>
-            <article class="ob-pillar-card" id="ctx-ob-embedder" aria-labelledby="ctx-ob-embedder-title">
-              <p class="eyebrow">Pillar 3</p>
-              <h2 id="ctx-ob-embedder-title">Search &amp; Embedder Configuration</h2>
-              <p>Tantivy BM25 lexical search works immediately after indexing, with zero model downloads. Dense embeddings add semantic search.</p>
-              <label for="ctx-ob-backend">Dense embedding mode<select id="ctx-ob-backend">
-                <option value="auto">Auto — try local GGUF, fallback to lexical</option>
-                <option value="gguf">Local GGUF via llama.cpp — on this machine</option>
-                <option value="cloud">Cloud / HTTP — OpenAI-compatible endpoint</option>
-              </select></label>
-              <div id="ctx-ob-local-fields">
-                <label for="ctx-ob-profile">Local profile<select id="ctx-ob-profile">
-                  <option value="base">0.6B · 1024d · ~397 MB — fast daily default</option>
-                  <option value="dev">1.7B Q4_K_M · 2048d · ~1.1 GB</option>
-                  <option value="premium">1.7B Q6_K · 2048d · ~1.4 GB</option>
-                  <option value="large">4B Q4_K_M · 2560d · ~2.5 GB</option>
-                  <option value="max">8B Q4_K_M · 4096d · ~4.9 GB — max local</option>
-                </select></label>
-                <p id="ctx-ob-model-status" class="meta"></p>
-              </div>
-              <div id="ctx-ob-cloud-fields" hidden>
-                <p class="meta">OpenAI / Voyage / Ollama / LM Studio. HTTP mode sends text to your configured endpoint.</p>
-                <label for="ctx-ob-cloud-url">Endpoint URL<input id="ctx-ob-cloud-url" type="url" placeholder="https://api.openai.com/v1/embeddings" /></label>
-                <label for="ctx-ob-cloud-model">Model<input id="ctx-ob-cloud-model" type="text" placeholder="text-embedding-3-small" /></label>
-                <label for="ctx-ob-cloud-key-env">API key environment variable name<input id="ctx-ob-cloud-key-env" type="text" placeholder="OPENAI_API_KEY" autocomplete="off" /></label>
-                <p id="ctx-ob-key-status" class="ob-status">Checking environment</p>
-                <p class="meta">Enter the variable name only. AICX reads the key from its server environment.</p>
-              </div>
-              <p class="meta">Config: <code id="ctx-ob-config-path">Checking…</code></p>
-            </article>
-            <article class="ob-pillar-card" id="ctx-ob-services" aria-labelledby="ctx-ob-services-title">
-              <p class="eyebrow">Pillar 4</p>
-              <h2 id="ctx-ob-services-title">Runtime Services &amp; MCP Client Wiring</h2>
-              <p><code>com.loctree.aicx.mcp</code> · <code id="ctx-ob-mcp-address">127.0.0.1:8044</code> <span id="ctx-ob-mcp-status" class="ob-status">Checking</span></p>
-              <p><code>com.loctree.aicx.reindex</code> <span id="ctx-ob-reindex-status" class="ob-status">Checking</span></p>
-              <label class="ob-check"><input id="ctx-ob-install-services" type="checkbox" checked />Ensure MCP background service is installed</label>
-              <label class="ob-check"><input id="ctx-ob-install-reindex" type="checkbox" checked />Install the background reindex schedule</label>
-              <p class="meta">Select detected clients to wire AICX in their MCP configuration.</p>
-              <div id="ctx-ob-mcp-clients" class="ob-client-list"></div>
-            </article>
-            <article class="ob-pillar-card ob-wide" id="ctx-ob-finish" aria-labelledby="ctx-ob-finish-title">
-              <p class="eyebrow">Pillar 5</p>
-              <h2 id="ctx-ob-finish-title">Materialize Catalog &amp; Index</h2>
-              <div class="ob-counts">
-                <p><strong id="ctx-ob-catalog-count">—</strong> catalog sessions</p>
-                <p><strong id="ctx-ob-index-count">—</strong> indexed documents</p>
-              </div>
-              <p>Save your choices and build the initial index from your discovered sessions.</p>
-              <button id="ctx-ob-complete-btn" class="ob-primary" type="button" disabled>Complete Setup &amp; Build Index</button>
-              <progress id="ctx-ob-progress" aria-label="Building catalog and index" hidden></progress>
-              <p id="ctx-ob-finish-status" class="meta" role="status" aria-live="polite">Load setup status before continuing.</p>
-            </article>
+          <div id="ctx-ob-summary" hidden>
+            Setup complete · <span id="ctx-ob-total"></span> indexed documents ·
+            <a href='#setup/sources'>Open wizard</a>
+            <button type="button" id="ctx-ob-continuity">Continue to Continuity</button>
           </div>
+          <p class="meta" id="ctx-ob-index-notice" role="status" hidden></p>
+          <header class="ob-welcome">
+            <button id="ctx-ob-retry" type="button">Refresh setup status</button>
+            <h1 id="ctx-ob-title" tabindex="-1">Setup</h1>
+            <p id="ctx-ob-status" class="meta" role="status">Loading setup from this machine…</p>
+          </header>
+          <div class="ob-tabs" role="tablist" aria-label="Setup steps" hidden>
+            <button type="button" role="tab" id="tab-sources" aria-controls="ctx-ob-sources">1 · Sources <span class="ob-status"></span></button>
+            <button type="button" role="tab" id="tab-phrases" aria-controls="ctx-ob-phrases">2 · Phrases <span class="ob-status"></span></button>
+            <button type="button" role="tab" id="tab-search" aria-controls="ctx-ob-embedder">3 · Search <span class="ob-status"></span></button>
+            <button type="button" role="tab" id="tab-services" aria-controls="ctx-ob-services">4 · Services <span class="ob-status"></span></button>
+            <button type="button" role="tab" id="tab-index" aria-controls="ctx-ob-finish">5 · Index <span class="ob-status"></span></button>
+          </div>
+          <article class="ob-pillar-card" id="ctx-ob-sources" role="tabpanel" tabindex="0" hidden>
+            <h2 id="ctx-ob-sources-title">Detected Agent Sources &amp; Corpus</h2>
+            <p>Directories and session file counts discovered on this machine. Missing sources stay visible so you can see what AICX looked for.</p>
+            <p class="meta">AICX_HOME: <code id="ctx-ob-home">Checking…</code></p>
+            <ul id="ctx-ob-source-list" class="ob-source-list"></ul>
+          </article>
+          <article class="ob-pillar-card" id="ctx-ob-phrases" role="tabpanel" tabindex="0" hidden>
+            <h2 id="ctx-ob-phrases-title">Intent Phrases &amp; Will Declarations</h2>
+            <p>The universal Polish + English dictionary is active out of the box. These matches come from your own sessions on disk.</p>
+            <p id="ctx-ob-discovery-status" class="meta" role="status" aria-live="polite">Reading real session samples…</p>
+            <details><summary>Session matches and suggested phrases</summary>
+            <ul id="ctx-ob-matched-samples" class="ob-sample-list"></ul>
+            <button id="ctx-ob-discover-phrases" type="button">Discover from my sessions</button>
+            <p class="meta">Click a discovered opener to add it to the suggested category below, then save your personal phrases.</p>
+            <div id="ctx-ob-candidates" class="ob-chips" aria-label="Discovered phrase openers"></div>
+            </details>
+            <p class="meta">Personal phrase file: <code id="ctx-ob-phrases-path">Checking…</code>. Add one phrase per line; built-in phrases remain active.</p>
+            <div class="ob-fields">
+              <label for="ctx-ob-intent-keywords">Intent keywords<textarea id="ctx-ob-intent-keywords" rows="2" spellcheck="false"></textarea></label>
+              <label for="ctx-ob-task-heads">Task action heads<textarea id="ctx-ob-task-heads" rows="2" spellcheck="false"></textarea></label>
+              <label for="ctx-ob-decision-policy">Decisions &amp; policy<textarea id="ctx-ob-decision-policy" rows="2" spellcheck="false"></textarea></label>
+              <label for="ctx-ob-requirement-markers">Requirement markers<textarea id="ctx-ob-requirement-markers" rows="2" spellcheck="false"></textarea></label>
+              <label for="ctx-ob-question-markers">Question markers<textarea id="ctx-ob-question-markers" rows="2" spellcheck="false"></textarea></label>
+            </div>
+            <button id="ctx-ob-save-phrases" type="button" disabled>Save personal phrases</button>
+            {service_save}
+            <p id="ctx-ob-phrase-status" class="meta" role="status" aria-live="polite"></p>
+            <details><summary>Test phrases on sample lines</summary>
+            <label for="ctx-ob-preview-input">Test phrases on sample lines<textarea id="ctx-ob-preview-input" rows="3" placeholder="Paste your own sample lines here"></textarea></label>
+            <p class="meta">Preview uses the active dictionary. Save personal phrases first to test your additions.</p>
+            <button id="ctx-ob-preview-btn" type="button">Test phrases on sample lines</button>
+            <ul id="ctx-ob-preview-results" class="ob-sample-list" aria-live="polite"></ul>
+            </details>
+          </article>
+          <article class="ob-pillar-card" id="ctx-ob-embedder" role="tabpanel" tabindex="0" hidden>
+            <h2 id="ctx-ob-embedder-title">Search &amp; Embedder Configuration</h2>
+            <p>Tantivy BM25 lexical search works immediately after indexing, with zero model downloads. Dense embeddings add semantic search.</p>
+            <label for="ctx-ob-backend">Dense embedding mode<select id="ctx-ob-backend">
+              <option value="auto">Auto — try local GGUF, fallback to lexical</option>
+              <option value="gguf">Local GGUF via llama.cpp — on this machine</option>
+              <option value="cloud">Cloud / HTTP — OpenAI-compatible endpoint</option>
+            </select></label>
+            <div id="ctx-ob-local-fields">
+              <label for="ctx-ob-profile">Local profile<select id="ctx-ob-profile">
+                <option value="base">0.6B · 1024d · ~397 MB — fast daily default</option>
+                <option value="dev">1.7B Q4_K_M · 2048d · ~1.1 GB</option>
+                <option value="premium">1.7B Q6_K · 2048d · ~1.4 GB</option>
+                <option value="large">4B Q4_K_M · 2560d · ~2.5 GB</option>
+                <option value="max">8B Q4_K_M · 4096d · ~4.9 GB — max local</option>
+              </select></label>
+              <p id="ctx-ob-model-status" class="meta"></p>
+            </div>
+            <div id="ctx-ob-cloud-fields" hidden>
+              <p class="meta">OpenAI / Voyage / Ollama / LM Studio. HTTP mode sends text to your configured endpoint.</p>
+              <label for="ctx-ob-cloud-url">Endpoint URL<input id="ctx-ob-cloud-url" type="url" placeholder="https://api.openai.com/v1/embeddings" /></label>
+              <label for="ctx-ob-cloud-model">Model<input id="ctx-ob-cloud-model" type="text" placeholder="text-embedding-3-small" /></label>
+              <label for="ctx-ob-cloud-key-env">API key environment variable name<input id="ctx-ob-cloud-key-env" type="text" placeholder="OPENAI_API_KEY" autocomplete="off" /></label>
+              <p id="ctx-ob-key-status" class="ob-status">Checking environment</p>
+              <p class="meta">Enter the variable name only. AICX reads the key from its server environment.</p>
+            </div>
+            <p class="meta">Config: <code id="ctx-ob-config-path">Checking…</code></p>
+          </article>
+          <article class="ob-pillar-card" id="ctx-ob-services" role="tabpanel" tabindex="0" hidden>
+            <h2 id="ctx-ob-services-title">Runtime Services &amp; MCP Client Wiring</h2>
+            <p><code>com.loctree.aicx.mcp</code> · <code id="ctx-ob-mcp-address">127.0.0.1:8044</code> <span id="ctx-ob-mcp-status" class="ob-status">Checking</span></p>
+            <p><code>com.loctree.aicx.reindex</code> <span id="ctx-ob-reindex-status" class="ob-status">Checking</span></p>
+            <label class="ob-check"><input id="ctx-ob-install-services" type="checkbox" checked />Ensure MCP background service is installed</label>
+            <label class="ob-check"><input id="ctx-ob-install-reindex" type="checkbox" checked />Install the background reindex schedule</label>
+            <p class="meta">Select detected clients to wire AICX in their MCP configuration.</p>
+            <div id="ctx-ob-mcp-clients" class="ob-client-list"></div>
+          </article>
+          <article class="ob-pillar-card" id="ctx-ob-finish" role="tabpanel" tabindex="0" hidden>
+            <h2 id="ctx-ob-finish-title">Materialize Catalog &amp; Index</h2>
+            <div class="ob-counts">
+              <p><strong id="ctx-ob-catalog-count">—</strong> catalog sessions</p>
+              <p><strong id="ctx-ob-index-count">—</strong> indexed documents</p>
+            </div>
+            <p>Save your choices and build the initial index from your discovered sessions.</p>
+            <button id="ctx-ob-complete-btn" class="ob-primary" type="button" disabled>Complete Setup &amp; Build Index</button>
+            <progress id="ctx-ob-progress" aria-label="Building catalog and index" hidden></progress>
+            <p id="ctx-ob-finish-status" class="meta" role="status" aria-live="polite">Load setup status before continuing.</p>
+          </article>
+          <footer class="ob-nav" hidden>
+            <button id="ctx-ob-back" type="button">Back</button>
+            <span class="meta" id="ctx-ob-position"></span>
+            <button id="ctx-ob-next" class="ob-primary" type="button">Next</button>
+          </footer>
         </section>
         <section class="layout" id="ctx-layout">
           <aside class="list-pane">

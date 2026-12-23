@@ -624,6 +624,14 @@ fn live_delta_with_generation(
     if let Some(hit) = load_live_delta(home, user_home, cutoff_unix_ns) {
         return Ok(hit);
     }
+    scan_live_delta(home, user_home, cutoff_unix_ns)
+}
+
+fn scan_live_delta(
+    home: &Path,
+    user_home: &Path,
+    cutoff_unix_ns: u128,
+) -> Result<(u64, LiveDelta)> {
     let delta = live_delta_uncached(home, user_home, cutoff_unix_ns)?;
     let generation = LIVE_DELTA_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     store_live_delta(LiveDeltaCache {
@@ -877,6 +885,28 @@ pub fn refresh_hot(
     user_home: &Path,
     cutoff_unix_ns: u128,
 ) -> Result<HotRefreshReport> {
+    refresh_hot_using(home, user_home, || {
+        live_delta_with_generation(home, user_home, cutoff_unix_ns)
+    })
+}
+
+/// An explicit dashboard build must include sessions created since the last
+/// scan, even if a recent search populated the process cache seconds ago.
+pub(crate) fn refresh_hot_for_index(
+    home: &Path,
+    user_home: &Path,
+    cutoff_unix_ns: u128,
+) -> Result<HotRefreshReport> {
+    refresh_hot_using(home, user_home, || {
+        scan_live_delta(home, user_home, cutoff_unix_ns)
+    })
+}
+
+fn refresh_hot_using(
+    home: &Path,
+    user_home: &Path,
+    scan: impl FnOnce() -> Result<(u64, LiveDelta)>,
+) -> Result<HotRefreshReport> {
     let started = Instant::now();
     let catalog_path = sessions_path_for(home);
     if !catalog_path.is_file() {
@@ -902,7 +932,7 @@ pub fn refresh_hot(
     // memo. After a durable write the cached delta must not still advertise
     // those rows as unadmitted — the catalog now holds them — but the scan
     // itself stays valid for the rest of the TTL.
-    let (generation, delta) = live_delta_with_generation(home, user_home, cutoff_unix_ns)?;
+    let (generation, delta) = scan()?;
     let scanned_live_sessions = delta.live_sessions;
     let changed_sessions = delta.changed.len();
     let admitted_sessions = delta.unadmitted.len();

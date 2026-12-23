@@ -92,21 +92,22 @@ pub(super) async fn post_index(
         return response;
     }
     let home = state.config.aicx_home.clone();
-    if spawn_index_operation(state, move || {
-        let reporter = crate::progress::select_reporter(true);
-        if let Err(error) =
-            crate::source_index::build_with_reporter(&home, &[], false, false, true, reporter)
-        {
-            tracing::error!(%error, "dashboard index build failed");
-        }
+    if let Err((status, detail)) = start_index(state, move || {
+        crate::onboarding::track_index_result(&home, || {
+            crate::onboarding::build_dashboard_index(&home)
+        });
     })
-    .is_none()
+    .await
     {
         return (
-            StatusCode::CONFLICT,
+            status,
             redacted_json(JsonError {
-                error: "operation_in_progress",
-                detail: "A dashboard scan or index build is already in progress.".to_string(),
+                error: if status == StatusCode::CONFLICT {
+                    "operation_in_progress"
+                } else {
+                    "index_failed"
+                },
+                detail,
             }),
         )
             .into_response();
@@ -119,6 +120,45 @@ pub(super) async fn post_index(
         }),
     )
         .into_response()
+}
+
+/// Acknowledge only once the blocking worker holds both the dashboard
+/// reservation and the same writer lock used by CLI maintenance.
+async fn start_index(
+    state: Arc<DashboardServerState>,
+    build: impl FnOnce() + Send + 'static,
+) -> Result<(), (StatusCode, String)> {
+    let home = state.config.aicx_home.clone();
+    let (started, result) = tokio::sync::oneshot::channel();
+    spawn_index_operation(state, move || {
+        let _writer = match crate::locks::try_index_writer(&home) {
+            Ok(lock) => lock,
+            Err(error) => {
+                let detail = error.to_string();
+                let status = if error.kind() == std::io::ErrorKind::WouldBlock {
+                    StatusCode::CONFLICT
+                } else {
+                    StatusCode::INTERNAL_SERVER_ERROR
+                };
+                let _ = started.send(Err((status, detail)));
+                return;
+            }
+        };
+        let _ = started.send(Ok(()));
+        build();
+    })
+    .ok_or_else(|| {
+        (
+            StatusCode::CONFLICT,
+            "A dashboard scan or index build is already in progress.".to_string(),
+        )
+    })?;
+    result.await.unwrap_or_else(|_| {
+        Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Index worker stopped before startup.".to_string(),
+        ))
+    })
 }
 
 struct IndexOperationGuard(Arc<DashboardServerState>);
@@ -164,7 +204,25 @@ pub(super) async fn get_auth_page(
     sign_in_page("Sign in", login, "")
 }
 
-/// The six onboarding pillars, read from this machine.
+/// Only the Sources tab requests the full walk. Keep concurrent scans bounded.
+pub(super) async fn get_source_counts(State(state): State<Arc<DashboardServerState>>) -> Response {
+    static WALK: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let Ok(permit) = WALK.try_acquire() else {
+        return (StatusCode::TOO_MANY_REQUESTS, "Source scan in progress").into_response();
+    };
+    let user_home = crate::os_user_home().unwrap_or_else(|| state.config.aicx_home.clone());
+    match tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        crate::onboarding::source_counts(&user_home, false)
+    })
+    .await
+    {
+        Ok(rows) => redacted_json(rows).into_response(),
+        Err(err) => inspection_failed(err),
+    }
+}
+
+/// The onboarding pillars, read from this machine.
 pub(super) async fn get_onboarding_state(
     State(state): State<Arc<DashboardServerState>>,
 ) -> Response {
@@ -340,12 +398,13 @@ pub(super) async fn post_onboarding(
             warnings.push("index not started: no session files on this machine yet".to_string());
         } else {
             let home = state.config.aicx_home.clone();
-            index_started = spawn_index_operation(state.clone(), move || {
+            match start_index(state.clone(), move || {
                 crate::onboarding::run_onboarding_index_job(&home);
             })
-            .is_some();
-            if !index_started {
-                warnings.push("index not started: a build is already running".to_string());
+            .await
+            {
+                Ok(()) => index_started = true,
+                Err((_, detail)) => warnings.push(format!("index not started: {detail}")),
             }
         }
     }
@@ -623,6 +682,19 @@ pub(super) async fn handoff_page(
             return Some(sign_in_page("Checking session…", &login, CHECK_SESSION));
         }
         StatusCode::NO_CONTENT
+    } else if request
+        .headers()
+        .get("sec-fetch-site")
+        .is_some_and(|site| site == "none")
+        && !state
+            .session_secret
+            .signed_in(&state.config.auth, request.headers())
+    {
+        // A direct localhost redirect still reports "none", but Chromium can
+        // withhold the listener's Strict cookie. Let the same-origin request
+        // to handoff check it before deciding whether to launch.
+        let script = WAIT_SCRIPT.replace("/*before-wait*/", CHECK_LOCAL);
+        return Some(sign_in_page("Checking session…", LOGIN_FORM_HTML, &script));
     } else {
         handoff(state, request).await
     };
@@ -783,10 +855,28 @@ const CHECK_SESSION: &str = r#"<script>
 })();
 </script>"#;
 
+const CHECK_LOCAL: &str = r#"
+  try {
+    const local = await fetch("/api/auth/local", {
+      mode: "same-origin", credentials: "same-origin", cache: "no-store",
+      redirect: "error", signal: AbortSignal.timeout(5000)
+    });
+    if (local.status === 204) return openDashboard();
+    if (local.status !== 202) throw new Error();
+    document.querySelector("h1").textContent = "Opening AICX in your browser…";
+  } catch {
+    document.querySelector("h1").textContent = "Could not open AICX automatically. Sign in with a token.";
+    section.hidden = false;
+    return;
+  }
+"#;
+
 const WAIT_SCRIPT: &str = r#"<script>
 (async () => {
   const section = document.querySelector("section");
   if (!section.hidden) return;
+  const openDashboard = () => location.replace(location.pathname === "/" ? "/" + location.search : "/");
+  /*before-wait*/
   const timer = setTimeout(() => {
     document.querySelector("h1").textContent = "No sign-in reached this browser within 10 seconds. Sign in with a token.";
     section.hidden = false;
@@ -797,7 +887,7 @@ const WAIT_SCRIPT: &str = r#"<script>
       const session = await fetch("/api/auth/session", { credentials: "same-origin", cache: "no-store" });
       if (session.ok) {
         clearTimeout(timer);
-        location.replace(location.pathname === "/" ? "/" + location.search : "/");
+        openDashboard();
         return;
       }
     } catch { /* Keep waiting until the deadline. */ }
