@@ -550,6 +550,26 @@ impl SourceAllowlist {
         &self.roots
     }
 
+    /// Distinguish deletion under a source root from denied access, a broken
+    /// link or a path that the operator no longer allows.
+    pub(crate) fn missing_under_root(&self, path: &Path) -> bool {
+        if reject_traversal(path).is_err() {
+            return false;
+        }
+        for ancestor in path.ancestors() {
+            match ancestor.symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Ok(_) if ancestor != path => {
+                    return ancestor.canonicalize().is_ok_and(|parent| {
+                        parent.is_dir() && self.contains(&parent).unwrap_or(false)
+                    });
+                }
+                _ => return false,
+            }
+        }
+        false
+    }
+
     /// Canonicalize `candidate`, require a regular file, and prove containment
     /// under one approved root. Rejects `..` components, missing paths, non-files,
     /// and symlink escapes that land outside the allowlist.

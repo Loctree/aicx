@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- A cataloged session that grew before deletion stays searchable from its verified extract. A returning source replaces the saved text.
+
 - A complete final record needs no newline. Unchanged sessions with malformed records keep partial coverage without forcing another build. First use waits for a stable session when only a torn tail is available.
 
 - Cleanup checks that recovery indexes open and match their document counts. It retires abandoned write files and continues past damaged generations.

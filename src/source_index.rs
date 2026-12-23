@@ -1412,10 +1412,14 @@ pub fn build_with_mode(
                 continue;
             }
 
-            // True incremental: reuse a prior extract only when the source
-            // fingerprint (path + size + mtime) still matches and extract bytes
-            // have not been tampered with.
-            let ledger_has_current_contract = prior_state
+            // A full rescan can reread live sources, but the verified extract
+            // may be the only copy left for a deleted catalog session.
+            let ledger = if observed.0 {
+                &prior_state
+            } else {
+                &carry_ledger
+            };
+            let ledger_has_current_contract = ledger
                 .sessions
                 .get(&session_key)
                 .is_some_and(maintenance_record_reusable);
@@ -1424,7 +1428,7 @@ pub fn build_with_mode(
                 .then(|| {
                     reusable_record(
                         entry,
-                        &prior_state,
+                        ledger,
                         &session_key,
                         &source_allow,
                         &repo_path_ignore_fingerprint,
@@ -4529,10 +4533,16 @@ fn live_source_matches_record(
                 || live.physical_identity == record.source_physical_identity)
             && live.bundle_fingerprint == record.source_bundle_fingerprint
     } else {
-        // Unreadable path: fall back to catalog-admitted fields only.
-        entry.source_len == Some(record.source_len)
-            && entry.source_mtime_ns == Some(record.source_mtime_ns)
-            && entry.source_bundle_fingerprint == record.source_bundle_fingerprint
+        // The catalog can predate an append that was already indexed.
+        // For a confirmed deletion, durable_record checked the path, policy
+        // and scope. cached_chunk still verifies the actual extract checksum.
+        // The absent observation in the digest forces a reread on reappearance.
+        entry.project == record.project
+            && source_allow.missing_under_root(Path::new(&entry.source_path))
+            && (!record.source_physical_identity.is_empty()
+                || (entry.source_len == Some(record.source_len)
+                    && entry.source_mtime_ns == Some(record.source_mtime_ns)
+                    && entry.source_bundle_fingerprint == record.source_bundle_fingerprint))
     }
 }
 
