@@ -3,14 +3,13 @@
 Status: harness contract. Normative field ownership is imported from
 [`PARSER_NORMATIVE_CONTRACT.md`](PARSER_NORMATIVE_CONTRACT.md) and
 `tests/parser_oracle/normative_fields.toml`; this document does not redefine
-that matrix. The comparison remains unverified
-until it records the exact contract revision and the matrix passes.
+that matrix.
 
 ## Ownership and source of truth
 
-- The contract defines field classification, raw-unit taxonomy, parse-status semantics,
+- The normative matrix defines field classification, raw-unit taxonomy, parse-status semantics,
   usage semantics, and `evidence_event_id`.
-- The test harness owns fixtures, differential comparison, performance measurement, changed
+- The test harness covers fixtures, differential comparison, performance measurement, changed
   file enforcement, and the legacy-deletion guard.
 - Transcript Builder is a development oracle. It is neither a runtime
   dependency nor AICX's production schema.
@@ -59,7 +58,7 @@ Visible completeness is orthogonal to inaccessible or unsupported boundaries:
 - `unsupported_visible_event`: a visible raw unit is preserved as unsupported
   and requires a warning/boundary.
 
-The exact truth table belongs to the contract. The differential harness compares it as
+The exact truth table is in the normative contract. The differential harness compares it as
 normative data rather than translating it into Transcript Builder's historical
 `clean|complete_with_warnings|partial|failed` axis.
 
@@ -70,8 +69,8 @@ reasoning/cache token components, reported cost and currency, timestamp or
 span, and `snapshot|delta|cumulative` semantics. Missing values remain unknown,
 never fabricated as zero.
 
-The parser emits `evidence_event_id` for source events. The store later emits
-`store_revision`; the downstream overlay owns persistent `intent_id`, mutable
+The parser emits `evidence_event_id` for source events. The store emits
+`store_revision`; the intent overlay owns persistent `intent_id`, mutable
 `content_hash`, and `overlay_revision`. Attribution changes cannot mutate
 `store_revision`. Event identity cannot embed absolute paths or use a mutable
 whole-file hash as its only input.

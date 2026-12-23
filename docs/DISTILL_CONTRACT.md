@@ -1,30 +1,10 @@
-# Distill contract — per-agent lane distillation
+# Jak porównać wyniki ekstrakcji
 
-Status: Frozen contract for agent-specific distillation. Rust
-surface: `src/extraction/distill/mod.rs` (trait `AgentLaneDistiller` + types).
-Differential oracle: `tests/tb_oracle_harness.rs` on the frozen TB package in
-`tests/fixtures/tb_oracle/_shared/`.
-
-Ta warstwa jest **projekcją** nad `SessionModel` — obowiązują oba istniejące
-kontrakty:
-
-- `OUTPUT_PROJECTION_CONTRACT.md` — destylat jest widokiem/overlayem; nigdy
-  drugim reduktorem substratu. Distiller czyta model, niczego nie mutuje.
-- `PARSER_NORMATIVE_CONTRACT.md` (C0A §1.1) — żadne pole heurystyczne nie
-  wchodzi do canonical fingerprint. Destylat żyje w całości poza kernelem
-  (`crates/aicx-parser` pozostaje nietknięty).
-
-Kluczowa reguła dla sesji mieszanych:
-**brief per segment** dla `scope_status=mixed_candidate` — outcomes
-nigdy nie są uśredniane między workstreamami. Stąd jednostką destylatu jest
-`SegmentDistillate` (jeden per segment), a `AgentLaneDistiller::distill_segment`
-przyjmuje `&SessionModel` + `&Segment`.
+Interfejs `AgentLaneDistiller` opisuje sposób, w jaki parser danego agenta
+wybiera sygnały z segmentu rozmowy. Uruchom `cargo test -p aicx --test tb_oracle_harness`
+w katalogu projektu, aby sprawdzić pola wspólne z pakietami referencyjnymi TB.
 
 ## Mapowanie pól TB→aicx
-
-Portujemy **reguły i nazwy pól** ze schematu TB `transcript_builder.index_payload.v1`
-(+ sekcje `human.md`), nie kod Pythona. TB pozostaje wyrocznią różnicową w
-testach, nigdy zależnością runtime.
 
 | TB (`index_payload.v1` / `human.md`) | aicx (`src/extraction/distill`) | Uwagi |
 |---|---|---|
@@ -40,39 +20,8 @@ testach, nigdy zależnością runtime.
 | — | `SegmentDistillate::scope_status` | Kopiowany z `Segment`, nigdy przeliczany w destylacie. |
 | `schema` | `SegmentDistillate::schema = aicx.distill.segment_distillate.v1` | |
 
-Pola TB pozostają **poza** bieżącym zakresem kontraktu:
-`deliverables`, `deliverable_evidence`, `topics`, `entities`, `footprint`,
-`recall_value`, `quality_flags`, `freshness_contract` — nie są częścią
-zamrożonego kontraktu lane'ów.
+## Reguła append-only
 
-## Pola wspólne wyroczni (harness)
-
-`tests/tb_oracle_harness.rs` diffuje zbiór pól, które obie strony znają o tej
-samej sesji: `agent`, `map_id`, `cwd`, `branch`, `source_sha256`
-(znormalizowany bez prefiksu `sha256:`), `segments` (liczność). Test sprawdza
-loader + diff na wewnętrznej spójności pakietu TB (human.md vs
-index_payload.jsonl) w obu kierunkach (zieleń przy zgodzie, czerwień przy
-rozstrojonym polu); kolejny test wpina stronę aicx w to samo `diff_common_fields`.
-
-## Rejestr lane'ów
-
-`LaneRegistry` mapuje `AgentKind → Box<dyn AgentLaneDistiller>`. Rejestr jest
-fail-open na pustkę: agent bez zarejestrowanego lane'a dostaje `GenericLane`,
-który zwraca `SegmentDistillate::empty` (puste wektory, `AgentOutcome::Unknown`)
-— pusta odpowiedź jest uczciwa, panic nie jest.
-
-## Reguła append-only (`src/extraction/distill/mod.rs`)
-
-Zasady rozszerzania wspólnego modułu:
-
-1. **Re-read przed edycją** — plik czytasz bezpośrednio przed każdą zmianą i
-   adaptujesz się do cudzych dopisków; nigdy ich nie rewertujesz.
-2. **Tylko append w strefach oznaczonych do rozszerzania**: jedna linia
-   `pub mod <agent>_lane;` na dole pliku oraz jedna linia
-   `registry.register(Box::new(...))` w `LaneRegistry::with_default_lanes`.
-3. **Zero zmian w zamrożonym kontrakcie** — trait, typy destylatu i sygnatury
-   stref append stanowią część kontraktu.
-4. Implementacja lane'a żyje we własnym pliku `src/extraction/distill/<agent>_lane.rs`
-   — wspólny `mod.rs` dostaje wyłącznie rejestrację.
-
-_𝚅𝚒𝚋𝚎𝚌𝚛𝚊𝚏𝚝𝚎𝚍. with AI Agents by Vetcoders (c)2024-2026 LibraxisAI_
+Dodając obsługę kolejnego agenta, dopisz jego moduł i rejestrację.
+Zachowaj istniejące mapowania oraz znaczenie pól. Nową interpretację
+pola udokumentuj jako zmianę wersji schematu.

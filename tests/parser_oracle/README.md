@@ -1,6 +1,6 @@
 # Parser differential oracle
 
-This directory is C0's executable oracle surface. It compares declared parser
+This directory is the parser comparison harness. It compares declared parser
 truth, not whole Transcript Builder records.
 
 Run the harness:
@@ -23,7 +23,7 @@ golden. Any command failure or exact/heuristic field mismatch fails the gate.
 
 `exact_fields` are compared recursively and fail with the first field path.
 `[[case.heuristic_assertions]]` entries are semantic predicates; they are not
-byte snapshots. C0A's `normative_fields.toml` remains the ownership authority.
+byte snapshots. The `normative_fields.toml` remains the ownership authority.
 This harness may consume it but must not change it.
 
 Fixtures are small synthetic sessions. The private benchmark rollout is used

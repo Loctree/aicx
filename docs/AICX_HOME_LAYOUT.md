@@ -57,7 +57,7 @@ retrieval stop instead of admitting unfiltered content.
 ```
 # ~/.aicx/.aicxignore
 ~/Repozytoria/moje_prywatne
-/Volumes/secret/client-side
+/data/example/excluded
 ```
 
 ## Validated conversation reuse

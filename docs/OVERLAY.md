@@ -11,16 +11,16 @@ evidence to Loctree structural anchors. The published document schema is
 |---------|--------|
 | Contract `loctree.overlay.intent.v1` | **Live** — path/symbol targets, attributions, supersede chain |
 | Path target grain | Path (+ optional additive `start_line`/`end_line`; anchors are path-grain today) |
-| C6 `canonical-projection-v1` **write** mill | **Retired** — `write_canonical_projection_at` fails closed |
+| legacy projection `canonical-projection-v1` **write** path | **Retired** — `write_canonical_projection_at` fails closed |
 | Overlay **primary feed** | **Catalog typed intents** (`catalog-v1` → frozen `intent1:` evidence refs) |
-| Overlay **fallback feed** | Residual C6 fixtures only (tests / legacy materialization) |
+| Overlay **fallback feed** | Residual legacy projection fixtures only (tests / legacy materialization) |
 | Live operator path | `aicx catalog rebuild` → `aicx intents -p <owner/repo>` → `aicx overlay --repo` |
-| `aicx ingest` | Operator-md / loct-context-pack only — **not** session→C6 |
+| `aicx ingest` | Operator-md / loct-context-pack only — **not** session→legacy projection |
 
 There is **no** palette command named `canonical ingest`. Fail-closed errors
 from `aicx overlay` must not invent one.
 
-When neither catalog intents nor residual C6 fixtures match the exact
+When neither catalog intents nor residual legacy projection fixtures match the exact
 `owner/repo` identity, `aicx overlay --repo <path>` exits with a message that
 names the real recovery path. That is correct fail-closed behavior.
 
@@ -98,7 +98,7 @@ bytes and catalog identity are unchanged.
 - Bare `repo` values and cross-owner matches fail closed. Checkout paths are
   never used to guess an owner.
 - Eligible claims are catalog typed intents (frozen `intent1:` evidence refs) or
-  residual C6 cards with frozen `evidence_event_id`s. Catalog-admitted sessions
+  residual legacy projection cards with frozen `evidence_event_id`s. Catalog-admitted sessions
   are read through the existing allowlisted conversation parser to derive those
   intents; arbitrary raw sessions or rendered Markdown are never a fallback
   feed. The cache does not change this admission boundary.
@@ -132,8 +132,8 @@ For the catalog feed, the current admitted claims are authoritative: claims
 absent after source changes, removal, or ignore-policy changes cannot remain
 in the new overlay merely because the side index once held them. Surviving
 claims retain their IDs and embeddings while their provenance fields follow
-the current feed. Switching to a residual C6 fallback retires catalog-origin
-claims rather than carrying them into the fallback document; C6-to-C6 append
+the current feed. Switching to a residual legacy projection fallback retires catalog-origin
+claims rather than carrying them into the fallback document; legacy projection-to-legacy projection append
 behavior is unchanged.
 
 Catalog revisions now bind the entire materialized feed, including provenance
@@ -213,18 +213,3 @@ a count of catalog-admitted source parses. Use the new counters to verify the
 performance contract. Regression coverage is in `tests/overlay_cache_cli.rs`
 and the private cache unit tests; CLI fixtures own their AICX home and do not
 contact an embedding provider.
-
-## Open cuts (post extract-era feed)
-
-Highest-leverage unfinished work:
-
-1. Raise path target grain from path-only to path+line-range when Loctree
-   anchors gain span identity, and consume that grain in loctree `find`
-   (literal-boost step 4 — consumer cut, not this emitter).
-2. Attribution quality on catalog-era theses vs residual C6 cards — catalog
-   summaries are noisier; may need tighter distill / confidence gates without
-   re-opening raw sessions.
-
-Overlay code is gated by the application feature. It does not add dependencies
-or symbols to the `loctree-consumer` slim read-core, and consumers do not need a
-coordinated change to continue reading AICX core APIs or existing v1 overlays.

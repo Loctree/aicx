@@ -1,13 +1,7 @@
-# AICX Parser Normative Contract (v1)
+# AICX parser contract (v1)
 
-Status: **frozen**.
-Consumers: engine kernel, session catalog, agent
-adapters, store projection, CLI projections, compact-recall
-consumer and the intent overlay.
-
-This document is the smallest complete contract the Rust kernel and every
-adapter must implement. It is the reference the kernel must use **before** freezing
-`SessionModel` or `AgentAdapter`. Machine-readable truth lives next to it:
+Use this specification to implement an adapter and verify its raw events,
+status and source locations. The test inputs and field rules are in
 
 - `tests/parser_oracle/normative_fields.toml` — donor field ownership matrix
 - `tests/parser_oracle/raw_unit_taxonomy.toml` — per-agent raw-unit taxonomy
@@ -225,7 +219,7 @@ invalid events the checker must reject.
 ## 5. `evidence_event_id` — stable source-event identity (derivation v1, frozen)
 
 Every classified raw unit carries an `evidence_event_id`. This is the
-producer-side identity later consumed by the intent overlay
+producer-side identity used by the intent overlay
 (`refs[].evidence_event_id`).
 
 ### 5.1 Derivation
@@ -262,56 +256,3 @@ Fixtures: `identity_base.jsonl` → `identity_append.jsonl` (append) and
 `tests/fixtures/parser_engine/contract/`.
 
 ---
-
-## 6. Overlay compatibility
-
-Exact ownership — no party may emit another party's identity:
-
-| Identity | Producer | Consumers | Rule |
-|---|---|---|---|
-| `evidence_event_id` | **parser (this contract)** | store cards, intent `refs[]` | derivation v1 above; frozen here |
-| `store_revision` | **store projection** | intent overlay, Loctree overlay | describes the canonical source corpus only; **attribution algorithm versions can never alter `store_revision`** |
-| `intent_id` | **intent overlay** | overlay consumers | persistent cluster identity, assigned at first cluster creation, never recomputed from content |
-| `content_hash` | **intent overlay** | overlay consumers | hash of the current intent distillate; changes on merge/append |
-| `overlay_revision` | **intent overlay** | Loctree | changes with store_revision, anchor catalog, or attribution/dedup/model/threshold version |
-
-The parser must not invent `intent_id`, `content_hash`, or `overlay_revision`.
-Consumers use the contract’s frozen `evidence_event_id` derivation. They
-begin only after the transplant audits are green.
-
----
-
-## 7. Direct-file extraction — bounded consumer contract
-
-Direct-file extraction (`aicx extract <agent> --file <path> --conversation`)
-is a **first-class bounded consumer contract**, the surface used by the shared
-compact-recall hook.
-
-Invariants:
-
-1. Once a path is supplied, the engine **may not discover or scan the corpus**:
-   no catalog walk, no sibling globbing, no store read. Work is proportional to
-   the supplied file's bytes only.
-2. The path is validated (open/path-safety, max-unit-size) and parsed as
-   exactly one `SourceHandle`.
-3. Extraction is a pure read/projection: no store, index, or cache mutation.
-4. Output is deterministic for identical bytes + adapter version + config.
-
----
-
-## 8. Kernel requirements
-
-The engine kernel must:
-
-1. Intake **this exact contract commit** before freezing `SessionModel` or the
-   sealed `AgentAdapter` trait.
-2. Build the canonical fingerprint from `normative` fields only
-   (`normative_fields.toml` is the machine truth; the checker is the gate).
-3. Implement visible completeness + boundary flags (§3) instead of the donor
-   `parse_status` enum, with the §3.3 truth table as validator rules.
-4. Carry typed `UsageEvent` (§4) and `evidence_event_id` derivation v1 (§5)
-   in the model; add a Rust `normative_contract` test in `aicx-parser` that
-   consumes these TOML/fixture files so `cargo test -p aicx-parser
-   normative_contract` stops being vacuous.
-5. Keep heuristic donor surfaces (intent/title/outcome/dispatch signals) out
-   of the kernel; they belong to projections and the intent overlay.
