@@ -10,6 +10,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Dashboard Setup now guides you through five keyboard-accessible tabs with
   progress badges and direct links. Sources marks capped counts while fetching
   totals. Setup and Build index share failure details and retry guidance.
+- Direct local dashboard visits open a one-time sign-in link in the server
+  user's default browser. Local `localhost` visits first redirect to the
+  server's numeric loopback address, where the link also opens. Remote
+  and headless clients can sign in with a token.
+  Sessions expire after 30 days and renew on use after 15 days. They survive
+  restarts unless the server cannot store a private session key. In that case
+  the server warns once and asks you to sign in again after restart.
+
+## [0.17.5] - 2026-12-22
+
+### Upgrade
+
+- **Breaking MCP change** ([#124](https://github.com/Loctree/aicx/pull/124), 919c34f).
+  In `aicx_search`, `since` is the inclusive lower bound and `until` is the
+  inclusive upper bound. Replace `since: "2026-12-21"` with `date: "2026-12-21"`
+  to keep selecting one day.
+- The v5 privacy policy fingerprint is unchanged from 0.17.4. No migration
+  is needed for a current v5 index. For older v4 indexes, run `aicx index --semantic`.
 
 ### Fixed
 
@@ -30,17 +48,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- Direct loopback browsers sign in to the dashboard automatically. Sessions
-  survive server restarts and browser closure for 30 days. Remote and proxied
-  browsers still need to sign in.
-
 - Search reports coverage for the generation that returned the results.
   Large session files are processed incrementally ([#124](https://github.com/Loctree/aicx/pull/124)).
 
-- **BREAKING** for MCP `aicx_search` clients using `since: "YYYY-MM-DD"`.
-  The value is now an inclusive lower date bound, matching CLI `aicx search
-  --since`. Use `date: "YYYY-MM-DD"` to select one day or combine `since`
-  with `until` for a closed range.
+- CLI and MCP search distinguish zero matches from skipped, partial or
+  deferred coverage. Streaming keeps sessions searchable past the 64 MiB
+  full-parse threshold and lets `utterances` read beyond 32 MiB.
+- [#127](https://github.com/Loctree/aicx/pull/127) reports reasons for
+  deferred CURRENT sources in doctor and search. Scheduled maintenance
+  retries deferred sources. Unknown session ends are bounded by the UTC
+  day of the served generation’s `build_completed_at`.
 
 ## [0.17.4] - 2026-12-22
 

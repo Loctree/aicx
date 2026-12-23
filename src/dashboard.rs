@@ -311,6 +311,15 @@ pub fn render_server_shell_html_for(title: &str, _local_open: bool, show_survey:
     } else {
         ""
     };
+    let service_save = if show_survey {
+        r#"<details hidden>
+              <summary>Start here</summary>
+              <p class="meta">Type the phrases you actually use in the fields above. Save stores them on this machine and installs the MCP service if the background service is missing.</p>
+              <button id="ctx-onboarding-save" type="button" disabled>Save</button>
+            </details>"#
+    } else {
+        ""
+    };
     format!(
         r##"<!doctype html>
 <html lang="en">
@@ -480,7 +489,7 @@ pub fn render_server_shell_html_for(title: &str, _local_open: bool, show_survey:
               <label for="ctx-ob-question-markers">Question markers<textarea id="ctx-ob-question-markers" rows="2" spellcheck="false"></textarea></label>
             </div>
             <button id="ctx-ob-save-phrases" type="button" disabled>Save personal phrases</button>
-            <button id="ctx-ob-save-with-service" type="button" disabled hidden>Save phrases and install MCP service</button>
+            {service_save}
             <p id="ctx-ob-phrase-status" class="meta" role="status" aria-live="polite"></p>
             <details><summary>Test phrases on sample lines</summary>
             <label for="ctx-ob-preview-input">Test phrases on sample lines<textarea id="ctx-ob-preview-input" rows="3" placeholder="Paste your own sample lines here"></textarea></label>
