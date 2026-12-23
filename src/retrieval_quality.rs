@@ -582,7 +582,7 @@ mod tests {
         let mut expected = result_with_text("The map implementation is in loctree/aicx");
         expected.project = "loctree/aicx".into();
         let mut generic = result_with_text("A generic Loctree discussion");
-        generic.project = "sampleorg/leaf-pane".into();
+        generic.project = "sampleorg/depot-log".into();
         let config = QualityConfig {
             reranker: Setting::Disabled,
             decision: Setting::Disabled,

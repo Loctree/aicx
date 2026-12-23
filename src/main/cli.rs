@@ -526,7 +526,7 @@ pub(crate) enum SessionsCommand {
         #[arg(long, default_value = "table")]
         format: String,
 
-        /// Alias for `--format json` (leaf-pane / plugin assimilation).
+        /// Alias for `--format json` (plugin integration).
         #[arg(short = 'j', long)]
         json: bool,
     },
@@ -540,7 +540,7 @@ pub(crate) enum SessionsCommand {
         #[arg(long, default_value = "markdown")]
         format: String,
 
-        /// Alias for `--format json` (leaf-pane / plugin assimilation).
+        /// Alias for `--format json` (plugin integration).
         #[arg(short = 'j', long)]
         json: bool,
     },
@@ -1586,7 +1586,7 @@ pub(crate) enum Commands {
 
     /// Interactive daily-driver entrypoint for catalog, extracts, index, and doctor.
     ///
-    /// Start directly in Search for leaf-pane / plugin assimilation:
+    /// Start directly in Search for plugin integration:
     /// `aicx wizard --view search --query "…" [--project p] [--agent a]`.
     /// Missing index is a banner inside the TUI — never a stdin prompt.
     #[command(display_order = 9)]

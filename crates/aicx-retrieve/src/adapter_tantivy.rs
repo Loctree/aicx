@@ -2400,14 +2400,14 @@ mod swap_tests {
                     "Unrelated session preamble.",
                     "Acceptance: aicx search 'routing przesyłek półki' must be fast.",
                     "## assistant",
-                    "The durable answer is that routing strzałek taby landed in T3-A-2b.",
+                    "Use D7-S-5c to find the depot log under routing przesyłek półki.",
                     "Unrelated footer.",
                 ]
                 .join("\n"),
                 metadata: serde_json::json!({
                     "agent": "codex",
                     "date": "2026-07-22",
-                    "project": "sampleorg/leaf-pane",
+                    "project": "sampleorg/depot-log",
                 }),
             }])
             .unwrap();
@@ -2425,7 +2425,7 @@ mod swap_tests {
             .unwrap();
         let snippets = &snippets["session-1"];
         assert!(
-            snippets.iter().any(|line| line.contains("T3-A-2b")),
+            snippets.iter().any(|line| line.contains("D7-S-5c")),
             "snippet must come from the matched body region: {snippets:?}"
         );
     }
@@ -2486,13 +2486,13 @@ mod swap_tests {
                 ChunkRef {
                     id: "reordered".to_string(),
                     source_path: "/sessions/reordered.md".to_string(),
-                    text: "leaf-pane has many notes; arrows are elsewhere".to_string(),
+                    text: "depot-log tracks incoming and outgoing parcels".to_string(),
                     metadata: serde_json::json!({}),
                 },
                 ChunkRef {
                     id: "exact".to_string(),
                     source_path: "/sessions/exact.md".to_string(),
-                    text: "The operator searched for arrows leaf-pane.".to_string(),
+                    text: "The operator searched for parcels depot-log.".to_string(),
                     metadata: serde_json::json!({}),
                 },
             ])
@@ -2500,7 +2500,7 @@ mod swap_tests {
 
         let hits = adapter
             .query(&LexicalQuery {
-                text: "arrows leaf-pane".to_string(),
+                text: "parcels depot-log".to_string(),
                 limit: 2,
                 filters: FilterSet::default(),
             })
@@ -2925,13 +2925,13 @@ mod swap_tests {
     #[test]
     fn query_context_silences_search_command_echoes() {
         let body = [
-            "seedbook to znajduje [Seedbook search 'arrows leaf-pane']",
+            "Próba magazynu [Seedbook search 'parcels depot-log']",
             "unrelated release paragraph",
-            "Golden queries: `aicx search 'arrows leaf-pane'` 0.056 s",
+            "Golden queries: `aicx search 'parcels depot-log'` 0.056 s",
         ]
         .join("\n");
 
-        let lines = query_context_lines(&body, "arrows leaf-pane");
+        let lines = query_context_lines(&body, "parcels depot-log");
 
         assert!(
             lines.is_empty(),
@@ -2952,12 +2952,12 @@ mod swap_tests {
 
     #[test]
     fn query_context_does_not_expand_into_a_rejected_search_echo() {
-        let body = "Decision: arrows leaf-pane must use the chosen routing contract. Run aicx search 'arrows leaf-pane' for acceptance.";
-        let lines = query_context_lines(body, "arrows leaf-pane");
+        let body = "Decision: parcels depot-log must use the chosen routing contract. Run aicx search 'parcels depot-log' for acceptance.";
+        let lines = query_context_lines(body, "parcels depot-log");
         assert!(lines.join("\n").contains("routing contract"));
         assert!(!lines.join("\n").contains("aicx search"));
         assert!(
-            !excerpt_is_echo_only(body, "arrows leaf-pane"),
+            !excerpt_is_echo_only(body, "parcels depot-log"),
             "a decision sharing the command's line is not an echo-only body"
         );
     }
@@ -3036,19 +3036,19 @@ mod swap_tests {
     #[test]
     fn evidence_tri_gate_requires_decision_language_and_a_concrete_subject() {
         assert_eq!(
-            classify_lexical_evidence("T3-A-2b must own arrow routing for the leaf-pane top tabs."),
+            classify_lexical_evidence(
+                "D7-S-5c must handle parcel routing for the depot loading docks."
+            ),
             LexicalEvidenceClass::SubjectDecision
         );
         assert_eq!(
             classify_lexical_evidence(
-                "Decision: T3-A-2b must own arrow routing for the leaf-pane top tabs."
+                "Decision: D7-S-5c must handle parcel routing for the depot loading docks."
             ),
             LexicalEvidenceClass::ExplicitInvariant
         );
         assert_eq!(
-            classify_lexical_evidence(
-                "I am checking T3-A-2b arrow routing in the current index now."
-            ),
+            classify_lexical_evidence("I am checking parcel routing for depot D7-S-5c now."),
             LexicalEvidenceClass::Noise
         );
         assert_eq!(
@@ -3098,17 +3098,17 @@ mod swap_tests {
         let body = [
             "<user_info>",
             "OS Version: macOS 26.0",
-            "I am checking T3-A-2b routing strzałek in the current index.",
-            "Decision: T3-A-2b must own routing strzałek for the top tabs.",
-            "Acceptance: `aicx search 'routing strzałek'` must return T3-A-2b.",
+            "I am checking the routing przesyłek queue at D7-S-5c.",
+            "Decision: D7-S-5c must handle routing przesyłek for the depot shelves.",
+            "Acceptance: `aicx search 'routing przesyłek'` must return D7-S-5c.",
         ]
         .join("\n");
 
-        let lines = query_context_lines(&body, "T3-A-2b routing strzałek");
+        let lines = query_context_lines(&body, "D7-S-5c routing przesyłek");
 
         assert_eq!(
             lines,
-            vec!["Decision: T3-A-2b must own routing strzałek for the top tabs."]
+            vec!["Decision: D7-S-5c must handle routing przesyłek for the depot shelves."]
         );
     }
 
