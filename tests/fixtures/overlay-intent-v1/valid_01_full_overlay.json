@@ -11,7 +11,7 @@
       "intent_id": "int1:aaaa111122223333",
       "content_hash": "ch1:11ee11ee11ee11ee11ee11ee11ee11ee11ee11ee11ee11ee11ee11ee11ee11ee",
       "target": { "kind": "repo" },
-      "thesis": "Force-feed pełnej struktury na starcie; on-demand zakazany dla warstwy bazowej.",
+      "thesis": "Na początku zmiany czytnik pobiera wszystkie numery regałów z katalogu magazynu.",
       "status": "current",
       "authority": "operator_confirmed",
       "verification_status": "verified",
@@ -34,7 +34,7 @@
         "signature_hash": "sig1:0123456789abcdef",
         "anchor_id": "anc1:feed0123abcd4567"
       },
-      "thesis": "Single-flight lock na cache-bucket przy równoległych skanach zastępuje per-plik atomic write.",
+      "thesis": "Dla każdego regału jedna osoba aktualizuje stan, a pozostałe odczytują ostatni zapis.",
       "status": "current",
       "authority": "agent_derived",
       "verification_status": "unverified",
@@ -76,7 +76,7 @@
         "path": "loctree-rs/src/snapshot.rs",
         "language": "rust"
       },
-      "thesis": "Per-plik atomic write uznany za wystarczający dla cache snapshotu.",
+      "thesis": "Kartę regału można zastąpić jednym zapisem po zakończeniu liczenia.",
       "status": "superseded",
       "authority": "agent_derived",
       "verification_status": "verified",
@@ -107,7 +107,7 @@
       "match_kind": "lexical",
       "confidence": 0.41,
       "evidence_ref": "chunk:d9100591-0011",
-      "reason": "lexical-only match below delivery threshold; kept payload-only per Doctrine 7"
+      "reason": "Dwa regały mają taki sam skrót, a zapis dostawy nie wskazuje alejki."
     }
   ]
 }

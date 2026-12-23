@@ -15,7 +15,7 @@
         "path": "loctree-rs/src/snapshot.rs",
         "language": "rust"
       },
-      "thesis": "Per-plik atomic write uznany za wystarczający dla cache snapshotu.",
+      "thesis": "Kartę regału można zastąpić jednym zapisem po zakończeniu liczenia.",
       "status": "superseded",
       "authority": "agent_derived",
       "verification_status": "verified",
@@ -48,7 +48,7 @@
         "signature_hash": "sig1:0123456789abcdef",
         "anchor_id": "anc1:feed0123abcd4567"
       },
-      "thesis": "Single-flight lock na cache-bucket przy równoległych skanach zastępuje per-plik atomic write; obejmuje też watch mode.",
+      "thesis": "Dla każdego regału jedna osoba aktualizuje stan. Po pięciu minutach blokada wygasa i można wznowić liczenie.",
       "status": "current",
       "authority": "agent_derived",
       "verification_status": "unverified",
@@ -81,7 +81,7 @@
         "path": "loctree-rs/src/cli/dispatch/handlers/watch.rs",
         "language": "rust"
       },
-      "thesis": "Watch mode dziedziczy single-flight lock; osobny lock per watcher odrzucony.",
+      "thesis": "Skaner przenośny stosuje tę samą blokadę regału podczas spisu z natury.",
       "status": "current",
       "authority": "agent_derived",
       "verification_status": "unverified",

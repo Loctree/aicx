@@ -15,7 +15,7 @@
         "path": "loctree-rs/src/pack.rs",
         "language": "rust"
       },
-      "thesis": "Context pack niesie authority labels per fakt; konsument nie zgaduje pochodzenia.",
+      "thesis": "Zestawienie dostaw pokazuje, kto zatwierdził liczbę skrzynek i kiedy to zrobił.",
       "status": "current",
       "authority": "operator_confirmed",
       "verification_status": "verified",
@@ -31,7 +31,7 @@
       "intent_id": "int1:eeee333344445555",
       "content_hash": "ch1:55cc55cc55cc55cc55cc55cc55cc55cc55cc55cc55cc55cc55cc55cc55cc55cc",
       "target": { "kind": "repo" },
-      "thesis": "Shadow-cleanup w install.sh kasował binarki hosta — podejście obalone, nie przywracać.",
+      "thesis": "Zmiana etykiety skrzynki usuwała również kod kreskowy, więc wycofano tę operację.",
       "status": "disputed",
       "authority": "agent_derived",
       "verification_status": "refuted",
