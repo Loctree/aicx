@@ -30,34 +30,43 @@ Security fixes are applied to the latest release on the `main` branch.
 
 ## Auth Token Storage
 
-Generated auth tokens are persisted only on Unix platforms, where `aicx`
-creates `~/.aicx/auth-token` atomically with mode `0600` via
-`OpenOptions::create_new(true).mode(0o600)`. There is no window between
-open and chmod — the file is unreadable to non-owner from the moment it
-exists. Windows token-file persistence is refused before the token file
-is written because this build does not configure a restricted Windows
-DACL.
-
-On Windows, pass a token explicitly with `--auth-token <token>` or use
-`AICX_HTTP_AUTH_TOKEN` so no token file is created.
+AICX reads the HTTP token from `--auth-token`, then `AICX_HTTP_AUTH_TOKEN`,
+then `AICX_HOME/auth-token` (normally `~/.aicx/auth-token`). If needed,
+it generates a random 256-bit token and persists it before serving.
+New files request mode `0600` on Unix or an owner and SYSTEM access
+list on Windows. AICX accepts existing readable tokens, including validated
+symlinks, and warns about shared access. It never writes through a token
+symlink. Creating or repairing credentials requires a private lock.
 
 ## Dashboard HTTP Defense Model
 
-The dashboard HTTP surface is defended by a deliberate, layered model. This
-is a conscious design decision, not an accidental omission.
+The dashboard shell, sign-in pages and health checks are public. Dashboard
+data requires a Bearer token or a valid session cookie. MCP HTTP requests
+require the Bearer token. The server does not embed the master token in
+links, pages or scripts.
 
-- **Primary defense — auth token.** Every dashboard route is gated by a
-  256-bit CSPRNG auth token, compared in constant time. The token is never
-  logged and never echoed into UI/HTML or error bodies; failures return a
-  uniform `401` with no oracle.
-- **Primary defense — explicit non-loopback policy.** The server refuses to
-  bind to a non-loopback address unless the operator has explicitly opted in
-  to a non-local CORS policy *and* enforced auth is active. Loopback-only is
-  the default.
-- **Defense-in-depth — CSRF/Origin checks.** The older CSRF gate is retained
-  as defense-in-depth (Origin/header validation on mutating routes), but it is
-  no longer the primary model. Because the dashboard uses no cookie/session
-  ambient credential, classic CSRF is structurally absent regardless.
+On a loopback listener, a direct local visit can ask the server to open
+a single-use link in its desktop browser. A visit from another site requires
+a click first. The link expires after 30 seconds. On Linux, exchange also
+requires a client socket owned by the server's user. A proxy can sometimes
+trigger a browser launch, but the initiating HTTP response carries neither
+the exchange code nor a new session. Token sign-in and successful code
+exchange are the only ways to start a session.
+
+The `HttpOnly`, `SameSite=Strict` cookie has path `/`. The server checks its
+age and renews it on use after 15 days. It expires after 30 days without
+renewal. Sessions survive browser closure and server restarts unless AICX
+cannot store or trust a private `AICX_HOME/session-secret` and uses a
+temporary process key. Signing out clears this browser's cookie. Rotating
+the token or session secret invalidates all sessions on the next start.
+
+Browsers also send the dashboard cookie to other ports on the same loopback
+hostname or IP address, so only run trusted services there.
+
+Loopback is the default. Binding beyond loopback requires authentication
+and a non-local CORS policy. Mutations check the action header and the
+Origin or Referer against the configured policy. Missing origins require
+an explicit exception.
 
 ### Accepted risks (operator sign-off)
 
