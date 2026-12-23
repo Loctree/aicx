@@ -7,7 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- Setup and Build index now refresh existing vectors with the configured model. If the local model is missing, both explain what remains searchable. A keyword refresh keeps that notice until the model returns.
+- Until you enable semantic search with Build index, Setup builds a keyword index without loading a model or contacting a provider. Both actions refresh existing vectors. If the local model is missing, they keep the existing semantic index and explain why. A keyword refresh keeps that notice until the model returns.
 
 - Sessions filters the current catalog before paging, opens conversation details on demand and links an empty catalog to Setup.
 

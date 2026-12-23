@@ -3529,25 +3529,42 @@ fn missing_model_notice() -> Option<String> {
     )
 }
 
+enum DashboardIndexAction {
+    Setup,
+    BuildIndex,
+}
+
 pub(crate) fn build_dashboard_index(home: &Path) -> Result<()> {
     let user_home = crate::source_path::discovery_home().context("No source home directory")?;
-    build_initial_index(home, &user_home)
+    build_index_for_action(home, &user_home, DashboardIndexAction::BuildIndex)
 }
 
 fn build_initial_index(home: &Path, user_home: &Path) -> Result<()> {
+    build_index_for_action(home, user_home, DashboardIndexAction::Setup)
+}
+
+fn build_index_for_action(
+    home: &Path,
+    user_home: &Path,
+    action: DashboardIndexAction,
+) -> Result<()> {
     refresh_dashboard_catalog(home, user_home)?;
-    let missing = missing_model_notice();
+    let has_vectors = crate::vector_index::current_has_semantic_index();
+    // Saving a provider in Setup does not authorize sending sessions to it.
+    // Only Build index may start a new semantic index.
+    let semantic = has_vectors || matches!(action, DashboardIndexAction::BuildIndex);
+    let missing = semantic.then(missing_model_notice).flatten();
 
     // A hybrid generation requires a vector for every lexical session. Stop
     // before publication if new sessions cannot meet that contract.
-    let preserve = missing.is_some() && crate::vector_index::current_has_semantic_index();
+    let preserve = has_vectors && missing.is_some();
     if !preserve {
         crate::source_index::build_with_reporter(
             home,
             &[],
             false,
             false,
-            missing.is_none(),
+            semantic && missing.is_none(),
             crate::progress::select_reporter(true),
         )?;
     }
@@ -3563,10 +3580,12 @@ fn build_initial_index(home: &Path, user_home: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Setup has already replied to the browser. Use the sidebar build decision
-/// and persist failures for the state endpoint.
+/// Setup has already replied to the browser. Persist failures for the state endpoint.
 pub fn run_onboarding_index_job(home: &Path) {
-    track_index_result(home, || build_dashboard_index(home));
+    track_index_result(home, || {
+        let user_home = crate::source_path::discovery_home().context("No source home directory")?;
+        build_initial_index(home, &user_home)
+    });
 }
 
 pub(crate) fn track_index_result(home: &Path, build: impl FnOnce() -> Result<()>) {
