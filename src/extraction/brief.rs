@@ -384,13 +384,16 @@ mod tests {
             brief.contains("## Segment 0 · /sessions/olive (scope conflict)"),
             "{brief}"
         );
-        assert!(brief.contains("## Segment 1 · /repo/orchard-bus"), "{brief}");
+        assert!(
+            brief.contains("## Segment 1 · /repo/orchard-bus"),
+            "{brief}"
+        );
         assert!(
             brief.contains("| 0 | /sessions/olive (scope conflict) | main |"),
             "{brief}"
         );
         assert!(
-            brief.contains("## Segment 1 · /repo/orchard-bus"),
+            brief.contains("## Segment 2 · /sessions/olive (unattributed)"),
             "{brief}"
         );
         assert!(
@@ -413,7 +416,10 @@ mod tests {
             brief.contains("**Multi-workstream session** — 1 segment(s), mixed_candidate"),
             "{brief}"
         );
-        assert!(brief.contains("| 0 | /repo/orchard-bus | main |"), "{brief}");
+        assert!(
+            brief.contains("| 0 | /repo/orchard-bus | main |"),
+            "{brief}"
+        );
 
         let mut same_place = segment(0, "/repo/orchard-bus");
         same_place.scope_root = Some("/repo/orchard-bus".to_owned());

@@ -32,10 +32,7 @@ impl Fixture {
         let fixture = Self(root);
         fs::create_dir_all(fixture.0.join(".aicx/catalog")).unwrap();
         let mut entries = Vec::new();
-        for (session, project) in [
-            (RECEIVER, "elsewhere/leafview"),
-            (OTHER, "loctree/aicx"),
-        ] {
+        for (session, project) in [(RECEIVER, "elsewhere/leafview"), (OTHER, "loctree/aicx")] {
             let cwd = fixture.0.join(project);
             fs::create_dir_all(&cwd).unwrap();
             let source = fixture

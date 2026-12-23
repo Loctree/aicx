@@ -253,48 +253,8 @@ Target precedence:
 Precedence must remain explainable. If a rule changes the bucket, AICX should be
 able to report which rule did it.
 
-## Golden Examples
+## Example
 
-These examples are the calibration seed for future classifier tests.
-The same seed is stored as JSON in
-`tests/fixtures/intents_core_ontology_goldens.json`.
-Run the current-vs-target audit with
-`cargo test core_ontology_goldens_match_target_semantics -- --ignored --nocapture`.
-
-| ID | Speaker | Text | Expected | Not | Reason |
-|---|---|---|---|---|---|
-| G01 | user | `musimy oznaczyc wolne regaly` | `intent` | `decision` | strong need, no durable choice |
-| G02 | user | `trzeba sprawdzic liczbe paczek` | `intent` | `decision` | investigation need |
-| G03 | user | `stworz prosze plik z numerami ramp` | `task` | `intent` | concrete deliverable |
-| G04 | user | `[ ] stworz prosze plik z numerami ramp` | `task` | `intent` | explicit open work item |
-| G05 | user | `task: stworz plik z numerami ramp` | `task` | `intent` | typed task directive with deliverable |
-| G06 | user | `liste paczek importujemy tylko przez skaner, bez zgadywania wagi` | `decision` | `intent` | durable constraint |
-| G07 | user | `dzwonek ma byc dodatkiem do lampki przy rampie` | `decision` | `intent` | product principle / constraint |
-| G08 | assistant | `zrobie spis palet rano` | `commitment` | `outcome` | promise, no evidence yet |
-| G09 | assistant | `plik docs/RAMPS.md zostal dodany` | `outcome` | `promise` | completed-state report |
-| G10 | user | `skaner 7 palet dal 35 records: 21 paczek, 11 workow, 3 skrzynie` | `outcome` | `intent` | observed extraction result |
-| G11 | user | `czy wozek miesci sie w windzie?` | `intent` | `task` | question/investigation need |
-| G12 | assistant | `zakladam, ze paczka zmiesci sie w szafce` | `assumption` | `decision` | provisional belief |
-| G13 | assistant | `wniosek: skaner domyslnie filtruje etykiety` | `insight` | `decision` | understanding, not policy |
-| G14 | user | `nie fixujemy drukarki na rampie` | `decision` | `task` | explicit scope rejection |
-| G15 | user | `nie moze byc tak, ze palety zaslaniaja wyjscie` | `intent` | `decision` | complaint/requirement pressure unless paired with policy |
-
-## Parked: User Calibration
-
-User/project vocabulary is real and should be supported later, but only as an
-auditable calibration layer.
-
-Parked idea:
-
-- examples and phrase hints can adjust confidence
-- calibration can demote/promote only with visible provenance
-- every calibration effect should expose `rule_id` / `source=user_calibration`
-- calibration must not replace the core ontology
-
-Non-goal for now:
-
-- no freeform keyword dictionary as a first fix
-- no magic `word -> bucket` override that hides bad base semantics
-
-The core classifier must first know the difference between a task, a decision,
-an outcome, an intent, a promise, and a claim.
+In a garden project, wanting a harvest forecast expresses intent. Choosing
+weekly reports records a decision. Preparing the first report is a task.
+The saved report and its date provide evidence of an outcome.

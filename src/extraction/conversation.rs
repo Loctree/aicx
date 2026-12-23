@@ -2003,7 +2003,7 @@ mod harness_noise_tests {
         let entries = vec![
             entry(
                 "user",
-                "<command-message>crate-count</command-message>\n<command-name>/crate-count</command-name>\n\nBase directory for this skill: /Users/user/.claude/skills/crate-count\n# crate-count — Count the Crates",
+                "<command-message>vc-init</command-message>\n<command-name>/vc-init</command-name>\n\nBase directory for this skill: /Users/user/.claude/skills/vc-init\n# vc-init — Technical Due Diligence",
                 1,
             ),
             entry("assistant", "The rack holds six blue crates.", 2),
@@ -2097,10 +2097,10 @@ mod harness_noise_tests {
 
     #[test]
     fn drops_standalone_skill_body_but_keeps_pasted_transcript_quoting_it() {
-        let standalone_skill_body = "Base directory for this skill: /Users/user/.claude/skills/crate-count\n\n# crate-count — Count the Crates\n\nThis is harness-injected skill content.";
+        let standalone_skill_body = "Base directory for this skill: /Users/user/.claude/skills/vc-init\n\n# vc-init — Technical Due Diligence\n\nThis is harness-injected skill content.";
         // A pasted transcript that QUOTES a skill body deeper in the body must
         // survive: it does not start with the skill-body signature.
-        let pasted = "1\t# Conversation Transcript\n2\t\n3\tBase directory for this skill: /Users/user/.claude/skills/crate-count\nPASTED_KEEP";
+        let pasted = "1\t# Conversation Transcript\n2\t\n3\tBase directory for this skill: /Users/user/.claude/skills/vc-init\nPASTED_KEEP";
         let entries = vec![
             entry("user", standalone_skill_body, 1),
             entry("user", pasted, 2),

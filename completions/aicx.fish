@@ -533,7 +533,7 @@ complete -c aicx -n "__fish_aicx_using_subcommand sessions; and __fish_seen_subc
 complete -c aicx -n "__fish_aicx_using_subcommand sessions; and __fish_seen_subcommand_from list" -l project-fuzzy -d 'Opt in to project-family matching. By default project filters are exact and an ambiguous bare repository name fails closed'
 complete -c aicx -n "__fish_aicx_using_subcommand sessions; and __fish_seen_subcommand_from list" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c aicx -n "__fish_aicx_using_subcommand sessions; and __fish_seen_subcommand_from show" -l format -d 'Output format: markdown | json' -r
-complete -c aicx -n "__fish_aicx_using_subcommand sessions; and __fish_seen_subcommand_from show" -s j -l json -d 'Alias for `--format json` (depot-log / plugin assimilation)'
+complete -c aicx -n "__fish_aicx_using_subcommand sessions; and __fish_seen_subcommand_from show" -s j -l json -d 'Alias for `--format json` (plugin integration)'
 complete -c aicx -n "__fish_aicx_using_subcommand sessions; and __fish_seen_subcommand_from show" -s v -l verbose -d 'Verbose diagnostics: echo per-file extractor warnings to stderr'
 complete -c aicx -n "__fish_aicx_using_subcommand sessions; and __fish_seen_subcommand_from show" -l project-fuzzy -d 'Opt in to project-family matching. By default project filters are exact and an ambiguous bare repository name fails closed'
 complete -c aicx -n "__fish_aicx_using_subcommand sessions; and __fish_seen_subcommand_from show" -s h -l help -d 'Print help (see more with \'--help\')'

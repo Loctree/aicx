@@ -2683,7 +2683,7 @@ mod tests {
     fn claude_cwd_prefers_session_event_truth_over_lossy_slug() {
         let dir = test_root("cwd-sniff");
         // Slug whose dashes are NOT all separators: naive decode fabricates
-        // `/Volumes/demo-workspace/.../suite/vibecrafted`.
+        // `/Volumes/demo/workspace/.../suite/vibecrafted`.
         let project_dir = dir.join("-Volumes-demo-workspace-vetcoders-garden-suite-vibecrafted");
         fs::create_dir_all(&project_dir).unwrap();
         let session = project_dir.join("aaaa.jsonl");
@@ -3269,13 +3269,13 @@ mod tests {
     fn vibecrafted_worktree_paths_resolve_and_heal_to_owner_repo() {
         assert_eq!(
             project_from_cwd(
-                "/Users/user/.vibecrafted/worktrees/vetcoders/olive-next/2026_1128/claude-work-261128-000000-00001"
+                "/Users/user/.vibecrafted/worktrees/vetcoders/olive-next/2026_1128/claude-job-200101-000000-00000"
             ),
             Some("vetcoders/olive-next".to_string())
         );
         assert_eq!(
             project_from_cwd(
-                "/Users/user/.vibecrafted/worktrees/LibraxisAI/garden-api/2026_1119/grok-work-261119-000000-00002/api-router"
+                "/Users/user/.vibecrafted/worktrees/LibraxisAI/garden-api/2026_1119/grok-job-200101-000000-00000/api-router"
             ),
             Some("libraxisai/garden-api".to_string())
         );
@@ -3293,7 +3293,7 @@ mod tests {
                 project: Some("2026_1128/claude-work-261128-000000-00001".to_string()),
                 date: Some("2026-11-28".to_string()),
                 cwd: Some(
-                    "/Users/user/.vibecrafted/worktrees/vetcoders/olive-next/2026_1128/claude-work-261128-000000-00001"
+                    "/Users/user/.vibecrafted/worktrees/vetcoders/olive-next/2026_1128/claude-job-200101-000000-00000"
                         .to_string(),
                 ),
                 source_path: "/nonexistent/s1.jsonl".to_string(),
@@ -3385,7 +3385,11 @@ mod tests {
                 .selected
                 .contains(&"libraxisai/garden-api".to_string())
         );
-        assert!(fuzzy.selected.contains(&"hosted/garden-services".to_string()));
+        assert!(
+            fuzzy
+                .selected
+                .contains(&"hosted/garden-services".to_string())
+        );
 
         assert!(
             remote_aliases_for_filter_at(&home, "src").is_empty(),

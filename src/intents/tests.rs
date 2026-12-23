@@ -46,7 +46,10 @@ fn per_frame_cwd_prevents_cross_repo_session_contamination() {
         source_line_span: None,
     };
     let mut frames = vec![
-        frame(Some("/Volumes/demo-workspace/Loctree/aicx"), "aicx decision"),
+        frame(
+            Some("/Volumes/demo-workspace/Loctree/aicx"),
+            "aicx decision",
+        ),
         frame(
             Some("/Volumes/demo-workspace/vetcoders/seedbook"),
             "seedbook decision",
@@ -1415,10 +1418,10 @@ Intent:
 - 10. Use `cron` to print the crate labels on the first day of each month
 - Input: "I want a red stripe on the crates for the north depot."
 Notes:
-- Base directory for this skill: /Users/user/.claude/skills/crate-printing
+- Base directory for this skill: /Users/user/.claude/skills/vc-ownership
 [/signals]
 
-[12:00:00] user: Base directory for this skill: /Users/user/.claude/skills/crate-printing
+[12:00:00] user: Base directory for this skill: /Users/user/.claude/skills/vc-ownership
 
 # vc-ownership
 
@@ -1453,7 +1456,7 @@ fn charter_block_does_not_become_intent_or_outcome() {
         "charter-block-filter",
         r#"[project: demo | agent: codex | date: 2026-03-15 | frame_kind: user_msg]
 
-[12:00:00] user: # AGENTS.md instructions for /Users/user/example/depot
+[12:00:00] user: # AGENTS.md instructions for /Users/user/vc-workspace/vetcoders/aicx
 <INSTRUCTIONS>
 <!-- loctree-doctrine: v1 -->
 ## **LOCTREE + AICX + VIBECRAFTED — ZŁOTE RUNO**
@@ -3455,7 +3458,8 @@ mod classifier {
 
     #[test]
     fn classifies_required_artifact_property_as_decision() {
-        let result = classify_line_entry_type("Paczka ma być ważona — musi mieć weight_kg", true);
+        let result =
+            classify_line_entry_type("Raport ma być powtarzalny — musi mieć source_hash", true);
         assert_eq!(result.map(|r| r.0), Some(EntryType::Decision));
     }
 
@@ -3998,8 +4002,8 @@ mod quality {
 
     #[test]
     fn metadata_only_summary_dropped() {
-        assert!(is_metadata_only_summary("1 Dostęp do rampy"));
-        assert!(is_metadata_only_summary("4 Pojemność regału"));
+        assert!(is_metadata_only_summary("1 Wierność źródłu"));
+        assert!(is_metadata_only_summary("4 Powtarzalność transformacji"));
         assert!(is_metadata_only_summary("2."));
         assert!(is_metadata_only_summary("3) Section heading"));
         assert!(is_metadata_only_summary("..."));
@@ -4026,7 +4030,7 @@ mod quality {
         assert!(is_section_heading_noise(
             "1 Dostęp do rampy | 2 Retrieval quality",
         ));
-        assert!(is_section_heading_noise("4 Pojemność | 5 Dedup"));
+        assert!(is_section_heading_noise("4 Powtarzalność | 5 Dedup"));
         // Real prose with pipes is not noise:
         assert!(!is_section_heading_noise(
             "He said X and we agreed | She replied Y so we shipped Z",
@@ -4090,7 +4094,7 @@ mod quality {
         let _ = fs::remove_dir_all(&tmp);
 
         let body = "[project: demo | agent: codex | date: 2026-05-02]\n\n\
-                    [11:00:00] user: Paczka ma być ważona — musi mieć weight_kg i numer alejki.\n";
+                    [11:00:00] user: Raport ma być powtarzalny — musi mieć source_hash i być wygenerowany z raw JSONL.\n";
 
         // Same operator-decision text appearing in two distinct sessions.
         write_chunk_with_session(&tmp, "demo", "2026-05-02", "codex", "fa000124-000", 3, body);
@@ -4160,9 +4164,9 @@ mod quality {
         let _ = fs::remove_dir_all(&tmp);
 
         let body_a = "[project: demo | agent: codex | date: 2026-05-02]\n\n\
-                    [11:00:00] user: Paczka ma być ważona — musi mieć weight_kg.\n";
+                    [11:00:00] user: Raport ma być powtarzalny — musi mieć source_hash.\n";
         let body_b = "[project: demo | agent: codex | date: 2026-05-04]\n\n\
-                    [11:00:00] user: Paczka ma być opisana — musi mieć label_id.\n";
+                    [11:00:00] user: Raport ma być czytelny — musi mieć source_manifest.\n";
 
         write_chunk_with_session(
             &tmp,
@@ -4225,8 +4229,8 @@ mod quality {
         let _ = fs::remove_dir_all(&tmp);
 
         let body = "[project: demo | agent: codex | date: 2026-05-04]\n\n\
-                    [10:00:00] user: 4 Pojemność regału\n\
-                    [10:01:00] user: Koszyk musi mieć weight_kg oraz datę ważenia.\n";
+                    [10:00:00] user: 4 Powtarzalność transformacji\n\
+                    [10:01:00] user: Raport musi mieć source_hash oraz datę zbioru każdej odmiany.\n";
 
         write_chunk_with_session(
             &tmp,
@@ -4257,10 +4261,12 @@ mod quality {
 
         let records = extract_intents_from_root_at(&config, &tmp, now).expect("extract intents");
 
-        // Numeric-list heading "4 Pojemność regału" must
+        // Numeric-list heading "4 Powtarzalność transformacji" must
         // not appear as the top decision/intent.
         assert!(
-            !records.iter().any(|r| r.summary.starts_with("4 Pojemność")),
+            !records
+                .iter()
+                .any(|r| r.summary.starts_with("4 Powtarzalność")),
             "metadata-only heading leaked into records: {records:?}",
         );
 
@@ -4268,7 +4274,7 @@ mod quality {
         assert!(
             records
                 .iter()
-                .any(|r| r.summary.starts_with("Koszyk musi mieć weight_kg")),
+                .any(|r| r.summary.starts_with("Raport musi mieć source_hash")),
             "real decision line dropped: records={records:?}",
         );
 

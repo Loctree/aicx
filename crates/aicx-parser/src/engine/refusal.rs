@@ -1,6 +1,17 @@
-//! Typed refusals for empty conversations, ambiguous source aliases
-//! and provider detection below the required confidence threshold.
-//! Consumers can report the evidence and threshold alongside the reason.
+//! Typed, loud refusal. The engine never answers a conversation question with
+//! `Ok(empty)`: when it cannot produce speech it says why, with the evidence
+//! it examined, the threshold it applied and what it actually found.
+//!
+//! Refusal cases:
+//! - grok `fac599d8` (2-line degenerate session) today yields exit 0,
+//!   `Messages=0`, empty body. That is [`RefusalReason::EmptyConversation`].
+//! - the resolver may today substitute a different `source_id` for a unique
+//!   alias without saying so. That is [`SubstitutionError`].
+//! - adapter choice must be a detect-with-evidence gate, not a path guess.
+//!   That is [`AdapterDetection`] / [`RefusalReason::DetectionBelowThreshold`].
+//!
+//! Only the type contract lives here. Wiring into `extraction/mod.rs`,
+//! `mcp_session.rs` and the resolver is .
 
 use super::coverage::{CoverageReport, SkippedReason};
 use super::identity::PackageIdentity;

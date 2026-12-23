@@ -2536,7 +2536,7 @@ mod tests {
             vec![None, Some(fleet_str.as_str()), None],
             "the resolved repo identity rides the non-canonical field"
         );
-        // Every recorded cwd is `olive`, so a session verdict
+        // Finding (P2-02): every recorded cwd is `olive`, so a session verdict
         // read from `cwd` alone called this one checkout with no drift.
         assert_eq!(
             model.scope_status(),

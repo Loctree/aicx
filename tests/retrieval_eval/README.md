@@ -46,7 +46,9 @@ plus aggregate recall, MRR, model identity, manifest schema and transport accept
 The small public fixture proves a bounded acceptance set, not general quality on
 all historical sessions.
 
-`search_quality_seed.toml` and `aicx eval search-quality` provide a separate
-synthetic evidence matrix. Transcript Builder/Memex comparisons
-need matching source fixtures and actual donor output; this fixture does not
-claim a measured win against either.
+## Checking a custom index
+
+`aicx eval search-quality --strict` validates the example matrix in
+`search_quality_seed.toml`. Its sample identifiers illustrate the expected
+schema. To measure retrieval on your own index, supply queries and anchors
+that match that index. See `aicx eval search-quality --help` for options.

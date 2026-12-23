@@ -69,8 +69,9 @@ fn query_error_detail(error: &tantivy::query::QueryParserError) -> String {
 
 /// Query-time evidence class used to keep durable decisions above narration.
 ///
-/// Explicit invariants about concrete subjects outrank ordinary decisions,
-/// which outrank substantive prose. Progress reports, questions, boilerplate,
+/// The ordering deliberately mirrors the reference tool's discrimination
+/// doctrine: explicit subject-bearing invariants outrank ordinary decisions,
+/// which outrank substantive prose. Progress chatter, questions, boilerplate,
 /// and benchmark echoes are noise even when they repeat every query token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LexicalEvidenceClass {
@@ -80,7 +81,7 @@ pub enum LexicalEvidenceClass {
     ExplicitInvariant,
 }
 
-/// Classify one excerpt by its evidence for a decision.
+/// Classify one excerpt with the reference tool's tri-gate doctrine.
 ///
 /// A durable signal needs both strong decision/constraint language and a
 /// concrete subject (identifier, path, code symbol, or named ALL-CAPS
@@ -685,7 +686,7 @@ impl TantivyAdapter {
         if has_folded_terms {
             // Any-term recall for the folded form, like the body coverage lane.
             // Without it every folded lane is an intersection, so a hit spelled
-            // only without diacritics (zaglowka for "żaglówka") needed
+            // only without diacritics (ZAGLOWKA for "żaglówka") needed
             // every query word and an extra word dropped it. Kept below body
             // coverage so original spelling still outranks folded spelling.
             lanes.push(Box::new(BooleanQuery::union(
@@ -2543,8 +2544,10 @@ mod swap_tests {
 
     #[test]
     fn extra_query_word_never_drops_a_folded_only_match() {
-        // The extra term should boost the complete match without excluding
-        // a result whose only match is the ASCII folder name.
+        // Regression: "żaglówka" alone found the sessions that only name the
+        // ZAGLOWKA folder, while "żaglówka porozumienie" lost them. Every
+        // folded lane was an intersection of all terms, so a hit that matched
+        // only in folded form needed every word of the query.
         let tmp = TempDir::new().unwrap();
         let mut adapter = TantivyAdapter::new(tmp.path().to_path_buf()).unwrap();
         adapter
@@ -2552,7 +2555,7 @@ mod swap_tests {
                 ChunkRef {
                     id: "folder-only".to_string(),
                     source_path: "/sessions/folder.md".to_string(),
-                    text: "Modele łodzi trafiają do folderu ZAGLOWKA.".to_string(),
+                    text: "Modele łodzi trafiają do folderu zaglowka.".to_string(),
                     metadata: serde_json::json!({}),
                 },
                 ChunkRef {
@@ -2579,7 +2582,7 @@ mod swap_tests {
 
         assert_eq!(ids("żaglówka"), vec!["both-words", "folder-only"]);
         assert_eq!(
-            ids("żaglówka regaty"),
+            ids("żaglówka porozumienie"),
             vec!["both-words", "folder-only"],
             "a second word may reorder results but must not remove a match"
         );
@@ -2634,33 +2637,33 @@ mod swap_tests {
     fn project_identity_outranks_a_single_body_mention() {
         assert!(project_identity_matches(
             "zaglowka",
-            Some("/Users/user/models/ZAGLOWKA"),
+            Some("/Users/user/CloudDocs/ZAGLOWKA"),
             "żaglówka",
         ));
         assert!(project_identity_matches(
             "boat-models",
-            Some("/Users/user/models/ZAGLOWKA"),
+            Some("/Users/user/CloudDocs/ZAGLOWKA"),
             "żaglówka",
         ));
-        assert!(!project_identity_matches(
-            "myzaglowka",
-            None,
-            "żaglówka",
-        ));
+        assert!(!project_identity_matches("myzaglowka", None, "żaglówka",));
         assert!(!project_identity_matches(
             "zaglowka",
             Some("/Users/user/CloudDocs/rudder"),
             "zaglowka rudder",
         ));
         assert_eq!(
-            project_match_label("zaglowka", Some("/Users/user/models/ZAGLOWKA"), "żaglówka",)
-                .as_deref(),
+            project_match_label(
+                "zaglowka",
+                Some("/Users/user/CloudDocs/ZAGLOWKA"),
+                "żaglówka",
+            )
+            .as_deref(),
             Some("project match: zaglowka")
         );
         assert_eq!(
             project_match_label(
                 "boat-models",
-                Some("/Users/user/models/ZAGLOWKA"),
+                Some("/Users/user/CloudDocs/ZAGLOWKA"),
                 "żaglówka",
             )
             .as_deref(),
@@ -2674,10 +2677,10 @@ mod swap_tests {
                 ChunkRef {
                     id: "project-and-body".to_string(),
                     source_path: "/sessions/both.md".to_string(),
-                    text: "ZAGLOWKA contains the mast assembly drawing.".to_string(),
+                    text: "We opened ZAGLOWKA and checked the rudder.".to_string(),
                     metadata: serde_json::json!({
                         "project": "zaglowka",
-                        "cwd": "/Users/user/models/ZAGLOWKA",
+                        "cwd": "/Users/user/CloudDocs/ZAGLOWKA",
                     }),
                 },
                 ChunkRef {
@@ -2686,19 +2689,19 @@ mod swap_tests {
                     text: "A brass pin joins the two halves of the rudder.".to_string(),
                     metadata: serde_json::json!({
                         "project": "zaglowka",
-                        "cwd": "/Users/user/models/ZAGLOWKA",
+                        "cwd": "/Users/user/CloudDocs/ZAGLOWKA",
                     }),
                 },
                 ChunkRef {
                     id: "mention-b".to_string(),
                     source_path: "/sessions/mention-b.md".to_string(),
-                    text: "The model catalog lists ZAGLOWKA as its third kit.".to_string(),
+                    text: "ZAGLOWKA: 2569 entries".to_string(),
                     metadata: serde_json::json!({"project": "notes-b"}),
                 },
                 ChunkRef {
                     id: "mention-c".to_string(),
                     source_path: "/sessions/mention-c.md".to_string(),
-                    text: "A spare sail from ZAGLOWKA fits the smallest hull.".to_string(),
+                    text: "The archive note says ZAGLOWKA once and then moves on.".to_string(),
                     metadata: serde_json::json!({"project": "notes-c"}),
                 },
                 ChunkRef {
@@ -2707,7 +2710,7 @@ mod swap_tests {
                     text: "The model needs a longer rudder.".to_string(),
                     metadata: serde_json::json!({
                         "project": "boat-models",
-                        "cwd": "/Users/user/models/ZAGLOWKA",
+                        "cwd": "/Users/user/CloudDocs/ZAGLOWKA",
                     }),
                 },
             ])
@@ -2762,14 +2765,14 @@ mod swap_tests {
             ChunkRef {
                 id: "mention-b".to_string(),
                 source_path: "/sessions/mention-b.md".to_string(),
-                text: "ZAGLOWKA ZAGLOWKA ZAGLOWKA model".to_string(),
+                text: "ZAGLOWKA ZAGLOWKA ZAGLOWKA archive".to_string(),
                 metadata: serde_json::json!({"project": "notes-b"}),
             },
             ChunkRef {
                 id: "project-and-body".to_string(),
                 source_path: "/sessions/both.md".to_string(),
                 text: format!(
-                    "{}\nThe final sketch shows ZAGLOWKA under sail.",
+                    "{}\nThe clinic note names ZAGLOWKA once.",
                     "brass fitting ".repeat(400)
                 ),
                 metadata: serde_json::json!({"project": "zaglowka"}),
@@ -2847,7 +2850,7 @@ mod swap_tests {
         chunks.push(ChunkRef {
             id: "genuine".to_string(),
             source_path: "/sessions/genuine.md".to_string(),
-            text: "A spare sail from ZAGLOWKA fits the smallest hull.".to_string(),
+            text: "The archive note says ZAGLOWKA once and then moves on.".to_string(),
             metadata: serde_json::json!({"project": "notes"}),
         });
         adapter.build(&chunks).unwrap();
@@ -2974,7 +2977,7 @@ mod swap_tests {
                 ChunkRef {
                     id: "decision".to_string(),
                     source_path: "/sessions/decision.md".to_string(),
-                    text: "Decision: the zaglowka kit must include a rudder pin. Run aicx search 'zaglowka' for acceptance.".to_string(),
+                    text: "Decision: the zaglowka clinic must keep the routing contract. Run aicx search 'zaglowka' for acceptance.".to_string(),
                     metadata: serde_json::json!({"project": "zaglowka"}),
                 },
             ])

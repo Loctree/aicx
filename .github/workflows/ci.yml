@@ -43,6 +43,13 @@ jobs:
           # release.yml.
           python-version: '3.12'
 
+      - name: Check tracked data
+        if: runner.os == 'Linux'
+        working-directory: aicx
+        run: |
+          python3 -B tools/git-hooks/test_fixture_privacy.py
+          python3 tools/git-hooks/check_fixture_privacy.py HEAD
+
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable 2026-07
         with:
           components: clippy, rustfmt

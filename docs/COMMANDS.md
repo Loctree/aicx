@@ -22,10 +22,10 @@ aicx index
 
 # Search CURRENT. Lexical + recency is the default.
 aicx search 'database migration'
-aicx search -p example/olive 'tab routing'
+aicx search -p example/orchard 'harvest report'
 
 # Opt into dense mmap re-ranking only when needed.
-aicx search --deep 'routing strzałek taby'
+aicx search --deep 'harvest report'
 ```
 
 `aicx index --cache-extracts` additionally caches one readable conversation
@@ -161,12 +161,12 @@ selector on retrieval commands retains its single-day semantics.
 
 No command in the current ingestion or indexing path writes per-frame cards.
 
-## Wizard (TUI and session integration)
+## Wizard (terminal interface)
 
 ```bash
 aicx wizard
 aicx wizard --view search
-aicx wizard --view search --query 'harvest report' -p example/orchard -a claude
+aicx wizard --view search --query 'problemy dziwne' -p /seedbook -a claude
 ```
 
 Screens: `1` sessions · `2` doctor · `3` intents · `4` refresh · `5` search.

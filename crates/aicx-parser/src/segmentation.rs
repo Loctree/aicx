@@ -1387,7 +1387,7 @@ mod tests {
 
     #[test]
     fn known_layout_marker_matches_case_insensitive() {
-        // Mac convention `/Users/<u>/Git/...` (capital G) must match the
+        // Mac convention `/Users/user/Git/...` (capital G) must match the
         // lowercase `git` marker. Previously case-sensitive comparison rejected
         // it, sending identity inference into the now-removed text fallback.
         let path = Path::new("/Users/user/Git/Vetcoders/ai-contexters/src/lib.rs");
@@ -1489,7 +1489,7 @@ mod tests {
 
     #[test]
     fn semantic_segment_does_not_split_on_text_url_mention() {
-        // A session whose cwd points at vetcoders/Olive
+        // Round-2 regression: a session whose cwd points at vetcoders/Olive
         // (Primary identity, real .git on disk) and whose middle chunk simply
         // mentions a different repo URL must stay as ONE segment with the
         // owner-correct identity. Pre-fix this split into two segments

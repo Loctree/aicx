@@ -1029,7 +1029,7 @@ pub(crate) enum ContinuityAction {
         distill_mixed: bool,
         /// Target agent/session/addressee selectors (repeatable or comma-separated):
         /// Codescribe bus addressee names (`--as Andrzej`), session IDs or prefixes
-        /// (`--as 79c9a5ab`), `<agent>/<session_id>` (`--as agy/79c9a5ab`), or
+        /// (`--as fa550df1`), `<agent>/<session_id>` (`--as agy/fa550df1`), or
         /// provider names (`--as agy`).
         #[arg(long = "as", value_name = "NAME", value_delimiter = ',')]
         addressees: Vec<String>,
@@ -1064,7 +1064,7 @@ pub(crate) enum ContinuityAction {
         distill_mixed: bool,
         /// Target agent/session/addressee selectors (repeatable or comma-separated):
         /// Codescribe bus addressee names (`--as Andrzej`), session IDs or prefixes
-        /// (`--as 79c9a5ab`), `<agent>/<session_id>` (`--as agy/79c9a5ab`), or
+        /// (`--as fa550df1`), `<agent>/<session_id>` (`--as agy/fa550df1`), or
         /// provider names (`--as agy`).
         #[arg(long = "as", value_name = "NAME", value_delimiter = ',')]
         addressees: Vec<String>,

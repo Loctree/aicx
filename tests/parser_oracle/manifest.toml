@@ -1,7 +1,6 @@
 schema_version = 1
 normative_matrix = "tests/parser_oracle/normative_fields.toml"
 contract = "docs/PARSER_NORMATIVE_CONTRACT.md"
-donor_repo = "/Volumes/demo-workspace/vetcoders/garden-builder"
 
 [[case]]
 id = "codex_minimal"
