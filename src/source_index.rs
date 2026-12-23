@@ -1293,11 +1293,25 @@ pub fn build_with_mode(
         });
     }
 
+    // Disk ledger, independent of `full_rescan`. That flag empties `prior_state`
+    // so this run re-reads sources, but a session that moves during the run
+    // still has a previous extract on disk to publish.
+    let carry_ledger = load_parse_state(aicx_home, &repo_path_ignore_fingerprint);
     if !dry_run {
         let bytes = source_snapshot
             .iter()
             .fold(0u64, |total, (_, fp)| total.saturating_add(fp.len));
-        crate::vector_index::generations::check_space(&index_root, bytes)?;
+        let growth = selected
+            .iter()
+            .zip(&source_snapshot)
+            .fold(0u64, |total, (entry, (_, fp))| {
+                let previous = carry_ledger
+                    .sessions
+                    .get(&session_state_key(&entry.agent, &entry.session_id))
+                    .map_or(0, |row| row.source_len);
+                total.saturating_add(fp.len.saturating_sub(previous))
+            });
+        crate::vector_index::generations::check_space(&index_root, bytes, growth)?;
     }
     if let Some(_published) = maintain_passages {
         anyhow::ensure!(
@@ -1319,10 +1333,6 @@ pub fn build_with_mode(
         anyhow::bail!("refreshing the published semantic index requires an embedder-enabled build");
     }
 
-    // Disk ledger, independent of `full_rescan`. That flag empties `prior_state`
-    // so this run re-reads sources, but a session that moves during the run
-    // still has a previous extract on disk to publish.
-    let carry_ledger = load_parse_state(aicx_home, &repo_path_ignore_fingerprint);
     let mut deferred = BTreeSet::new();
     let mut carried: BTreeSet<String> = BTreeSet::new();
     let mut chunks = Vec::with_capacity(selected.len());
