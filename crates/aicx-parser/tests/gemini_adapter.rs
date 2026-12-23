@@ -174,10 +174,10 @@ fn gemini_minimal_whole_document_matches_oracle_envelope() {
 }
 
 #[test]
-fn gemini_human_shape_9048328b_preserves_assistant_count_and_projects_user() {
-    let body = fixture("parser_engine/gemini/human_shape_9048328b.jsonl");
+fn gemini_human_shape_fa7bf69c_preserves_assistant_count_and_projects_user() {
+    let body = fixture("parser_engine/gemini/human_shape_fa7bf69c.jsonl");
     let parse = parse_session(
-        "9048328b-1b17-4ffc-bdcd-e6f959d95432",
+        "fa7bf69c-0000-4000-8000-ad91659a928a",
         &body,
         SourceFraming::JsonLines,
     );
@@ -194,7 +194,7 @@ fn gemini_human_shape_9048328b_preserves_assistant_count_and_projects_user() {
         .collect();
     assert_eq!(user_turns.len(), 1, "raw user record must be projected");
     assert_eq!(user_turns[0].kind, TurnKind::UserMsg);
-    assert!(user_turns[0].text.contains("run_id: just-194604-65503"));
+    assert!(user_turns[0].text.contains("run_id: demo-100000-12345"));
 
     // Assistant turns not degraded below baseline (21)
     let assistant_turns: Vec<_> = model

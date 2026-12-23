@@ -248,10 +248,7 @@ mod tests {
         ValidatedParse, VisibleCompleteness,
     };
 
-    /// The fixture is a redacted fragment of the real kimi session that
-    /// implemented this lane, captured after `05bb14e` ("do not inherit a
-    /// pre-kimi watermark", 2026-09-17T10:52:27+02:00) — the commit that made
-    /// kimi sessions indexable at all.
+    /// Sample timestamps must follow the first indexable Kimi release.
     const KIMI_WATERMARK_UTC: &str = "2026-09-17T08:52:27Z";
     const FIXTURE: &[u8] = include_bytes!("../../../tests/fixtures/tb_oracle/kimi/wire.jsonl");
     const GOLDEN: &str =
@@ -261,7 +258,7 @@ mod tests {
         let source = SourceHandle::new(
             AgentKind::Kimi,
             "kimi-w1-06-fixture",
-            Some("35ac45cf-7f33-4fc5-8381-8f5709b14f1e".to_owned()),
+            Some("fa49ef7a-0000-4000-8000-db7d3b049c4e".to_owned()),
             vec![
                 SourceArtifact::memory("wire.jsonl", FIXTURE.to_vec(), SourceFraming::JsonLines)
                     .unwrap(),
@@ -290,6 +287,7 @@ mod tests {
                 "/tests/fixtures/tb_oracle/kimi/segment_distillate.golden.json"
             );
             std::fs::write(path, &actual).unwrap();
+            return;
         }
         assert_eq!(actual, GOLDEN);
     }

@@ -18,7 +18,7 @@ const OLD_SIDECAR_JSON: &str = r#"{
   "project": "Loctree/aicx",
   "agent": "claude",
   "date": "2026-04-25",
-  "session_id": "2921f021-3af4-4d6f-b378-73ad9575268e",
+  "session_id": "fafbb6d9-0000-4000-8000-44c825ebad7e",
   "cwd": "/Users/user/test-org/vc-runtime/aicx",
   "kind": "conversations",
   "frame_kind": "agent_reply",
@@ -42,7 +42,7 @@ fn old_sidecar_without_noise_lines_dropped_deserializes_with_zero_default() {
     assert_eq!(sidecar.id, "Loctree_aicx_2026-04-25_001");
     assert_eq!(sidecar.project, "Loctree/aicx");
     assert_eq!(sidecar.agent, "claude");
-    assert_eq!(sidecar.session_id, "2921f021-3af4-4d6f-b378-73ad9575268e");
+    assert_eq!(sidecar.session_id, "fafbb6d9-0000-4000-8000-44c825ebad7e");
     assert_eq!(sidecar.schema_version, 1);
     assert_eq!(sidecar.timestamp_source, None);
     assert_eq!(sidecar.workflow_phase.as_deref(), Some("implement"));

@@ -911,8 +911,8 @@ _arguments "${_arguments_options[@]}" : \
 '--format=[Output format\: table | json]:FORMAT:_default' \
 '--cwd[Restrict to sessions whose repo/cwd matches the current directory]' \
 '--all[Scan the full session history (slower) instead of the default last-30-days window]' \
-'-j[Alias for \`--format json\` (vc-frame / plugin assimilation)]' \
-'--json[Alias for \`--format json\` (vc-frame / plugin assimilation)]' \
+'-j[Alias for \`--format json\` (plugin integration)]' \
+'--json[Alias for \`--format json\` (plugin integration)]' \
 '-v[Verbose diagnostics\: echo per-file extractor warnings to stderr]' \
 '--verbose[Verbose diagnostics\: echo per-file extractor warnings to stderr]' \
 '--project-fuzzy[Opt in to project-family matching. By default project filters are exact and an ambiguous bare repository name fails closed]' \
@@ -923,8 +923,8 @@ _arguments "${_arguments_options[@]}" : \
 (show)
 _arguments "${_arguments_options[@]}" : \
 '--format=[Output format\: markdown | json]:FORMAT:_default' \
-'-j[Alias for \`--format json\` (vc-frame / plugin assimilation)]' \
-'--json[Alias for \`--format json\` (vc-frame / plugin assimilation)]' \
+'-j[Alias for \`--format json\` (plugin integration)]' \
+'--json[Alias for \`--format json\` (plugin integration)]' \
 '-v[Verbose diagnostics\: echo per-file extractor warnings to stderr]' \
 '--verbose[Verbose diagnostics\: echo per-file extractor warnings to stderr]' \
 '--project-fuzzy[Opt in to project-family matching. By default project filters are exact and an ambiguous bare repository name fails closed]' \
@@ -1140,8 +1140,8 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '-H+[Hours to look back (filter by canonical chunk date)]:HOURS:_default' \
 '--hours=[Hours to look back (filter by canonical chunk date)]:HOURS:_default' \
-'-p+[Strict project filter\: \`owner/repo\`, \`/repo\` (cross-org repo name), \`owner/\` (org wildcard), or a unique exact \`name\`. Substring matching is intentionally disabled — \`-p vista\` no longer leaks into \`vista-portal\`/\`vista-datasets\`]:PROJECT:_default' \
-'--project=[Strict project filter\: \`owner/repo\`, \`/repo\` (cross-org repo name), \`owner/\` (org wildcard), or a unique exact \`name\`. Substring matching is intentionally disabled — \`-p vista\` no longer leaks into \`vista-portal\`/\`vista-datasets\`]:PROJECT:_default' \
+'-p+[Strict project filter\: \`owner/repo\`, \`/repo\` (cross-org repo name), \`owner/\` (org wildcard), or a unique exact \`name\`. Substring matching is intentionally disabled — \`-p olive\` no longer leaks into \`olive-portal\`/\`olive-datasets\`]:PROJECT:_default' \
+'--project=[Strict project filter\: \`owner/repo\`, \`/repo\` (cross-org repo name), \`owner/\` (org wildcard), or a unique exact \`name\`. Substring matching is intentionally disabled — \`-p olive\` no longer leaks into \`olive-portal\`/\`olive-datasets\`]:PROJECT:_default' \
 '--emit=[What to print to stdout\: summary, paths (default\: summary)]:EMIT:((summary\:"Print a compact per-project summary"
 paths\:"Print raw file paths (one per line)"))' \
 '-s[Legacy alias for \`--emit summary\`]' \

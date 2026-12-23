@@ -290,7 +290,7 @@ fn every_lookup_refreshes_metadata_so_add_remove_rename_and_rewrite_cannot_go_st
 #[test]
 fn grok_session_dir_prefers_chat_history_over_telemetry_streams() {
     let root = TestRoot::new("grok-multistream");
-    let encoded_cwd = "%2FVolumes%2Fvc-workspace%2Fvetcoders%2Fcodescribe";
+    let encoded_cwd = "%2FVolumes%2Fdemo-workspace%2Fvetcoders%2Fcodescribe";
     let session_rel = format!("{encoded_cwd}/{UUID_A}");
     // Conversation stream — no embedded session id; identity is the parent dir.
     root.write(
@@ -406,7 +406,7 @@ fn scan_matrix_covers_all_agent_header_shapes() {
 #[test]
 fn cursor_transcript_identity_lives_on_filename_under_agent_transcripts() {
     let root = TestRoot::new("cursor-transcript-shape");
-    let project_rel = "Volumes-vc-workspace-vetcoders-vc-frame";
+    let project_rel = "Volumes-demo-workspace-vetcoders-depot-log";
     root.write(
         format!("{project_rel}/agent-transcripts/{UUID_A}/{UUID_A}.jsonl"),
         r#"{"role":"user","message":{"content":[{"type":"text","text":"hej"}]}}

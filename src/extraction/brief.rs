@@ -368,12 +368,12 @@ mod tests {
     /// work — the one attribution the model says it must not inherit.
     #[test]
     fn scope_evidence_shapes_the_segment_heading() {
-        let mut conflicted = segment(0, "/sessions/vista");
+        let mut conflicted = segment(0, "/sessions/olive");
         conflicted.scope_conflict = true;
         conflicted.scope_status = ScopeStatus::MixedCandidate;
-        let mut rescoped = segment(1, "/sessions/vista");
-        rescoped.scope_root = Some("/repo/fleet-bus".to_owned());
-        let mut unplaced = segment(2, "/sessions/vista");
+        let mut rescoped = segment(1, "/sessions/olive");
+        rescoped.scope_root = Some("/repo/orchard-bus".to_owned());
+        let mut unplaced = segment(2, "/sessions/olive");
         unplaced.scope_status = ScopeStatus::Unattributed;
         let model = minimal_model(vec![conflicted, rescoped, unplaced]);
         let brief = render_brief(
@@ -381,20 +381,23 @@ mod tests {
             &[distillate_for(0), distillate_for(1), distillate_for(2)],
         );
         assert!(
-            brief.contains("## Segment 0 · /sessions/vista (scope conflict)"),
-            "{brief}"
-        );
-        assert!(brief.contains("## Segment 1 · /repo/fleet-bus"), "{brief}");
-        assert!(
-            brief.contains("| 0 | /sessions/vista (scope conflict) | main |"),
+            brief.contains("## Segment 0 · /sessions/olive (scope conflict)"),
             "{brief}"
         );
         assert!(
-            brief.contains("## Segment 2 · /sessions/vista (unattributed)"),
+            brief.contains("## Segment 1 · /repo/orchard-bus"),
             "{brief}"
         );
         assert!(
-            brief.contains("| 2 | /sessions/vista (unattributed) | main |"),
+            brief.contains("| 0 | /sessions/olive (scope conflict) | main |"),
+            "{brief}"
+        );
+        assert!(
+            brief.contains("## Segment 2 · /sessions/olive (unattributed)"),
+            "{brief}"
+        );
+        assert!(
+            brief.contains("| 2 | /sessions/olive (unattributed) | main |"),
             "{brief}"
         );
     }
@@ -404,8 +407,8 @@ mod tests {
     /// rather than head the span with the other repository as its only work.
     #[test]
     fn a_rescoped_single_segment_is_a_multi_workstream_brief() {
-        let mut rescoped = segment(0, "/sessions/vista");
-        rescoped.scope_root = Some("/repo/fleet-bus".to_owned());
+        let mut rescoped = segment(0, "/sessions/olive");
+        rescoped.scope_root = Some("/repo/orchard-bus".to_owned());
         let model = minimal_model(vec![rescoped]);
         assert_eq!(model.scope_status(), ScopeStatus::MixedCandidate);
         let brief = render_brief(&model, &[distillate_for(0)]);
@@ -413,10 +416,13 @@ mod tests {
             brief.contains("**Multi-workstream session** — 1 segment(s), mixed_candidate"),
             "{brief}"
         );
-        assert!(brief.contains("| 0 | /repo/fleet-bus | main |"), "{brief}");
+        assert!(
+            brief.contains("| 0 | /repo/orchard-bus | main |"),
+            "{brief}"
+        );
 
-        let mut same_place = segment(0, "/repo/fleet-bus");
-        same_place.scope_root = Some("/repo/fleet-bus".to_owned());
+        let mut same_place = segment(0, "/repo/orchard-bus");
+        same_place.scope_root = Some("/repo/orchard-bus".to_owned());
         let brief = render_brief(&minimal_model(vec![same_place]), &[distillate_for(0)]);
         assert!(!brief.contains("Multi-workstream"), "{brief}");
     }

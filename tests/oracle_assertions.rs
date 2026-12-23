@@ -15,10 +15,6 @@ use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MANIFEST_REL: &str = "tests/fixtures/parser_engine/assertions.toml";
-/// Plan-inputs root for `external:` fixtures, resolved under `$HOME` — the
-/// artifacts store is per-operator, never a hardcoded home path.
-const PLAN_INPUTS_UNDER_HOME: &str =
-    ".vibecrafted/artifacts/Loctree/aicx/2026_0827/plans/aicx-one-taxonomy-fusion-260827/inputs";
 const RAW_EXTRACT_SIZE_CAP: u64 = 2_000_000;
 const USER_HEADING: &str = "] user:**";
 const ASSISTANT_HEADING: &str = "] assistant:**";
@@ -127,8 +123,8 @@ fn infer_agent(fixture: &str, id: &str) -> Result<&'static str, String> {
     } else if fixture.contains("/codex/")
         || id.starts_with("a1-")
         || id.starts_with("a2-")
-        || fixture.contains("01a0369f")
-        || fixture.contains("01a042f9")
+        || fixture.contains("faa5674f")
+        || fixture.contains("fae9a256")
     {
         Ok("codex")
     } else {
@@ -153,29 +149,6 @@ fn projection_flags(projection: &str) -> Vec<String> {
 
 fn resolve_fixture(raw: &str) -> Result<PathBuf, String> {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    if let Some(rest) = raw.strip_prefix("external:") {
-        let under_inputs = rest
-            .strip_prefix("inputs/")
-            .or_else(|| rest.strip_prefix("inputs"))
-            .unwrap_or(rest)
-            .trim_start_matches('/');
-        let mut candidates = Vec::new();
-        if let Some(home) = std::env::var_os("HOME") {
-            candidates.push(
-                PathBuf::from(home)
-                    .join(PLAN_INPUTS_UNDER_HOME)
-                    .join(under_inputs),
-            );
-        }
-        candidates.push(manifest.join(rest));
-        candidates.push(PathBuf::from(rest));
-        for candidate in candidates {
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
-        }
-        return Err(format!("external fixture not found: {raw}"));
-    }
     let rel = manifest.join(raw);
     if rel.is_file() {
         Ok(rel)
@@ -186,9 +159,9 @@ fn resolve_fixture(raw: &str) -> Result<PathBuf, String> {
 
 fn alias_for(id: &str) -> Option<String> {
     Some(match id {
-        "a1-01a0369f-compacted-markers" => "monika_shape_compacted_markers".into(),
-        "a1-01a0369f-turn-context-cwd-changes" => "monika_shape_turn_context_cwd".into(),
-        "a1-01a0369f-multiline-echo-quoted-speakers" => "monika_shape_multiline_echo".into(),
+        "a1-faa5674f-compacted-markers" => "sample_shape_compacted_markers".into(),
+        "a1-faa5674f-turn-context-cwd-changes" => "sample_shape_turn_context_cwd".into(),
+        "a1-faa5674f-multiline-echo-quoted-speakers" => "sample_shape_multiline_echo".into(),
         _ => return None,
     })
 }
@@ -641,37 +614,40 @@ fn print_table(title: &str, rows: &[Eval]) {
 }
 
 fn truncate(s: &str, max: usize) -> String {
-    if s.len() <= max {
+    if s.chars().count() <= max {
         s.to_string()
     } else {
-        format!("{}…", &s[..max.saturating_sub(1)])
+        format!(
+            "{}…",
+            s.chars().take(max.saturating_sub(1)).collect::<String>()
+        )
     }
 }
 
-fn extra_monika_user_projection(home: &Path, scratch: &Path) -> Eval {
+fn extra_sample_user_projection(home: &Path, scratch: &Path) -> Eval {
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/parser_engine/codex/human_shape_01a0369f.jsonl");
-    let id = "monika_shape_user_projection_34".to_string();
+        .join("tests/fixtures/parser_engine/codex/human_shape_faa5674f.jsonl");
+    let id = "sample_shape_user_projection_34".to_string();
     if !fixture.is_file() {
         return Eval {
             id,
-            alias: Some("monika_shape_user_projection_34".into()),
+            alias: Some("sample_shape_user_projection_34".into()),
             status: "mission-minimum".into(),
             kind: "count".into(),
             verdict: Verdict::NotAssessed,
             expected: "34".into(),
             observed: String::new(),
-            reason: "bounded Monika fixture missing".into(),
+            reason: "bounded Sample fixture missing".into(),
             hypothesis: false,
         };
     }
-    let out = scratch.join("monika_shape_user.md");
+    let out = scratch.join("sample_shape_user.md");
     let staged = match stage_fixture(&fixture, home) {
         Ok(path) => path,
         Err(reason) => {
             return Eval {
                 id,
-                alias: Some("monika_shape_user_projection_34".into()),
+                alias: Some("sample_shape_user_projection_34".into()),
                 status: "mission-minimum".into(),
                 kind: "count".into(),
                 verdict: Verdict::NotAssessed,
@@ -688,14 +664,14 @@ fn extra_monika_user_projection(home: &Path, scratch: &Path) -> Eval {
     let (verdict, why) = compare_i64(got, 34);
     Eval {
         id,
-        alias: Some("monika_shape_user_projection_34".into()),
+        alias: Some("sample_shape_user_projection_34".into()),
         status: "mission-minimum".into(),
         kind: "count".into(),
         verdict,
         expected: "34".into(),
         observed: got.to_string(),
         reason: format!(
-            "bounded md5=817982434e803ee660005940c9a022f0; --dialog 25 human + 9 echo-seal; conversation-only was 25; exit={:?}; {why}",
+            "synthetic sample; --dialog 25 human + 9 echo-seal; conversation-only was 25; exit={:?}; {why}",
             output.status.code()
         ),
         hypothesis: false,
@@ -704,9 +680,9 @@ fn extra_monika_user_projection(home: &Path, scratch: &Path) -> Eval {
 
 fn extra_dialog_seals(home: &Path, scratch: &Path) -> Eval {
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/parser_engine/claude/human_shape_67025fed.jsonl");
-    let id = "claude-67025fed-dialog-enqueue-seal".to_string();
-    let out = scratch.join("67025fed-dialog.md");
+        .join("tests/fixtures/parser_engine/claude/human_shape_faf2151e.jsonl");
+    let id = "claude-faf2151e-dialog-enqueue-seal".to_string();
+    let out = scratch.join("faf2151e-dialog.md");
     let staged = match stage_fixture(&fixture, home) {
         Ok(path) => path,
         Err(reason) => {
@@ -728,7 +704,7 @@ fn extra_dialog_seals(home: &Path, scratch: &Path) -> Eval {
     let rfc_seal = "2026-08-25T19:53:58.988Z";
     let wall = "19:53:58";
     let persons = count_dialog_person_headings(&body);
-    let has_body = body.contains("Z mojej rozmowi z codexem");
+    let has_body = body.contains("Na grządce rośnie żółty łubin");
     let has_wall = body.contains(wall);
     let has_rfc = body.contains(rfc_seal);
     let verdict = if persons == 25 && has_body && has_wall {
@@ -754,14 +730,14 @@ fn extra_dialog_seals(home: &Path, scratch: &Path) -> Eval {
 
 fn extra_mixed_candidate() -> Eval {
     Eval {
-        id: "mixed_candidate_01a03888".into(),
+        id: "mixed_candidate_fa03b952".into(),
         alias: None,
         status: "fixture_unavailable".into(),
         kind: "count".into(),
         verdict: Verdict::NotAssessed,
         expected: String::new(),
         observed: String::new(),
-        reason: "gold case 01a03888 lives on host Silver, outside dragon/div0".into(),
+        reason: "no independent mixed-session reference supplied".into(),
         hypothesis: false,
     }
 }
@@ -799,7 +775,7 @@ fn oracle_assertions_against_production_extract() {
         .iter()
         .map(|row| evaluate_row(row, &home, &scratch))
         .collect();
-    rows.push(extra_monika_user_projection(&home, &scratch));
+    rows.push(extra_sample_user_projection(&home, &scratch));
     rows.push(extra_dialog_seals(&home, &scratch));
     rows.push(extra_mixed_candidate());
 

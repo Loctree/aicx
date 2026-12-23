@@ -95,7 +95,7 @@ fn seed_codex_session(home: &Path) -> PathBuf {
             "payload": {
                 "id": CODEX_SESSION_ID,
                 "timestamp": "2026-07-23T10:00:00Z",
-                "cwd": "/Volumes/vc-workspace/vetcoders/vibecrafted",
+                "cwd": "/Volumes/demo-workspace/vetcoders/vibecrafted",
                 "model": "gpt-test"
             }
         })
@@ -125,7 +125,7 @@ fn seed_codex_session(home: &Path) -> PathBuf {
 }
 
 /// One Codex turn whose tool call ran in a vendored directory of the parent
-/// checkout. `vendor/fleet-bus` exists but is not a repository, so the
+/// checkout. `vendor/orchard-bus` exists but is not a repository, so the
 /// window's verdict absorbs the workdir into the parent and no frame spells it.
 fn seed_vendored_workdir_session(home: &Path, parent: &Path, vendored: &Path) {
     let path = home
@@ -228,7 +228,7 @@ fn seed_folded_copies(home: &Path) {
                 "payload": {
                     "id": session_id,
                     "timestamp": "2026-07-27T01:00:00Z",
-                    "cwd": "/Volumes/vc-workspace/Loctree/aicx",
+                    "cwd": "/Volumes/demo-workspace/Loctree/aicx",
                     "model": "gpt-test"
                 }
             })
@@ -432,8 +432,8 @@ fn source_append_without_catalog_rebuild_still_indexes_token() {
 fn repository_layout_change_refuses_the_unchanged_short_circuit() {
     let root = unique_root("layout");
     let home = root.join("home");
-    let parent = root.join("work").join("vista");
-    let vendored = parent.join("vendor").join("fleet-bus");
+    let parent = root.join("work").join("olive");
+    let vendored = parent.join("vendor").join("orchard-bus");
     fs::create_dir_all(parent.join(".git")).expect("parent checkout");
     fs::create_dir_all(&vendored).expect("vendored dir");
     seed_vendored_workdir_session(&home, &parent, &vendored);
@@ -478,7 +478,7 @@ fn repository_layout_change_refuses_the_unchanged_short_circuit() {
     // A submodule declaration edit, with the rollout still untouched.
     write_file(
         &parent.join(".gitmodules"),
-        "[submodule \"fleet-bus\"]\n\tpath = vendor/fleet-bus\n",
+        "[submodule \"orchard-bus\"]\n\tpath = vendor/orchard-bus\n",
     );
     let declared = index("index after .gitmodules edit");
     assert_eq!(

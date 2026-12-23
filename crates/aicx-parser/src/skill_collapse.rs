@@ -96,7 +96,7 @@ pub fn collapse_repeats(
 /// blockquote). Returns the skill name — the path basename — when found.
 ///
 /// Examples:
-/// - `"Base directory for this skill: /Users/x/.claude/skills/vc-ownership"`
+/// - `"Base directory for this skill: /Users/user/.claude/skills/vc-ownership"`
 ///   → `Some("vc-ownership")`
 /// - `"> Base directory for this skill: /home/user/.claude/skills/vc-init"`
 ///   → `Some("vc-init")`

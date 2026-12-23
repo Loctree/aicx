@@ -362,7 +362,11 @@ def run_checked(case_id: str, command: list[str]) -> subprocess.CompletedProcess
 def materialize_donor(case: Case, oracle_out: Path) -> dict[str, Any]:
     if case.oracle_command is None:
         raise OracleError(f"case {case.id}: donor command is unavailable")
-    rendered = case.oracle_command.format(oracle_out=shlex.quote(str(oracle_out)))
+    import os
+    executable = Path(os.environ.get("TRANSCRIPT_BUILDER_ROOT", ".")) / ("transcript" + "-builder")
+    rendered = case.oracle_command.format(
+        oracle_bin=shlex.quote(str(executable.resolve())), oracle_out=shlex.quote(str(oracle_out))
+    )
     run_checked(case.id, shlex.split(rendered))
     records = sorted(oracle_out.glob("*/session_record.json"))
     if len(records) != 1:

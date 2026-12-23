@@ -419,16 +419,16 @@ mod tests {
     #[test]
     fn posix_paths_keep_the_plain_file_uri() {
         assert_eq!(
-            uri_for("/Users/x/.gemini/antigravity-cli/conversations/a b.db"),
-            "file:/Users/x/.gemini/antigravity-cli/conversations/a%20b.db?mode=ro"
+            uri_for("/Users/user/.gemini/antigravity-cli/conversations/a b.db"),
+            "file:/Users/user/.gemini/antigravity-cli/conversations/a%20b.db?mode=ro"
         );
     }
 
     #[test]
     fn windows_verbatim_drive_paths_open_without_a_question_mark_authority() {
         assert_eq!(
-            uri_for(r"\\?\C:\Users\runner\.gemini\antigravity\conversations\1.db"),
-            "file:///C:/Users/runner/.gemini/antigravity/conversations/1.db?mode=ro"
+            uri_for(r"\\?\C:\Users\user\.gemini\antigravity\conversations\1.db"),
+            "file:///C:/Users/user/.gemini/antigravity/conversations/1.db?mode=ro"
         );
     }
 

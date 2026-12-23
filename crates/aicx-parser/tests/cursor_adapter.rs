@@ -53,7 +53,7 @@ fn cursor_is_registered_with_identity_and_version() {
 #[test]
 fn own_session_fixture_projects_the_config_conversation() {
     let body = include_bytes!("../../../tests/fixtures/parser_engine/cursor/own_session.jsonl");
-    let ValidatedParse::Session(session) = parse("e1789670-9ae3-4e58-8d2d-9becef7add4a", body)
+    let ValidatedParse::Session(session) = parse("fa290e4d-0000-4000-8000-87398e6694b4", body)
     else {
         panic!("own session must project a model");
     };
@@ -205,13 +205,13 @@ fn walk_around_live_own_session_if_present() {
         return;
     }
     let path = std::path::PathBuf::from(env!("HOME")).join(
-        ".cursor/projects/Users-polyversai-vibecrafted-worktrees-vetcoders-vibecrafted-2026-0829-cursor-260829/agent-transcripts/e1789670-9ae3-4e58-8d2d-9becef7add4a/e1789670-9ae3-4e58-8d2d-9becef7add4a.jsonl",
+        ".cursor/projects/users-user-vibecrafted-worktrees-vetcoders-vibecrafted-2026-0829-cursor-260829/agent-transcripts/fa290e4d-0000-4000-8000-87398e6694b4/fa290e4d-0000-4000-8000-87398e6694b4.jsonl",
     );
     if !path.is_file() {
         return;
     }
     let body = std::fs::read(&path).expect("live transcript readable");
-    let parsed = parse("e1789670-9ae3-4e58-8d2d-9becef7add4a", &body);
+    let parsed = parse("fa290e4d-0000-4000-8000-87398e6694b4", &body);
     assert_closed_coverage(&parsed);
     let ValidatedParse::Session(session) = parsed else {
         panic!("live own session must project");
@@ -223,7 +223,7 @@ fn walk_around_live_own_session_if_present() {
     );
     assert_eq!(model.turns[0].text, "config");
     eprintln!(
-        "WALKAROUND live e1789670: lines={} units={} consumed={} skipped={} turns={}",
+        "WALKAROUND live fa290e4d: lines={} units={} consumed={} skipped={} turns={}",
         model.coverage.raw_line_count,
         model.coverage.raw_unit_count,
         model.coverage.consumed_count,

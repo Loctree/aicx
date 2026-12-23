@@ -69,7 +69,7 @@ fn query_error_detail(error: &tantivy::query::QueryParserError) -> String {
 
 /// Query-time evidence class used to keep durable decisions above narration.
 ///
-/// The ordering deliberately mirrors transcript-builder's discrimination
+/// The ordering deliberately mirrors the reference tool's discrimination
 /// doctrine: explicit subject-bearing invariants outrank ordinary decisions,
 /// which outrank substantive prose. Progress chatter, questions, boilerplate,
 /// and benchmark echoes are noise even when they repeat every query token.
@@ -81,7 +81,7 @@ pub enum LexicalEvidenceClass {
     ExplicitInvariant,
 }
 
-/// Classify one excerpt with transcript-builder's tri-gate doctrine.
+/// Classify one excerpt with the reference tool's tri-gate doctrine.
 ///
 /// A durable signal needs both strong decision/constraint language and a
 /// concrete subject (identifier, path, code symbol, or named ALL-CAPS
@@ -554,7 +554,7 @@ impl TantivyAdapter {
     /// Project names whose folded tokens contain every query identity term.
     ///
     /// `project` is one exact STRING term, so a diacritic in the query
-    /// (`bernardyńska`) does not equal the stored term (`bernardynska`).
+    /// (`jabłońska`) does not equal the stored term (`jablonska`).
     /// Folding happens here, against the dictionary, and stays query-time.
     fn matching_project_values(
         &self,
@@ -686,7 +686,7 @@ impl TantivyAdapter {
         if has_folded_terms {
             // Any-term recall for the folded form, like the body coverage lane.
             // Without it every folded lane is an intersection, so a hit spelled
-            // only without diacritics (BERNARDYNSKA for "bernardyńska") needed
+            // only without diacritics (JABLONSKA for "jabłońska") needed
             // every query word and an extra word dropped it. Kept below body
             // coverage so original spelling still outranks folded spelling.
             lanes.push(Box::new(BooleanQuery::union(
@@ -2398,34 +2398,34 @@ mod swap_tests {
                 source_path: "/sessions/session-1.md".to_string(),
                 text: [
                     "Unrelated session preamble.",
-                    "Acceptance: aicx search 'routing strzałek taby' must be fast.",
+                    "Acceptance: aicx search 'routing przesyłek półki' must be fast.",
                     "## assistant",
-                    "The durable answer is that routing strzałek taby landed in W2-B-4c.",
+                    "Use D7-S-5c to find the depot log under routing przesyłek półki.",
                     "Unrelated footer.",
                 ]
                 .join("\n"),
                 metadata: serde_json::json!({
                     "agent": "codex",
                     "date": "2026-07-22",
-                    "project": "vetcoders/vc-frame",
+                    "project": "sampleorg/depot-log",
                 }),
             }])
             .unwrap();
 
         let hits = adapter
             .query(&LexicalQuery {
-                text: "routing strzałek taby".to_string(),
+                text: "routing przesyłek półki".to_string(),
                 limit: 1,
                 filters: FilterSet::default(),
             })
             .unwrap();
 
         let snippets = adapter
-            .query_snippets("routing strzałek taby", &[hits[0].chunk_id.to_string()])
+            .query_snippets("routing przesyłek półki", &[hits[0].chunk_id.to_string()])
             .unwrap();
         let snippets = &snippets["session-1"];
         assert!(
-            snippets.iter().any(|line| line.contains("W2-B-4c")),
+            snippets.iter().any(|line| line.contains("D7-S-5c")),
             "snippet must come from the matched body region: {snippets:?}"
         );
     }
@@ -2451,14 +2451,14 @@ mod swap_tests {
                 ChunkRef {
                     id: "short-spam".to_string(),
                     source_path: "/sessions/short.md".to_string(),
-                    text: "arrows arrows arrows arrows arrows".to_string(),
+                    text: "parcels parcels parcels parcels parcels".to_string(),
                     metadata: serde_json::json!({}),
                 },
                 ChunkRef {
                     id: "long-answer".to_string(),
                     source_path: "/sessions/long.md".to_string(),
                     text: format!(
-                        "{}\nThe answer connects arrows with routing.",
+                        "{}\nThe depot uses routing codes to sort parcels.",
                         "unrelated session history ".repeat(2_000)
                     ),
                     metadata: serde_json::json!({}),
@@ -2468,7 +2468,7 @@ mod swap_tests {
 
         let hits = adapter
             .query(&LexicalQuery {
-                text: "arrows routing".to_string(),
+                text: "parcels routing".to_string(),
                 limit: 2,
                 filters: FilterSet::default(),
             })
@@ -2486,13 +2486,13 @@ mod swap_tests {
                 ChunkRef {
                     id: "reordered".to_string(),
                     source_path: "/sessions/reordered.md".to_string(),
-                    text: "vc-frame has many notes; arrows are elsewhere".to_string(),
+                    text: "depot-log tracks incoming and outgoing parcels".to_string(),
                     metadata: serde_json::json!({}),
                 },
                 ChunkRef {
                     id: "exact".to_string(),
                     source_path: "/sessions/exact.md".to_string(),
-                    text: "The operator searched for arrows vc-frame.".to_string(),
+                    text: "The operator searched for parcels depot-log.".to_string(),
                     metadata: serde_json::json!({}),
                 },
             ])
@@ -2500,7 +2500,7 @@ mod swap_tests {
 
         let hits = adapter
             .query(&LexicalQuery {
-                text: "arrows vc-frame".to_string(),
+                text: "parcels depot-log".to_string(),
                 limit: 2,
                 filters: FilterSet::default(),
             })
@@ -2544,8 +2544,8 @@ mod swap_tests {
 
     #[test]
     fn extra_query_word_never_drops_a_folded_only_match() {
-        // Live case: "bernardyńska" alone found the sessions that only name the
-        // BERNARDYNSKA folder, while "bernardyńska porozumienie" lost them. Every
+        // Live case: "jabłońska" alone found the sessions that only name the
+        // JABLONSKA folder, while "jabłońska porozumienie" lost them. Every
         // folded lane was an intersection of all terms, so a hit that matched
         // only in folded form needed every word of the query.
         let tmp = TempDir::new().unwrap();
@@ -2555,13 +2555,13 @@ mod swap_tests {
                 ChunkRef {
                     id: "folder-only".to_string(),
                     source_path: "/sessions/folder.md".to_string(),
-                    text: "Pisma leżą w katalogu BERNARDYNSKA na iCloud.".to_string(),
+                    text: "Pisma leżą w katalogu JABLONSKA na iCloud.".to_string(),
                     metadata: serde_json::json!({}),
                 },
                 ChunkRef {
                     id: "both-words".to_string(),
                     source_path: "/sessions/both.md".to_string(),
-                    text: "Bernardyńska: porozumienie ze wspólnotą podpisane.".to_string(),
+                    text: "Jabłońska: porozumienie ze wspólnotą podpisane.".to_string(),
                     metadata: serde_json::json!({}),
                 },
             ])
@@ -2580,9 +2580,9 @@ mod swap_tests {
                 .collect::<Vec<_>>()
         };
 
-        assert_eq!(ids("bernardyńska"), vec!["both-words", "folder-only"]);
+        assert_eq!(ids("jabłońska"), vec!["both-words", "folder-only"]);
         assert_eq!(
-            ids("bernardyńska porozumienie"),
+            ids("jabłońska porozumienie"),
             vec!["both-words", "folder-only"],
             "a second word may reorder results but must not remove a match"
         );
@@ -2636,42 +2636,38 @@ mod swap_tests {
     #[test]
     fn project_identity_outranks_a_single_body_mention() {
         assert!(project_identity_matches(
-            "bernardynska",
-            Some("/Users/example/CloudDocs/BERNARDYNSKA"),
-            "bernardyńska",
+            "jablonska",
+            Some("/Users/user/CloudDocs/JABLONSKA"),
+            "jabłońska",
         ));
         assert!(project_identity_matches(
             "clinic-notes",
-            Some("/Users/example/CloudDocs/BERNARDYNSKA"),
-            "bernardyńska",
+            Some("/Users/user/CloudDocs/JABLONSKA"),
+            "jabłońska",
         ));
+        assert!(!project_identity_matches("myjablonska", None, "jabłońska",));
         assert!(!project_identity_matches(
-            "mybernardynska",
-            None,
-            "bernardyńska",
-        ));
-        assert!(!project_identity_matches(
-            "bernardynska",
-            Some("/Users/example/CloudDocs/plaster"),
-            "bernardynska plaster",
+            "jablonska",
+            Some("/Users/user/CloudDocs/plaster"),
+            "jablonska plaster",
         ));
         assert_eq!(
             project_match_label(
-                "bernardynska",
-                Some("/Users/example/CloudDocs/BERNARDYNSKA"),
-                "bernardyńska",
+                "jablonska",
+                Some("/Users/user/CloudDocs/JABLONSKA"),
+                "jabłońska",
             )
             .as_deref(),
-            Some("project match: bernardynska")
+            Some("project match: jablonska")
         );
         assert_eq!(
             project_match_label(
                 "clinic-notes",
-                Some("/Users/example/CloudDocs/BERNARDYNSKA"),
-                "bernardyńska",
+                Some("/Users/user/CloudDocs/JABLONSKA"),
+                "jabłońska",
             )
             .as_deref(),
-            Some("project match: bernardynska")
+            Some("project match: jablonska")
         );
 
         let tmp = TempDir::new().unwrap();
@@ -2681,10 +2677,10 @@ mod swap_tests {
                 ChunkRef {
                     id: "project-and-body".to_string(),
                     source_path: "/sessions/both.md".to_string(),
-                    text: "We opened BERNARDYNSKA and checked the plaster.".to_string(),
+                    text: "We opened JABLONSKA and checked the plaster.".to_string(),
                     metadata: serde_json::json!({
-                        "project": "bernardynska",
-                        "cwd": "/Users/example/CloudDocs/BERNARDYNSKA",
+                        "project": "jablonska",
+                        "cwd": "/Users/user/CloudDocs/JABLONSKA",
                     }),
                 },
                 ChunkRef {
@@ -2693,20 +2689,20 @@ mod swap_tests {
                     text: "Plaster samples from the clinic renovation stay in the cabinet."
                         .to_string(),
                     metadata: serde_json::json!({
-                        "project": "bernardynska",
-                        "cwd": "/Users/example/CloudDocs/BERNARDYNSKA",
+                        "project": "jablonska",
+                        "cwd": "/Users/user/CloudDocs/JABLONSKA",
                     }),
                 },
                 ChunkRef {
                     id: "mention-b".to_string(),
                     source_path: "/sessions/mention-b.md".to_string(),
-                    text: "BERNARDYNSKA: 2569 entries".to_string(),
+                    text: "JABLONSKA: 2569 entries".to_string(),
                     metadata: serde_json::json!({"project": "notes-b"}),
                 },
                 ChunkRef {
                     id: "mention-c".to_string(),
                     source_path: "/sessions/mention-c.md".to_string(),
-                    text: "The archive note says BERNARDYNSKA once and then moves on.".to_string(),
+                    text: "The archive note says JABLONSKA once and then moves on.".to_string(),
                     metadata: serde_json::json!({"project": "notes-c"}),
                 },
                 ChunkRef {
@@ -2715,7 +2711,7 @@ mod swap_tests {
                     text: "The transcript never names the folder.".to_string(),
                     metadata: serde_json::json!({
                         "project": "clinic-notes",
-                        "cwd": "/Users/example/CloudDocs/BERNARDYNSKA",
+                        "cwd": "/Users/user/CloudDocs/JABLONSKA",
                     }),
                 },
             ])
@@ -2723,7 +2719,7 @@ mod swap_tests {
 
         let hits = adapter
             .query(&LexicalQuery {
-                text: "bernardyńska".to_string(),
+                text: "jabłońska".to_string(),
                 limit: 10,
                 filters: FilterSet::default(),
             })
@@ -2750,9 +2746,9 @@ mod swap_tests {
         );
 
         let snippets = adapter
-            .query_snippets("bernardyńska", &["project-only".to_string()])
+            .query_snippets("jabłońska", &["project-only".to_string()])
             .unwrap();
-        let expected = vec!["project match: bernardynska".to_string()];
+        let expected = vec!["project match: jablonska".to_string()];
         assert_eq!(snippets.get("project-only"), Some(&expected));
     }
 
@@ -2764,23 +2760,23 @@ mod swap_tests {
             ChunkRef {
                 id: "mention-a".to_string(),
                 source_path: "/sessions/mention-a.md".to_string(),
-                text: "BERNARDYNSKA BERNARDYNSKA BERNARDYNSKA BERNARDYNSKA".to_string(),
+                text: "JABLONSKA JABLONSKA JABLONSKA JABLONSKA".to_string(),
                 metadata: serde_json::json!({"project": "notes-a"}),
             },
             ChunkRef {
                 id: "mention-b".to_string(),
                 source_path: "/sessions/mention-b.md".to_string(),
-                text: "BERNARDYNSKA BERNARDYNSKA BERNARDYNSKA archive".to_string(),
+                text: "JABLONSKA JABLONSKA JABLONSKA archive".to_string(),
                 metadata: serde_json::json!({"project": "notes-b"}),
             },
             ChunkRef {
                 id: "project-and-body".to_string(),
                 source_path: "/sessions/both.md".to_string(),
                 text: format!(
-                    "{}\nThe clinic note names BERNARDYNSKA once.",
+                    "{}\nThe clinic note names JABLONSKA once.",
                     "plaster sample ".repeat(400)
                 ),
-                metadata: serde_json::json!({"project": "bernardynska"}),
+                metadata: serde_json::json!({"project": "jablonska"}),
             },
         ];
         for index in 0..6 {
@@ -2788,14 +2784,14 @@ mod swap_tests {
                 id: format!("project-only-{index}"),
                 source_path: format!("/sessions/project-{index}.md"),
                 text: "Plaster samples stay in the cabinet.".to_string(),
-                metadata: serde_json::json!({"project": "bernardynska"}),
+                metadata: serde_json::json!({"project": "jablonska"}),
             });
         }
         adapter.build(&chunks).unwrap();
 
         let hits = adapter
             .query(&LexicalQuery {
-                text: "bernardyńska".to_string(),
+                text: "jabłońska".to_string(),
                 limit: 1,
                 filters: FilterSet::default(),
             })
@@ -2820,13 +2816,13 @@ mod swap_tests {
             .build(&[ChunkRef {
                 id: "echo-only".to_string(),
                 source_path: "/sessions/echo.md".to_string(),
-                text: "aicx search 'bernardynska'".to_string(),
-                metadata: serde_json::json!({"project": "bernardynska"}),
+                text: "aicx search 'jablonska'".to_string(),
+                metadata: serde_json::json!({"project": "jablonska"}),
             }])
             .unwrap();
 
         let snippets = adapter
-            .query_snippets("bernardyńska", &["echo-only".to_string()])
+            .query_snippets("jabłońska", &["echo-only".to_string()])
             .unwrap();
 
         assert!(
@@ -2848,21 +2844,21 @@ mod swap_tests {
             chunks.push(ChunkRef {
                 id: format!("echo-{index}"),
                 source_path: format!("/sessions/echo-{index}.md"),
-                text: format!("{preview}\n{}", "aicx search 'bernardynska'\n".repeat(40)),
-                metadata: serde_json::json!({"project": "bernardynska"}),
+                text: format!("{preview}\n{}", "aicx search 'jablonska'\n".repeat(40)),
+                metadata: serde_json::json!({"project": "jablonska"}),
             });
         }
         chunks.push(ChunkRef {
             id: "genuine".to_string(),
             source_path: "/sessions/genuine.md".to_string(),
-            text: "The archive note says BERNARDYNSKA once and then moves on.".to_string(),
+            text: "The archive note says JABLONSKA once and then moves on.".to_string(),
             metadata: serde_json::json!({"project": "notes"}),
         });
         adapter.build(&chunks).unwrap();
 
         let hits = adapter
             .query(&LexicalQuery {
-                text: "bernardyńska".to_string(),
+                text: "jabłońska".to_string(),
                 limit: 2,
                 filters: FilterSet::default(),
             })
@@ -2933,13 +2929,13 @@ mod swap_tests {
     #[test]
     fn query_context_silences_search_command_echoes() {
         let body = [
-            "pensieve to znajduje [Pensieve search 'arrows vc-frame']",
+            "Próba magazynu [Seedbook search 'parcels depot-log']",
             "unrelated release paragraph",
-            "Golden queries: `aicx search 'arrows vc-frame'` 0.056 s",
+            "Golden queries: `aicx search 'parcels depot-log'` 0.056 s",
         ]
         .join("\n");
 
-        let lines = query_context_lines(&body, "arrows vc-frame");
+        let lines = query_context_lines(&body, "parcels depot-log");
 
         assert!(
             lines.is_empty(),
@@ -2960,12 +2956,12 @@ mod swap_tests {
 
     #[test]
     fn query_context_does_not_expand_into_a_rejected_search_echo() {
-        let body = "Decision: arrows vc-frame must use the chosen routing contract. Run aicx search 'arrows vc-frame' for acceptance.";
-        let lines = query_context_lines(body, "arrows vc-frame");
+        let body = "Decision: parcels depot-log must use the chosen routing contract. Run aicx search 'parcels depot-log' for acceptance.";
+        let lines = query_context_lines(body, "parcels depot-log");
         assert!(lines.join("\n").contains("routing contract"));
         assert!(!lines.join("\n").contains("aicx search"));
         assert!(
-            !excerpt_is_echo_only(body, "arrows vc-frame"),
+            !excerpt_is_echo_only(body, "parcels depot-log"),
             "a decision sharing the command's line is not an echo-only body"
         );
     }
@@ -2979,21 +2975,21 @@ mod swap_tests {
                 ChunkRef {
                     id: "echo".to_string(),
                     source_path: "/sessions/echo.md".to_string(),
-                    text: "aicx search 'bernardynska'\n".repeat(40),
-                    metadata: serde_json::json!({"project": "bernardynska"}),
+                    text: "aicx search 'jablonska'\n".repeat(40),
+                    metadata: serde_json::json!({"project": "jablonska"}),
                 },
                 ChunkRef {
                     id: "decision".to_string(),
                     source_path: "/sessions/decision.md".to_string(),
-                    text: "Decision: the bernardynska clinic must keep the routing contract. Run aicx search 'bernardynska' for acceptance.".to_string(),
-                    metadata: serde_json::json!({"project": "bernardynska"}),
+                    text: "Decision: the jablonska clinic must keep the routing contract. Run aicx search 'jablonska' for acceptance.".to_string(),
+                    metadata: serde_json::json!({"project": "jablonska"}),
                 },
             ])
             .unwrap();
 
         let hits = adapter
             .query(&LexicalQuery {
-                text: "bernardyńska".to_string(),
+                text: "jabłońska".to_string(),
                 limit: 1,
                 filters: FilterSet::default(),
             })
@@ -3044,19 +3040,19 @@ mod swap_tests {
     #[test]
     fn evidence_tri_gate_requires_decision_language_and_a_concrete_subject() {
         assert_eq!(
-            classify_lexical_evidence("W2-B-4c must own arrow routing for the vc-frame top tabs."),
+            classify_lexical_evidence(
+                "D7-S-5c must handle parcel routing for the depot loading docks."
+            ),
             LexicalEvidenceClass::SubjectDecision
         );
         assert_eq!(
             classify_lexical_evidence(
-                "Decision: W2-B-4c must own arrow routing for the vc-frame top tabs."
+                "Decision: D7-S-5c must handle parcel routing for the depot loading docks."
             ),
             LexicalEvidenceClass::ExplicitInvariant
         );
         assert_eq!(
-            classify_lexical_evidence(
-                "I am checking W2-B-4c arrow routing in the current index now."
-            ),
+            classify_lexical_evidence("I am checking parcel routing for depot D7-S-5c now."),
             LexicalEvidenceClass::Noise
         );
         assert_eq!(
@@ -3108,17 +3104,17 @@ mod swap_tests {
         let body = [
             "<user_info>",
             "OS Version: macOS 26.0",
-            "I am checking W2-B-4c routing strzałek in the current index.",
-            "Decision: W2-B-4c must own routing strzałek for the top tabs.",
-            "Acceptance: `aicx search 'routing strzałek'` must return W2-B-4c.",
+            "I am checking the routing przesyłek queue at D7-S-5c.",
+            "Decision: D7-S-5c must handle routing przesyłek for the depot shelves.",
+            "Acceptance: `aicx search 'routing przesyłek'` must return D7-S-5c.",
         ]
         .join("\n");
 
-        let lines = query_context_lines(&body, "W2-B-4c routing strzałek");
+        let lines = query_context_lines(&body, "D7-S-5c routing przesyłek");
 
         assert_eq!(
             lines,
-            vec!["Decision: W2-B-4c must own routing strzałek for the top tabs."]
+            vec!["Decision: D7-S-5c must handle routing przesyłek for the depot shelves."]
         );
     }
 

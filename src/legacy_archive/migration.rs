@@ -1048,7 +1048,7 @@ mod hint_tests {
         // `input: C:\…\rollout-….jsonl` (what `Path::display()` emits on Windows)
         // must surface as a direct candidate, or migration resolves no source and
         // rebuild_items stays 0. Pure string logic — verifiable on any platform.
-        let text = r"input: C:\Users\runner\sources\rollout-rebuild-canonical-019be5e4.jsonl";
+        let text = r"input: C:\Users\user\sources\rollout-rebuild-canonical-019be5e4.jsonl";
         let (direct, hints) = collect(text, Some("codex"));
         assert!(
             direct

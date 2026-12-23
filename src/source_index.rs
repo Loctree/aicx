@@ -4871,7 +4871,7 @@ mod tests {
 {"type":"text","data":" start"}
 {"type":"text","data":" with"}
 {"type":"text","data":" catalog"}
-{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"Routing strzałek is W2-B-4c."}}
+{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"D7-S-5c specifies routing przesyłek."}}
 "#;
         let cleaned = vibecrafted_signal_body(raw);
         assert!(
@@ -4879,7 +4879,7 @@ mod tests {
             "visible text tokens must reassemble; got {cleaned:?}"
         );
         assert!(
-            cleaned.contains("Routing strzałek is W2-B-4c."),
+            cleaned.contains("D7-S-5c specifies routing przesyłek."),
             "agent_message bodies must survive; got {cleaned:?}"
         );
         assert!(
@@ -4890,9 +4890,9 @@ mod tests {
 
     #[test]
     fn vibecrafted_signal_body_keeps_plain_markdown_transcripts() {
-        let raw = "# implement report\n\nRouting strzałek taby landed in W2-B-4c.\n";
+        let raw = "# implement report\n\nD7-S-5c documents routing przesyłek półki.\n";
         let cleaned = vibecrafted_signal_body(raw);
-        assert!(cleaned.contains("Routing strzałek taby landed in W2-B-4c."));
+        assert!(cleaned.contains("D7-S-5c documents routing przesyłek półki."));
     }
 
     #[test]
@@ -5108,14 +5108,14 @@ mod tests {
         };
         let body = jsonl(&[
             serde_json::json!({"timestamp": "2026-08-22T00:00:00Z", "type": "session_meta",
-                "payload": {"id": "conflict-deny", "cwd": "/sessions/vista"}}),
+                "payload": {"id": "conflict-deny", "cwd": "/sessions/olive"}}),
             serde_json::json!({"timestamp": "2026-08-22T00:00:01Z", "type": "turn_context",
-                "payload": {"cwd": "/sessions/vista"}}),
+                "payload": {"cwd": "/sessions/olive"}}),
             serde_json::json!({"timestamp": "2026-08-22T00:00:02Z", "type": "response_item",
                 "payload": {"type": "message", "role": "user",
                     "content": [{"type": "input_text", "text": "baseline question"}]}}),
             serde_json::json!({"timestamp": "2026-08-22T00:00:03Z", "type": "turn_context",
-                "payload": {"cwd": "/sessions/vista"}}),
+                "payload": {"cwd": "/sessions/olive"}}),
             tool_call("c1", &repo_public),
             tool_call("c2", &repo_private),
             serde_json::json!({"timestamp": "2026-08-22T00:00:06Z", "type": "response_item",
@@ -5126,7 +5126,7 @@ mod tests {
         fs::write(&source_path, body).unwrap();
         let mut entry = bounded_entry(&source_path);
         entry.session_id = "conflict-deny".to_string();
-        entry.cwd = Some("/sessions/vista".to_string());
+        entry.cwd = Some("/sessions/olive".to_string());
         let allow = crate::source_path::SourceAllowlist::from_roots([root.clone()]);
 
         let full = parse_catalog_source(&entry, &source_path, &allow)
@@ -5899,7 +5899,7 @@ mod tests {
         fs::create_dir_all(root.join("extracts/claude")).unwrap();
         let extract_rel = "extracts/claude/session_conversation.md";
         let extract_path = root.join(extract_rel);
-        let body = "# claude session\n\nuser: hello routing\nassistant: arrows vc-frame landed\n";
+        let body = "# claude session\n\nuser: where is the parcel log?\nassistant: open parcels depot-log for receipts\n";
         fs::write(&extract_path, body).unwrap();
 
         // Real source file under a root the allowlist accepts (HOME + aicx_home).
@@ -5977,7 +5977,7 @@ mod tests {
             &mut ScopeLayoutProbe::default(),
         )
         .expect("matching source fingerprint+hash must reuse");
-        assert!(reused.text.contains("arrows vc-frame"));
+        assert!(reused.text.contains("parcels depot-log"));
         assert_eq!(reused.id, "claude:session");
 
         // The cached record carries scope verdicts computed against the
@@ -5985,7 +5985,7 @@ mod tests {
         // scope question: re-stamping the old flags would serve a now-foreign
         // session unflagged, straight past per-frame filtering.
         let mut rescoped = entry.clone();
-        rescoped.cwd = Some("/repos/fleet-bus".to_string());
+        rescoped.cwd = Some("/repos/orchard-bus".to_string());
         assert!(
             try_reuse_cached_extract(
                 &root,
@@ -6183,7 +6183,7 @@ mod tests {
         let source = root.join("sources/session.jsonl");
         let extract = root.join("extracts/codex/session_conversation.md");
         let workspace = root.join("workspaces/aicx");
-        let nested = workspace.join("vendor/fleet-bus");
+        let nested = workspace.join("vendor/orchard-bus");
         fs::create_dir_all(source.parent().unwrap()).unwrap();
         fs::create_dir_all(extract.parent().unwrap()).unwrap();
         fs::create_dir_all(workspace.join(".git")).unwrap();
@@ -6531,7 +6531,7 @@ mod tests {
                 .as_nanos()
         ));
         let _ = fs::remove_dir_all(&root);
-        let fleet = root.join("fleet-bus");
+        let fleet = root.join("orchard-bus");
         let other = root.join("other-repo");
         fs::create_dir_all(fleet.join(".git")).unwrap();
         fs::create_dir_all(other.join(".git")).unwrap();
@@ -6541,13 +6541,13 @@ mod tests {
             .join("2026")
             .join("rollout.jsonl");
         fs::create_dir_all(source_path.parent().unwrap()).unwrap();
-        let template = r#"{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"s1","cwd":"/sessions/vista"}}
-{"timestamp":"2026-01-01T00:01:00Z","type":"turn_context","payload":{"cwd":"/sessions/vista"}}
-{"timestamp":"2026-01-01T00:01:10Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"vista opening"}]}}
-{"timestamp":"2026-01-01T00:02:00Z","type":"turn_context","payload":{"cwd":"/sessions/vista"}}
+        let template = r#"{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"s1","cwd":"/sessions/olive"}}
+{"timestamp":"2026-01-01T00:01:00Z","type":"turn_context","payload":{"cwd":"/sessions/olive"}}
+{"timestamp":"2026-01-01T00:01:10Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"olive opening"}]}}
+{"timestamp":"2026-01-01T00:02:00Z","type":"turn_context","payload":{"cwd":"/sessions/olive"}}
 {"timestamp":"2026-01-01T00:02:05Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Biore fleet task"}]}}
 {"timestamp":"2026-01-01T00:02:10Z","type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"c1","input":"const r = await tools.exec_command({cmd:\"npm test\",\"workdir\":\"@FLEET@\"});"}}
-{"timestamp":"2026-01-01T00:03:00Z","type":"turn_context","payload":{"cwd":"/sessions/vista"}}
+{"timestamp":"2026-01-01T00:03:00Z","type":"turn_context","payload":{"cwd":"/sessions/olive"}}
 {"timestamp":"2026-01-01T00:03:05Z","type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"c2","input":"const a = await tools.exec_command({cmd:\"ls\",\"workdir\":\"@FLEET@\"});"}}
 {"timestamp":"2026-01-01T00:03:10Z","type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"c3","input":"const b = await tools.exec_command({cmd:\"ls\",\"workdir\":\"@OTHER@\"});"}}
 {"timestamp":"2026-01-01T00:03:20Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"conflicted turn"}]}}
@@ -6561,9 +6561,9 @@ mod tests {
             schema: crate::catalog::CATALOG_SCHEMA.to_string(),
             session_id: "s1".to_string(),
             agent: "codex".to_string(),
-            project: Some("vista".to_string()),
+            project: Some("olive".to_string()),
             date: Some("2026-01-01".to_string()),
-            cwd: Some("/sessions/vista".to_string()),
+            cwd: Some("/sessions/olive".to_string()),
             source_path: source_path.display().to_string(),
             source_len: None,
             source_mtime_ns: None,
@@ -6580,8 +6580,8 @@ mod tests {
             .frames;
 
         assert_eq!(frames.len(), 3, "{frames:?}");
-        assert_eq!(frames[0].message, "vista opening");
-        assert_eq!(frames[0].cwd.as_deref(), Some("/sessions/vista"));
+        assert_eq!(frames[0].message, "olive opening");
+        assert_eq!(frames[0].cwd.as_deref(), Some("/sessions/olive"));
         assert!(!frames[0].scope_conflict);
         assert_eq!(frames[1].message, "Biore fleet task");
         assert_eq!(
@@ -6598,7 +6598,7 @@ mod tests {
     }
 
     /// Substitute a filesystem path into a JSONL fixture: a Windows path is
-    /// `C:\Users\…`, and pasting it raw into a JSON string literal produces
+    /// `C:\Users\user\...`, and pasting it raw into a JSON string literal produces
     /// invalid escapes (`\U`), so the record silently fails to parse and the
     /// window loses the only workdir evidence it had.
     fn json_path(path: &Path) -> String {
@@ -6633,9 +6633,9 @@ mod tests {
             schema: crate::catalog::CATALOG_SCHEMA.to_string(),
             session_id: "s1".to_string(),
             agent: "codex".to_string(),
-            project: Some("vista".to_string()),
+            project: Some("olive".to_string()),
             date: Some("2026-01-01".to_string()),
-            cwd: Some("/sessions/vista".to_string()),
+            cwd: Some("/sessions/olive".to_string()),
             source_path: source_path.display().to_string(),
             source_len: None,
             source_mtime_ns: None,
@@ -6691,7 +6691,7 @@ mod tests {
     #[test]
     fn bounded_reader_reads_workdirs_from_event_msg_tool_calls() {
         let root = bounded_scope_root("event-msg");
-        let fleet = root.join("fleet-bus");
+        let fleet = root.join("orchard-bus");
         fs::create_dir_all(fleet.join(".git")).unwrap();
         let source_path = root.join(".codex").join("sessions").join("rollout.jsonl");
         fs::create_dir_all(source_path.parent().unwrap()).unwrap();
@@ -6702,8 +6702,8 @@ mod tests {
         }))
         .unwrap();
         let body = jsonl(&[
-            codex_meta("/sessions/vista"),
-            codex_turn_context("/sessions/vista"),
+            codex_meta("/sessions/olive"),
+            codex_turn_context("/sessions/olive"),
             codex_user_message("biore fleet task"),
             serde_json::json!({
                 "timestamp": "2026-01-01T00:01:20Z",
@@ -6750,8 +6750,8 @@ mod tests {
             let source_path = root.join(".codex").join("sessions").join("rollout.jsonl");
             fs::create_dir_all(source_path.parent().unwrap()).unwrap();
             let mut body = jsonl(&[
-                codex_meta("/sessions/vista"),
-                codex_turn_context("/sessions/vista"),
+                codex_meta("/sessions/olive"),
+                codex_turn_context("/sessions/olive"),
                 codex_user_message("biore task"),
             ]);
             body.push_str(&oversized);
@@ -6800,7 +6800,7 @@ mod tests {
             !result_frames[0].scope_unattributed,
             "an oversized tool RESULT carries no workdir and is not lost evidence"
         );
-        assert_eq!(result_frames[0].cwd.as_deref(), Some("/sessions/vista"));
+        assert_eq!(result_frames[0].cwd.as_deref(), Some("/sessions/olive"));
 
         // A recognised envelope whose PAYLOAD discriminator sits after the
         // oversized body: key order is not a contract, and seeing only the
@@ -6843,8 +6843,8 @@ mod tests {
             let source_path = root.join(".codex").join("sessions").join("rollout.jsonl");
             fs::create_dir_all(source_path.parent().unwrap()).unwrap();
             let mut body = jsonl(&[
-                codex_meta("/sessions/vista"),
-                codex_turn_context("/sessions/vista"),
+                codex_meta("/sessions/olive"),
+                codex_turn_context("/sessions/olive"),
                 codex_user_message("biore task"),
             ]);
             body.push_str(malformed);
@@ -6862,7 +6862,7 @@ mod tests {
 
         let call_frames = malformed_window(
             "malformed-call",
-            r#"{"timestamp":"2026-01-01T00:01:20Z","type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"cmd\":\"ls\",\"workdir\":\"/sessions/fleet-bus\"}""#,
+            r#"{"timestamp":"2026-01-01T00:01:20Z","type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"cmd\":\"ls\",\"workdir\":\"/sessions/orchard-bus\"}""#,
         );
         assert_eq!(call_frames.len(), 1, "{call_frames:?}");
         assert!(
@@ -6881,7 +6881,7 @@ mod tests {
             !message_frames[0].scope_unattributed,
             "a malformed message carries no workdir and is not lost evidence"
         );
-        assert_eq!(message_frames[0].cwd.as_deref(), Some("/sessions/vista"));
+        assert_eq!(message_frames[0].cwd.as_deref(), Some("/sessions/olive"));
     }
     /// Finding (P1-01/02): the scope verdicts stored in the parse ledger are
     /// resolved against the local filesystem, but the ledger fingerprinted
@@ -6892,8 +6892,8 @@ mod tests {
     #[test]
     fn the_repository_layout_is_part_of_a_cached_extracts_identity() {
         let root = bounded_scope_root("layout");
-        let parent = root.join("vista");
-        let nested = parent.join("vendor").join("fleet-bus");
+        let parent = root.join("olive");
+        let nested = parent.join("vendor").join("orchard-bus");
         fs::create_dir_all(parent.join(".git")).unwrap();
         fs::create_dir_all(&nested).unwrap();
         let baseline = parent.to_string_lossy().into_owned();
@@ -6903,13 +6903,13 @@ mod tests {
             .join("2026")
             .join("rollout.jsonl");
         fs::create_dir_all(source_path.parent().unwrap()).unwrap();
-        let template = r#"{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"s1","cwd":"@VISTA@"}}
-{"timestamp":"2026-01-01T00:01:00Z","type":"turn_context","payload":{"cwd":"@VISTA@"}}
+        let template = r#"{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"s1","cwd":"@OLIVE@"}}
+{"timestamp":"2026-01-01T00:01:00Z","type":"turn_context","payload":{"cwd":"@OLIVE@"}}
 {"timestamp":"2026-01-01T00:01:05Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"vendored fix"}]}}
 {"timestamp":"2026-01-01T00:01:10Z","type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"c1","input":"const r = await tools.exec_command({cmd:\"ls\",\"workdir\":\"@NESTED@\"});"}}
 "#;
         let body = template
-            .replace("@VISTA@", &json_path(&parent))
+            .replace("@OLIVE@", &json_path(&parent))
             .replace("@NESTED@", &json_path(&nested));
         fs::write(&source_path, body).unwrap();
         let mut entry = bounded_entry(&source_path);
@@ -6981,7 +6981,7 @@ mod tests {
         // repository, so its CONTENT is part of the layout.
         fs::write(
             parent.join(".gitmodules"),
-            "[submodule \"fleet-bus\"]\n\tpath = vendor/fleet-bus\n",
+            "[submodule \"orchard-bus\"]\n\tpath = vendor/orchard-bus\n",
         )
         .unwrap();
         assert!(!current(&ledger), "a submodule declaration is a change");

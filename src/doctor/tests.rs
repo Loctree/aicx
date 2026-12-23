@@ -362,7 +362,7 @@ fn check_corpus_buckets_green_when_only_valid_names() {
     let tmp = unique_test_dir("valid-buckets");
     let store = tmp.join("store");
     std::fs::create_dir_all(store.join("vetcoders").join("aicx")).unwrap();
-    std::fs::create_dir_all(store.join("libraxisai").join("vista")).unwrap();
+    std::fs::create_dir_all(store.join("libraxisai").join("olive")).unwrap();
     std::fs::create_dir_all(store.join("local")).unwrap();
 
     let result = check_corpus_buckets(&tmp);
@@ -467,8 +467,8 @@ fn scan_passes_camelcase_dotfile_underscore_buckets_through() {
     // Pre-2026-05-12 these would have been mass-quarantined by the
     // lowercase-only validator (the `20260509_023025` incident).
     // Post-relax they pass the validator unchanged.
-    std::fs::create_dir_all(store.join("LibraxisAI").join("vista")).unwrap();
-    std::fs::create_dir_all(store.join("Vetcoders").join("Vista")).unwrap();
+    std::fs::create_dir_all(store.join("LibraxisAI").join("olive")).unwrap();
+    std::fs::create_dir_all(store.join("Vetcoders").join("Olive")).unwrap();
     std::fs::create_dir_all(store.join("Loctree").join("aicx")).unwrap();
     std::fs::create_dir_all(store.join("Sampleorg").join("sample-portal")).unwrap();
 

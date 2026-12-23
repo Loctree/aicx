@@ -47,9 +47,9 @@ fn mcp_list_without_project_matches_cli_session_ids() {
     let home = unique_home("cli");
     write_claude(
         &home,
-        "-Volumes-vc-workspace-Loctree-aicx",
+        "-Volumes-demo-workspace-Loctree-aicx",
         "dddddddd-1111-2222-3333-444444444444",
-        "/Volumes/vc-workspace/Loctree/aicx",
+        "/Volumes/demo-workspace/Loctree/aicx",
         "parity",
     );
     let cli = Command::new(env!("CARGO_BIN_EXE_aicx"))
@@ -99,16 +99,16 @@ fn cli_sessions_list_project_flag_matches_mcp_slash_repo() {
     let home = unique_home("project");
     write_claude(
         &home,
-        "-Volumes-vc-workspace-Loctree-aicx",
+        "-Volumes-demo-workspace-Loctree-aicx",
         "eeeeeeee-1111-2222-3333-444444444444",
-        "/Volumes/vc-workspace/Loctree/aicx",
+        "/Volumes/demo-workspace/Loctree/aicx",
         "project filter",
     );
     write_claude(
         &home,
-        "-Volumes-vc-workspace-vetcoders-vibecrafted",
+        "-Volumes-demo-workspace-vetcoders-vibecrafted",
         "ffffffff-1111-2222-3333-444444444444",
-        "/Volumes/vc-workspace/vetcoders/vibecrafted",
+        "/Volumes/demo-workspace/vetcoders/vibecrafted",
         "foreign",
     );
 

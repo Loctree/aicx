@@ -1,7 +1,7 @@
 //! Invariant validator. Projection is possible only through [`ValidatedSession`].
 //!
 //! W1-T5 contract: a model with `turns = []` is not a valid session. It used
-//! to validate (silent empty success — grok `019fdeca`, every adapter's
+//! to validate (silent empty success — grok `fac599d8`, every adapter's
 //! metadata-only path). Now it is `Err` carrying
 //! [`RefusalReason::EmptyConversation`] with the coverage evidence. The
 //! coverage ledger must also be total (`CoverageReport::check_totality`).

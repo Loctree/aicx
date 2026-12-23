@@ -5,7 +5,7 @@
   "scope_status": "unknown",
   "decision_candidates": [
     {
-      "text": "Przystępuję do wdrożenia pierwszych czterech Quick Wins dla prview",
+      "text": "Plan: przeliczę śliwy",
       "kind": "plan_commitment",
       "evidence": {
         "segment_id": 0,
@@ -28,7 +28,7 @@
   "open_questions": [],
   "handoff_signals": [
     {
-      "text": "Zrealizowano wstępną weryfikację: cargo check przechodzi pomyślnie, drzewo robocze czyste. Przystępuję do wdrożenia pierwszych czterech Quick Wins dla prview.",
+      "text": "Plan: przeliczę śliwy. Zapisano wynik.",
       "evidence": {
         "segment_id": 0,
         "turn_idx": 3,

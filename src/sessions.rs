@@ -136,7 +136,7 @@ pub struct SessionInfo {
 /// Decode a Claude project directory name back into a cwd path.
 ///
 /// Claude encodes the cwd by replacing `/` with `-`, e.g.
-/// `-Users-user-Git-transcript-builder`. The encoding is lossy (real hyphens
+/// `-Users-user-Git-garden-builder`. The encoding is lossy (real hyphens
 /// are indistinguishable from separators), so this is a best-effort INFERENCE,
 /// not exact truth — callers mark the association as [`Association::Inferred`]
 /// and any path comparison against such a decoded value must happen in the
@@ -230,7 +230,7 @@ fn grok_dir_matches_cwd(encoded_dir_name: &str, want: &str) -> bool {
 /// Derive a short project label (last path segment) from a cwd.
 ///
 /// Splits on both separators: a recorded cwd is an OS-native path, so on Windows
-/// it is `\`-separated (e.g. `C:\Users\x\Compass`) and a `/`-only split would
+/// it is `\`-separated (e.g. `C:\Users\user\Compass`) and a `/`-only split would
 /// return the whole path as the "label" instead of the trailing segment.
 fn project_label_from_cwd(cwd: &str) -> Option<String> {
     let path = Path::new(cwd);
@@ -2362,7 +2362,7 @@ pub fn discover_cursor_sessions(
 
 /// Encode a cwd the way Cursor names `~/.cursor/projects/<slug>`: every run of
 /// non-alphanumeric characters collapses to one `-`, edges trimmed
-/// (`/Users/x/.vibecrafted` → `users-x-vibecrafted`, lowercased). Used for ENCODED-space
+/// (`/Users/user/.vibecrafted` → `users-user-vibecrafted`, lowercased). Used for ENCODED-space
 /// cwd pruning; decoding stays lossy inference.
 pub(crate) fn encode_cursor_project_slug(path: &str) -> String {
     let mut out = String::new();
@@ -2405,7 +2405,7 @@ pub(crate) fn encoded_slug_contains_repo(path: &str, repo: &str) -> bool {
     false
 }
 
-/// Lossy slug → cwd inference (`Users-x-vibecrafted` → `/Users/x/vibecrafted`).
+/// Lossy slug → cwd inference (`users-user-vibecrafted` → `/Users/user/vibecrafted`).
 /// Real hyphens and dots are indistinguishable from separators — callers mark
 /// the result [`Association::Inferred`] and never compare it decoded.
 fn decode_cursor_project_slug(slug: &str) -> Option<String> {
@@ -3190,7 +3190,7 @@ pub fn select_sessions(
                 // recorded cwds compare as real paths. Cursor's slug collapses
                 // every non-alphanumeric run (dots, underscores too), so its
                 // inferred paths need the cursor encoder on both sides — the
-                // Claude '/'→'-' encoder would drop `/Users/x/.vibecrafted`.
+                // Claude '/'→'-' encoder would drop `/Users/user/.vibecrafted`.
                 if s.association == Association::Inferred && s.agent == "cursor" {
                     cwd_nests_cursor_encoded(here, p)
                 } else if s.association == Association::Inferred {
@@ -3396,23 +3396,26 @@ mod tests {
 
     #[test]
     fn cursor_inferred_cwd_filter_survives_dots_and_underscores() {
-        // Cursor slug: `/Users/x/.vibecrafted/my_repo` -> `users-x-vibecrafted-my-repo`,
-        // decoded back (lossy) as `Users/x/vibecrafted/my/repo`. The Claude-style
+        // Cursor slug: `/Users/user/.vibecrafted/my_repo` -> `users-user-vibecrafted-my-repo`,
+        // decoded back (lossy) as `Users/user/vibecrafted/my/repo`. The Claude-style
         // encoder keeps the dot and underscore in `here`, so it can never match.
-        let decoded = decode_cursor_project_slug("Users-x-vibecrafted-my-repo")
+        let decoded = decode_cursor_project_slug("users-user-vibecrafted-my-repo")
             .expect("slug with a leading Users segment decodes");
         assert!(!cwd_nests_encoded(
-            "/Users/x/.vibecrafted/my_repo",
+            "/Users/user/.vibecrafted/my_repo",
             &decoded
         ));
         assert!(cwd_nests_cursor_encoded(
-            "/Users/x/.vibecrafted/my_repo",
+            "/Users/user/.vibecrafted/my_repo",
             &decoded
         ));
         // Nesting works both ways and a sibling never matches.
-        assert!(cwd_nests_cursor_encoded("/Users/x/.vibecrafted", &decoded));
+        assert!(cwd_nests_cursor_encoded(
+            "/Users/user/.vibecrafted",
+            &decoded
+        ));
         assert!(!cwd_nests_cursor_encoded(
-            "/Users/x/.vibecrafted/other",
+            "/Users/user/.vibecrafted/other",
             &decoded
         ));
     }
@@ -3442,7 +3445,7 @@ mod tests {
         let id = "11111111-2222-3333-4444-555555555555";
         for (cwd, kept) in [
             ("/fixtures/vetcoders/codescribe", true),
-            (r"C:\Users\runner\codescribe", true),
+            (r"C:\Users\user\codescribe", true),
             (r"\\server\share\codescribe", true),
             ("relative/codescribe", false),
             ("C:codescribe", false),
@@ -3463,13 +3466,13 @@ mod tests {
     #[test]
     fn discovers_claude_session_with_absolute_time_and_counts() {
         let root = temp_root("basic");
-        let proj = root.join("-Users-user-Git-transcript-builder");
+        let proj = root.join("-Users-user-Git-garden-builder");
         fs::create_dir_all(&proj).unwrap();
         write_session(
             &proj,
-            "0eb1a73c-1234.jsonl",
+            "fa001223-1234.jsonl",
             &[
-                r#"{"type":"user","cwd":"/Users/user/Git/transcript-builder","sessionId":"0eb1a73c","message":{"role":"user","content":"hej claude, pomóż mi"},"timestamp":"2026-06-08T01:42:13.000Z"}"#,
+                r#"{"type":"user","cwd":"/Users/user/Git/garden-builder","sessionId":"fa001223","message":{"role":"user","content":"policz śliwy w sadzie"},"timestamp":"2026-06-08T01:42:13.000Z"}"#,
                 r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"jasne"}]},"timestamp":"2026-06-08T01:42:23.000Z"}"#,
                 r#"{"type":"user","message":{"role":"user","content":"dzięki"},"timestamp":"2026-06-08T01:45:00.000Z"}"#,
             ],
@@ -3480,7 +3483,7 @@ mod tests {
 
         assert_eq!(sessions.len(), 1);
         let s = &sessions[0];
-        assert_eq!(s.session_id, "0eb1a73c-1234");
+        assert_eq!(s.session_id, "fa001223-1234");
         assert_eq!(s.agent, "claude");
         // absolute time: full date + year, not bare HH:MM:SS
         assert_eq!(s.temporal_confidence, TemporalConfidence::Full);
@@ -3496,14 +3499,14 @@ mod tests {
         assert_eq!(s.association, Association::Exact);
         assert_eq!(
             s.repo_path.as_deref(),
-            Some("/Users/user/Git/transcript-builder")
+            Some("/Users/user/Git/garden-builder")
         );
-        assert_eq!(s.project.as_deref(), Some("transcript-builder"));
+        assert_eq!(s.project.as_deref(), Some("garden-builder"));
         // counts split user vs agent
         assert_eq!(s.message_count, 3);
         assert_eq!(s.user_message_count, 2);
         assert_eq!(s.agent_message_count, 1);
-        assert_eq!(s.title.as_deref(), Some("hej claude, pomóż mi"));
+        assert_eq!(s.title.as_deref(), Some("policz śliwy w sadzie"));
     }
 
     #[test]
@@ -3549,22 +3552,22 @@ mod tests {
         // The project dir encodes cwd with '/'->'-'; a real hyphen (vc-workspace)
         // must NOT be mis-pruned by a lossy decode when matching --cwd.
         let root = temp_root("cwdprune");
-        let proj = root.join("-Users-tester-vc-workspace-aicx");
+        let proj = root.join("-Users-user-vc-workspace-aicx");
         fs::create_dir_all(&proj).unwrap();
         write_session(
             &proj,
             "h1.jsonl",
             &[
-                r#"{"type":"user","cwd":"/Users/tester/vc-workspace/aicx","message":{"role":"user","content":"x"},"timestamp":"2026-06-08T10:00:00.000Z"}"#,
+                r#"{"type":"user","cwd":"/Users/user/vc-workspace/aicx","message":{"role":"user","content":"x"},"timestamp":"2026-06-08T10:00:00.000Z"}"#,
             ],
         );
 
         // matching cwd (with the hyphen) keeps the session
-        let kept = discover_claude_sessions(&root, None, Some("/Users/tester/vc-workspace/aicx"));
+        let kept = discover_claude_sessions(&root, None, Some("/Users/user/vc-workspace/aicx"));
         assert_eq!(kept.len(), 1, "hyphenated cwd must not be mis-pruned");
 
         // a different repo prunes the dir without reading
-        let pruned = discover_claude_sessions(&root, None, Some("/Users/tester/other-repo"));
+        let pruned = discover_claude_sessions(&root, None, Some("/Users/user/other-repo"));
         let _ = fs::remove_dir_all(&root);
         assert_eq!(pruned.len(), 0);
     }
@@ -3645,9 +3648,9 @@ mod tests {
         fs::create_dir_all(&day).unwrap();
         write_session(
             &day,
-            "rollout-2026-08-27T03-35-14-01a040db.jsonl",
+            "rollout-2026-08-27T03-35-14-fa0040db.jsonl",
             &[
-                r#"{"timestamp":"2026-08-27T01:35:45.863Z","type":"session_meta","payload":{"id":"01a040db-child","cwd":"/Users/tester/Git/vista","source":{"subagent":{"other":"guardian"}}}}"#,
+                r#"{"timestamp":"2026-08-27T01:35:45.863Z","type":"session_meta","payload":{"id":"fa0040db-child","cwd":"/Users/user/Git/olive","source":{"subagent":{"other":"guardian"}}}}"#,
                 r#"{"timestamp":"2026-08-27T01:35:46.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"The following is the Codex agent history whose request action you are assessing."}]}}"#,
             ],
         );
@@ -3688,13 +3691,13 @@ mod tests {
         fs::create_dir_all(&day).unwrap();
         write_session(
             &day,
-            "rollout-2026-08-27T03-35-45-01a040db.jsonl",
+            "rollout-2026-08-27T03-35-45-fa0040db.jsonl",
             &[
-                r#"{"timestamp":"2026-08-27T01:35:45.000Z","type":"session_meta","payload":{"id":"01a040db-60f0","cwd":"/Users/tester/Git/vista","source":{"subagent":{"other":"guardian"}}}}"#,
+                r#"{"timestamp":"2026-08-27T01:35:45.000Z","type":"session_meta","payload":{"id":"fa0040db-60f0","cwd":"/Users/user/Git/olive","source":{"subagent":{"other":"guardian"}}}}"#,
                 r#"{"timestamp":"2026-08-27T01:35:46.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"Verdict: approve"}]}}"#,
             ],
         );
-        let path = day.join("rollout-2026-08-27T03-35-45-01a040db.jsonl");
+        let path = day.join("rollout-2026-08-27T03-35-45-fa0040db.jsonl");
 
         // Cold row: no cached value, resolved from the source itself.
         assert_eq!(
@@ -3730,13 +3733,13 @@ mod tests {
         );
         write_session(
             &day,
-            "rollout-2026-08-27T03-35-44-01a040dc.jsonl",
+            "rollout-2026-08-27T03-35-44-fa0040dc.jsonl",
             &[
                 &bloat,
-                r#"{"timestamp":"2026-08-27T01:35:45.000Z","type":"session_meta","payload":{"id":"01a040dc-60f0","cwd":"/Users/tester/Git/vista","source":{"subagent":{"other":"guardian"}}}}"#,
+                r#"{"timestamp":"2026-08-27T01:35:45.000Z","type":"session_meta","payload":{"id":"fa0040dc-60f0","cwd":"/Users/user/Git/olive","source":{"subagent":{"other":"guardian"}}}}"#,
             ],
         );
-        let path = day.join("rollout-2026-08-27T03-35-44-01a040dc.jsonl");
+        let path = day.join("rollout-2026-08-27T03-35-44-fa0040dc.jsonl");
 
         // The over-cap record is skipped rather than reassembled, so the
         // answer comes from the header that follows it.
@@ -3762,13 +3765,13 @@ mod tests {
             r#"{{"timestamp":"2026-08-27T01:35:46.000Z","type":"response_item","payload":{{"type":"message","role":"user","content":[{{"text":"{}"}}]}}}}"#,
             "x".repeat(crate::session_catalog::MAX_HEADER_BYTES + 4096)
         );
-        let name = "rollout-2026-08-27T03-35-47-01a040df.jsonl";
+        let name = "rollout-2026-08-27T03-35-47-fa0040df.jsonl";
         write_session(
             &day,
             name,
             &[
                 &bloat,
-                r#"{"timestamp":"2026-08-27T01:35:47.000Z","type":"session_meta","payload":{"id":"01a040df-60f0","cwd":"/Users/tester/Git/vista","source":{"subagent":{"other":"guardian"}}}}"#,
+                r#"{"timestamp":"2026-08-27T01:35:47.000Z","type":"session_meta","payload":{"id":"fa0040df-60f0","cwd":"/Users/user/Git/olive","source":{"subagent":{"other":"guardian"}}}}"#,
             ],
         );
         let path = day.join(name);
@@ -3803,11 +3806,11 @@ mod tests {
             .collect();
         let mut records: Vec<&str> = preamble.iter().map(String::as_str).collect();
         records.push(
-            r#"{"timestamp":"2026-08-27T01:35:45.000Z","type":"session_meta","payload":{"id":"01a040dd-60f0","cwd":"/Users/tester/Git/vista","source":{"subagent":{"other":"guardian"}}}}"#,
+            r#"{"timestamp":"2026-08-27T01:35:45.000Z","type":"session_meta","payload":{"id":"fa0040dd-60f0","cwd":"/Users/user/Git/olive","source":{"subagent":{"other":"guardian"}}}}"#,
         );
         assert!(records.len() > 64 && records.len() <= crate::session_catalog::MAX_HEADER_LINES);
-        write_session(&day, "rollout-2026-08-27T03-35-45-01a040dd.jsonl", &records);
-        let path = day.join("rollout-2026-08-27T03-35-45-01a040dd.jsonl");
+        write_session(&day, "rollout-2026-08-27T03-35-45-fa0040dd.jsonl", &records);
+        let path = day.join("rollout-2026-08-27T03-35-45-fa0040dd.jsonl");
 
         assert_eq!(
             resolve_session_kind("codex", None, &path).as_deref(),
@@ -3826,13 +3829,13 @@ mod tests {
         let root = temp_root("probe_second_meta");
         let day = root.join("2026").join("08").join("27");
         fs::create_dir_all(&day).unwrap();
-        let name = "rollout-2026-08-27T03-35-46-01a040de.jsonl";
+        let name = "rollout-2026-08-27T03-35-46-fa0040de.jsonl";
         write_session(
             &day,
             name,
             &[
-                r#"{"timestamp":"2026-08-27T01:35:46.000Z","type":"session_meta","payload":{"id":"01a040de-60f0","cwd":"/Users/tester/Git/vista"}}"#,
-                r#"{"timestamp":"2026-08-27T01:35:46.500Z","type":"session_meta","payload":{"id":"01a040de-60f0","source":{"subagent":{"other":"guardian"}}}}"#,
+                r#"{"timestamp":"2026-08-27T01:35:46.000Z","type":"session_meta","payload":{"id":"fa0040de-60f0","cwd":"/Users/user/Git/olive"}}"#,
+                r#"{"timestamp":"2026-08-27T01:35:46.500Z","type":"session_meta","payload":{"id":"fa0040de-60f0","source":{"subagent":{"other":"guardian"}}}}"#,
             ],
         );
         let path = day.join(name);
@@ -3860,7 +3863,7 @@ mod tests {
             &day,
             "rollout-2026-08-27T04-00-00-02b151ec.jsonl",
             &[
-                r#"{"timestamp":"2026-08-27T02:00:00.000Z","type":"session_meta","payload":{"id":"02b151ec-plain","cwd":"/Users/tester/Git/vista"}}"#,
+                r#"{"timestamp":"2026-08-27T02:00:00.000Z","type":"session_meta","payload":{"id":"02b151ec-plain","cwd":"/Users/user/Git/olive"}}"#,
                 r#"{"timestamp":"2026-08-27T02:00:01.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"hej"}]}}"#,
             ],
         );
@@ -3878,12 +3881,12 @@ mod tests {
         fs::create_dir_all(&day).unwrap();
         write_session(
             &day,
-            "rollout-2026-01-29T13-58-09-019c09d5.jsonl",
+            "rollout-2026-01-29T13-58-09-fa001224.jsonl",
             &[
-                r#"{"timestamp":"2026-01-29T12:58:09.421Z","type":"session_meta","payload":{"id":"019c09d5-codex","cwd":"/Users/tester/hosted/Vetcoders"}}"#,
+                r#"{"timestamp":"2026-01-29T12:58:09.421Z","type":"session_meta","payload":{"id":"fa001224-codex","cwd":"/Users/user/hosted/Vetcoders"}}"#,
                 r#"{"timestamp":"2026-01-29T12:58:10.000Z","type":"response_item","payload":{"type":"message","role":"developer","content":[{"text":"bootstrap"}]}}"#,
-                r#"{"timestamp":"2026-01-29T12:59:00.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"zrób to"}]}}"#,
-                r#"{"timestamp":"2026-01-29T13:00:00.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"text":"robię"}]}}"#,
+                r#"{"timestamp":"2026-01-29T12:59:00.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"dodaj rząd"}]}}"#,
+                r#"{"timestamp":"2026-01-29T13:00:00.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"text":"liczę"}]}}"#,
             ],
         );
         let sessions = discover_codex_sessions(&root, None);
@@ -3893,14 +3896,14 @@ mod tests {
         let s = &sessions[0];
         assert_eq!(s.agent, "codex");
         // canonical id from session_meta.payload.id, not the filename
-        assert_eq!(s.session_id, "019c09d5-codex");
+        assert_eq!(s.session_id, "fa001224-codex");
         assert_eq!(s.project.as_deref(), Some("Vetcoders"));
         assert_eq!(s.association, Association::Exact);
         // developer row is NOT conversation — only user + assistant counted
         assert_eq!(s.user_message_count, 1);
         assert_eq!(s.agent_message_count, 1);
         assert_eq!(s.message_count, 2);
-        assert_eq!(s.title.as_deref(), Some("zrób to"));
+        assert_eq!(s.title.as_deref(), Some("dodaj rząd"));
         assert_eq!(s.temporal_confidence, TemporalConfidence::Full);
         assert_eq!(
             s.started_at.unwrap().to_rfc3339(),
@@ -3933,11 +3936,11 @@ mod tests {
 
     #[test]
     fn select_sessions_filters_by_cwd_and_sorts_newest_first() {
-        let here = "/Users/tester/repo-a";
+        let here = "/Users/user/repo-a";
         let sessions = vec![
-            mk_info("aaa", Some("/Users/tester/repo-a"), "2026-06-01T10:00:00Z"),
-            mk_info("bbb", Some("/Users/tester/repo-a"), "2026-06-08T10:00:00Z"),
-            mk_info("ccc", Some("/Users/tester/repo-b"), "2026-06-09T10:00:00Z"),
+            mk_info("aaa", Some("/Users/user/repo-a"), "2026-06-01T10:00:00Z"),
+            mk_info("bbb", Some("/Users/user/repo-a"), "2026-06-08T10:00:00Z"),
+            mk_info("ccc", Some("/Users/user/repo-b"), "2026-06-09T10:00:00Z"),
         ];
 
         // cwd filter keeps only repo-a, newest first
@@ -3991,26 +3994,26 @@ mod tests {
         // A dir whose encoded name merely shares a string prefix with the
         // encoded --cwd must be pruned: `repo` is not `repository`.
         let root = temp_root("cwdprune_boundary");
-        let sibling = root.join("-Users-tester-repository");
+        let sibling = root.join("-Users-user-repository");
         fs::create_dir_all(&sibling).unwrap();
         write_session(
             &sibling,
             "x1.jsonl",
             &[
-                r#"{"type":"user","cwd":"/Users/tester/repository","message":{"role":"user","content":"x"},"timestamp":"2026-06-08T10:00:00.000Z"}"#,
+                r#"{"type":"user","cwd":"/Users/user/repository","message":{"role":"user","content":"x"},"timestamp":"2026-06-08T10:00:00.000Z"}"#,
             ],
         );
-        let nested = root.join("-Users-tester-repo-sub");
+        let nested = root.join("-Users-user-repo-sub");
         fs::create_dir_all(&nested).unwrap();
         write_session(
             &nested,
             "x2.jsonl",
             &[
-                r#"{"type":"user","cwd":"/Users/tester/repo/sub","message":{"role":"user","content":"y"},"timestamp":"2026-06-08T11:00:00.000Z"}"#,
+                r#"{"type":"user","cwd":"/Users/user/repo/sub","message":{"role":"user","content":"y"},"timestamp":"2026-06-08T11:00:00.000Z"}"#,
             ],
         );
 
-        let got = discover_claude_sessions(&root, None, Some("/Users/tester/repo"));
+        let got = discover_claude_sessions(&root, None, Some("/Users/user/repo"));
         let _ = fs::remove_dir_all(&root);
         assert_eq!(got.len(), 1, "repository pruned, repo/sub kept");
         assert_eq!(got[0].session_id, "x2");
@@ -4020,18 +4023,14 @@ mod tests {
     fn select_sessions_keeps_sessions_without_timestamp_in_since_window() {
         // "marked, never silently dated": a no-timestamp session survives
         // --since (main.rs renders it as "(no timestamp)").
-        let mut no_time = mk_info(
-            "notime",
-            Some("/Users/tester/repo-a"),
-            "2026-06-01T10:00:00Z",
-        );
+        let mut no_time = mk_info("notime", Some("/Users/user/repo-a"), "2026-06-01T10:00:00Z");
         no_time.updated_at = None;
         no_time.started_at = None;
         no_time.temporal_confidence = TemporalConfidence::None;
         let sessions = vec![
             no_time,
-            mk_info("old", Some("/Users/tester/repo-a"), "2026-06-01T10:00:00Z"),
-            mk_info("new", Some("/Users/tester/repo-a"), "2026-06-08T10:00:00Z"),
+            mk_info("old", Some("/Users/user/repo-a"), "2026-06-01T10:00:00Z"),
+            mk_info("new", Some("/Users/user/repo-a"), "2026-06-08T10:00:00Z"),
         ];
         let got = select_sessions(
             sessions,
@@ -4074,24 +4073,24 @@ mod tests {
     #[test]
     fn select_sessions_matches_inferred_repo_in_encoded_space() {
         // Inferred repo_path comes from the lossy dir decode: the real cwd
-        // /Users/tester/vc-workspace/aicx decodes to /Users/tester/vc/workspace/aicx.
+        // /Users/user/vc-workspace/aicx decodes to /Users/user/vc/workspace/aicx.
         // Encoded-space matching must still associate it with --cwd.
         let mut inferred = mk_info(
             "inf",
-            Some("/Users/tester/vc/workspace/aicx"),
+            Some("/Users/user/vc/workspace/aicx"),
             "2026-06-08T10:00:00Z",
         );
         inferred.association = Association::Inferred;
         let got = select_sessions(
             vec![inferred.clone()],
-            Some("/Users/tester/vc-workspace/aicx"),
+            Some("/Users/user/vc-workspace/aicx"),
             None,
             None,
             0,
         );
         assert_eq!(got.len(), 1, "inferred match happens in encoded space");
         // and a non-matching cwd still drops it
-        let none = select_sessions(vec![inferred], Some("/Users/tester/other"), None, None, 0);
+        let none = select_sessions(vec![inferred], Some("/Users/user/other"), None, None, 0);
         assert!(none.is_empty());
     }
 
@@ -4458,13 +4457,13 @@ mod tests {
         let home = temp_root("codex_symlink_home");
         let root = home.join(".codex").join("sessions");
         fs::create_dir_all(&root).unwrap();
-        // A real rollout OUTSIDE the scan root, reachable only via symlinks.
+        // A synthetic rollout OUTSIDE the scan root, reachable only via symlinks.
         let outside = temp_root("codex_symlink_outside");
         write_session(
             &outside,
-            "rollout-2026-01-29T13-58-09-019c09d5.jsonl",
+            "rollout-2026-01-29T13-58-09-fa001224.jsonl",
             &[
-                r#"{"timestamp":"2026-01-29T12:58:09.421Z","type":"session_meta","payload":{"id":"019c09d5-ext","cwd":"/tmp/x"}}"#,
+                r#"{"timestamp":"2026-01-29T12:58:09.421Z","type":"session_meta","payload":{"id":"fa001224-ext","cwd":"/tmp/x"}}"#,
             ],
         );
         // Cyclic dir symlink: following it would loop until the depth cap.
@@ -4472,8 +4471,8 @@ mod tests {
         // Dir symlink escaping the root + direct file symlink to a .jsonl.
         symlink(&outside, root.join("ext")).unwrap();
         symlink(
-            outside.join("rollout-2026-01-29T13-58-09-019c09d5.jsonl"),
-            root.join("rollout-2026-01-29T13-58-09-019c09d5.jsonl"),
+            outside.join("rollout-2026-01-29T13-58-09-fa001224.jsonl"),
+            root.join("rollout-2026-01-29T13-58-09-fa001224.jsonl"),
         )
         .unwrap();
 
@@ -4484,7 +4483,7 @@ mod tests {
             "no session may arrive through a symlink: {sessions:?}"
         );
         // The find-by-id walk obeys the same rule.
-        assert!(find_session_by_id(&home, "019c09d5").is_none());
+        assert!(find_session_by_id(&home, "fa001224").is_none());
         let _ = fs::remove_dir_all(&home);
         let _ = fs::remove_dir_all(&outside);
     }
@@ -4534,8 +4533,8 @@ mod tests {
     #[test]
     fn codex_rollout_id_segment_parses_rollout_shape() {
         assert_eq!(
-            codex_rollout_id_segment("rollout-2026-01-29T13-58-09-019c09d5-aaaa"),
-            Some("019c09d5-aaaa")
+            codex_rollout_id_segment("rollout-2026-01-29T13-58-09-fa001224-aaaa"),
+            Some("fa001224-aaaa")
         );
         // non-rollout shapes fall back to None (whole-stem match applies)
         assert_eq!(codex_rollout_id_segment("rollout-garbage"), None);
@@ -4553,8 +4552,8 @@ mod tests {
         let dir = home
             .join(".grok")
             .join("sessions")
-            .join("-Volumes-vc-workspace-Loctree-aicx")
-            .join("01a00aba-3b20-752a-a70a-37c68611b8df");
+            .join("-Volumes-demo-workspace-Loctree-aicx")
+            .join("fabe3fd2-0000-7000-8000-9528ede056ac");
         fs::create_dir_all(&dir).unwrap();
         write_session(
             &dir,
@@ -4568,10 +4567,10 @@ mod tests {
         assert_eq!(sessions[0].agent, "grok");
         assert_eq!(
             sessions[0].session_id,
-            "01a00aba-3b20-752a-a70a-37c68611b8df"
+            "fabe3fd2-0000-7000-8000-9528ede056ac"
         );
         assert_eq!(sessions[0].user_message_count, 1);
-        assert!(find_session_by_id(&home, "01a00aba-3b20").is_some());
+        assert!(find_session_by_id(&home, "fabe3fd2-0000").is_some());
         let _ = fs::remove_dir_all(&home);
     }
 
@@ -4581,8 +4580,8 @@ mod tests {
         let dir = home
             .join(".grok")
             .join("sessions")
-            .join("%2FVolumes%2Fvc-workspace%2FLoctree%2Faicx")
-            .join("01a00c9a-2344-70f1-8446-c31b4ca80d0e");
+            .join("%2FVolumes%2Fdemo-workspace%2FLoctree%2Faicx")
+            .join("fac467d3-0000-7000-8000-939a13dd6d05");
         fs::create_dir_all(&dir).unwrap();
         write_session(
             &dir,
@@ -4602,15 +4601,15 @@ mod tests {
 
         let root = home.join(".grok").join("sessions");
         let sessions =
-            discover_grok_sessions(&root, None, Some("/Volumes/vc-workspace/Loctree/aicx"));
+            discover_grok_sessions(&root, None, Some("/Volumes/demo-workspace/Loctree/aicx"));
         assert_eq!(sessions.len(), 1, "sidecar jsonl files are not sessions");
         assert_eq!(
             sessions[0].session_id,
-            "01a00c9a-2344-70f1-8446-c31b4ca80d0e"
+            "fac467d3-0000-7000-8000-939a13dd6d05"
         );
         assert_eq!(
             sessions[0].repo_path.as_deref(),
-            Some("/Volumes/vc-workspace/Loctree/aicx")
+            Some("/Volumes/demo-workspace/Loctree/aicx")
         );
         assert_eq!(sessions[0].project.as_deref(), Some("aicx"));
         assert_eq!(sessions[0].user_message_count, 1);
@@ -4619,7 +4618,7 @@ mod tests {
 
         let selected = select_sessions(
             sessions.clone(),
-            Some("/Volumes/vc-workspace/Loctree/aicx"),
+            Some("/Volumes/demo-workspace/Loctree/aicx"),
             None,
             None,
             0,
@@ -4629,7 +4628,7 @@ mod tests {
         let other = discover_grok_sessions(
             &root,
             None,
-            Some("/Volumes/vc-workspace/vetcoders/vibecrafted"),
+            Some("/Volumes/demo-workspace/vetcoders/vibecrafted"),
         );
         assert!(other.is_empty());
         let _ = fs::remove_dir_all(&home);
@@ -4691,9 +4690,9 @@ mod tests {
 
     #[test]
     fn encoded_slug_matching_refinds_hyphenated_repo_names() {
-        // The decoded path lost the hyphens ("/users/x/libraxis/mlx/batch/server");
+        // The decoded path lost the hyphens ("/Users/user/libraxis/mlx/batch/server");
         // only ENCODED-space containment can re-find the repo name.
-        let decoded = "/users/x/libraxis/mlx/batch/server";
+        let decoded = "/Users/user/libraxis/mlx/batch/server";
         assert!(encoded_slug_contains_repo(decoded, "mlx-batch-server"));
         assert!(encoded_slug_contains_repo(decoded, "libraxis"));
         assert!(!encoded_slug_contains_repo(decoded, "batch-server-extra"));

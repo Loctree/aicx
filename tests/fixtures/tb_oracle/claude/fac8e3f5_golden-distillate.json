@@ -1,0 +1,81 @@
+[
+  {
+    "schema": "aicx.distill.segment_distillate.v1",
+    "agent": "claude",
+    "segment_id": 0,
+    "scope_status": "no_drift_observed",
+    "decision_candidates": [
+      {
+        "text": "Plan: uporządkuję rzędy jabłoni.",
+        "kind": "plan_commitment",
+        "evidence": {
+          "segment_id": 0,
+          "turn_idx": 1,
+          "timestamp": "2026-09-17T20:32:37.409Z"
+        }
+      }
+    ],
+    "gates": [
+      {
+        "command": "cargo test -- tree_119",
+        "outcome": "unknown",
+        "evidence": {
+          "segment_id": 0,
+          "turn_idx": 79,
+          "timestamp": "2026-09-17T20:38:20.727Z"
+        }
+      },
+      {
+        "command": "cargo test -- tree_121",
+        "outcome": "pass",
+        "evidence": {
+          "segment_id": 0,
+          "turn_idx": 81,
+          "timestamp": "2026-09-17T20:38:25.249Z"
+        }
+      },
+      {
+        "command": "cargo test -- tree_123",
+        "outcome": "pass",
+        "evidence": {
+          "segment_id": 0,
+          "turn_idx": 83,
+          "timestamp": "2026-09-17T20:38:43.069Z"
+        }
+      },
+      {
+        "command": "cargo test -- tree_127",
+        "outcome": "pass",
+        "evidence": {
+          "segment_id": 0,
+          "turn_idx": 86,
+          "timestamp": "2026-09-17T20:39:40.607Z"
+        }
+      },
+      {
+        "command": "cargo test -- tree_137",
+        "outcome": "pass",
+        "evidence": {
+          "segment_id": 0,
+          "turn_idx": 93,
+          "timestamp": "2026-09-17T20:40:11.330Z"
+        }
+      }
+    ],
+    "open_questions": [],
+    "handoff_signals": [
+      {
+        "text": "Próbka 168 z sadu f635.\nPole próbne. ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno ziarno zi",
+        "evidence": {
+          "segment_id": 0,
+          "turn_idx": 113,
+          "timestamp": "2026-09-17T20:42:28.881Z"
+        }
+      }
+    ],
+    "outcome": {
+      "agent_outcome": "complete",
+      "ending": null
+    }
+  }
+]

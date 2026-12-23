@@ -141,7 +141,7 @@ fn assert_totals_reconcile(manifest: &serde_json::Value) {
 
 const CODEX_SESSION: &str = "019f3333-4444-7555-8666-000000000001";
 const CLAUDE_SESSION: &str = "aaaaaaaa-bbbb-4ccc-8ddd-000000000002";
-const REPO_CWD: &str = "/Volumes/vc-workspace/Loctree/aicx";
+const REPO_CWD: &str = "/Volumes/demo-workspace/Loctree/aicx";
 
 fn codex_fixture(sandbox: &Sandbox) -> PathBuf {
     sandbox.write(

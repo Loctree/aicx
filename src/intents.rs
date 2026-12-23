@@ -2239,7 +2239,7 @@ fn retain_frames_for_project(
                 }
                 // The path-segment fallback below is a legacy heuristic over
                 // path SPELLING, and a nested checkout at
-                // `…/vista/vendor/fleet-bus` still spells `vista` — it
+                // `…/olive/vendor/orchard-bus` still spells `olive` — it
                 // re-admits exactly what repo identity just rejected. Reaching
                 // it is only honest when there was no identity to be had.
                 match aicx_parser::engine::normalize_workdir(cwd, session_root) {
@@ -2260,15 +2260,15 @@ fn retain_frames_for_project(
                     // Spelling is evidence only where the session root is as
                     // unknowable as the frame. A root that resolves here has
                     // just refused a path it cannot prove — a removed nested
-                    // checkout at `…/vista/vendor/fleet-bus` still spells
-                    // `vista` — and with no root at all there is nothing the
+                    // checkout at `…/olive/vendor/orchard-bus` still spells
+                    // `olive` — and with no root at all there is nothing the
                     // frame could belong to, which is how the whole-session
                     // lane (`ScopeReport::scope_foreign_to`) reads it too.
                     aicx_parser::engine::WorkdirIdentity::Unresolved(_) => {
                         // A directory that is gone, whose parent is still this
                         // checkout, is that checkout: `…/vibecrafted/labs` did
                         // not become another repository by being deleted. A
-                        // path whose parent is gone too (`…/vista/vendor/fleet-bus`)
+                        // path whose parent is gone too (`…/olive/vendor/orchard-bus`)
                         // is unprovable and must not be spelled back in.
                         missing_directory_inside_resolved_checkout(cwd, session_root)
                             || (session_root.is_some_and(|root| {
@@ -2288,7 +2288,7 @@ fn retain_frames_for_project(
 /// A missing path whose parent still belongs to the session checkout.
 ///
 /// The parent has to exist and resolve to the same repo root. A removed
-/// nested tree (`vendor/fleet-bus` when `vendor` is gone) has no parent to
+/// nested tree (`vendor/orchard-bus` when `vendor` is gone) has no parent to
 /// stand on, so it stays unprovable instead of inheriting the catalog project.
 #[cfg(feature = "app")]
 fn missing_directory_inside_resolved_checkout(cwd: &str, session_root: Option<&str>) -> bool {
@@ -2321,7 +2321,7 @@ fn missing_directory_inside_resolved_checkout(cwd: &str, session_root: Option<&s
 ///
 /// Only a strict `owner/repo` filter counts, and only against the checkout's
 /// own last two segments. `/aicx` and bare `aicx` match every repository
-/// named `aicx`. `…/vista/vendor/fleet-bus` still has `vista` above it and
+/// named `aicx`. `…/olive/vendor/orchard-bus` still has `olive` above it and
 /// is a different repository.
 #[cfg(feature = "app")]
 fn resolved_owner_and_repo_are_the_project(root: &Path, project: &str) -> bool {

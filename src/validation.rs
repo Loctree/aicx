@@ -122,7 +122,7 @@ mod tests {
 
         // CamelCase paths valid (case-preserving canonical):
         assert!(is_valid_repo_project_slug("vetcoders/aicx"));
-        assert!(is_valid_repo_project_slug("vetcoders/Vista"));
+        assert!(is_valid_repo_project_slug("vetcoders/Olive"));
         assert!(is_valid_repo_project_slug("LibraxisAI/lbrxAgents"));
         assert!(is_valid_repo_project_slug("Loctree/aicx"));
 

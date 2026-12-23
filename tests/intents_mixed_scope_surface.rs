@@ -5,12 +5,12 @@
 //! Mixed-workstream fail-closed surface (cut A+B).
 //!
 //! Real-shaped Codex rollout: the session baseline (`session_meta` + every
-//! `turn_context`) stays in repo `vista`, but one whole turn window runs its
-//! executable tool calls with an explicit `workdir` into repo `fleet-bus`
-//! (shape of session 01a040db-60b7), and another turn window carries
+//! `turn_context`) stays in repo `olive`, but one whole turn window runs its
+//! executable tool calls with an explicit `workdir` into repo `orchard-bus`
+//! (shape of session fa0040db-60b7), and another turn window carries
 //! conflicting workdirs from two real repos. The fail-closed contract:
 //!
-//! 1. `-p vista` returns only positively Vista-scoped frames — the whole
+//! 1. `-p olive` returns only positively Olive-scoped frames — the whole
 //!    fleet window (including the message BEFORE the first tool call) and the
 //!    conflicted window are absent;
 //! 2. the session is reported as a mixed-scope candidate;
@@ -40,7 +40,7 @@ fn unique_root(label: &str) -> PathBuf {
 
 /// Substitute a filesystem path into a JSONL fixture.
 ///
-/// A Windows path is `C:\Users\…`; pasted raw into a JSON string literal it
+/// A Windows path is `C:\Users\user\...`; pasted raw into a JSON string literal it
 /// produces invalid escapes (`\U`), the record fails to parse, and the fixture
 /// goes silently empty instead of failing loudly. `serde_json` writes the
 /// escapes; the surrounding quotes are stripped because the template supplies
@@ -85,22 +85,22 @@ fn rollout_path(root: &Path, filename: &str) -> PathBuf {
     dir.join(filename)
 }
 
-fn write_mixed_rollout(root: &Path, vista: &Path, fleet: &Path, other: &Path) -> String {
+fn write_mixed_rollout(root: &Path, olive: &Path, fleet: &Path, other: &Path) -> String {
     let session_id = "11111111-2222-3333-4444-555555555555";
-    let template = r#"{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"@SID@","cwd":"@VISTA@"}}
-{"timestamp":"2026-01-01T00:01:00Z","type":"turn_context","payload":{"cwd":"@VISTA@"}}
-{"timestamp":"2026-01-01T00:01:10Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Pracujemy nad vista.\nDecision: preserve vista opening decision"}]}}
-{"timestamp":"2026-01-01T00:02:00Z","type":"turn_context","payload":{"cwd":"@VISTA@"}}
+    let template = r#"{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"@SID@","cwd":"@OLIVE@"}}
+{"timestamp":"2026-01-01T00:01:00Z","type":"turn_context","payload":{"cwd":"@OLIVE@"}}
+{"timestamp":"2026-01-01T00:01:10Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Pracujemy nad olive.\nDecision: preserve olive opening decision"}]}}
+{"timestamp":"2026-01-01T00:02:00Z","type":"turn_context","payload":{"cwd":"@OLIVE@"}}
 {"timestamp":"2026-01-01T00:02:05Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Biore fleet task.\nDecision: preserve fleet bus decision"}]}}
 {"timestamp":"2026-01-01T00:02:10Z","type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"c1","input":"const r = await tools.exec_command({cmd:\"npm test\",\"workdir\":\"@FLEET@\"});"}}
-{"timestamp":"2026-01-01T00:03:00Z","type":"turn_context","payload":{"cwd":"@VISTA@"}}
+{"timestamp":"2026-01-01T00:03:00Z","type":"turn_context","payload":{"cwd":"@OLIVE@"}}
 {"timestamp":"2026-01-01T00:03:05Z","type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"c2","input":"const a = await tools.exec_command({cmd:\"ls\",\"workdir\":\"@FLEET@\"});"}}
 {"timestamp":"2026-01-01T00:03:10Z","type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"c3","input":"const b = await tools.exec_command({cmd:\"ls\",\"workdir\":\"@OTHER@\"});"}}
 {"timestamp":"2026-01-01T00:03:20Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Sprzeczne dowody.\nDecision: preserve conflicted turn decision"}]}}
 "#;
     let body = template
         .replace("@SID@", session_id)
-        .replace("@VISTA@", &json_path(vista))
+        .replace("@OLIVE@", &json_path(olive))
         .replace("@FLEET@", &json_path(fleet))
         .replace("@OTHER@", &json_path(other));
     let path = rollout_path(
@@ -111,15 +111,15 @@ fn write_mixed_rollout(root: &Path, vista: &Path, fleet: &Path, other: &Path) ->
     session_id.to_string()
 }
 
-fn write_homogeneous_rollout(root: &Path, vista: &Path) -> String {
+fn write_homogeneous_rollout(root: &Path, olive: &Path) -> String {
     let session_id = "99999999-8888-7777-6666-555555555555";
-    let template = r#"{"timestamp":"2026-01-01T01:00:00Z","type":"session_meta","payload":{"id":"@SID@","cwd":"@VISTA@"}}
-{"timestamp":"2026-01-01T01:01:00Z","type":"turn_context","payload":{"cwd":"@VISTA@"}}
-{"timestamp":"2026-01-01T01:01:10Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Czysta sesja vista.\nDecision: preserve homogeneous vista control decision"}]}}
+    let template = r#"{"timestamp":"2026-01-01T01:00:00Z","type":"session_meta","payload":{"id":"@SID@","cwd":"@OLIVE@"}}
+{"timestamp":"2026-01-01T01:01:00Z","type":"turn_context","payload":{"cwd":"@OLIVE@"}}
+{"timestamp":"2026-01-01T01:01:10Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Czysta sesja olive.\nDecision: preserve homogeneous olive control decision"}]}}
 "#;
     let body = template
         .replace("@SID@", session_id)
-        .replace("@VISTA@", &json_path(vista));
+        .replace("@OLIVE@", &json_path(olive));
     let path = rollout_path(
         root,
         &format!("rollout-2026-01-01T01-00-00-{session_id}.jsonl"),
@@ -170,9 +170,9 @@ impl Drop for HomeGuard<'_> {
     }
 }
 
-fn vista_config(frame_kind: aicx::timeline::FrameKind) -> IntentsConfig {
+fn olive_config(frame_kind: aicx::timeline::FrameKind) -> IntentsConfig {
     IntentsConfig {
-        project: "vista".to_string(),
+        project: "olive".to_string(),
         hours: 0,
         strict: false,
         min_confidence: None,
@@ -185,27 +185,27 @@ fn vista_config(frame_kind: aicx::timeline::FrameKind) -> IntentsConfig {
 fn extract(root: &Path, frame_kind: aicx::timeline::FrameKind) -> IntentExtraction {
     let aicx_home = root.join(".aicx");
     Aicx::with_aicx_home(&aicx_home)
-        .extract_intents(&vista_config(frame_kind))
+        .extract_intents(&olive_config(frame_kind))
         .expect("extract intents through public API")
 }
 
-/// The failure this harness actually had on Windows: a raw `C:\Users\…`
+/// The failure this harness actually had on Windows: a raw `C:\Users\user\...`
 /// substituted into a JSON string literal is an invalid escape sequence, so
 /// the record never parses, the reader skips it, and every assertion in the
 /// file runs against an empty result — green logic, silent fixture.
 #[test]
 fn fixture_paths_are_json_escaped() {
     test_home::isolated_home!();
-    let windows_like = Path::new(r"C:\Users\runner\workspaces\vista");
+    let windows_like = Path::new(r"C:\Users\user\workspaces\olive");
     let escaped = json_path(windows_like);
-    assert_eq!(escaped, r"C:\\Users\\runner\\workspaces\\vista");
+    assert_eq!(escaped, r"C:\\Users\\user\\workspaces\\olive");
 
     let line = format!(r#"{{"type":"turn_context","payload":{{"cwd":"{escaped}"}}}}"#);
     let value: serde_json::Value =
         serde_json::from_str(&line).expect("an escaped path keeps the record parseable");
     assert_eq!(
         value["payload"]["cwd"],
-        serde_json::json!(r"C:\Users\runner\workspaces\vista"),
+        serde_json::json!(r"C:\Users\user\workspaces\olive"),
         "and it round-trips to the original path"
     );
 
@@ -221,15 +221,15 @@ fn fixture_paths_are_json_escaped() {
 }
 
 #[test]
-fn mixed_session_fleet_turns_never_leak_into_vista_intents() {
+fn mixed_session_fleet_turns_never_leak_into_olive_intents() {
     test_home::isolated_home!();
     let root = unique_root("mixed");
     let _guard = HomeGuard::set(&root);
-    let vista = make_repo(&root, "vista");
-    let fleet = make_repo(&root, "fleet-bus");
+    let olive = make_repo(&root, "olive");
+    let fleet = make_repo(&root, "orchard-bus");
     let other = make_repo(&root, "other-repo");
-    let mixed_sid = write_mixed_rollout(&root, &vista, &fleet, &other);
-    let control_sid = write_homogeneous_rollout(&root, &vista);
+    let mixed_sid = write_mixed_rollout(&root, &olive, &fleet, &other);
+    let control_sid = write_homogeneous_rollout(&root, &olive);
 
     let aicx_home = root.join(".aicx");
     aicx::catalog::rebuild(&aicx_home, &root).expect("rebuild catalog over fixture home");
@@ -249,7 +249,7 @@ fn mixed_session_fleet_turns_never_leak_into_vista_intents() {
         .collect();
 
     // The mixed session is reported as a mixed-scope candidate — even though
-    // the fail-closed filter removed its whole agent-reply file from vista.
+    // the fail-closed filter removed its whole agent-reply file from olive.
     assert!(
         mixed_scope
             .iter()
@@ -271,24 +271,24 @@ fn mixed_session_fleet_turns_never_leak_into_vista_intents() {
         .filter(|record| record.session_id == mixed_sid)
         .collect();
     // Fleet window content — including the message before the first tool
-    // call — never leaks into the vista query; conflicted content neither.
+    // call — never leaks into the olive query; conflicted content neither.
     for record in &mixed_records {
         let text = format!("{} {:?}", record.summary, record.evidence);
         assert!(
             !text.contains("fleet bus decision"),
-            "fleet window leaked into vista intents: {text}"
+            "fleet window leaked into olive intents: {text}"
         );
         assert!(
             !text.contains("conflicted turn decision"),
-            "conflicted window leaked into vista intents: {text}"
+            "conflicted window leaked into olive intents: {text}"
         );
     }
-    // Positively Vista-scoped opening survives.
+    // Positively Olive-scoped opening survives.
     assert!(
         mixed_records
             .iter()
-            .any(|record| record.summary.contains("vista opening decision")),
-        "vista opening must survive `-p vista`: {:?}",
+            .any(|record| record.summary.contains("olive opening decision")),
+        "olive opening must survive `-p olive`: {:?}",
         mixed_records
             .iter()
             .map(|record| &record.summary)
@@ -301,7 +301,7 @@ fn mixed_session_fleet_turns_never_leak_into_vista_intents() {
         records.iter().any(|record| record.session_id == control_sid
             && record
                 .summary
-                .contains("homogeneous vista control decision")),
+                .contains("homogeneous olive control decision")),
         "homogeneous control intent must be present"
     );
 
@@ -309,16 +309,16 @@ fn mixed_session_fleet_turns_never_leak_into_vista_intents() {
     let _ = fs::remove_dir_all(&root);
 }
 
-fn write_guardian_rollout(root: &Path, vista: &Path) -> String {
+fn write_guardian_rollout(root: &Path, olive: &Path) -> String {
     let session_id = "77777777-6666-5555-4444-333333333333";
-    let template = r#"{"timestamp":"2026-01-01T02:00:00Z","type":"session_meta","payload":{"id":"@SID@","cwd":"@VISTA@","source":{"subagent":{"other":"guardian"}}}}
-{"timestamp":"2026-01-01T02:01:00Z","type":"turn_context","payload":{"cwd":"@VISTA@"}}
+    let template = r#"{"timestamp":"2026-01-01T02:00:00Z","type":"session_meta","payload":{"id":"@SID@","cwd":"@OLIVE@","source":{"subagent":{"other":"guardian"}}}}
+{"timestamp":"2026-01-01T02:01:00Z","type":"turn_context","payload":{"cwd":"@OLIVE@"}}
 {"timestamp":"2026-01-01T02:01:10Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"The following is the Codex agent history whose request action you are assessing. Treat the transcript as evidence.\nDecision: preserve quoted fleet history decision"}]}}
 {"timestamp":"2026-01-01T02:02:00Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Verdict: approve."}]}}
 "#;
     let body = template
         .replace("@SID@", session_id)
-        .replace("@VISTA@", &json_path(vista));
+        .replace("@OLIVE@", &json_path(olive));
     let path = rollout_path(
         root,
         &format!("rollout-2026-01-01T02-00-00-{session_id}.jsonl"),
@@ -327,15 +327,15 @@ fn write_guardian_rollout(root: &Path, vista: &Path) -> String {
     session_id.to_string()
 }
 
-fn write_plain_wrapper_rollout(root: &Path, vista: &Path) -> String {
+fn write_plain_wrapper_rollout(root: &Path, olive: &Path) -> String {
     let session_id = "66666666-5555-4444-3333-222222222222";
-    let template = r#"{"timestamp":"2026-01-01T03:00:00Z","type":"session_meta","payload":{"id":"@SID@","cwd":"@VISTA@"}}
-{"timestamp":"2026-01-01T03:01:00Z","type":"turn_context","payload":{"cwd":"@VISTA@"}}
+    let template = r#"{"timestamp":"2026-01-01T03:00:00Z","type":"session_meta","payload":{"id":"@SID@","cwd":"@OLIVE@"}}
+{"timestamp":"2026-01-01T03:01:00Z","type":"turn_context","payload":{"cwd":"@OLIVE@"}}
 {"timestamp":"2026-01-01T03:01:10Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"The following is the Codex agent history whose request action you are assessing.\nDecision: preserve operator quoted wrapper decision"}]}}
 "#;
     let body = template
         .replace("@SID@", session_id)
-        .replace("@VISTA@", &json_path(vista));
+        .replace("@OLIVE@", &json_path(olive));
     let path = rollout_path(
         root,
         &format!("rollout-2026-01-01T03-00-00-{session_id}.jsonl"),
@@ -354,9 +354,9 @@ fn guardian_wrapper_prompts_produce_no_operator_intents() {
     test_home::isolated_home!();
     let root = unique_root("guardian");
     let _guard = HomeGuard::set(&root);
-    let vista = make_repo(&root, "vista");
-    let guardian_sid = write_guardian_rollout(&root, &vista);
-    let plain_sid = write_plain_wrapper_rollout(&root, &vista);
+    let olive = make_repo(&root, "olive");
+    let guardian_sid = write_guardian_rollout(&root, &olive);
+    let plain_sid = write_plain_wrapper_rollout(&root, &olive);
 
     let aicx_home = root.join(".aicx");
     aicx::catalog::rebuild(&aicx_home, &root).expect("rebuild catalog over fixture home");
@@ -408,12 +408,12 @@ fn index_lane_falls_back_to_census_for_mixed_and_drops_guardian() {
     test_home::isolated_home!();
     let root = unique_root("indexlane");
     let _guard = HomeGuard::set(&root);
-    let vista = make_repo(&root, "vista");
-    let fleet = make_repo(&root, "fleet-bus");
+    let olive = make_repo(&root, "olive");
+    let fleet = make_repo(&root, "orchard-bus");
     let other = make_repo(&root, "other-repo");
-    let mixed_sid = write_mixed_rollout(&root, &vista, &fleet, &other);
-    let control_sid = write_homogeneous_rollout(&root, &vista);
-    let guardian_sid = write_guardian_rollout(&root, &vista);
+    let mixed_sid = write_mixed_rollout(&root, &olive, &fleet, &other);
+    let control_sid = write_homogeneous_rollout(&root, &olive);
+    let guardian_sid = write_guardian_rollout(&root, &olive);
 
     let aicx_home = root.join(".aicx");
     aicx::catalog::rebuild(&aicx_home, &root).expect("rebuild catalog over fixture home");
@@ -421,7 +421,7 @@ fn index_lane_falls_back_to_census_for_mixed_and_drops_guardian() {
         .expect("publish CURRENT index over fixture home");
 
     let config = |frame_kind: aicx::timeline::FrameKind| IntentsConfig {
-        project: "vista".to_string(),
+        project: "olive".to_string(),
         // Finite window covering the 2026-01 fixture dates; not 0 (would
         // disable the index lane) and not ≤48h (would trigger live scan).
         hours: 100_000,
@@ -465,7 +465,7 @@ fn index_lane_falls_back_to_census_for_mixed_and_drops_guardian() {
     );
 
     // The mixed session is re-sourced through the census lane: fleet and
-    // conflicted windows stay out of `-p vista`, the vista opening survives.
+    // conflicted windows stay out of `-p olive`, the olive opening survives.
     let mixed_records: Vec<_> = records
         .iter()
         .filter(|record| record.session_id == mixed_sid)
@@ -484,8 +484,8 @@ fn index_lane_falls_back_to_census_for_mixed_and_drops_guardian() {
     assert!(
         mixed_records
             .iter()
-            .any(|record| record.summary.contains("vista opening decision")),
-        "vista opening must survive the census fallback: {:?}",
+            .any(|record| record.summary.contains("olive opening decision")),
+        "olive opening must survive the census fallback: {:?}",
         mixed_records
             .iter()
             .map(|record| &record.summary)
@@ -510,7 +510,7 @@ fn index_lane_falls_back_to_census_for_mixed_and_drops_guardian() {
         records.iter().any(|record| record.session_id == control_sid
             && record
                 .summary
-                .contains("homogeneous vista control decision")),
+                .contains("homogeneous olive control decision")),
         "homogeneous control intent must be present through the index lane"
     );
 
@@ -518,18 +518,18 @@ fn index_lane_falls_back_to_census_for_mixed_and_drops_guardian() {
     let _ = fs::remove_dir_all(&root);
 }
 
-fn write_unresolved_foreign_rollout(root: &Path, vista: &Path) -> String {
+fn write_unresolved_foreign_rollout(root: &Path, olive: &Path) -> String {
     let session_id = "55555555-4444-3333-2222-111111111111";
-    let template = r#"{"timestamp":"2026-01-01T04:00:00Z","type":"session_meta","payload":{"id":"@SID@","cwd":"@VISTA@"}}
-{"timestamp":"2026-01-01T04:01:00Z","type":"turn_context","payload":{"cwd":"@VISTA@"}}
-{"timestamp":"2026-01-01T04:01:10Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Otwieramy viste.\nDecision: preserve vista baseline opening"}]}}
-{"timestamp":"2026-01-01T04:02:00Z","type":"turn_context","payload":{"cwd":"@VISTA@"}}
+    let template = r#"{"timestamp":"2026-01-01T04:00:00Z","type":"session_meta","payload":{"id":"@SID@","cwd":"@OLIVE@"}}
+{"timestamp":"2026-01-01T04:01:00Z","type":"turn_context","payload":{"cwd":"@OLIVE@"}}
+{"timestamp":"2026-01-01T04:01:10Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Otwieramy viste.\nDecision: preserve olive baseline opening"}]}}
+{"timestamp":"2026-01-01T04:02:00Z","type":"turn_context","payload":{"cwd":"@OLIVE@"}}
 {"timestamp":"2026-01-01T04:02:05Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Pisze z unresolved workdir.\nDecision: preserve unresolved foreign turn"}]}}
-{"timestamp":"2026-01-01T04:02:10Z","type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"c9","input":"const r = await tools.exec_command({cmd:\"npm test\",\"workdir\":\"/definitely/missing/fleet-bus\"});"}}
+{"timestamp":"2026-01-01T04:02:10Z","type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"c9","input":"const r = await tools.exec_command({cmd:\"npm test\",\"workdir\":\"/definitely/missing/orchard-bus\"});"}}
 "#;
     let body = template
         .replace("@SID@", session_id)
-        .replace("@VISTA@", &json_path(vista));
+        .replace("@OLIVE@", &json_path(olive));
     let path = rollout_path(
         root,
         &format!("rollout-2026-01-01T04-00-00-{session_id}.jsonl"),
@@ -538,18 +538,18 @@ fn write_unresolved_foreign_rollout(root: &Path, vista: &Path) -> String {
     session_id.to_string()
 }
 
-/// Follow-up regression: `turn_context` baseline is vista, but one turn
+/// Follow-up regression: `turn_context` baseline is olive, but one turn
 /// window's explicit workdir is an unresolvable foreign path
-/// (`/definitely/missing/fleet-bus`). That window is durably unattributed —
-/// it must NOT inherit the vista bucket, in either read lane, and the
+/// (`/definitely/missing/orchard-bus`). That window is durably unattributed —
+/// it must NOT inherit the olive bucket, in either read lane, and the
 /// session must not be over-convicted as mixed either.
 #[test]
 fn unresolved_foreign_window_inherits_nothing_in_any_lane() {
     test_home::isolated_home!();
     let root = unique_root("unresolved");
     let _guard = HomeGuard::set(&root);
-    let vista = make_repo(&root, "vista");
-    let unresolved_sid = write_unresolved_foreign_rollout(&root, &vista);
+    let olive = make_repo(&root, "olive");
+    let unresolved_sid = write_unresolved_foreign_rollout(&root, &olive);
 
     let aicx_home = root.join(".aicx");
     aicx::catalog::rebuild(&aicx_home, &root).expect("rebuild catalog over fixture home");
@@ -557,7 +557,7 @@ fn unresolved_foreign_window_inherits_nothing_in_any_lane() {
         .expect("publish CURRENT index over fixture home");
 
     let config = |hours: u64, frame_kind: aicx::timeline::FrameKind| IntentsConfig {
-        project: "vista".to_string(),
+        project: "olive".to_string(),
         hours,
         strict: false,
         min_confidence: None,
@@ -596,7 +596,7 @@ fn unresolved_foreign_window_inherits_nothing_in_any_lane() {
             !session_records
                 .iter()
                 .any(|record| record.summary.contains("unresolved foreign turn")),
-            "{lane} lane: unattributed window must not inherit the vista bucket: {:?}",
+            "{lane} lane: unattributed window must not inherit the olive bucket: {:?}",
             session_records
                 .iter()
                 .map(|record| &record.summary)
@@ -605,8 +605,8 @@ fn unresolved_foreign_window_inherits_nothing_in_any_lane() {
         assert!(
             session_records
                 .iter()
-                .any(|record| record.summary.contains("vista baseline opening")),
-            "{lane} lane: the positively vista-scoped window must survive: {:?}",
+                .any(|record| record.summary.contains("olive baseline opening")),
+            "{lane} lane: the positively olive-scoped window must survive: {:?}",
             session_records
                 .iter()
                 .map(|record| &record.summary)
@@ -663,16 +663,16 @@ fn unresolved_foreign_window_inherits_nothing_in_any_lane() {
     let _ = fs::remove_dir_all(&root);
 }
 
-fn write_unplaced_only_rollout(root: &Path, vista: &Path) -> String {
+fn write_unplaced_only_rollout(root: &Path, olive: &Path) -> String {
     let session_id = "77777777-6666-5555-4444-333333333333";
-    let template = r#"{"timestamp":"2026-01-01T06:00:00Z","type":"session_meta","payload":{"id":"@SID@","cwd":"@VISTA@"}}
-{"timestamp":"2026-01-01T06:01:00Z","type":"turn_context","payload":{"cwd":"@VISTA@"}}
+    let template = r#"{"timestamp":"2026-01-01T06:00:00Z","type":"session_meta","payload":{"id":"@SID@","cwd":"@OLIVE@"}}
+{"timestamp":"2026-01-01T06:01:00Z","type":"turn_context","payload":{"cwd":"@OLIVE@"}}
 {"timestamp":"2026-01-01T06:01:10Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Odpal testy.\nDecision: preserve unplaced-only opening"}]}}
-{"timestamp":"2026-01-01T06:01:20Z","type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"u1","input":"const r = await tools.exec_command({cmd:\"npm test\",\"workdir\":\"/definitely/missing/fleet-bus\"});"}}
+{"timestamp":"2026-01-01T06:01:20Z","type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"u1","input":"const r = await tools.exec_command({cmd:\"npm test\",\"workdir\":\"/definitely/missing/orchard-bus\"});"}}
 "#;
     let body = template
         .replace("@SID@", session_id)
-        .replace("@VISTA@", &json_path(vista));
+        .replace("@OLIVE@", &json_path(olive));
     let path = rollout_path(
         root,
         &format!("rollout-2026-01-01T06-00-00-{session_id}.jsonl"),
@@ -682,8 +682,8 @@ fn write_unplaced_only_rollout(root: &Path, vista: &Path) -> String {
 }
 
 /// Finding: the project filter drops every frame whose turn window could not
-/// be placed, and nothing said so. A session cataloged in vista whose only
-/// window ran in an unresolvable checkout is not foreign to vista — it stays
+/// be placed, and nothing said so. A session cataloged in olive whose only
+/// window ran in an unresolvable checkout is not foreign to olive — it stays
 /// out of `mixed_scope` — so the answer read as complete and `continuity`
 /// rendered that window as a successful empty pack. The withheld frames are
 /// now named, the answer is not complete, and `continuity` refuses.
@@ -692,8 +692,8 @@ fn a_window_of_only_unplaced_work_is_reported_and_refused() {
     test_home::isolated_home!();
     let root = unique_root("unplacedonly");
     let _guard = HomeGuard::set(&root);
-    let vista = make_repo(&root, "vista");
-    let unplaced_sid = write_unplaced_only_rollout(&root, &vista);
+    let olive = make_repo(&root, "olive");
+    let unplaced_sid = write_unplaced_only_rollout(&root, &olive);
 
     let aicx_home = root.join(".aicx");
     aicx::catalog::rebuild(&aicx_home, &root).expect("rebuild catalog over fixture home");
@@ -703,7 +703,7 @@ fn a_window_of_only_unplaced_work_is_reported_and_refused() {
     for (lane, hours) in [("census", 0), ("index", 100_000)] {
         let extraction = Aicx::with_aicx_home(&aicx_home)
             .extract_intents(&IntentsConfig {
-                project: "vista".to_string(),
+                project: "olive".to_string(),
                 hours,
                 strict: false,
                 min_confidence: None,
@@ -720,7 +720,7 @@ fn a_window_of_only_unplaced_work_is_reported_and_refused() {
         }
         assert!(
             extraction.records.is_empty(),
-            "{lane} lane: unplaced work must not reach vista: {:?}",
+            "{lane} lane: unplaced work must not reach olive: {:?}",
             extraction.records
         );
         assert!(
@@ -755,7 +755,7 @@ fn a_window_of_only_unplaced_work_is_reported_and_refused() {
         );
     }
 
-    let Err(error) = aicx::continuity::build(&aicx_home, &["vista".to_string()], 100_000) else {
+    let Err(error) = aicx::continuity::build(&aicx_home, &["olive".to_string()], 100_000) else {
         panic!("a window of only unplaced work refuses");
     };
     assert!(
@@ -798,9 +798,9 @@ fn cold_catalog_rows_still_exclude_guardian_sessions_in_both_lanes() {
     test_home::isolated_home!();
     let root = unique_root("coldguardian");
     let _guard = HomeGuard::set(&root);
-    let vista = make_repo(&root, "vista");
-    let guardian_sid = write_guardian_rollout(&root, &vista);
-    let plain_sid = write_plain_wrapper_rollout(&root, &vista);
+    let olive = make_repo(&root, "olive");
+    let guardian_sid = write_guardian_rollout(&root, &olive);
+    let plain_sid = write_plain_wrapper_rollout(&root, &olive);
 
     let aicx_home = root.join(".aicx");
     aicx::catalog::rebuild(&aicx_home, &root).expect("rebuild catalog over fixture home");
@@ -852,7 +852,7 @@ fn cold_catalog_rows_still_exclude_guardian_sessions_in_both_lanes() {
         .expect("publish CURRENT index over fixture home");
     let indexed = Aicx::with_aicx_home(&aicx_home)
         .extract_intents(&IntentsConfig {
-            project: "vista".to_string(),
+            project: "olive".to_string(),
             hours: 100_000,
             strict: false,
             min_confidence: None,
@@ -893,18 +893,18 @@ fn source_resolved_guardians_stay_out_of_mixed_scope_telemetry() {
     test_home::isolated_home!();
     let root = unique_root("guardianscope");
     let _guard = HomeGuard::set(&root);
-    let vista = make_repo(&root, "vista");
-    let fleet = make_repo(&root, "fleet-bus");
+    let olive = make_repo(&root, "olive");
+    let fleet = make_repo(&root, "orchard-bus");
     let session_id = "88888888-6666-5555-4444-333333333333";
-    let template = r#"{"timestamp":"2026-01-01T02:00:00Z","type":"session_meta","payload":{"id":"@SID@","cwd":"@VISTA@","source":{"subagent":{"other":"guardian"}}}}
-{"timestamp":"2026-01-01T02:01:00Z","type":"turn_context","payload":{"cwd":"@VISTA@"}}
-{"timestamp":"2026-01-01T02:01:10Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"The following is the Codex agent history whose request action you are assessing.\nDecision: guardian assessed vista"}]}}
+    let template = r#"{"timestamp":"2026-01-01T02:00:00Z","type":"session_meta","payload":{"id":"@SID@","cwd":"@OLIVE@","source":{"subagent":{"other":"guardian"}}}}
+{"timestamp":"2026-01-01T02:01:00Z","type":"turn_context","payload":{"cwd":"@OLIVE@"}}
+{"timestamp":"2026-01-01T02:01:10Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"The following is the Codex agent history whose request action you are assessing.\nDecision: guardian assessed olive"}]}}
 {"timestamp":"2026-01-01T02:02:00Z","type":"turn_context","payload":{"cwd":"@FLEET@"}}
 {"timestamp":"2026-01-01T02:02:10Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"The following is the Codex agent history whose request action you are assessing.\nDecision: guardian assessed fleet"}]}}
 "#;
     let body = template
         .replace("@SID@", session_id)
-        .replace("@VISTA@", &json_path(&vista))
+        .replace("@OLIVE@", &json_path(&olive))
         .replace("@FLEET@", &json_path(&fleet));
     write_rollout(
         rollout_path(
@@ -958,11 +958,11 @@ fn index_lane_reports_sessions_it_could_not_re_source() {
     test_home::isolated_home!();
     let root = unique_root("resourcefail");
     let _guard = HomeGuard::set(&root);
-    let vista = make_repo(&root, "vista");
-    let fleet = make_repo(&root, "fleet-bus");
+    let olive = make_repo(&root, "olive");
+    let fleet = make_repo(&root, "orchard-bus");
     let other = make_repo(&root, "other-repo");
-    let mixed_sid = write_mixed_rollout(&root, &vista, &fleet, &other);
-    write_homogeneous_rollout(&root, &vista);
+    let mixed_sid = write_mixed_rollout(&root, &olive, &fleet, &other);
+    write_homogeneous_rollout(&root, &olive);
 
     let aicx_home = root.join(".aicx");
     aicx::catalog::rebuild(&aicx_home, &root).expect("rebuild catalog over fixture home");
@@ -979,7 +979,7 @@ fn index_lane_reports_sessions_it_could_not_re_source() {
 
     let extraction = Aicx::with_aicx_home(&aicx_home)
         .extract_intents(&IntentsConfig {
-            project: "vista".to_string(),
+            project: "olive".to_string(),
             hours: 100_000,
             strict: false,
             min_confidence: None,
@@ -1018,11 +1018,11 @@ fn index_lane_re_source_reapplies_the_project_filter() {
     test_home::isolated_home!();
     let root = unique_root("resourceproject");
     let _guard = HomeGuard::set(&root);
-    let vista = make_repo(&root, "vista");
-    let fleet = make_repo(&root, "fleet-bus");
+    let olive = make_repo(&root, "olive");
+    let fleet = make_repo(&root, "orchard-bus");
     let other = make_repo(&root, "other-repo");
-    let mixed_sid = write_mixed_rollout(&root, &vista, &fleet, &other);
-    write_homogeneous_rollout(&root, &vista);
+    let mixed_sid = write_mixed_rollout(&root, &olive, &fleet, &other);
+    write_homogeneous_rollout(&root, &olive);
 
     let aicx_home = root.join(".aicx");
     aicx::catalog::rebuild(&aicx_home, &root).expect("rebuild catalog over fixture home");
@@ -1036,14 +1036,14 @@ fn index_lane_re_source_reapplies_the_project_filter() {
         {
             object.insert(
                 "project".to_string(),
-                serde_json::Value::String("vetcoders/fleet-bus".to_string()),
+                serde_json::Value::String("vetcoders/orchard-bus".to_string()),
             );
         }
     });
 
     let extraction = Aicx::with_aicx_home(&aicx_home)
         .extract_intents(&IntentsConfig {
-            project: "vista".to_string(),
+            project: "olive".to_string(),
             hours: 100_000,
             strict: false,
             min_confidence: None,
@@ -1086,10 +1086,10 @@ fn whole_session_scope_is_judged_before_the_frame_kind_filter() {
     test_home::isolated_home!();
     let root = unique_root("scopebeforekind");
     let _guard = HomeGuard::set(&root);
-    let vista = make_repo(&root, "vista");
-    let fleet = make_repo(&root, "fleet-bus");
+    let olive = make_repo(&root, "olive");
+    let fleet = make_repo(&root, "orchard-bus");
     let other = make_repo(&root, "other-repo");
-    let mixed_sid = write_mixed_rollout(&root, &vista, &fleet, &other);
+    let mixed_sid = write_mixed_rollout(&root, &olive, &fleet, &other);
 
     let aicx_home = root.join(".aicx");
     aicx::catalog::rebuild(&aicx_home, &root).expect("rebuild catalog over fixture home");
@@ -1121,17 +1121,17 @@ fn a_hidden_baseline_cannot_silence_mixed_scope() {
     test_home::isolated_home!();
     let root = unique_root("hiddenbaseline");
     let _guard = HomeGuard::set(&root);
-    let vista = make_repo(&root, "vista");
-    let fleet = make_repo(&root, "fleet-bus");
+    let olive = make_repo(&root, "olive");
+    let fleet = make_repo(&root, "orchard-bus");
     let other = make_repo(&root, "other-repo");
-    let mixed_sid = write_mixed_rollout(&root, &vista, &fleet, &other);
+    let mixed_sid = write_mixed_rollout(&root, &olive, &fleet, &other);
 
     let aicx_home = root.join(".aicx");
     fs::create_dir_all(&aicx_home).expect("aicx home");
     // The operator hides the session's own checkout.
     fs::write(
         aicx_home.join(".aicxignore"),
-        format!("{}\n", vista.display()),
+        format!("{}\n", olive.display()),
     )
     .expect("write .aicxignore");
     aicx::catalog::rebuild(&aicx_home, &root).expect("rebuild catalog over fixture home");
@@ -1139,7 +1139,7 @@ fn a_hidden_baseline_cannot_silence_mixed_scope() {
     let user_extraction = extract(&root, aicx::timeline::FrameKind::UserMsg);
     let agent_extraction = extract(&root, aicx::timeline::FrameKind::AgentReply);
 
-    // Whatever survives the privacy filter, none of it may be served as vista.
+    // Whatever survives the privacy filter, none of it may be served as olive.
     let leaked: Vec<&str> = user_extraction
         .records
         .iter()
@@ -1176,11 +1176,11 @@ fn index_lane_counts_flagged_chunks_with_no_catalog_row() {
     test_home::isolated_home!();
     let root = unique_root("resourceunmatched");
     let _guard = HomeGuard::set(&root);
-    let vista = make_repo(&root, "vista");
-    let fleet = make_repo(&root, "fleet-bus");
+    let olive = make_repo(&root, "olive");
+    let fleet = make_repo(&root, "orchard-bus");
     let other = make_repo(&root, "other-repo");
-    let mixed_sid = write_mixed_rollout(&root, &vista, &fleet, &other);
-    write_homogeneous_rollout(&root, &vista);
+    let mixed_sid = write_mixed_rollout(&root, &olive, &fleet, &other);
+    write_homogeneous_rollout(&root, &olive);
 
     let aicx_home = root.join(".aicx");
     aicx::catalog::rebuild(&aicx_home, &root).expect("rebuild catalog over fixture home");
@@ -1200,7 +1200,7 @@ fn index_lane_counts_flagged_chunks_with_no_catalog_row() {
 
     let extraction = Aicx::with_aicx_home(&aicx_home)
         .extract_intents(&IntentsConfig {
-            project: "vista".to_string(),
+            project: "olive".to_string(),
             hours: 100_000,
             strict: false,
             min_confidence: None,
@@ -1227,7 +1227,7 @@ fn index_lane_counts_flagged_chunks_with_no_catalog_row() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// The Markdown text MCP `aicx_intents` answers for `project: vista`.
+/// The Markdown text MCP `aicx_intents` answers for `project: olive`.
 fn mcp_intents_markdown(aicx_home: &Path) -> String {
     use std::io::Write;
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_aicx-mcp"))
@@ -1257,7 +1257,7 @@ fn mcp_intents_markdown(aicx_home: &Path) -> String {
             "method": "tools/call",
             "params": {
                 "name": "aicx_intents",
-                "arguments": {"project": "vista", "hours": 0, "emit": "markdown"}
+                "arguments": {"project": "olive", "hours": 0, "emit": "markdown"}
             }
         }),
     ];
@@ -1283,19 +1283,19 @@ fn mcp_intents_markdown(aicx_home: &Path) -> String {
         .to_string()
 }
 
-fn write_foreign_only_rollout(root: &Path, vista: &Path, fleet: &Path) -> String {
+fn write_foreign_only_rollout(root: &Path, olive: &Path, fleet: &Path) -> String {
     let session_id = "66666666-7777-8888-9999-000000000000";
-    let template = r#"{"timestamp":"2026-01-01T05:00:00Z","type":"session_meta","payload":{"id":"@SID@","cwd":"@VISTA@"}}
-{"timestamp":"2026-01-01T05:01:00Z","type":"turn_context","payload":{"cwd":"@VISTA@"}}
+    let template = r#"{"timestamp":"2026-01-01T05:00:00Z","type":"session_meta","payload":{"id":"@SID@","cwd":"@OLIVE@"}}
+{"timestamp":"2026-01-01T05:01:00Z","type":"turn_context","payload":{"cwd":"@OLIVE@"}}
 {"timestamp":"2026-01-01T05:01:10Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Robimy fleet.\nDecision: preserve foreign-only fleet opening"}]}}
 {"timestamp":"2026-01-01T05:01:20Z","type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"f1","input":"const r = await tools.exec_command({cmd:\"npm test\",\"workdir\":\"@FLEET@\"});"}}
-{"timestamp":"2026-01-01T05:02:00Z","type":"turn_context","payload":{"cwd":"@VISTA@"}}
+{"timestamp":"2026-01-01T05:02:00Z","type":"turn_context","payload":{"cwd":"@OLIVE@"}}
 {"timestamp":"2026-01-01T05:02:05Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Dalej fleet.\nDecision: preserve foreign-only fleet reply"}]}}
 {"timestamp":"2026-01-01T05:02:10Z","type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"f2","input":"const r = await tools.exec_command({cmd:\"ls\",\"workdir\":\"@FLEET@\"});"}}
 "#;
     let body = template
         .replace("@SID@", session_id)
-        .replace("@VISTA@", &json_path(vista))
+        .replace("@OLIVE@", &json_path(olive))
         .replace("@FLEET@", &json_path(fleet));
     let path = rollout_path(
         root,
@@ -1306,7 +1306,7 @@ fn write_foreign_only_rollout(root: &Path, vista: &Path, fleet: &Path) -> String
 }
 
 /// Finding: the telemetry asked `scope_mixed()` while the project filter asked
-/// `scope_foreign_to` the cataloged checkout. A session cataloged in vista
+/// `scope_foreign_to` the cataloged checkout. A session cataloged in olive
 /// whose every window re-scoped to ONE foreign checkout has one repository
 /// and no conflict, so it was never reported — yet the filter removed every
 /// frame of it, and `continuity` answered the window with a successful empty
@@ -1317,9 +1317,9 @@ fn a_session_rescoped_wholesale_to_one_foreign_checkout_is_reported() {
     test_home::isolated_home!();
     let root = unique_root("foreignonly");
     let _guard = HomeGuard::set(&root);
-    let vista = make_repo(&root, "vista");
-    let fleet = make_repo(&root, "fleet-bus");
-    let foreign_sid = write_foreign_only_rollout(&root, &vista, &fleet);
+    let olive = make_repo(&root, "olive");
+    let fleet = make_repo(&root, "orchard-bus");
+    let foreign_sid = write_foreign_only_rollout(&root, &olive, &fleet);
 
     let aicx_home = root.join(".aicx");
     aicx::catalog::rebuild(&aicx_home, &root).expect("rebuild catalog over fixture home");
@@ -1327,7 +1327,7 @@ fn a_session_rescoped_wholesale_to_one_foreign_checkout_is_reported() {
         .expect("publish CURRENT index over fixture home");
 
     let config = |hours: u64, frame_kind: aicx::timeline::FrameKind| IntentsConfig {
-        project: "vista".to_string(),
+        project: "olive".to_string(),
         hours,
         strict: false,
         min_confidence: None,
@@ -1353,13 +1353,13 @@ fn a_session_rescoped_wholesale_to_one_foreign_checkout_is_reported() {
                 "index lane must serve the finite-window run"
             );
         }
-        // The session's work is fleet's: none of it reaches `-p vista`.
+        // The session's work is fleet's: none of it reaches `-p olive`.
         assert!(
             extractions
                 .iter()
                 .flat_map(|extraction| &extraction.records)
                 .all(|record| record.session_id != foreign_sid),
-            "{lane} lane: foreign-only work leaked into vista"
+            "{lane} lane: foreign-only work leaked into olive"
         );
         // ...and it is reported, not silently gone.
         let reported: Vec<_> = extractions
@@ -1372,10 +1372,10 @@ fn a_session_rescoped_wholesale_to_one_foreign_checkout_is_reported() {
             "{lane} lane: the session the filter emptied must be reported"
         );
         // Its own evidence only: the cataloged checkout is not published.
-        let vista_path = vista.display().to_string();
+        let olive_path = olive.display().to_string();
         for session in &reported {
             assert!(
-                session.cwds.iter().all(|cwd| cwd != &vista_path),
+                session.cwds.iter().all(|cwd| cwd != &olive_path),
                 "{lane} lane: the cataloged path leaked into the telemetry: {:?}",
                 session.cwds
             );
@@ -1417,7 +1417,7 @@ fn a_session_rescoped_wholesale_to_one_foreign_checkout_is_reported() {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_aicx"))
             .env("AICX_HOME", &aicx_home)
             .env("AICX_ALLOW_TMP", "1")
-            .args(["intents", "-p", "vista", "-H", "0"])
+            .args(["intents", "-p", "olive", "-H", "0"])
             .args(args)
             .output()
             .expect("run CLI intents");
@@ -1449,7 +1449,7 @@ fn a_session_rescoped_wholesale_to_one_foreign_checkout_is_reported() {
     );
 
     // A window holding only that work refuses instead of rendering empty.
-    let Err(error) = aicx::continuity::build(&aicx_home, &["vista".to_string()], 100_000) else {
+    let Err(error) = aicx::continuity::build(&aicx_home, &["olive".to_string()], 100_000) else {
         panic!("a window of only foreign-checkout work refuses");
     };
     assert!(

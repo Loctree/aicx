@@ -478,10 +478,10 @@ fn test_session_basename_format() {
 
 #[test]
 fn test_session_basename_truncates_long_session_id() {
-    let long_id = "a1b2c3d4-e5f6-7890-abcd-ef1234567890";
+    let long_id = "fa39cb63-0000-7000-8000-2341fe11724a";
     let name = session_basename("2026-03-21", "claude", long_id, 3);
     // Truncates to 12 chars (dashes preserved since they're allowed)
-    assert!(name.contains("a1b2c3d4-e5f"));
+    assert!(name.contains("fa39cb63-000"));
     assert!(name.ends_with("_003.md"));
     // Verify the full basename does NOT contain the entire UUID
     assert!(!name.contains("ef1234567890"));
@@ -1193,37 +1193,37 @@ fn context_files_since_uses_canonical_chunk_date_not_mtime() {
 #[test]
 fn context_files_since_does_not_leak_substring_into_neighbor_repos() {
     // Regression guard: `context_files_since_at` previously filtered
-    // by `file.project.contains(needle)`, so `-p vista` returned
-    // entries from `vista-portal` AND `vista-datasets`. We migrated
+    // by `file.project.contains(needle)`, so `-p olive` returned
+    // entries from `olive-portal` AND `olive-datasets`. We migrated
     // to the strict `project_filter_matches` matcher; lock that in.
     let root = retrieval_test_root("context-files-no-substring-leak");
     let _ = fs::remove_dir_all(&root);
 
-    let vista = root
+    let olive = root
         .join("store")
         .join("Vetcoders")
-        .join("vista")
+        .join("olive")
         .join("2026_0401")
         .join("reports")
         .join("claude")
-        .join("2026_0401_claude_sess-vista_001.md");
-    let vista_portal = root
+        .join("2026_0401_claude_sess-olive_001.md");
+    let olive_portal = root
         .join("store")
         .join("Vetcoders")
-        .join("vista-portal")
+        .join("olive-portal")
         .join("2026_0401")
         .join("reports")
         .join("claude")
         .join("2026_0401_claude_sess-portal_001.md");
-    write_chunk_file(&vista, "vista canonical chunk");
-    write_chunk_file(&vista_portal, "vista-portal canonical chunk");
+    write_chunk_file(&olive, "olive canonical chunk");
+    write_chunk_file(&olive_portal, "olive-portal canonical chunk");
 
     let cutoff: SystemTime = Utc.with_ymd_and_hms(2026, 3, 30, 0, 0, 0).unwrap().into();
     let files =
-        context_files_since_at(&root, cutoff, Some("vista")).expect("strict filter should succeed");
+        context_files_since_at(&root, cutoff, Some("olive")).expect("strict filter should succeed");
 
-    // Exactly one file matches `-p vista` (the literal `vista`
-    // repo); `vista-portal` must NOT slip in via substring match.
+    // Exactly one file matches `-p olive` (the literal `olive`
+    // repo); `olive-portal` must NOT slip in via substring match.
     assert_eq!(files.len(), 1, "got {files:?}");
     assert!(
         files[0]
@@ -1231,10 +1231,10 @@ fn context_files_since_does_not_leak_substring_into_neighbor_repos() {
             .to_string_lossy()
             // Canonical store paths are compared forward-slash; the stored
             // `path` carries the OS separator, so normalize before matching
-            // (`\vista\…` on Windows must satisfy the `/vista/…` literal).
+            // (`\olive\…` on Windows must satisfy the `/olive/…` literal).
             .replace('\\', "/")
-            .contains("/vista/2026_0401/"),
-        "expected vista hit, got {:?}",
+            .contains("/olive/2026_0401/"),
+        "expected olive hit, got {:?}",
         files[0].path
     );
 
@@ -1243,49 +1243,49 @@ fn context_files_since_does_not_leak_substring_into_neighbor_repos() {
 
 #[test]
 fn chunks_by_run_id_does_not_leak_substring_into_neighbor_repos() {
-    // Regression: `chunks_by_run_id_at` previously matched `-p vista`
-    // against `vista-portal`, `vista-datasets`, etc. via substring.
+    // Regression: `chunks_by_run_id_at` previously matched `-p olive`
+    // against `olive-portal`, `olive-datasets`, etc. via substring.
     // Keep it aligned with strict `project_filter_matches` semantics.
     let root = retrieval_test_root("chunks-by-run-id-no-substring-leak");
     let _ = fs::remove_dir_all(&root);
 
     let run_id = "just-122007-20901";
-    let vista = root
+    let olive = root
         .join("store")
         .join("Vetcoders")
-        .join("vista")
+        .join("olive")
         .join("2026_0401")
         .join("reports")
         .join("claude")
-        .join("2026_0401_claude_sess-vista_001.md");
-    let vista_portal = root
+        .join("2026_0401_claude_sess-olive_001.md");
+    let olive_portal = root
         .join("store")
         .join("Vetcoders")
-        .join("vista-portal")
+        .join("olive-portal")
         .join("2026_0401")
         .join("reports")
         .join("claude")
         .join("2026_0401_claude_sess-portal_001.md");
-    write_chunk_file(&vista, "vista run chunk");
-    write_chunk_file(&vista_portal, "vista-portal run chunk");
+    write_chunk_file(&olive, "olive run chunk");
+    write_chunk_file(&olive_portal, "olive-portal run chunk");
     write_text(
-        &vista.with_extension("meta.json"),
+        &olive.with_extension("meta.json"),
         &serde_json::json!({
-            "id": "vista-run",
-            "project": "vetcoders/vista",
+            "id": "olive-run",
+            "project": "vetcoders/olive",
             "agent": "claude",
             "date": "2026-04-01",
-            "session_id": "sess-vista",
+            "session_id": "sess-olive",
             "kind": "reports",
             "run_id": run_id
         })
         .to_string(),
     );
     write_text(
-        &vista_portal.with_extension("meta.json"),
+        &olive_portal.with_extension("meta.json"),
         &serde_json::json!({
-            "id": "vista-portal-run",
-            "project": "vetcoders/vista-portal",
+            "id": "olive-portal-run",
+            "project": "vetcoders/olive-portal",
             "agent": "claude",
             "date": "2026-04-01",
             "session_id": "sess-portal",
@@ -1296,7 +1296,7 @@ fn chunks_by_run_id_does_not_leak_substring_into_neighbor_repos() {
     );
 
     let cutoff: SystemTime = Utc.with_ymd_and_hms(2026, 3, 30, 0, 0, 0).unwrap().into();
-    let files = chunks_by_run_id_at(&root, run_id, Some("vista"), cutoff)
+    let files = chunks_by_run_id_at(&root, run_id, Some("olive"), cutoff)
         .expect("strict run-id project filter should succeed");
 
     assert_eq!(files.len(), 1, "got {files:?}");
@@ -1306,10 +1306,10 @@ fn chunks_by_run_id_does_not_leak_substring_into_neighbor_repos() {
             .to_string_lossy()
             // Canonical store paths are compared forward-slash; the stored
             // `path` carries the OS separator, so normalize before matching
-            // (`\vista\…` on Windows must satisfy the `/vista/…` literal).
+            // (`\olive\…` on Windows must satisfy the `/olive/…` literal).
             .replace('\\', "/")
-            .contains("/vista/2026_0401/"),
-        "expected vista hit, got {:?}",
+            .contains("/olive/2026_0401/"),
+        "expected olive hit, got {:?}",
         files[0].path
     );
 
@@ -1619,7 +1619,7 @@ fn project_filter_strict_owner_repo_match() {
     assert!(!project_filter_matches(
         "Vetcoders",
         "Codescribe",
-        "vetcoders/Vista"
+        "vetcoders/Olive"
     ));
     assert!(!project_filter_matches(
         "Vetcoders",
@@ -1654,7 +1654,7 @@ fn project_filter_repo_wildcard_with_leading_slash() {
         "codescribe",
         "/Codescribe"
     ));
-    assert!(!project_filter_matches("Vetcoders", "Vista", "/Codescribe"));
+    assert!(!project_filter_matches("Vetcoders", "Olive", "/Codescribe"));
     // Exact name only — no substring leakage.
     assert!(!project_filter_matches(
         "Vetcoders",
@@ -1683,28 +1683,28 @@ fn project_filter_bare_name_matches_org_or_repo() {
         "example-org"
     ));
     // No match — different name.
-    assert!(!project_filter_matches("vetcoders", "Vista", "codescribe"));
+    assert!(!project_filter_matches("vetcoders", "Olive", "codescribe"));
     // ---- Bug A-CLI regression ----
-    // `-p vista` must NOT match `vista-portal`, `VistaBrain`, etc.
+    // `-p olive` must NOT match `olive-portal`, `OliveBrain`, etc.
     // Substring matching is gone.
     assert!(!project_filter_matches(
         "vetcoders",
-        "vista-portal",
-        "vista"
+        "olive-portal",
+        "olive"
     ));
-    assert!(!project_filter_matches("vetcoders", "VistaBrain", "vista"));
+    assert!(!project_filter_matches("vetcoders", "OliveBrain", "olive"));
     assert!(!project_filter_matches(
         "LibraxisAI",
-        "vista-datasets",
-        "vista"
+        "olive-datasets",
+        "olive"
     ));
     assert!(!project_filter_matches(
         "local",
-        "nextra-docs-vista",
-        "vista"
+        "nextra-docs-olive",
+        "olive"
     ));
-    // Exact "vista" still matches `vetcoders/Vista` (case-insensitive).
-    assert!(project_filter_matches("vetcoders", "Vista", "vista"));
+    // Exact "olive" still matches `vetcoders/Olive` (case-insensitive).
+    assert!(project_filter_matches("vetcoders", "Olive", "olive"));
 }
 
 #[test]
@@ -1840,7 +1840,7 @@ fn resolve_filters_to_store_or_index_slugs_supports_index_bucket_dirs() {
     // Doctrine 2026-07-23: project identities come from bucket directory
     // names (and store dirs / catalog), never from streaming embeddings.ndjson.
     let root = migration_test_root("resolve-index-only");
-    fs::create_dir_all(root.join("indexed").join("vetcoders_Vista")).unwrap();
+    fs::create_dir_all(root.join("indexed").join("vetcoders_Olive")).unwrap();
     fs::create_dir_all(root.join("indexed").join("_all")).unwrap();
     // Poison NDJSON must be ignored.
     fs::write(
@@ -1851,12 +1851,12 @@ fn resolve_filters_to_store_or_index_slugs_supports_index_bucket_dirs() {
 
     let got = resolve_filters_to_store_or_index_slugs_at_or_error(
         &root,
-        &["vetcoders/vista".to_string()],
+        &["vetcoders/olive".to_string()],
     )
     .unwrap();
     assert!(
         got.iter()
-            .any(|id| id.eq_ignore_ascii_case("vetcoders/Vista")),
+            .any(|id| id.eq_ignore_ascii_case("vetcoders/Olive")),
         "expected directory-derived identity, got {got:?}"
     );
 
@@ -1906,26 +1906,26 @@ fn resolve_filters_to_index_slugs_uses_dedicated_bucket_dirs() {
 
 #[test]
 fn bare_filter_ambiguity_uses_directory_bucket_identities() {
-    // Two dedicated buckets both ending in "vista" → bare filter fails closed.
+    // Two dedicated buckets both ending in "olive" → bare filter fails closed.
     let root = migration_test_root("resolve-index-host-topology");
     let indexed = root.join("indexed");
-    fs::create_dir_all(indexed.join("A_vista")).unwrap();
-    fs::create_dir_all(indexed.join("B_vista")).unwrap();
-    fs::create_dir_all(indexed.join("B_vista-portal")).unwrap();
+    fs::create_dir_all(indexed.join("A_olive")).unwrap();
+    fs::create_dir_all(indexed.join("B_olive")).unwrap();
+    fs::create_dir_all(indexed.join("B_olive-portal")).unwrap();
     fs::create_dir_all(indexed.join("_all")).unwrap();
 
-    let error = resolve_filters_to_index_slugs_at(&indexed, &["vista".to_string()])
-        .expect_err("two exact * /vista buckets must stay ambiguous");
+    let error = resolve_filters_to_index_slugs_at(&indexed, &["olive".to_string()])
+        .expect_err("two exact * /olive buckets must stay ambiguous");
     let resolution_error = error
         .downcast_ref::<ProjectResolutionError>()
         .expect("typed project-resolution error");
     let candidates = resolution_error.candidates();
     assert!(
-        candidates.iter().any(|c| c == "A/vista"),
+        candidates.iter().any(|c| c == "A/olive"),
         "candidates={candidates:?}"
     );
     assert!(
-        candidates.iter().any(|c| c == "B/vista"),
+        candidates.iter().any(|c| c == "B/olive"),
         "candidates={candidates:?}"
     );
 
@@ -1938,7 +1938,7 @@ fn project_identities_for_search_uses_index_dirs_not_ndjson() {
     // multi-GB embeddings.ndjson. Bucket directory names + store dirs only.
     let root = migration_test_root("resolve-index-dirs-only");
     let indexed = root.join("indexed");
-    fs::create_dir_all(indexed.join("vetcoders_vista")).unwrap();
+    fs::create_dir_all(indexed.join("vetcoders_olive")).unwrap();
     fs::create_dir_all(indexed.join("_all")).unwrap();
     // Poison NDJSON — if anyone reopens streaming, this would be the bait.
     fs::write(
@@ -1950,7 +1950,7 @@ fn project_identities_for_search_uses_index_dirs_not_ndjson() {
     let got = project_identities_for_search_at(&root).unwrap();
     assert!(
         got.iter()
-            .any(|id| id == "vetcoders/vista" || id == "vetcoders_vista"),
+            .any(|id| id == "vetcoders/olive" || id == "vetcoders_olive"),
         "expected bucket-derived identity, got {got:?}"
     );
     assert!(
@@ -1998,24 +1998,24 @@ fn bare_project_filter_fails_closed_with_all_candidates() {
 #[test]
 fn project_resolver_keeps_exact_and_fuzzy_modes_separate() {
     let corpus = vec![
-        "B/vista".to_string(),
-        "B/vista-portal".to_string(),
+        "B/olive".to_string(),
+        "B/olive-portal".to_string(),
         "B/RepoScribe-dev".to_string(),
     ];
 
     let exact =
-        require_project_resolution(&["B/vista".to_string()], &corpus, ProjectMatchMode::Exact)
+        require_project_resolution(&["B/olive".to_string()], &corpus, ProjectMatchMode::Exact)
             .unwrap();
-    assert_eq!(exact.selected, ["B/vista"]);
+    assert_eq!(exact.selected, ["B/olive"]);
 
-    let bare = require_project_resolution(&["vista".to_string()], &corpus, ProjectMatchMode::Exact)
+    let bare = require_project_resolution(&["olive".to_string()], &corpus, ProjectMatchMode::Exact)
         .unwrap();
-    assert_eq!(bare.selected, ["B/vista"]);
+    assert_eq!(bare.selected, ["B/olive"]);
 
     let fuzzy =
-        require_project_resolution(&["vista".to_string()], &corpus, ProjectMatchMode::Fuzzy)
+        require_project_resolution(&["olive".to_string()], &corpus, ProjectMatchMode::Fuzzy)
             .unwrap();
-    assert_eq!(fuzzy.selected, ["B/vista", "B/vista-portal"]);
+    assert_eq!(fuzzy.selected, ["B/olive", "B/olive-portal"]);
 
     let suffix = require_project_resolution(
         &["B/RepoScribe".to_string()],
@@ -2029,20 +2029,20 @@ fn project_resolver_keeps_exact_and_fuzzy_modes_separate() {
 #[test]
 fn project_filter_edge_cases() {
     // Empty / whitespace filter rejects all.
-    assert!(!project_filter_matches("vetcoders", "Vista", ""));
-    assert!(!project_filter_matches("vetcoders", "Vista", "   "));
+    assert!(!project_filter_matches("vetcoders", "Olive", ""));
+    assert!(!project_filter_matches("vetcoders", "Olive", "   "));
     // Lone or malformed separators reject all.
-    assert!(!project_filter_matches("vetcoders", "Vista", "/"));
-    assert!(!project_filter_matches("vetcoders", "Vista", "//"));
+    assert!(!project_filter_matches("vetcoders", "Olive", "/"));
+    assert!(!project_filter_matches("vetcoders", "Olive", "//"));
     // `/owner/repo` strips one leading slash — the remainder still has `/`
     // and a repo name never contains `/`, so reject.
     assert!(!project_filter_matches(
         "vetcoders",
-        "Vista",
-        "/vetcoders/Vista"
+        "Olive",
+        "/vetcoders/Olive"
     ));
     // `owner/repo/extra` is not a valid slug — reject.
-    assert!(!project_filter_matches("vetcoders", "Vista", "foo/bar/baz"));
+    assert!(!project_filter_matches("vetcoders", "Olive", "foo/bar/baz"));
 }
 
 #[test]

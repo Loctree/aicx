@@ -706,11 +706,11 @@ mod tests {
 
     #[test]
     fn numeric_org_resolves_to_known_worktree_project() {
-        let cwd = "/Users/polyversai/vibecrafted/worktrees/vetcoders/vibecrafted/2026/0909/cursor/work/260910/000212/26389";
+        let cwd = "/Users/user/vibecrafted/worktrees/vetcoders/vibecrafted/2026/0909/cursor/work/260910/000212/26389";
         let screen = CorpusScreen::from_items(vec![
             item(
                 "vetcoders/vibecrafted",
-                "/Users/maciejgad/vc-workspace/vetcoders/vibecrafted",
+                "/Users/user/vc-workspace/vetcoders/vibecrafted",
                 "Keep the catalog",
                 PathBuf::from("/tmp/aicx-missing-named.jsonl"),
             ),
@@ -760,7 +760,7 @@ mod tests {
             ),
             item(
                 "loctree/aicx",
-                "/Users/polyversai/.vibecrafted/worktrees/vetcoders/vibecrafted/2026_0908/task",
+                "/Users/user/.vibecrafted/worktrees/vetcoders/vibecrafted/2026_0908/task",
                 "Repair the corpus column",
                 PathBuf::from("/tmp/aicx-missing-b.jsonl"),
             ),
@@ -784,7 +784,7 @@ mod tests {
             ),
             item(
                 "2026_0524/plans",
-                "/Users/polyversai/.vibecrafted/artifacts/Libraxis/vc-runtime/2026_0524/plans",
+                "/Users/user/.vibecrafted/artifacts/Libraxis/vc-runtime/2026_0524/plans",
                 "Warmup",
                 PathBuf::from("/tmp/aicx-missing-plans.jsonl"),
             ),
@@ -804,7 +804,7 @@ mod tests {
             ),
             item(
                 "2026_0908/web-scaffold-shell",
-                "/Users/polyversai/.vibecrafted/worktrees/vetcoders/vibecrafted/2026_0908/WEB-scaffold-shell",
+                "/Users/user/.vibecrafted/worktrees/vetcoders/vibecrafted/2026_0908/WEB-scaffold-shell",
                 "Warmup",
                 PathBuf::from("/tmp/aicx-missing-d.jsonl"),
             ),
@@ -824,7 +824,7 @@ mod tests {
             ),
             item(
                 "000212/26389",
-                "/Users/polyversai/vibecrafted/worktrees/vetcoders/vibecrafted/000212/26389",
+                "/Users/user/vibecrafted/worktrees/vetcoders/vibecrafted/000212/26389",
                 "Repair the lock",
                 PathBuf::from("/tmp/aicx-missing-f.jsonl"),
             ),
@@ -844,7 +844,7 @@ mod tests {
         let screen = CorpusScreen::from_items(vec![
             item(
                 ".codex",
-                "/Users/maciejgad/.codex",
+                "/Users/user/.codex",
                 "dot",
                 PathBuf::from("/tmp/aicx-missing-g.jsonl"),
             ),
@@ -926,10 +926,10 @@ mod tests {
                 "000212/vibecrafted",
                 "/tmp/worktrees/vetcoders/vibecrafted/2026/task",
             ),
-            ("vetcoders/vista", "/tmp/vetcoders/vista"),
+            ("vetcoders/olive", "/tmp/vetcoders/olive"),
             (
-                "2026_0910/vista",
-                "/tmp/artifacts/vetcoders/vista/2026_0910/task",
+                "2026_0910/olive",
+                "/tmp/artifacts/vetcoders/olive/2026_0910/task",
             ),
         ];
         let mut file = File::create(&catalog).unwrap();

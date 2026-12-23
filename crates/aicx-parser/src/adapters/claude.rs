@@ -992,7 +992,7 @@ fn emit_compaction_summary(
 /// only for what it delivers between turns — so without this frame the
 /// literal operator input is lost for every downstream consumer.
 ///
-/// Fixture `human_shape_67025fed` (26 enqueue / 6 dequeue / 20 remove):
+/// Fixture `human_shape_faf2151e` (26 enqueue / 6 dequeue / 20 remove):
 /// `dequeue` carries no text and follows its enqueue by milliseconds
 /// (immediate delivery on an idle harness); `remove` repeats the text and
 /// arrives in batches sharing one timestamp seconds later (batch delivery at

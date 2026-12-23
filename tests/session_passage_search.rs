@@ -91,7 +91,7 @@ fn seed_session(aicx_home: &Path) -> PathBuf {
             "type": "session_meta",
             "payload": {
                 "id": SESSION_ID,
-                "cwd": "/Volumes/vc-workspace/Loctree/aicx",
+                "cwd": "/Volumes/demo-workspace/Loctree/aicx",
                 "model": "gpt-test"
             }
         }),
@@ -131,7 +131,7 @@ fn seed_session(aicx_home: &Path) -> PathBuf {
         agent: "codex".to_string(),
         project: Some("Loctree/aicx".to_string()),
         date: Some("2026-07-24".to_string()),
-        cwd: Some("/Volumes/vc-workspace/Loctree/aicx".to_string()),
+        cwd: Some("/Volumes/demo-workspace/Loctree/aicx".to_string()),
         source_path: source.display().to_string(),
         source_len: Some(source_len),
         source_mtime_ns: Some(source_mtime_ns),

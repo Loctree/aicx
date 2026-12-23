@@ -566,8 +566,8 @@ pub fn resolve_session_project_filters_with_cwd(
     })
 }
 
-/// Expand local checkout directory basenames (e.g. `lbrx-services` ->
-/// `libraxisai/libraxis-api`) and the `/xbus` -> `/x9bus` shorthand against
+/// Expand local checkout directory basenames (e.g. `garden-services` ->
+/// `libraxisai/garden-api`) and the `/xbus` -> `/x9bus` shorthand against
 /// identities already present in `corpus`.
 pub fn augment_resolution_with_checkout_aliases(
     filters: &[String],
@@ -1300,8 +1300,8 @@ mod tests {
         };
         // Decoded cursor paths lost the real hyphens; only the encoded
         // fallback can re-find the filter at all.
-        let ours = cursor_session("/users/x/libraxis/mlx/batch/server");
-        let foreign = cursor_session("/users/y/otherorg/mlx/batch/server");
+        let ours = cursor_session("/Users/user/libraxis/mlx/batch/server");
+        let foreign = cursor_session("/users/user/other/otherorg/mlx/batch/server");
         let exact = vec!["libraxis/mlx-batch-server".to_string()];
         assert!(session_matches_project(&ours, &exact));
         assert!(
@@ -1325,16 +1325,16 @@ mod tests {
         fs::create_dir_all(&aicx_home).expect("aicx home");
         write_claude(
             &home,
-            "-Volumes-vc-workspace-Loctree-aicx",
+            "-Volumes-demo-workspace-Loctree-aicx",
             "aaaaaaaa-1111-2222-3333-444444444444",
-            "/Volumes/vc-workspace/Loctree/aicx",
+            "/Volumes/demo-workspace/Loctree/aicx",
             "work on aicx mcp",
         );
         write_claude(
             &home,
             "-Users-someone-Downloads-ChatGPT-export",
             "bbbbbbbb-1111-2222-3333-444444444444",
-            "/Users/tester/Downloads/ChatGPT-export",
+            "/Users/user/Downloads/ChatGPT-export",
             "chatgpt dump",
         );
 
@@ -1418,8 +1418,8 @@ mod tests {
         let dir = home
             .join(".grok")
             .join("sessions")
-            .join("%2FVolumes%2Fvc-workspace%2FLoctree%2Faicx")
-            .join("01a00c9a-2344-70f1-8446-c31b4ca80d0e");
+            .join("%2FVolumes%2Fdemo-workspace%2FLoctree%2Faicx")
+            .join("fac467d3-0000-7000-8000-939a13dd6d05");
         fs::create_dir_all(&dir).expect("grok session");
         fs::write(
             dir.join("chat_history.jsonl"),
@@ -1448,11 +1448,11 @@ mod tests {
         assert_eq!(listed.matched, 1);
         assert_eq!(
             listed.sessions[0].session_id,
-            "01a00c9a-2344-70f1-8446-c31b4ca80d0e"
+            "fac467d3-0000-7000-8000-939a13dd6d05"
         );
         assert_eq!(
             listed.sessions[0].repo_path.as_deref(),
-            Some("/Volumes/vc-workspace/Loctree/aicx")
+            Some("/Volumes/demo-workspace/Loctree/aicx")
         );
         let _ = fs::remove_dir_all(home);
     }
@@ -1462,16 +1462,16 @@ mod tests {
         let home = temp_home("show");
         write_claude(
             &home,
-            "-Volumes-vc-workspace-Loctree-aicx",
+            "-Volumes-demo-workspace-Loctree-aicx",
             "cccccccc-1111-2222-3333-444444444444",
-            "/Volumes/vc-workspace/Loctree/aicx",
+            "/Volumes/demo-workspace/Loctree/aicx",
             "open the session chain",
         );
         write_claude(
             &home,
-            "-Volumes-vc-workspace-Loctree-aicx",
+            "-Volumes-demo-workspace-Loctree-aicx",
             "cccccccc-aaaa-2222-3333-444444444444",
-            "/Volumes/vc-workspace/Loctree/aicx",
+            "/Volumes/demo-workspace/Loctree/aicx",
             "second same prefix",
         );
 
@@ -1732,8 +1732,8 @@ mod tests {
         fs::create_dir_all(&codex_dir).unwrap();
         fs::create_dir_all(aicx_home.join("catalog")).unwrap();
 
-        let nested_cwd = root.join("hosted/lbrx-services/src/api");
-        let mixed_wt = root.join(".vibecrafted/worktrees/LibraxisAI/libraxis-api/2026_1209/task-1");
+        let nested_cwd = root.join("hosted/garden-services/src/api");
+        let mixed_wt = root.join(".vibecrafted/worktrees/LibraxisAI/garden-api/2026_1209/task-1");
         let id_nested = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
         let id_wt = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
@@ -1752,7 +1752,7 @@ mod tests {
             .unwrap();
         }
 
-        let git_path = root.join("hosted/lbrx-services/.git");
+        let git_path = root.join("hosted/garden-services/.git");
         fs::write(
             aicx_home.join("catalog/remotes.json"),
             serde_json::to_string(&json!({
@@ -1761,7 +1761,7 @@ mod tests {
                     nested_cwd.to_string_lossy().to_string(): {
                         "git_path": git_path.to_string_lossy().to_string(),
                         "git_mtime_ns": 1,
-                        "project": "libraxisai/libraxis-api"
+                        "project": "libraxisai/garden-api"
                     }
                 }
             }))
@@ -1769,12 +1769,12 @@ mod tests {
         )
         .unwrap();
 
-        // 1. Exact filter `lbrx-services` resolves via RemoteMemo checkout root to
-        // `libraxisai/libraxis-api` AND matches the session recorded in `.../lbrx-services/src/api`.
+        // 1. Exact filter `garden-services` resolves via RemoteMemo checkout root to
+        // `libraxisai/garden-api` AND matches the session recorded in `.../garden-services/src/api`.
         let by_alias = list_sessions(ListSessionsRequest {
             user_home: &home,
             aicx_home: &aicx_home,
-            project: Some("lbrx-services"),
+            project: Some("garden-services"),
             projects: &[],
             project_match: ProjectMatchMode::Exact,
             agent: Some("codex"),
@@ -1791,12 +1791,12 @@ mod tests {
         assert!(ids.contains(&id_nested), "missing nested session: {ids:?}");
         assert!(ids.contains(&id_wt), "missing worktree session: {ids:?}");
 
-        // 2. Mixed-case `LibraxisAI/libraxis-api` worktree + lowercase `libraxisai/libraxis-api`
-        // memo must case-fold into a single identity without triggering ambiguity on `libraxis-api`.
+        // 2. Mixed-case `LibraxisAI/garden-api` worktree + lowercase `libraxisai/garden-api`
+        // memo must case-fold into a single identity without triggering ambiguity on `garden-api`.
         let by_repo = list_sessions(ListSessionsRequest {
             user_home: &home,
             aicx_home: &aicx_home,
-            project: Some("libraxis-api"),
+            project: Some("garden-api"),
             projects: &[],
             project_match: ProjectMatchMode::Exact,
             agent: Some("codex"),

@@ -156,7 +156,7 @@ fn host_resolved_scope_root_cannot_move_the_canonical_fingerprint() {
     // same source would carry two fingerprints across the fleet.
     let recorded = validated_fingerprint(None);
     for resolved in [
-        "/Users/agent/checkout",
+        "/Users/user/checkout",
         "/private/var/tmp/checkout",
         "/var/tmp/checkout",
     ] {

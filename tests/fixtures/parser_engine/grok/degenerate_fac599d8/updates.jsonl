@@ -1,0 +1,1 @@
+{"timestamp":1786149251,"method":"_x.ai/session/update","params":{"sessionId":"faa4ca54-0000-7000-8000-8866d8f98130","update":{"sessionUpdate":"hook_execution","event_name":"session_start","runs":[{"name":"Próbka 0 z sadu c22f.","status":{"status":"success","elapsed_ms":33}}]},"_meta":{"eventId":"sample_92c5c4ccf45a243a","agentTimestampMs":1786149251964}}}

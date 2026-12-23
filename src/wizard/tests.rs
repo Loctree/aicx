@@ -144,7 +144,7 @@ fn corpus_screen_shows_org_names_and_plain_ask() {
     )
     .unwrap();
 
-    let cwd = "/Users/polyversai/vibecrafted/worktrees/vetcoders/vibecrafted/2026/0909/cursor/work/260910/000212/26389";
+    let cwd = "/Users/user/vibecrafted/worktrees/vetcoders/vibecrafted/2026/0909/cursor/work/260910/000212/26389";
     let named = CorpusItem {
         project: "vetcoders/vibecrafted".to_string(),
         stored_project: "vetcoders/vibecrafted".to_string(),
@@ -211,7 +211,7 @@ fn corpus_screen_shows_org_names_and_plain_ask() {
 #[test]
 fn truncate_at_boundary_keeps_whole_tokens() {
     assert_eq!(
-        ui::truncate_at_boundary("vetcoders/prview-rs", 16),
+        ui::truncate_at_boundary("vetcoders/pearview-rs", 16),
         "vetcoders…"
     );
     assert_eq!(

@@ -24,19 +24,19 @@ const PROJECT: &str = "Loctree/aicx";
 const OPERATOR: &str = "Andrzej";
 /// Frozen clock: the morning the new Andrzej started cold.
 const NOW: &str = "2026-10-21T06:00:00Z";
-const INTEGRATION: &str = "agent/release-0.15.0-integrate";
+const INTEGRATION: &str = "agent/garden-integrate";
 const INJECT_BUDGET: usize = 24_000;
 
-/// The operator agent's own interactive session, typed into by Maciej.
+/// The operator agent's own interactive session, typed into by Jan.
 const OPERATOR_SESSION: &str = "a2db0000-1021-4052-8000-000000000005";
 /// The previous Andrzej, cataloged under another project: the bus take
 /// names this session as its recipient.
 const PREVIOUS_OPERATOR_SESSION: &str = "a2db0000-1020-4210-8000-000000000004";
-const FOUNDER_TAKE: &str = "Andrzej, przydział: nowy Andrzej ląduje na aicx. Cztery cięcia z wczoraj czekają na integrację.";
-const JOHN_TAKE: &str = "John, zrób cargo clean na hoście buildowym.";
+const FOUNDER_TAKE: &str = "Andrzej, przydział: zapisz wyniki czterech pomiarów.";
+const JOHN_TAKE: &str = "John, policz jabłka w koszyku.";
 const EXPIRED_TAKE: &str = "Andrzej, stary przydział sprzed okna.";
 const HUMAN_TODAY: &str =
-    "Dzień dobry Andrzej. Zanim cokolwiek ruszysz, sprawdź co zostało po wczorajszej flocie.";
+    "Dzień dobry Andrzej. Zanim cokolwiek ruszysz, przelicz sadzonki w szklarni.";
 /// Every brief carries a decision-shaped line. A brief prescribes work; this
 /// line must never surface as anyone's decision.
 const BRIEF_DECOY: &str = "BRIEF-DECOY";
@@ -422,7 +422,7 @@ impl Fixture {
         )
     }
 
-    /// Andrzej's own interactive session this morning: Maciej typing.
+    /// Andrzej's own interactive session this morning: Jan typing.
     fn write_operator_session(&self) -> CatalogEntry {
         let repo = self.principal();
         let source = self.write_claude_session(
@@ -438,17 +438,17 @@ impl Fixture {
                 (
                     "2026-10-21T05:40:00Z",
                     "user",
-                    "Decision: nothing merges to main without my button.",
+                    "Decision: label each basket before weighing.",
                 ),
                 (
                     "2026-10-21T05:44:00Z",
                     "user",
-                    "Decision: integrate yesterday's four cuts before any new wave starts.",
+                    "Decision: weigh all four baskets before sorting.",
                 ),
                 (
                     "2026-10-21T05:48:00Z",
                     "user",
-                    "Decision: every cold start begins with the continuity pack, not with a compact of yourself.",
+                    "Decision: each sample needs a numbered label.",
                 ),
             ],
         );
@@ -524,7 +524,7 @@ impl Fixture {
         .unwrap();
     }
 
-    /// Channel 4 on the Codescribe bus: Maciej's sealed takes. Only the
+    /// Channel 4 on the Codescribe bus: Jan's sealed takes. Only the
     /// structured audience/recipients address them.
     fn write_bus(&self) {
         let party = |name: &str| json!({"name": name, "provider": "claude-code", "provider_session_id": PREVIOUS_OPERATOR_SESSION});
@@ -788,10 +788,10 @@ fn coldstart_full_pack_keeps_each_brief_as_dispatch_evidence() {
         assert!(line.contains("role=user"), "{line}");
         assert!(line.contains("task candidate"), "{line}");
     }
-    // Maciej's own words keep their human attribution next to the briefs.
+    // Jan's own words keep their human attribution next to the briefs.
     let human = full
         .lines()
-        .find(|line| line.contains("nothing merges to main without my button"))
+        .find(|line| line.contains("label each basket before weighing"))
         .unwrap_or_else(|| panic!("the human decision is missing:\n{full}"));
     assert!(human.contains("attribution=human_candidate"), "{human}");
     assert!(
@@ -826,10 +826,7 @@ fn coldstart_utterances_settle_despite_old_junie_sessions() {
         .nth(1)
         .and_then(|rest| rest.split("machine text:").next())
         .unwrap_or_else(|| panic!("no human section: {report}"));
-    assert!(
-        human.contains("sprawdź co zostało po wczorajszej flocie"),
-        "{report}"
-    );
+    assert!(human.contains("przelicz sadzonki w szklarni"), "{report}");
     assert!(
         !human.contains("You are running under Vibecrafted core runtime."),
         "a dispatch brief was listed as human speech: {report}"

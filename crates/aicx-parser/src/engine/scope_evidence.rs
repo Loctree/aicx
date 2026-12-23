@@ -209,7 +209,7 @@ enum Site {
 /// opaque rather than a fabricated path.
 ///
 /// A value runs to the quote that OPENED it, never to the first quote of any
-/// kind: `"/Users/O'Brien/repo"` is one path, not `/Users/O`. A backslash
+/// kind: `"/Users/user/O'Brien/repo"` is one path, not `/Users/user`. A backslash
 /// escapes the character after it for that search, and only an escaped
 /// backslash or an escaped delimiter is unescaped in the value; every other
 /// backslash stays, because a Windows workdir is `C:\repo\crate` and reading
@@ -219,7 +219,7 @@ enum Site {
 /// beneath `/repo`, so such a literal is opaque ([`escape_masks_path`]). A
 /// literal that never closes is opaque too: whatever it names was cut off. So
 /// is a literal that is only the first operand of an expression —
-/// `"/repos/vista" + "-private"` — because the value continues past its
+/// `"/repos/olive" + "-private"` — because the value continues past its
 /// closing quote ([`value_ends_at`]).
 ///
 /// A value that is not a literal at all — `workdir: targetDir`,
@@ -1150,7 +1150,7 @@ fn escape_masks_path(escaped: char, after: &str) -> bool {
 /// `rest` is what follows the literal. Only the end of the property may come
 /// next — `,` or `}`, the close of an enclosing call or array, a statement
 /// end, or the end of the input. Anything else continues an expression:
-/// `workdir: "/repos/vista" + "-private"` names `/repos/vista-private`, and
+/// `workdir: "/repos/olive" + "-private"` names `/repos/olive-private`, and
 /// reading the first operand as the path would place the call in another
 /// checkout. A property written without the comma JavaScript requires before
 /// the next one is read as an expression too, and so is prose that quotes a
@@ -1158,7 +1158,7 @@ fn escape_masks_path(escaped: char, after: &str) -> bool {
 /// attribution, never its correctness.
 ///
 /// A comment ends nothing by itself: JavaScript allows one between operands,
-/// so `"/repos/vista" /* note */ + "-private"` is still the expression. Each
+/// so `"/repos/olive" /* note */ + "-private"` is still the expression. Each
 /// whole comment is skipped and what follows it decides. A block comment that
 /// never closes hid whatever came after it, so the value is opaque, as for a
 /// literal that never closes.
@@ -1243,9 +1243,9 @@ fn resolve_candidate(path: &str, baseline: Option<&str>) -> Option<String> {
 ///
 /// A drive-relative Windows path (`C:fleet`, bare `C:`) is relative to the
 /// current directory OF ITS DRIVE. The only drive whose current directory a
-/// rollout records is the baseline's, so `D:fleet` under `D:\vista` is
-/// `D:\vista\fleet`, while `C:fleet` under it names a directory nobody wrote
-/// down: joining it anyway fabricated `D:\vista\C:fleet`, which the lexical
+/// rollout records is the baseline's, so `D:fleet` under `D:\olive` is
+/// `D:\olive\fleet`, while `C:fleet` under it names a directory nobody wrote
+/// down: joining it anyway fabricated `D:\olive\C:fleet`, which the lexical
 /// reduction then placed inside the baseline. A baseline without a drive
 /// letter (`\repo`, UNC) knows no drive's current directory at all. Under a
 /// Unix baseline there are no drives, and `C:fleet` is an ordinary name.
@@ -1748,8 +1748,8 @@ fn lexically_within(candidate: &str, scope_root: &str) -> bool {
 /// One path in the spelling its own platform treats as identical.
 ///
 /// Lexical normalization keeps each path's separator, so a Windows baseline
-/// `C:/Users/dev/repo` and a workdir `C:\Users\dev\repo\pkg` from the same
-/// rollout never shared a prefix, and `c:\users\…` never matched `C:\Users\…`:
+/// `C:/Users/user/repo` and a workdir `C:\Users\user\repo\pkg` from the same
+/// rollout never shared a prefix, and `c:\users\user\...` never matched `C:\Users\user\...`:
 /// the window went unattributed and its intents were dropped. Windows accepts
 /// either separator and, by default, ignores letter case, so a Windows
 /// spelling is folded to `\` and ASCII lowercase before it is compared. ASCII
@@ -2009,10 +2009,10 @@ fn declares_submodule(raw: &str, root: &str, path: &str) -> bool {
         .map(|declared| fold(trim_path(declared)))
         .filter(|declared| !declared.is_empty())
         // A submodule's DESCENDANTS are the submodule's repository too. A
-        // vanished `vendor/fleet-bus/src` is still inside the declared
-        // `vendor/fleet-bus`, so exact equality alone would let the parent
+        // vanished `vendor/orchard-bus/src` is still inside the declared
+        // `vendor/orchard-bus`, so exact equality alone would let the parent
         // checkout absorb it. The boundary is a path component, never a
-        // character prefix: `vendor/fleet-bus-old` is a different directory.
+        // character prefix: `vendor/orchard-bus-old` is a different directory.
         .any(|declared| {
             relative == declared
                 || relative
@@ -2330,12 +2330,12 @@ mod tests {
     fn submodule_marker_keeps_its_own_identity() {
         let root = scratch("submodule-identity");
         let parent = root.join("parent");
-        let submodule = parent.join("vendor/fleet-bus");
-        std::fs::create_dir_all(parent.join(".git/modules/fleet-bus")).expect("parent layout");
+        let submodule = parent.join("vendor/orchard-bus");
+        std::fs::create_dir_all(parent.join(".git/modules/orchard-bus")).expect("parent layout");
         std::fs::create_dir_all(&submodule).expect("submodule layout");
         std::fs::write(
             submodule.join(".git"),
-            "gitdir: ../../.git/modules/fleet-bus\n",
+            "gitdir: ../../.git/modules/orchard-bus\n",
         )
         .expect("submodule marker");
 
@@ -2466,11 +2466,11 @@ mod tests {
         let payload: Value = serde_json::json!({
             "type": "custom_tool_call",
             "name": "exec",
-            "input": r#"tools.exec_command({cmd:"cargo test",workdir:"C:\Users\runner\fleet-bus"})"#,
+            "input": r#"tools.exec_command({cmd:"cargo test",workdir:"C:\Users\user\orchard-bus"})"#,
         });
         assert_eq!(
             first_workdir(&payload).as_deref(),
-            Some(r"C:\Users\runner\fleet-bus")
+            Some(r"C:\Users\user\orchard-bus")
         );
     }
 
@@ -2482,12 +2482,12 @@ mod tests {
         let payload: Value = serde_json::json!({
             "type": "custom_tool_call",
             "name": "exec",
-            "input": "await tools.exec_command({cmd:\"ls\",workdir:\"/repo/vista\"});\n\
-                      await tools.exec_command({cmd:\"ls\",workdir:'/repo/fleet-bus'});",
+            "input": "await tools.exec_command({cmd:\"ls\",workdir:\"/repo/olive\"});\n\
+                      await tools.exec_command({cmd:\"ls\",workdir:'/repo/orchard-bus'});",
         });
         assert_eq!(
             tool_call_workdirs(&payload),
-            explicit(&["/repo/vista", "/repo/fleet-bus"]),
+            explicit(&["/repo/olive", "/repo/orchard-bus"]),
             "a later hop must not hide behind the first call"
         );
     }
@@ -2606,9 +2606,9 @@ mod tests {
     fn a_workdir_value_runs_to_the_quote_that_opened_it() {
         assert_eq!(
             tool_call_workdirs(&js_input(
-                r#"tools.exec_command({cmd:"ls",workdir:"/Users/O'Brien/repo"})"#
+                r#"tools.exec_command({cmd:"ls",workdir:"/Users/user/O'Brien/repo"})"#
             )),
-            explicit(&["/Users/O'Brien/repo"])
+            explicit(&["/Users/user/O'Brien/repo"])
         );
         assert_eq!(
             tool_call_workdirs(&js_input(
@@ -2620,15 +2620,15 @@ mod tests {
         // any other backslash is a Windows separator and stays.
         assert_eq!(
             tool_call_workdirs(&js_input(
-                r"tools.exec_command({workdir:'/Users/O\'Brien/repo'})"
+                r"tools.exec_command({workdir:'/Users/user/O\'Brien/repo'})"
             )),
-            explicit(&["/Users/O'Brien/repo"])
+            explicit(&["/Users/user/O'Brien/repo"])
         );
         assert_eq!(
             tool_call_workdirs(&js_input(
-                r#"tools.exec_command({workdir:"C:\\Users\\dev\\repo"})"#
+                r#"tools.exec_command({workdir:"C:\\Users\\user\\repo"})"#
             )),
-            explicit(&[r"C:\Users\dev\repo"])
+            explicit(&[r"C:\Users\user\repo"])
         );
         // A literal that never closes was cut off: its path is unknowable.
         assert_eq!(
@@ -2658,7 +2658,7 @@ mod tests {
         );
         let (scope, _) = effective_window_scope(
             &tool_call_workdirs(&js_input("tools.exec_command({workdir: `${root}/pkg`})")),
-            Some("/present/vista"),
+            Some("/present/olive"),
         );
         assert_eq!(scope, WindowScope::Unattributed);
     }
@@ -2712,8 +2712,8 @@ mod tests {
         // repository. A path-prefix baseline test swallowed it and kept the
         // window in the parent's project bucket.
         let root = scratch("nested-checkout");
-        let parent = root.join("vista");
-        let nested = parent.join("vendor/fleet-bus");
+        let parent = root.join("olive");
+        let nested = parent.join("vendor/orchard-bus");
         std::fs::create_dir_all(parent.join(".git")).expect("parent git dir");
         std::fs::create_dir_all(nested.join(".git")).expect("nested git dir");
         std::fs::create_dir_all(parent.join("crates/core")).expect("parent subdir");
@@ -2751,8 +2751,8 @@ mod tests {
     #[test]
     fn parent_and_nested_checkout_together_are_a_conflict() {
         let root = scratch("parent-plus-nested");
-        let parent = root.join("vista");
-        let nested = parent.join("vendor/fleet-bus");
+        let parent = root.join("olive");
+        let nested = parent.join("vendor/orchard-bus");
         std::fs::create_dir_all(parent.join(".git")).expect("parent git dir");
         std::fs::create_dir_all(nested.join(".git")).expect("nested git dir");
 
@@ -2787,17 +2787,17 @@ mod tests {
     #[test]
     fn baseline_plus_foreign_checkout_is_a_conflict_not_a_rescope() {
         let root = scratch("baseline-plus-foreign");
-        let vista = root.join("vista");
-        let fleet = root.join("fleet-bus");
-        std::fs::create_dir_all(vista.join(".git")).expect("vista git dir");
+        let olive = root.join("olive");
+        let fleet = root.join("orchard-bus");
+        std::fs::create_dir_all(olive.join(".git")).expect("olive git dir");
         std::fs::create_dir_all(fleet.join(".git")).expect("fleet git dir");
 
         let (scope, path) = effective_window_scope(
             &explicit(&[
-                vista.to_string_lossy().as_ref(),
+                olive.to_string_lossy().as_ref(),
                 fleet.to_string_lossy().as_ref(),
             ]),
-            Some(vista.to_string_lossy().as_ref()),
+            Some(olive.to_string_lossy().as_ref()),
         );
         assert_eq!(scope, WindowScope::Conflict);
         assert_eq!(path, None);
@@ -2866,7 +2866,7 @@ mod tests {
     #[test]
     fn a_vanished_path_fails_closed_for_membership_and_open_for_identity() {
         let root = scratch("vanished-under-live");
-        let parent = root.join("vista");
+        let parent = root.join("olive");
         std::fs::create_dir_all(parent.join(".git")).expect("parent git dir");
         let base = parent.to_string_lossy().into_owned();
         let gone = parent.join("target").join("tmp-build");
@@ -2893,15 +2893,15 @@ mod tests {
     #[test]
     fn a_vanished_declared_submodule_is_still_its_own_repository() {
         let root = scratch("vanished-submodule");
-        let parent = root.join("vista");
+        let parent = root.join("olive");
         std::fs::create_dir_all(parent.join(".git")).expect("parent git dir");
         std::fs::write(
             parent.join(".gitmodules"),
-            "[submodule \"fleet-bus\"]\n\tpath = vendor/fleet-bus\n\turl = https://example.invalid/fleet-bus.git\n",
+            "[submodule \"orchard-bus\"]\n\tpath = vendor/orchard-bus\n\turl = https://example.invalid/orchard-bus.git\n",
         )
         .expect("write .gitmodules");
         let base = parent.to_string_lossy().into_owned();
-        let gone = parent.join("vendor").join("fleet-bus");
+        let gone = parent.join("vendor").join("orchard-bus");
         let gone = gone.to_string_lossy().into_owned();
 
         assert!(!workdir_within_scope(&gone, &base));
@@ -2922,14 +2922,14 @@ mod tests {
     #[test]
     fn a_session_counts_repositories_not_recorded_paths() {
         let root = scratch("repository-count");
-        let parent = root.join("vista");
+        let parent = root.join("olive");
         let nested = parent.join("tools").join("nested");
         std::fs::create_dir_all(parent.join(".git")).expect("parent git dir");
         std::fs::create_dir_all(parent.join("pkg")).expect("subdirectory");
         std::fs::create_dir_all(nested.join(".git")).expect("nested git dir");
         std::fs::write(
             parent.join(".gitmodules"),
-            "[submodule \"fleet-bus\"]\n\tpath = vendor/fleet-bus\n\turl = https://example.invalid/fleet-bus.git\n",
+            "[submodule \"orchard-bus\"]\n\tpath = vendor/orchard-bus\n\turl = https://example.invalid/orchard-bus.git\n",
         )
         .expect("write .gitmodules");
         let path = |p: PathBuf| p.to_string_lossy().into_owned();
@@ -2937,7 +2937,7 @@ mod tests {
         let pkg = path(parent.join("pkg"));
         let gone_a = path(parent.join("target").join("tmp-build"));
         let gone_b = path(parent.join("worktrees").join("removed"));
-        let submodule = path(parent.join("vendor").join("fleet-bus"));
+        let submodule = path(parent.join("vendor").join("orchard-bus"));
         let nested = path(nested);
 
         assert_eq!(repository_count([top.as_str(), pkg.as_str()]), 1);
@@ -2977,12 +2977,12 @@ mod tests {
     #[test]
     fn a_declared_submodule_is_found_from_a_subdirectory_baseline() {
         let root = scratch("submodule-subdir-baseline");
-        let parent = root.join("vista");
+        let parent = root.join("olive");
         std::fs::create_dir_all(parent.join(".git")).expect("parent git dir");
         std::fs::create_dir_all(parent.join("packages").join("api")).expect("baseline dir");
         std::fs::write(
             parent.join(".gitmodules"),
-            "[submodule \"fleet-bus\"]\n\tpath = packages/api/vendor/fleet-bus\n\turl = https://example.invalid/fleet-bus.git\n",
+            "[submodule \"orchard-bus\"]\n\tpath = packages/api/vendor/orchard-bus\n\turl = https://example.invalid/orchard-bus.git\n",
         )
         .expect("write .gitmodules");
 
@@ -2993,7 +2993,7 @@ mod tests {
             .join("packages")
             .join("api")
             .join("vendor")
-            .join("fleet-bus");
+            .join("orchard-bus");
         let gone = gone.to_string_lossy().into_owned();
 
         let (scope, path) = effective_window_scope(&explicit(&[&gone]), Some(&base));
@@ -3008,21 +3008,21 @@ mod tests {
 
     /// Finding: a submodule's DESCENDANTS belong to the submodule, not to the
     /// parent that declares it. Exact `.gitmodules` matching absorbed a
-    /// vanished `vendor/fleet-bus/src` into the parent checkout and let the
+    /// vanished `vendor/orchard-bus/src` into the parent checkout and let the
     /// window keep the parent's positive attribution.
     #[test]
     fn a_vanished_path_inside_a_declared_submodule_is_not_the_parent() {
         let root = scratch("submodule-descendant");
-        let parent = root.join("vista");
+        let parent = root.join("olive");
         std::fs::create_dir_all(parent.join(".git")).expect("parent git dir");
         std::fs::write(
             parent.join(".gitmodules"),
-            "[submodule \"fleet-bus\"]\n\tpath = vendor/fleet-bus\n\turl = https://example.invalid/fleet-bus.git\n",
+            "[submodule \"orchard-bus\"]\n\tpath = vendor/orchard-bus\n\turl = https://example.invalid/orchard-bus.git\n",
         )
         .expect("write .gitmodules");
         let base = parent.to_string_lossy().into_owned();
 
-        let inside = parent.join("vendor").join("fleet-bus").join("src");
+        let inside = parent.join("vendor").join("orchard-bus").join("src");
         let (scope, path) =
             effective_window_scope(&explicit(&[&inside.to_string_lossy()]), Some(&base));
         assert_eq!(
@@ -3034,13 +3034,13 @@ mod tests {
 
         // The boundary is a path COMPONENT: a sibling that merely starts with
         // the declared spelling is an ordinary vanished directory.
-        let sibling = parent.join("vendor").join("fleet-bus-old");
+        let sibling = parent.join("vendor").join("orchard-bus-old");
         let (scope, _) =
             effective_window_scope(&explicit(&[&sibling.to_string_lossy()]), Some(&base));
         assert_eq!(
             scope,
             WindowScope::Baseline,
-            "`fleet-bus-old` is not inside the declared `fleet-bus`"
+            "`orchard-bus-old` is not inside the declared `orchard-bus`"
         );
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -3052,9 +3052,9 @@ mod tests {
     fn gitmodules_are_read_with_git_config_syntax() {
         let raw = concat!(
             "# vendored checkouts\n",
-            "[Submodule \"fleet-bus\"]\n",
-            "\tPath = \"vendor/fleet-bus\" ; moved in 2025\n",
-            "\turl = https://example.invalid/fleet-bus.git\n",
+            "[Submodule \"orchard-bus\"]\n",
+            "\tPath = \"vendor/orchard-bus\" ; moved in 2025\n",
+            "\turl = https://example.invalid/orchard-bus.git\n",
             "[submodule \"spaced\"]\n",
             "\tpath=\"vendor/fleet bus\"\n",
             "[submodule \"commented\"]\n",
@@ -3075,7 +3075,7 @@ mod tests {
         assert_eq!(
             gitmodules_paths(raw),
             vec![
-                "vendor/fleet-bus",
+                "vendor/orchard-bus",
                 "vendor/fleet bus",
                 "vendor/plain",
                 "vendor/with#hash",
@@ -3093,7 +3093,7 @@ mod tests {
     #[test]
     fn a_quoted_submodule_declaration_is_not_absorbed_by_its_parent() {
         let root = scratch("quoted-submodule");
-        let parent = root.join("vista");
+        let parent = root.join("olive");
         std::fs::create_dir_all(parent.join(".git")).expect("parent git dir");
         std::fs::write(
             parent.join(".gitmodules"),
@@ -3124,9 +3124,9 @@ mod tests {
     #[test]
     fn layout_evidence_moves_exactly_when_a_verdict_can() {
         let root = scratch("layout-evidence");
-        let parent = root.join("vista");
+        let parent = root.join("olive");
         let app = parent.join("app");
-        let nested = app.join("tools").join("fleet-bus");
+        let nested = app.join("tools").join("orchard-bus");
         std::fs::create_dir_all(parent.join(".git")).expect("parent git dir");
         std::fs::create_dir_all(nested.join("src")).expect("nested dir");
         let base = app.to_string_lossy().into_owned();
@@ -3205,26 +3205,26 @@ mod tests {
     /// window unattributed. The recorded spelling decides now, on every host.
     #[test]
     fn a_foreign_platform_baseline_still_anchors_relative_workdirs() {
-        let windows = r"C:\Users\dev\repo";
+        let windows = r"C:\Users\user\repo";
         assert_eq!(recorded_workdir(".", Some(windows)), windows);
         assert_eq!(
             recorded_workdir(r"packages\api", Some(windows)),
-            r"C:\Users\dev\repo\packages\api"
+            r"C:\Users\user\repo\packages\api"
         );
         assert_eq!(
             recorded_workdir("packages/api", Some(windows)),
-            r"C:\Users\dev\repo\packages\api"
+            r"C:\Users\user\repo\packages\api"
         );
         assert_eq!(
             recorded_workdir(r"..\other", Some(windows)),
-            r"C:\Users\dev\other"
+            r"C:\Users\user\other"
         );
         assert_eq!(
             recorded_workdir(r"\\server\share\repo", Some(windows)),
             r"\\server\share\repo"
         );
         let (scope, path) = effective_window_scope(
-            &explicit(&[".", r"packages\api", r"C:\Users\dev\repo\src"]),
+            &explicit(&[".", r"packages\api", r"C:\Users\user\repo\src"]),
             Some(windows),
         );
         assert_eq!(scope, WindowScope::Baseline);
@@ -3460,12 +3460,12 @@ mod tests {
 
     /// Finding: a drive-relative Windows workdir (`C:fleet`) is relative to
     /// the current directory OF ITS DRIVE. Joined onto a `D:` baseline it
-    /// became `D:\…\vista\C:fleet`, which the lexical reduction placed inside
+    /// became `D:\…\olive\C:fleet`, which the lexical reduction placed inside
     /// the baseline, so a call in a foreign `C:` checkout kept its window on
     /// the `D:` project.
     #[test]
     fn a_drive_relative_workdir_joins_only_its_own_drive() {
-        let baseline = r"D:\aicx-scope-nowhere\vista";
+        let baseline = r"D:\aicx-scope-nowhere\olive";
         for foreign in ["C:fleet", "C:", r"c:..\fleet"] {
             assert_eq!(
                 resolve_candidate(foreign, Some(baseline)),
@@ -3480,9 +3480,9 @@ mod tests {
         }
         // The baseline IS its own drive's current directory.
         for (same_drive, resolved) in [
-            ("D:fleet", r"D:\aicx-scope-nowhere\vista\fleet"),
-            ("d:fleet", r"D:\aicx-scope-nowhere\vista\fleet"),
-            ("D:", r"D:\aicx-scope-nowhere\vista"),
+            ("D:fleet", r"D:\aicx-scope-nowhere\olive\fleet"),
+            ("d:fleet", r"D:\aicx-scope-nowhere\olive\fleet"),
+            ("D:", r"D:\aicx-scope-nowhere\olive"),
         ] {
             assert_eq!(
                 resolve_candidate(same_drive, Some(baseline)).as_deref(),
@@ -3496,13 +3496,13 @@ mod tests {
             );
         }
         // A drive-less or UNC baseline records no drive's current directory.
-        for base in [r"\aicx-scope-nowhere\vista", r"\\server\share\vista"] {
+        for base in [r"\aicx-scope-nowhere\olive", r"\\server\share\olive"] {
             assert_eq!(resolve_candidate("C:fleet", Some(base)), None, "{base}");
         }
         // Under a Unix baseline there are no drives: `C:fleet` is a name.
         assert_eq!(
-            resolve_candidate("C:fleet", Some("/aicx-scope-nowhere/vista")).as_deref(),
-            Some("/aicx-scope-nowhere/vista/C:fleet")
+            resolve_candidate("C:fleet", Some("/aicx-scope-nowhere/olive")).as_deref(),
+            Some("/aicx-scope-nowhere/olive/C:fleet")
         );
     }
 
@@ -3639,7 +3639,7 @@ mod tests {
             &tool_call_workdirs(&js_input(
                 r#"const metadata = {workdir: "/repo/foreign"}; await tools.exec_command({cmd: "pwd"})"#,
             )),
-            Some("/present/vista"),
+            Some("/present/olive"),
         );
         assert_eq!(scope, WindowScope::Unattributed);
         // The call's own `workdir` is still read beside one it cannot claim,
@@ -3833,8 +3833,8 @@ mod tests {
                 r"C:\repo\crate",
             ),
             (
-                r#"tools.exec_command({workdir: "C:\users\dev\xampp"})"#,
-                r"C:\users\dev\xampp",
+                r#"tools.exec_command({workdir: "C:\users\user\xampp"})"#,
+                r"C:\users\user\xampp",
             ),
             (
                 r#"tools.exec_command({workdir: "C:\\repo\\crate"})"#,
@@ -4038,19 +4038,19 @@ mod tests {
     }
 
     /// Finding: a literal was read as the whole value whatever followed it,
-    /// so `"/repos/vista" + "-private"` placed the call in `/repos/vista`.
+    /// so `"/repos/olive" + "-private"` placed the call in `/repos/olive`.
     #[test]
     fn a_literal_is_the_value_only_when_the_value_ends_there() {
         for input in [
-            r#"tools.exec_command({cmd: "ls", workdir: "/repos/vista" + "-private"})"#,
-            r#"tools.exec_command({cmd: "ls", workdir: '/repos/vista'.concat(suffix)})"#,
-            r#"tools.exec_command({cmd: "ls", workdir: `/repos/vista` + tail, yield_time_ms: 1})"#,
-            "tools.exec_command({\n  cmd: \"ls\",\n  workdir: \"/repos/vista\"\n    + \"-private\",\n})",
+            r#"tools.exec_command({cmd: "ls", workdir: "/repos/olive" + "-private"})"#,
+            r#"tools.exec_command({cmd: "ls", workdir: '/repos/olive'.concat(suffix)})"#,
+            r#"tools.exec_command({cmd: "ls", workdir: `/repos/olive` + tail, yield_time_ms: 1})"#,
+            "tools.exec_command({\n  cmd: \"ls\",\n  workdir: \"/repos/olive\"\n    + \"-private\",\n})",
             r#"tools.exec_command({cmd: "ls", workdir: "/repos/a" || "/repos/b"})"#,
-            r#"tools.exec_command({cmd: "ls", workdir: "/repos/vista" /* suffix */ + "-private"})"#,
-            "tools.exec_command({\n  workdir: \"/repos/vista\" // suffix\n    + \"-private\",\n})",
-            "tools.exec_command({workdir: \"/repos/vista\" /* a */ /* b */ + tail})",
-            "tools.exec_command({workdir: \"/repos/vista\" /* never closes",
+            r#"tools.exec_command({cmd: "ls", workdir: "/repos/olive" /* suffix */ + "-private"})"#,
+            "tools.exec_command({\n  workdir: \"/repos/olive\" // suffix\n    + \"-private\",\n})",
+            "tools.exec_command({workdir: \"/repos/olive\" /* a */ /* b */ + tail})",
+            "tools.exec_command({workdir: \"/repos/olive\" /* never closes",
         ] {
             assert_eq!(
                 tool_call_workdirs(&js_input(input)),
@@ -4059,15 +4059,15 @@ mod tests {
             );
         }
         for input in [
-            r#"tools.exec_command({cmd: "ls", workdir: "/repos/vista"})"#,
-            r#"tools.exec_command({workdir: "/repos/vista", cmd: "ls"})"#,
-            "tools.exec_command({\n  workdir: '/repos/vista'  // the checkout\n})",
-            "tools.exec_command({workdir: \"/repos/vista\" /* pinned */})",
-            "tools.exec_command({workdir: \"/repos/vista\" /* a */ // b\n, cmd: \"ls\"})",
+            r#"tools.exec_command({cmd: "ls", workdir: "/repos/olive"})"#,
+            r#"tools.exec_command({workdir: "/repos/olive", cmd: "ls"})"#,
+            "tools.exec_command({\n  workdir: '/repos/olive'  // the checkout\n})",
+            "tools.exec_command({workdir: \"/repos/olive\" /* pinned */})",
+            "tools.exec_command({workdir: \"/repos/olive\" /* a */ // b\n, cmd: \"ls\"})",
         ] {
             assert_eq!(
                 tool_call_workdirs(&js_input(input)),
-                vec![WorkdirEvidence::Explicit("/repos/vista".to_string())],
+                vec![WorkdirEvidence::Explicit("/repos/olive".to_string())],
                 "{input}"
             );
         }
@@ -4075,12 +4075,12 @@ mod tests {
         // argument cut off there is also opaque, see
         // `an_exec_argument_not_written_at_the_call_is_opaque`.
         for raw in [
-            "{workdir: \"/repos/vista\" // last line",
-            r#"{"workdir": "/repos/vista"}"#,
+            "{workdir: \"/repos/olive\" // last line",
+            r#"{"workdir": "/repos/olive"}"#,
         ] {
             assert_eq!(
                 tool_call_workdirs(&raw_arguments(raw)),
-                vec![WorkdirEvidence::Explicit("/repos/vista".to_string())],
+                vec![WorkdirEvidence::Explicit("/repos/olive".to_string())],
                 "{raw}"
             );
         }
@@ -4271,7 +4271,7 @@ mod tests {
         // call whose payload it could not read is still evidence that the
         // window MIGHT have moved: it must never keep the baseline.
         let (scope, path) =
-            effective_window_scope(&[WorkdirEvidence::Opaque], Some("/present/vista"));
+            effective_window_scope(&[WorkdirEvidence::Opaque], Some("/present/olive"));
         assert_eq!(scope, WindowScope::Unattributed);
         assert_eq!(path, None);
 
@@ -4294,25 +4294,25 @@ mod tests {
         // turn_context cwd (or nests under it) but does not exist on this
         // machine. Nothing foreign happened — the window stays baseline.
         let (scope, path) = effective_window_scope(
-            &explicit(&["/Volumes/vc-workspace/vetcoders/codescribe"]),
-            Some("/Volumes/vc-workspace/vetcoders/codescribe"),
+            &explicit(&["/Volumes/demo-workspace/vetcoders/codescribe"]),
+            Some("/Volumes/demo-workspace/vetcoders/codescribe"),
         );
         assert_eq!(scope, WindowScope::Baseline);
         assert_eq!(path, None);
         let (nested, _) = effective_window_scope(
-            &explicit(&["/Volumes/vc-workspace/vetcoders/codescribe/site"]),
-            Some("/Volumes/vc-workspace/vetcoders/codescribe"),
+            &explicit(&["/Volumes/demo-workspace/vetcoders/codescribe/site"]),
+            Some("/Volumes/demo-workspace/vetcoders/codescribe"),
         );
         assert_eq!(nested, WindowScope::Baseline);
     }
 
     #[test]
     fn unresolved_workdir_foreign_to_baseline_is_unattributed() {
-        // The 60b7 shape under a missing checkout: turn_context says vista,
-        // the explicit workdir points at a fleet-bus path that does not
-        // resolve here. Durable do-not-inherit, never a positive vista stamp.
+        // The 60b7 shape under a missing checkout: turn_context says olive,
+        // the explicit workdir points at a orchard-bus path that does not
+        // resolve here. Durable do-not-inherit, never a positive olive stamp.
         let (scope, path) =
-            effective_window_scope(&explicit(&["/missing/fleet-bus"]), Some("/present/vista"));
+            effective_window_scope(&explicit(&["/missing/orchard-bus"]), Some("/present/olive"));
         assert_eq!(scope, WindowScope::Unattributed);
         assert_eq!(path, None);
     }

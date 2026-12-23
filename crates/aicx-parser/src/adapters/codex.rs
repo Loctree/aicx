@@ -2469,7 +2469,7 @@ mod tests {
     }
 
     /// Substitute a filesystem path into a JSONL fixture: a Windows path is
-    /// `C:\Users\…`, and pasting it raw into a JSON string literal produces
+    /// `C:\Users\user\...`, and pasting it raw into a JSON string literal produces
     /// invalid escapes (`\U`), so the record silently fails to parse.
     fn json_path(path: &Path) -> String {
         let quoted = Value::String(path.display().to_string()).to_string();
@@ -2484,7 +2484,7 @@ mod tests {
         root
     }
 
-    /// 60b7-shaped: the session baseline stays `vista` in every turn_context,
+    /// 60b7-shaped: the session baseline stays `olive` in every turn_context,
     /// but one turn window runs its executable tool calls with an explicit
     /// foreign workdir. The whole window — including the message BEFORE the
     /// first tool call — takes the workdir's repo scope.
@@ -2501,15 +2501,15 @@ mod tests {
             .unwrap_or_else(|_| fleet.clone())
             .to_string_lossy()
             .into_owned();
-        let template = r#"{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"s1","cwd":"/sessions/vista"}}
-{"timestamp":"2026-01-01T00:01:00Z","type":"turn_context","payload":{"cwd":"/sessions/vista"}}
-{"timestamp":"2026-01-01T00:01:10Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"vista opening question"}]}}
-{"timestamp":"2026-01-01T00:02:00Z","type":"turn_context","payload":{"cwd":"/sessions/vista"}}
+        let template = r#"{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"s1","cwd":"/sessions/olive"}}
+{"timestamp":"2026-01-01T00:01:00Z","type":"turn_context","payload":{"cwd":"/sessions/olive"}}
+{"timestamp":"2026-01-01T00:01:10Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"olive opening question"}]}}
+{"timestamp":"2026-01-01T00:02:00Z","type":"turn_context","payload":{"cwd":"/sessions/olive"}}
 {"timestamp":"2026-01-01T00:02:05Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Biore fleet task"}]}}
 {"timestamp":"2026-01-01T00:02:10Z","type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"c1","input":"const r = await tools.exec_command({cmd:\"npm test\",\"workdir\":\"@FLEET@\"});"}}
 {"timestamp":"2026-01-01T00:03:00Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"fleet summary"}]}}
-{"timestamp":"2026-01-01T00:04:00Z","type":"turn_context","payload":{"cwd":"/sessions/vista"}}
-{"timestamp":"2026-01-01T00:04:10Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"back to vista"}]}}
+{"timestamp":"2026-01-01T00:04:00Z","type":"turn_context","payload":{"cwd":"/sessions/olive"}}
+{"timestamp":"2026-01-01T00:04:10Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"back to olive"}]}}
 "#;
         let bytes = template.replace("@FLEET@", &json_path(&fleet));
         let model = parse(bytes.as_bytes(), "s1");
@@ -2522,9 +2522,9 @@ mod tests {
         assert_eq!(
             seg_cwds,
             vec![
-                Some("/sessions/vista"),
-                Some("/sessions/vista"),
-                Some("/sessions/vista")
+                Some("/sessions/olive"),
+                Some("/sessions/olive"),
+                Some("/sessions/olive")
             ],
             "the recorded baseline is a fact and is never overwritten"
         );
@@ -2538,7 +2538,7 @@ mod tests {
             vec![None, Some(fleet_str.as_str()), None],
             "the resolved repo identity rides the non-canonical field"
         );
-        // Finding (P2-02): every recorded cwd is `vista`, so a session verdict
+        // Finding (P2-02): every recorded cwd is `olive`, so a session verdict
         // read from `cwd` alone called this one checkout with no drift.
         assert_eq!(
             model.scope_status(),
@@ -2563,9 +2563,9 @@ mod tests {
     /// are already in it. The window stays open until the next `turn_context`.
     #[test]
     fn an_unclosed_turn_window_stays_open_until_the_next_turn_context() {
-        let open = r#"{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"s1","cwd":"/sessions/vista"}}
-{"timestamp":"2026-01-01T00:01:00Z","type":"turn_context","payload":{"cwd":"/sessions/vista"}}
-{"timestamp":"2026-01-01T00:01:10Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"DECISION: preserve the vista claim in src/vista.rs"}]}}
+        let open = r#"{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"s1","cwd":"/sessions/olive"}}
+{"timestamp":"2026-01-01T00:01:00Z","type":"turn_context","payload":{"cwd":"/sessions/olive"}}
+{"timestamp":"2026-01-01T00:01:10Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"DECISION: preserve the olive claim in src/olive.rs"}]}}
 "#;
         let model = parse(open.as_bytes(), "s1");
         assert!(
@@ -2573,7 +2573,7 @@ mod tests {
             "a message with no following turn_context can still be rescoped"
         );
         let closed = format!(
-            "{open}{{\"timestamp\":\"2026-01-01T00:02:00Z\",\"type\":\"turn_context\",\"payload\":{{\"cwd\":\"/sessions/vista\"}}}}\n"
+            "{open}{{\"timestamp\":\"2026-01-01T00:02:00Z\",\"type\":\"turn_context\",\"payload\":{{\"cwd\":\"/sessions/olive\"}}}}\n"
         );
         let model = parse(closed.as_bytes(), "s1");
         assert!(
@@ -2593,14 +2593,14 @@ mod tests {
             .unwrap_or_else(|_| fleet.clone())
             .to_string_lossy()
             .into_owned();
-        let template = r#"{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"s1","cwd":"/sessions/vista"}}
-{"timestamp":"2026-01-01T00:01:00Z","type":"turn_context","payload":{"cwd":"/sessions/vista"}}
-{"timestamp":"2026-01-01T00:01:10Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"vista opening question"}]}}
-{"timestamp":"2026-01-01T00:02:00Z","type":"turn_context","payload":{"cwd":"/sessions/vista"}}
+        let template = r#"{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"s1","cwd":"/sessions/olive"}}
+{"timestamp":"2026-01-01T00:01:00Z","type":"turn_context","payload":{"cwd":"/sessions/olive"}}
+{"timestamp":"2026-01-01T00:01:10Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"olive opening question"}]}}
+{"timestamp":"2026-01-01T00:02:00Z","type":"turn_context","payload":{"cwd":"/sessions/olive"}}
 {"timestamp":"2026-01-01T00:02:10Z","type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"c1","input":"await tools.exec_command({cmd:\"ls\",\"workdir\":\"@FLEET@\"});"}}
-{"timestamp":"2026-01-01T00:03:00Z","type":"turn_context","payload":{"cwd":"/sessions/vista"}}
-{"timestamp":"2026-01-01T00:03:10Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"back to vista"}]}}
-{"timestamp":"2026-01-01T00:04:00Z","type":"turn_context","payload":{"cwd":"/sessions/vista"}}
+{"timestamp":"2026-01-01T00:03:00Z","type":"turn_context","payload":{"cwd":"/sessions/olive"}}
+{"timestamp":"2026-01-01T00:03:10Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"back to olive"}]}}
+{"timestamp":"2026-01-01T00:04:00Z","type":"turn_context","payload":{"cwd":"/sessions/olive"}}
 {"timestamp":"2026-01-01T00:04:10Z","type":"response_item","payload":{"type":"function_call","name":"shell","call_id":"c2","arguments":"{\"command\":[\"ls\"],\"workdir\":\"@FLEET_ARG@\"}"}}
 "#;
         // `arguments` is JSON inside a JSON string, so the path is escaped twice.
@@ -2636,8 +2636,8 @@ mod tests {
     fn conflicting_workdirs_mark_the_window_mixed() {
         let repo_a = temp_repo("conflict-a");
         let repo_b = temp_repo("conflict-b");
-        let template = r#"{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"s1","cwd":"/sessions/vista"}}
-{"timestamp":"2026-01-01T00:01:00Z","type":"turn_context","payload":{"cwd":"/sessions/vista"}}
+        let template = r#"{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"s1","cwd":"/sessions/olive"}}
+{"timestamp":"2026-01-01T00:01:00Z","type":"turn_context","payload":{"cwd":"/sessions/olive"}}
 {"timestamp":"2026-01-01T00:01:10Z","type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"c1","input":"const a = await tools.exec_command({cmd:\"ls\",\"workdir\":\"@A@\"});"}}
 {"timestamp":"2026-01-01T00:01:20Z","type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"c2","input":"const b = await tools.exec_command({cmd:\"ls\",\"workdir\":\"@B@\"});"}}
 {"timestamp":"2026-01-01T00:02:00Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"worked in two repos"}]}}
@@ -2652,7 +2652,7 @@ mod tests {
         assert_eq!(model.segments[0].scope_root, None);
         // The recorded baseline is a fact of the rollout; the conflict is a
         // judgement about this disk and lives in `scope_conflict` only.
-        assert_eq!(known_value(&model.segments[0].cwd), Some("/sessions/vista"));
+        assert_eq!(known_value(&model.segments[0].cwd), Some("/sessions/olive"));
         // Both workdirs survive as recorded evidence, so a privacy filter can
         // still judge the checkouts that caused the conflict.
         let recorded: Vec<String> = [&repo_a, &repo_b]
@@ -2756,17 +2756,17 @@ mod tests {
     /// single segment the session had before windowing.
     #[test]
     fn homogeneous_windows_merge_back_into_one_segment() {
-        let bytes = br#"{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"s1","cwd":"/sessions/vista"}}
-{"timestamp":"2026-01-01T00:01:00Z","type":"turn_context","payload":{"cwd":"/sessions/vista"}}
+        let bytes = br#"{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"s1","cwd":"/sessions/olive"}}
+{"timestamp":"2026-01-01T00:01:00Z","type":"turn_context","payload":{"cwd":"/sessions/olive"}}
 {"timestamp":"2026-01-01T00:01:10Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"first question"}]}}
-{"timestamp":"2026-01-01T00:02:00Z","type":"turn_context","payload":{"cwd":"/sessions/vista"}}
+{"timestamp":"2026-01-01T00:02:00Z","type":"turn_context","payload":{"cwd":"/sessions/olive"}}
 {"timestamp":"2026-01-01T00:02:10Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"first answer"}]}}
-{"timestamp":"2026-01-01T00:03:00Z","type":"turn_context","payload":{"cwd":"/sessions/vista"}}
+{"timestamp":"2026-01-01T00:03:00Z","type":"turn_context","payload":{"cwd":"/sessions/olive"}}
 {"timestamp":"2026-01-01T00:03:10Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"second question"}]}}
 "#;
         let model = parse(bytes, "s1");
         assert_eq!(model.segments.len(), 1, "{:?}", model.segments);
-        assert_eq!(known_value(&model.segments[0].cwd), Some("/sessions/vista"));
+        assert_eq!(known_value(&model.segments[0].cwd), Some("/sessions/olive"));
         assert!(model.turns.iter().all(|turn| turn.segment_id == 0));
     }
 
@@ -2774,7 +2774,7 @@ mod tests {
     #[ignore = "private operator fixture; run explicitly for C2 performance proof"]
     fn private_large_rollout_stays_below_two_seconds_and_stable() {
         let path = Path::new(
-            "/Users/tester/.codex/sessions/2026/04/10/rollout-2026-04-10T17-42-48-019d780f-6763-7d40-a7f8-ab0c2313c576.jsonl",
+            "/Users/user/.codex/sessions/2026/04/10/rollout-2026-04-10T17-42-48-fade4d2d-0000-7000-8000-37cf7ec7a51d.jsonl",
         );
         let run = || {
             let artifact =
@@ -2782,8 +2782,8 @@ mod tests {
                     .unwrap();
             let source = SourceHandle::new(
                 AgentKind::Codex,
-                "019d780f-6763-7d40-a7f8-ab0c2313c576",
-                Some("019d780f-6763-7d40-a7f8-ab0c2313c576".to_owned()),
+                "fade4d2d-0000-7000-8000-37cf7ec7a51d",
+                Some("fade4d2d-0000-7000-8000-37cf7ec7a51d".to_owned()),
                 vec![artifact],
             )
             .unwrap();

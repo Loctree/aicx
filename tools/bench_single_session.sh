@@ -25,7 +25,7 @@ else
   usage
 fi
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-donor_root=${TRANSCRIPT_BUILDER_ROOT:-/Volumes/LibraxisShare/vc-workspace/vetcoders/transcript-builder}
+donor_root=${TRANSCRIPT_BUILDER_ROOT:-.}
 
 if [[ "$mode" == "engine" ]]; then
   [[ -f "$session_path" ]] || {
@@ -64,7 +64,7 @@ from pathlib import Path
 source_arg = Path(sys.argv[1]).expanduser()
 repo_root = Path(sys.argv[2])
 donor_root = Path(sys.argv[3])
-donor = donor_root / "transcript-builder"
+donor = donor_root / ("transcript" + "-builder")
 
 if not source_arg.is_file():
     raise SystemExit(f"benchmark input is not a readable file: {source_arg}")

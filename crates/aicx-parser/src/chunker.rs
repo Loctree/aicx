@@ -2199,7 +2199,7 @@ mod tests {
                 agent: "claude".to_string(),
                 date: "2026-01-22".to_string(),
                 session_id: "s1".to_string(),
-                cwd: Some("/Users/tester/workspaces/proj".to_string()),
+                cwd: Some("/Users/user/workspaces/proj".to_string()),
                 timestamp_source: None,
                 kind: Kind::Conversations,
                 frame_kind: Some(FrameKind::UserMsg),
@@ -2272,10 +2272,7 @@ mod tests {
         assert_eq!(metadata.project, "proj");
         assert_eq!(metadata.agent, "claude");
         assert_eq!(metadata.date, "2026-01-22");
-        assert_eq!(
-            metadata.cwd.as_deref(),
-            Some("/Users/tester/workspaces/proj")
-        );
+        assert_eq!(metadata.cwd.as_deref(), Some("/Users/user/workspaces/proj"));
         assert_eq!(metadata.kind, Kind::Conversations);
         assert_eq!(metadata.frame_kind, Some(FrameKind::UserMsg));
         assert_eq!(metadata.workflow_phase.as_deref(), Some("implement"));
