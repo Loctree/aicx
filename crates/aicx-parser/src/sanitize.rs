@@ -894,8 +894,7 @@ mod tests {
 
     #[test]
     fn test_cargo_test_exe_detection_accepts_custom_target_dir_layout() {
-        let path =
-            Path::new("/Users/user/work/cache/aicx-macos/debug/deps/aicx-0b1797b9ba8904ee");
+        let path = Path::new("/Users/user/work/cache/aicx-macos/debug/deps/aicx-0b1797b9ba8904ee");
         assert!(is_cargo_test_exe_path(path));
     }
 
@@ -1463,14 +1462,14 @@ mod echo_tests {
     #[test]
     fn test_search_call_is_echo() {
         assert!(is_self_echo(
-            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aicx_search","arguments":{"query":"deploy depot"}}}"#
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aicx_search","arguments":{"query":"deploy olivecare"}}}"#
         ));
     }
 
     #[test]
     fn test_api_call_is_echo() {
         assert!(is_self_echo(
-            r#"curl -s "http://127.0.0.1:8033/api/search/fuzzy?q=deploy+depot&limit=3""#
+            r#"curl -s "http://127.0.0.1:8033/api/search/fuzzy?q=deploy+olivecare&limit=3""#
         ));
     }
 

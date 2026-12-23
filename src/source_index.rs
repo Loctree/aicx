@@ -4871,7 +4871,7 @@ mod tests {
 {"type":"text","data":" start"}
 {"type":"text","data":" with"}
 {"type":"text","data":" catalog"}
-{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"D7-S-5c specifies routing przesyłek."}}
+{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"Routing strzałek is T3-A-2b."}}
 "#;
         let cleaned = vibecrafted_signal_body(raw);
         assert!(
@@ -4879,7 +4879,7 @@ mod tests {
             "visible text tokens must reassemble; got {cleaned:?}"
         );
         assert!(
-            cleaned.contains("D7-S-5c specifies routing przesyłek."),
+            cleaned.contains("Routing strzałek is T3-A-2b."),
             "agent_message bodies must survive; got {cleaned:?}"
         );
         assert!(
@@ -4890,9 +4890,9 @@ mod tests {
 
     #[test]
     fn vibecrafted_signal_body_keeps_plain_markdown_transcripts() {
-        let raw = "# implement report\n\nD7-S-5c documents routing przesyłek półki.\n";
+        let raw = "# implement report\n\nRouting strzałek taby landed in T3-A-2b.\n";
         let cleaned = vibecrafted_signal_body(raw);
-        assert!(cleaned.contains("D7-S-5c documents routing przesyłek półki."));
+        assert!(cleaned.contains("Routing strzałek taby landed in T3-A-2b."));
     }
 
     #[test]
@@ -5899,7 +5899,7 @@ mod tests {
         fs::create_dir_all(root.join("extracts/claude")).unwrap();
         let extract_rel = "extracts/claude/session_conversation.md";
         let extract_path = root.join(extract_rel);
-        let body = "# claude session\n\nuser: where is the parcel log?\nassistant: open parcels depot-log for receipts\n";
+        let body = "# claude session\n\nuser: hello routing\nassistant: arrows leaf-pane landed\n";
         fs::write(&extract_path, body).unwrap();
 
         // Real source file under a root the allowlist accepts (HOME + aicx_home).
@@ -5977,7 +5977,7 @@ mod tests {
             &mut ScopeLayoutProbe::default(),
         )
         .expect("matching source fingerprint+hash must reuse");
-        assert!(reused.text.contains("parcels depot-log"));
+        assert!(reused.text.contains("arrows leaf-pane"));
         assert_eq!(reused.id, "claude:session");
 
         // The cached record carries scope verdicts computed against the

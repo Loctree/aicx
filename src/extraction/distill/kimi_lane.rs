@@ -287,6 +287,7 @@ mod tests {
                 "/tests/fixtures/tb_oracle/kimi/segment_distillate.golden.json"
             );
             std::fs::write(path, &actual).unwrap();
+            return;
         }
         assert_eq!(actual, GOLDEN);
     }

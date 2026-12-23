@@ -4457,7 +4457,7 @@ mod tests {
         let home = temp_root("codex_symlink_home");
         let root = home.join(".codex").join("sessions");
         fs::create_dir_all(&root).unwrap();
-        // A real rollout OUTSIDE the scan root, reachable only via symlinks.
+        // A synthetic rollout OUTSIDE the scan root, reachable only via symlinks.
         let outside = temp_root("codex_symlink_outside");
         write_session(
             &outside,

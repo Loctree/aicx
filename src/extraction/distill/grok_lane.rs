@@ -522,9 +522,8 @@ mod tests {
     };
 
     const SENTINEL: &str = OPAQUE_SENTINEL;
-    const CWD: &str =
-        "/Users/user/.vibecrafted/worktrees/Loctree/aicx/2026_0827/-grok-on-classifier";
-    const BRANCH: &str = "cut/-grok-on-classifier";
+    const CWD: &str = "/Users/user/garden";
+    const BRANCH: &str = "topic/pear";
     const TS: &str = "2026-08-27T18:51:24Z";
     const SESSION: &str = "fae66212-0000-7000-8000-590d2fb5aff7";
 
@@ -541,6 +540,17 @@ mod tests {
         let got = serde_json::to_value(&distillates[0]).expect("serialize distillate");
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/tb_oracle/grok/golden.json");
+        if std::env::var_os("AICX_BLESS").is_some() {
+            std::fs::write(
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/tb_oracle/grok/golden.json"
+                ),
+                serde_json::to_string_pretty(&got).unwrap() + "\n",
+            )
+            .unwrap();
+            return;
+        }
         let expected: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(&path)
                 .unwrap_or_else(|e| panic!("read {}: {e}", path.display())),
@@ -773,7 +783,7 @@ mod tests {
                 3,
                 TurnRole::Assistant,
                 TurnKind::AgentReply,
-                "The seedbook guide lists beans in the appendix.",
+                "Using a second workstream for seedbook; not averaging outcomes.",
                 "assistant",
                 "chat_history.jsonl",
                 None,

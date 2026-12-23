@@ -96,7 +96,7 @@ pass human-void "$(
 Install no longer runs aicx all -H 10000.
 
 Authored-By: jan <void@div0.space>
-session_id: fa3a6883-0000-4000-8000-000000000001
+session_id: fa000001-0000-7000-8000-000000000001
 time: 2026-08-18T21:16:04+02:00
 runtime: vibecrafted
 EOF
@@ -109,7 +109,7 @@ pass agent-codex "$(
 Why this commit exists.
 
 Authored-By: codex <agents@vetcoders.io>
-session_id: fa15b607-0000-4000-8000-000000000001
+session_id: fa000001-0000-7000-8000-000000000001
 time: 2026-06-04T14:08:27-06:00
 runtime: iterm2
 EOF
@@ -123,7 +123,7 @@ pass agent-with-session-pid "$(
 Why this commit exists.
 
 Authored-By: claude <agents@vetcoders.io>
-session_id: fa15b607-0000-4000-8000-000000000001
+session_id: fa000001-0000-7000-8000-000000000001
 time: 2026-06-04T14:08:27-06:00
 runtime: iterm2
 session_pid: 35432
@@ -137,7 +137,7 @@ pass utc-offset-z "$(
 Why this commit exists.
 
 Authored-By: codex <agents@vetcoders.io>
-session_id: fa15b607-0000-4000-8000-000000000001
+session_id: fa000001-0000-7000-8000-000000000001
 time: 2026-06-04T20:08:27Z
 runtime: github-actions
 EOF
@@ -155,7 +155,7 @@ reject human-lane-underivable-mailbox "$(
 Why this commit exists.
 
 Authored-By: codex <agents@vetcoders.io>
-session_id: fa15b607-0000-4000-8000-000000000001
+session_id: fa000001-0000-7000-8000-000000000001
 time: 2026-06-04T14:08:27-06:00
 runtime: iterm2
 EOF
@@ -168,7 +168,7 @@ reject legacy-beside-valid-time "$(
 Why this commit exists.
 
 Authored-By: codex <agents@vetcoders.io>
-session_id: fa15b607-0000-4000-8000-000000000001
+session_id: fa000001-0000-7000-8000-000000000001
 time: 2026-06-04T14:08:27-06:00
 timestamp: 2026_0604_1408_MDT
 runtime: iterm2
@@ -184,7 +184,7 @@ reject legacy-timestamp-key "$(
 Why this commit exists.
 
 Authored-By: codex <agents@vetcoders.io>
-session_id: fa15b607-0000-4000-8000-000000000001
+session_id: fa000001-0000-7000-8000-000000000001
 timestamp: 2026_0604_1408_MDT
 runtime: iterm2
 EOF
@@ -197,7 +197,7 @@ reject legacy-date-key "$(
 Why this commit exists.
 
 Authored-By: codex <agents@vetcoders.io>
-session_id: fa15b607-0000-4000-8000-000000000001
+session_id: fa000001-0000-7000-8000-000000000001
 date: 2026-06-04T15:36:27 MDT
 runtime: iterm2
 EOF
@@ -213,7 +213,7 @@ cat >"$tmp" <<'EOF'
 Why this commit exists.
 
 Authored-By: claude <agents@vetcoders.io>
-session_id: fa15b607-0000-4000-8000-000000000001
+session_id: fa000001-0000-7000-8000-000000000001
 time: 2026-06-04T14:08:27-06:00
 runtime: iterm2
 session_pid: not-a-pid
@@ -240,7 +240,7 @@ reject legacy-trailer-is-not-a-body "$(
 [codex/interactive] chore: describe the change
 
 Authored-By: codex <agents@vetcoders.io>
-session_id: fa15b607-0000-4000-8000-000000000001
+session_id: fa000001-0000-7000-8000-000000000001
 timestamp: 2026_0604_1408_MDT
 date: 2026-06-04T15:36:27 MDT
 runtime: iterm2
@@ -281,7 +281,7 @@ expect_absent() {
     printf 'ok generator: %s\n' "$name"
 }
 
-real_session="fa15b607-0000-4000-8000-000000000001"
+real_session="fa000001-0000-7000-8000-000000000001"
 subject_agent='[codex/interactive] chore: describe the change'
 subject_human='[jan/manual] feat: describe the change'
 
@@ -310,7 +310,7 @@ out="$(gen "$subject_agent
 
 Why this commit exists.
 
-session_id: fa15b607-0000-4000-8000-000000000001" \
+session_id: fa000001-0000-7000-8000-000000000001" \
     PATH=/usr/bin:/bin CLAUDE_CODE_SESSION_ID= CODEX_SESSION_ID= ATUIN_SESSION= VC_SESSION_PID=0)"
 expect_line unmeasured-keeps-declaration "$out" "session_id: $real_session"
 
@@ -412,7 +412,7 @@ fi
 rm -f "$tmp"
 printf 'ok generator: output satisfies validator\n'
 
-thread_id="fab6a527-0000-4000-8000-000000000001"
+thread_id="fa000001-0000-7000-8000-000000000001"
 other_id="00000000-0000-4000-8000-deadbeef0000"
 
 out="$(gen "$subject_agent
@@ -1157,7 +1157,7 @@ rmdir "$other_bin"
 printf 'ok generator: aicx fallback from another agent is not measured\n'
 
 subject_claude='[claude/interactive] chore: describe the change'
-claude_id="fab6a527-0000-4000-8000-000000000001"
+claude_id="fa000001-0000-7000-8000-000000000001"
 out="$(gen "$subject_claude
 
 Why this commit exists." \
@@ -1178,7 +1178,7 @@ fake_bin="$(mktemp -d)"
 cat >"$fake_bin/aicx" <<'EOF'
 #!/bin/sh
 if [ -n "$CODEX_THREAD_ID" ]; then
-    printf '%s\n' '{"session_id":"fa15b607-0000-4000-8000-000000000001","agent":"codex"}'
+    printf '%s\n' '{"session_id":"fa000001-0000-7000-8000-000000000001","agent":"codex"}'
 else
     printf '%s\n' '{"session_id":"11111111-1111-4111-8111-111111111111","agent":"claude"}'
 fi
@@ -1343,7 +1343,7 @@ NOTE ------------------------ >8 ------------------------
 Co-Authored-By: Vendor <bot@openai.com>
 
 Authored-By: codex <agents@vetcoders.io>
-session_id: fa15b607-0000-4000-8000-000000000001
+session_id: fa000001-0000-7000-8000-000000000001
 time: 2026-06-04T14:08:27-06:00
 runtime: iterm2
 EOF
@@ -1451,7 +1451,7 @@ out="$(gen '[codex/interactive] fix: do not steal an omp session
 Keep the owning lane.' PI_SESSION_ID="$omp_id" VC_SESSION_PID=0)"
 expect_absent codex-does-not-record-omp "$out" "session_id:"
 
-agy_id="fac19c85-0000-4000-8000-000000000001"
+agy_id="fa000001-0000-7000-8000-000000000001"
 out="$(gen '[agy/interactive] feat: resolve native Antigravity session id
 
 Keep the agy transcript.' ANTIGRAVITY_CONVERSATION_ID="$agy_id" VC_SESSION_PID=0)"

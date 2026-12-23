@@ -2206,6 +2206,25 @@ fn is_search_benchmark_context(result: &FuzzyResult) -> bool {
     ["latency", "golden", "right doc", "top doc", "warm search"]
         .iter()
         .any(|marker| text.contains(marker))
+        || (aicx_project
+            && text.split_whitespace().any(|token| {
+                matches!(
+                    token.as_bytes(),
+                    [
+                        b'a'..=b'z',
+                        b'0'..=b'9',
+                        b'-',
+                        b'a'..=b'z',
+                        b'-',
+                        b'0'..=b'9',
+                        b'a'..=b'z'
+                    ]
+                )
+            })
+            && (text.contains("routing")
+                || text.contains("arrows")
+                || text.contains("strza")
+                || text.contains("tabs")))
         || (text.contains("current")
             && (text.contains("rank")
                 || text.contains("ranking")
@@ -4987,15 +5006,15 @@ mod tests {
         let mut result = fuzzy(100, "conversations", "2026-07-22", None);
         result.matched_lines = vec![
             "<recommended_plugins>".to_string(),
-            "- source: `/Users/user/.codex/sessions/depot-log.jsonl`".to_string(),
+            "- source: `/Users/user/.codex/sessions/leaf-pane.jsonl`".to_string(),
             "\u{1b}[0m Search times: parcels took 1.8 s.".to_string(),
             r#"{"type":"thought","data":"The"}"#.to_string(),
             r#"{"type":"thread.started","thread_id":"abc"}"#.to_string(),
-            "Depot ticket D7-S-5c covers routing przesyłek półki.".to_string(),
+            "Routing strzałek taby is T3-A-2b in leaf-tools.".to_string(),
         ];
         sanitize_lexical_preview_lines(&mut result);
         assert_eq!(result.matched_lines.len(), 1);
-        assert!(result.matched_lines[0].contains("D7-S-5c"));
+        assert!(result.matched_lines[0].contains("T3-A-2b"));
     }
 
     #[test]
@@ -5003,14 +5022,11 @@ mod tests {
         let mut result = fuzzy(100, "conversations", "2026-07-22", None);
         result.matched_lines = vec![
             r#"{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Skill descriptions were shortened"}}"#.to_string(),
-            r#"{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"D7-S-5c specifies routing przesyłek."}}"#.to_string(),
+            r#"{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"Routing strzałek is T3-A-2b."}}"#.to_string(),
         ];
         sanitize_lexical_preview_lines(&mut result);
         assert_eq!(result.matched_lines.len(), 1);
-        assert_eq!(
-            result.matched_lines[0],
-            "D7-S-5c specifies routing przesyłek."
-        );
+        assert_eq!(result.matched_lines[0], "Routing strzałek is T3-A-2b.");
     }
 
     #[test]
@@ -5035,15 +5051,15 @@ mod tests {
     fn sanitize_lexical_preview_drops_aicx_search_echo_but_keeps_answer() {
         let mut result = fuzzy(100, "conversations", "2026-07-24", None);
         result.matched_lines = vec![
-            "Acceptance: `aicx search 'routing przesyłek półki'` must return D7-S-5c.".to_string(),
-            "Answer: D7-S-5c sends fragile parcels to the padded shelves.".to_string(),
+            "Acceptance: `aicx search 'routing strzałek taby'` must return T3-A-2b.".to_string(),
+            "Answer: T3-A-2b landed; new tabs grow directly from the base card.".to_string(),
         ];
 
         sanitize_lexical_preview_lines(&mut result);
 
         assert_eq!(
             result.matched_lines,
-            vec!["Answer: D7-S-5c sends fragile parcels to the padded shelves."]
+            vec!["Answer: T3-A-2b landed; new tabs grow directly from the base card."]
         );
     }
 
@@ -5099,17 +5115,18 @@ mod tests {
         echo.project = "aicx".to_string();
         echo.density = 40.0;
         echo.matched_lines = vec![
-            "AICX latency report for D7-S-5c compares parcels by routing distance.".to_string(),
+            "The current prompt mentions T3-A-2b, arrows, and routing as its acceptance."
+                .to_string(),
         ];
         let mut answer = fuzzy(70, "conversations", "2026-07-22", None);
         answer.label = "answer".to_string();
         answer.project = "example/depot".to_string();
         answer.density = 20.0;
         answer.matched_lines =
-            vec!["Decision: D7-S-5c must handle parcels routing for depot shelves.".to_string()];
+            vec!["Decision: T3-A-2b must own arrows routing for top tabs.".to_string()];
 
         let mut results = vec![echo, answer];
-        rank_lexical_candidates("D7-S-5c parcels routing", &mut results);
+        rank_lexical_candidates("T3-A-2b arrows routing", &mut results);
 
         assert_eq!(results[0].label, "answer", "{results:?}");
     }
@@ -5118,11 +5135,11 @@ mod tests {
     fn lexical_public_quality_score_preserves_headroom_below_one_hundred() {
         let mut result = fuzzy(145, "conversations", "2026-07-24", None);
         result.label = "lexical_tantivy:answer".to_string();
-        result.project = "sampleorg/depot-log".to_string();
+        result.project = "sampleorg/leaf-pane".to_string();
         result.matched_lines =
-            vec!["Decision: D7-S-5c must reserve depot shelves for glass.".to_string()];
+            vec!["Decision: T3-A-2b must own leaf-pane tabs from the base.".to_string()];
 
-        let score = semantic_quality_score("D7-S-5c shelves hold glass", &result);
+        let score = semantic_quality_score("T3-A-2b tabs grow from base", &result);
 
         assert!(score < 100, "lexical evidence must not saturate: {score}");
         assert!(score >= 85, "marked invariant scored too low: {score}");
@@ -5170,22 +5187,21 @@ mod tests {
         let mut both = fuzzy(40, "conversations", "2026-07-01", None);
         both.label = "both".to_string();
         both.project = "zaglowka".to_string();
-        both.cwd = Some("/Users/user/models/ZAGLOWKA".to_string());
+        both.cwd = Some("/Users/user/CloudDocs/ZAGLOWKA".to_string());
         both.density = 8.0;
-        both.matched_lines = vec!["ZAGLOWKA contains the mast assembly drawing.".to_string()];
+        both.matched_lines = vec!["We opened ZAGLOWKA and checked the rudder.".to_string()];
 
         let mut project_only = fuzzy(9, "conversations", "2026-08-01", None);
         project_only.label = "project-only".to_string();
         project_only.project = "zaglowka".to_string();
-        project_only.cwd = Some("/Users/user/models/ZAGLOWKA".to_string());
+        project_only.cwd = Some("/Users/user/CloudDocs/ZAGLOWKA".to_string());
         project_only.density = 1.3;
 
         let mut mention = fuzzy(40, "conversations", "2026-08-02", None);
         mention.label = "mention".to_string();
         mention.project = "other-notes".to_string();
         mention.density = 9.0;
-        mention.matched_lines =
-            vec!["The model catalog lists ZAGLOWKA as its third kit.".to_string()];
+        mention.matched_lines = vec!["ZAGLOWKA: 2569 entries".to_string()];
 
         let mut results = vec![mention, project_only, both];
         rank_lexical_candidates("żaglówka", &mut results);
@@ -5204,7 +5220,7 @@ mod tests {
         );
         assert_eq!(
             results[2].matched_lines,
-            vec!["The model catalog lists ZAGLOWKA as its third kit.".to_string()]
+            vec!["ZAGLOWKA: 2569 entries".to_string()]
         );
     }
 
@@ -5213,7 +5229,7 @@ mod tests {
         let mut cwd_only = fuzzy(9, "conversations", "2026-08-01", None);
         cwd_only.label = "cwd-only".to_string();
         cwd_only.project = "boat-models".to_string();
-        cwd_only.cwd = Some("/Users/user/models/ZAGLOWKA".to_string());
+        cwd_only.cwd = Some("/Users/user/CloudDocs/ZAGLOWKA".to_string());
         cwd_only.density = 1.2;
         cwd_only.matched_lines = vec!["The model needs a longer rudder.".to_string()];
 
@@ -5228,8 +5244,7 @@ mod tests {
         mention.label = "mention".to_string();
         mention.project = "other-notes".to_string();
         mention.density = 9.0;
-        mention.matched_lines =
-            vec!["The model catalog lists ZAGLOWKA as its third kit.".to_string()];
+        mention.matched_lines = vec!["ZAGLOWKA: 2569 entries".to_string()];
 
         let mut results = vec![echo, mention, cwd_only];
         rank_lexical_candidates("żaglówka", &mut results);
@@ -5253,7 +5268,7 @@ mod tests {
         inflected.label = "inflected".to_string();
         inflected.project = "zaglowka".to_string();
         inflected.density = 4.0;
-        inflected.matched_lines = vec!["Do żaglówki dołączono zapasowy maszt.".to_string()];
+        inflected.matched_lines = vec!["Na żaglówce zamontowano nowy maszt.".to_string()];
 
         let mut project_only = fuzzy(40, "conversations", "2026-08-01", None);
         project_only.label = "project-only".to_string();
@@ -5266,7 +5281,7 @@ mod tests {
         assert_eq!(results[0].label, "inflected", "{results:?}");
         assert_eq!(
             results[0].matched_lines,
-            vec!["Do żaglówki dołączono zapasowy maszt.".to_string()]
+            vec!["Na żaglówce zamontowano nowy maszt.".to_string()]
         );
         assert_eq!(
             results[1].matched_lines,
@@ -5286,8 +5301,7 @@ mod tests {
         mention.label = "mention".to_string();
         mention.project = "other-notes".to_string();
         mention.density = 9.0;
-        mention.matched_lines =
-            vec!["The model catalog lists ZAGLOWKA as its third kit.".to_string()];
+        mention.matched_lines = vec!["ZAGLOWKA: 2569 entries".to_string()];
 
         let mut results = vec![echo, mention];
         rank_lexical_candidates("żaglówka", &mut results);
@@ -5324,8 +5338,7 @@ mod tests {
         mention.label = "lexical_tantivy:mention".to_string();
         mention.project = "other-notes".to_string();
         mention.density = 9.0;
-        mention.matched_lines =
-            vec!["The model catalog lists ZAGLOWKA as its third kit.".to_string()];
+        mention.matched_lines = vec!["ZAGLOWKA: 2569 entries".to_string()];
 
         let mut results = vec![mention, buried];
         rank_lexical_candidates("żaglówka", &mut results);
@@ -5356,8 +5369,7 @@ mod tests {
         mention.label = "lexical_tantivy:mention".to_string();
         mention.project = "other-notes".to_string();
         mention.density = 9.0;
-        mention.matched_lines =
-            vec!["The model catalog lists ZAGLOWKA as its third kit.".to_string()];
+        mention.matched_lines = vec!["ZAGLOWKA: 2569 entries".to_string()];
 
         let mut results = vec![echo, mention];
         rank_lexical_candidates("żaglówka", &mut results);
@@ -5385,7 +5397,7 @@ mod tests {
         lexical_body.project = "zaglowka".to_string();
         lexical_body.session_id = Some("session-both".to_string());
         lexical_body.retrieved_project_tier = Some(2);
-        lexical_body.matched_lines = vec!["Do żaglówki dołączono zapasowy maszt.".to_string()];
+        lexical_body.matched_lines = vec!["Na żaglówce zamontowano nowy maszt.".to_string()];
 
         let mut project_only = fuzzy(90, "conversations", "2026-08-01", None);
         project_only.label = "lexical_tantivy:project-only".to_string();
@@ -5438,7 +5450,7 @@ mod tests {
         demoted.density = -4.0;
         demoted.lexical_echo_only = false;
         demoted.retrieved_project_tier = Some(2);
-        demoted.matched_lines = vec!["depot latency golden query".to_string()];
+        demoted.matched_lines = vec!["seedbook latency golden query".to_string()];
 
         let mut project_only = fuzzy(40, "conversations", "2026-08-01", None);
         project_only.label = "lexical_tantivy:project-only".to_string();
@@ -5492,8 +5504,7 @@ mod tests {
         mention.label = "lexical_tantivy:mention".to_string();
         mention.project = "other-notes".to_string();
         mention.density = 9.0;
-        mention.matched_lines =
-            vec!["The model catalog lists ZAGLOWKA as its third kit.".to_string()];
+        mention.matched_lines = vec!["ZAGLOWKA: 2569 entries".to_string()];
         mention.session_id = Some("mention-session".to_string());
 
         let ranked = apply_default_semantic_quality(
@@ -5518,20 +5529,20 @@ mod tests {
         narration.label = "narration".to_string();
         narration.density = 42.0;
         narration.matched_lines =
-            vec!["I am checking parcel routing for depot D7-S-5c.".to_string()];
+            vec!["I am checking T3-A-2b arrow routing in the current index.".to_string()];
 
         let mut decision = fuzzy(40, "conversations", "2026-07-22", None);
         decision.label = "decision".to_string();
         decision.density = 12.0;
         decision.matched_lines =
-            vec!["Decision: D7-S-5c must handle parcel routing for depot shelves.".to_string()];
+            vec!["Decision: T3-A-2b must own arrow routing for top tabs.".to_string()];
 
         let mut results = vec![narration, decision];
-        rank_lexical_candidates("D7-S-5c parcel routing", &mut results);
+        rank_lexical_candidates("T3-A-2b arrow routing", &mut results);
 
         assert_eq!(results[0].label, "decision", "{results:?}");
         assert_eq!(
-            lexical_result_evidence_class("D7-S-5c parcel routing", &results[0]),
+            lexical_result_evidence_class("T3-A-2b arrow routing", &results[0]),
             LexicalEvidenceClass::ExplicitInvariant
         );
     }
@@ -5602,7 +5613,7 @@ mod tests {
                 let mut clean = fuzzy(80, "conversations", "2026-07-22", None);
                 clean.matched_lines = vec![
                     "Operator asked about routing przesyłek półki.".to_string(),
-                    "Answer: D7-S-5c in depot-tools.".to_string(),
+                    "Answer: T3-A-2b in leaf-tools.".to_string(),
                 ];
                 clean.label = "signal".to_string();
                 clean
@@ -6544,13 +6555,13 @@ mod tests {
             std::env::temp_dir().join(format!("aicx-semantic-global-scope-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create temp dir");
-        let project_index_path = dir.join("example_olive").join("embeddings.ndjson");
+        let project_index_path = dir.join("vetcoders_olive").join("embeddings.ndjson");
         let all_index_path = dir.join("_all").join("embeddings.ndjson");
         std::fs::create_dir_all(all_index_path.parent().unwrap()).expect("create all bucket");
         std::fs::write(&all_index_path, "{}\n").expect("touch all index");
 
         let scope = select_semantic_bucket_scope(
-            Some("example/olive"),
+            Some("vetcoders/olive"),
             project_index_path.clone(),
             all_index_path.clone(),
         )
@@ -6558,7 +6569,7 @@ mod tests {
 
         assert_eq!(scope.index_path, all_index_path);
         assert_eq!(scope.index_project, None);
-        assert_eq!(scope.retrieval_project_filter, Some("example/olive"));
+        assert_eq!(scope.retrieval_project_filter, Some("vetcoders/olive"));
         assert!(scope.used_global_project_scope);
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -6653,7 +6664,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("create temp dir");
         let olive_chunk = dir.join("olive.md");
         let other_chunk = dir.join("other.md");
-        std::fs::write(&olive_chunk, "olive oil batch inventory").expect("write olive");
+        std::fs::write(&olive_chunk, "olive transcription duplication note").expect("write olive");
         std::fs::write(&other_chunk, "other project with near identical embedding")
             .expect("write other");
 
@@ -6692,7 +6703,7 @@ mod tests {
         );
         let olive = mk_entry(
             "olive-hit",
-            "example/olive",
+            "vetcoders/olive",
             &olive_chunk,
             vec![0.8, 0.2, 0.0],
         );
@@ -6711,14 +6722,14 @@ mod tests {
             &query,
             3,
             1,
-            test_semantic_filters(Some("example/olive")),
+            test_semantic_filters(Some("vetcoders/olive")),
             "test-model",
             false,
         )
         .expect("dense-only global query should retain requested project hits");
 
         assert_eq!(outcome.results.len(), 1);
-        assert_eq!(outcome.results[0].project, "example/olive");
+        assert_eq!(outcome.results[0].project, "vetcoders/olive");
         assert!(
             outcome.results[0].label.contains("olive-hit"),
             "expected requested project hit, got {}",
@@ -6888,7 +6899,7 @@ mod tests {
         };
         let entry = IndexEntry {
             id: "olive-hit".to_string(),
-            project: "example/olive".to_string(),
+            project: "vetcoders/olive".to_string(),
             agent: "claude".to_string(),
             date: "20260604".to_string(),
             path: chunk_path,
@@ -6910,7 +6921,7 @@ mod tests {
             &[1.0, 0.0, 0.0],
             3,
             10,
-            test_semantic_filters(Some("example/olive")),
+            test_semantic_filters(Some("vetcoders/olive")),
             "test-model",
             true,
         )

@@ -526,7 +526,7 @@ pub(crate) enum SessionsCommand {
         #[arg(long, default_value = "table")]
         format: String,
 
-        /// Alias for `--format json` (plugin integration).
+        /// Alias for `--format json` (leaf-pane / plugin assimilation).
         #[arg(short = 'j', long)]
         json: bool,
     },
@@ -540,7 +540,7 @@ pub(crate) enum SessionsCommand {
         #[arg(long, default_value = "markdown")]
         format: String,
 
-        /// Alias for `--format json` (plugin integration).
+        /// Alias for `--format json` (leaf-pane / plugin assimilation).
         #[arg(short = 'j', long)]
         json: bool,
     },
@@ -1029,7 +1029,7 @@ pub(crate) enum ContinuityAction {
         distill_mixed: bool,
         /// Target agent/session/addressee selectors (repeatable or comma-separated):
         /// Codescribe bus addressee names (`--as Andrzej`), session IDs or prefixes
-        /// (`--as 79c9a5ab`), `<agent>/<session_id>` (`--as agy/79c9a5ab`), or
+        /// (`--as fa550df1`), `<agent>/<session_id>` (`--as agy/fa550df1`), or
         /// provider names (`--as agy`).
         #[arg(long = "as", value_name = "NAME", value_delimiter = ',')]
         addressees: Vec<String>,
@@ -1064,7 +1064,7 @@ pub(crate) enum ContinuityAction {
         distill_mixed: bool,
         /// Target agent/session/addressee selectors (repeatable or comma-separated):
         /// Codescribe bus addressee names (`--as Andrzej`), session IDs or prefixes
-        /// (`--as 79c9a5ab`), `<agent>/<session_id>` (`--as agy/79c9a5ab`), or
+        /// (`--as fa550df1`), `<agent>/<session_id>` (`--as agy/fa550df1`), or
         /// provider names (`--as agy`).
         #[arg(long = "as", value_name = "NAME", value_delimiter = ',')]
         addressees: Vec<String>,
@@ -1586,7 +1586,7 @@ pub(crate) enum Commands {
 
     /// Interactive daily-driver entrypoint for catalog, extracts, index, and doctor.
     ///
-    /// Start directly in Search for plugin integration:
+    /// Start directly in Search for leaf-pane / plugin assimilation:
     /// `aicx wizard --view search --query "…" [--project p] [--agent a]`.
     /// Missing index is a banner inside the TUI — never a stdin prompt.
     #[command(display_order = 9)]

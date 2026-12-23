@@ -363,6 +363,17 @@ mod tests {
         let lane = JunieLane::new();
         let actual = lane.distill(&model);
 
+        if std::env::var_os("AICX_BLESS").is_some() {
+            std::fs::write(
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/tb_oracle/junie/golden.json"
+                ),
+                serde_json::to_string_pretty(&actual).unwrap() + "\n",
+            )
+            .unwrap();
+            return;
+        }
         let golden_str = include_str!("../../../tests/fixtures/tb_oracle/junie/golden.json");
         let expected: Vec<SegmentDistillate> =
             serde_json::from_str(golden_str).expect("parse golden.json");
@@ -486,13 +497,9 @@ mod tests {
     }
 
     #[test]
-    fn walk_around_real_session_if_present() {
-        let home = std::env::var("HOME").unwrap_or_default();
-        let path = format!("{home}/.junie/sessions/session-260917-175728-59hg/events.jsonl");
-        let Ok(content) = std::fs::read_to_string(&path) else {
-            return;
-        };
-        let model = parse_junie_events("full-real", "session-260917-175728-59hg", &content);
+    fn completed_session_drops_in_progress_signals() {
+        let content = include_str!("../../../tests/fixtures/tb_oracle/junie/events.jsonl");
+        let model = parse_junie_events("orchard", "session-200101-120000-demo", content);
         let lane = JunieLane::new();
         let distillates = lane.distill(&model);
         assert!(!distillates.is_empty());

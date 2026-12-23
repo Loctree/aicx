@@ -623,7 +623,7 @@ scope.
 
 The evidence readers take their input at its word. A `workdir` literal runs to
 the quote that opened it, so `"/Users/user/O'Brien/repo"` is no longer cut to
-`/Users/user/O`; a JavaScript template literal is read like any other string, and
+`/Users/user`; a JavaScript template literal is read like any other string, and
 one that interpolates — or any literal that never closes — is unreadable
 evidence rather than a fabricated path. So is a literal with an escape that can
 spell a dot, a separator or a drive colon (`\x2e`, `\u002f`, `\56`, `\.`,
@@ -993,7 +993,7 @@ checkpoint files the catalog offered next to them.
 
 ## [0.13.0] - 2026-09-01
 
-### One taxonomy for every agent
+### One taxonomy for every agent (mission `sample-orchard`)
 
 Five adapters (Claude, Codex, Gemini, Grok, Junie) used to decide on their
 own what a record *was*. They now hand every conversational payload to one
@@ -1008,7 +1008,7 @@ fail, 2 not assessable.
 
 - **Your own words are never hidden.** Text typed while the agent was busy
   (Claude `queue-operation`, Codex echo bus) is the operator's speech. On
-  a test session the default `--user-only` view used to return 0 of the
+  session `faf2151e` the default `--user-only` view used to return 0 of the
   25 messages the operator typed; it returns 25. `--dialog` adds the seal
   and channel, `--kind human` narrows to the direct channel.
 - **Agent-to-agent messages are never the assistant.** Codex
@@ -1214,7 +1214,7 @@ fail, 2 not assessable.
   whole census on every call.** The hot delta marked a session changed when
   its cataloged `project` differed from the freshly scanned one — but those
   two values come from different pipelines: the scan guesses identity from
-  the directory layout (`example/notification-service`), while the
+  the directory layout (`garden-suite/vc-slack-agent`), while the
   catalog holds what `git remote get-url origin` resolved
   (`vetcoders/vc-slack`). Reattribution then rewrote the scanned guess back
   to the origin slug, so the next call found the same difference again. On
@@ -1851,7 +1851,7 @@ oracle, never a runtime dependency.
   assertable ownership.** `infer_tiered_identity_from_text` walked any
   absolute path it found in chunk text into the filesystem and called
   `git remote get-url origin` to resolve identity — so a chunk that
-  merely *mentioned* `/Users/user/Downloads/sample-project/...` could
+  merely *mentioned* `/Users/user/Downloads/ai-collaborators/...` could
   hijack a session into whatever GitHub repo that local clone's remote
   pointed to (e.g. `owner/other-repo`). The first fix removed the FS
   walk; the second fix also drops text-mention identity from

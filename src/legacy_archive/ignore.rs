@@ -829,9 +829,9 @@ mod tests {
             "C:\\Users\\user\\AppData\\Local\\Temp\\fleet-checkout\n",
         );
         let plain_rule = load_repo_path_ignore(&aicx_home, &user_home).unwrap();
-        assert!(plain_rule.ignores_cwd(Some(
-            r"\\?\C:\Users\user\AppData\Local\Temp\fleet-checkout"
-        )));
+        assert!(
+            plain_rule.ignores_cwd(Some(r"\\?\C:\Users\user\AppData\Local\Temp\fleet-checkout"))
+        );
         assert!(plain_rule.ignores_cwd(Some(
             r"\\?\c:\users\user\appdata\local\temp\fleet-checkout\pkg"
         )));

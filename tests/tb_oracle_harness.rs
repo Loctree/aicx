@@ -1,6 +1,14 @@
 //! Differential oracle harness against a frozen Transcript Builder package.
 //!
-//! See `docs/DISTILL_CONTRACT.md` for the field mapping.
+//! TB is the *differential oracle*, never a runtime dependency: the harness
+//! reads a real `tbflow` package from `tests/fixtures/tb_oracle/_shared/`
+//! (human.md frontmatter + index_payload.jsonl of session `fa272b9b`),
+//! extracts the common field set both tools claim to know, and reports a
+//! field-by-field diff. W0 proves the loader + diff on the package's own
+//! internal consistency; W2 feeds the aicx-derived side into the same
+//! `diff_common_fields`.
+//!
+//! Contract: `docs/DISTILL_CONTRACT.md` (TB→aicx field mapping).
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -284,7 +292,14 @@ fn aicx_model_agrees_with_tb_claude_package() {
     );
 }
 
-// Codex fixture and parser comparison.
+// ---------------------------------------------------------------------------
+// codex lane: aicx-side of the differential oracle.
+//
+// TB package generated with `tbflow tests/fixtures/tb_oracle/codex/
+// rollout-2026-08-04-faf4c017.jsonl` (TB 0.6.0) from the synthetic
+// rollout fixture. This is the first test that feeds the *aicx-parsed* side
+// into `diff_common_fields` (W0 proved the loader on TB-internal consistency).
+// ---------------------------------------------------------------------------
 
 fn codex_fixture_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tb_oracle/codex")

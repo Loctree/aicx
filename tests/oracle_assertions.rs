@@ -15,10 +15,6 @@ use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MANIFEST_REL: &str = "tests/fixtures/parser_engine/assertions.toml";
-/// Plan-inputs root for `external:` fixtures, resolved under `$HOME` — the
-/// artifacts store is per-operator, never a hardcoded home path.
-const PLAN_INPUTS_UNDER_HOME: &str =
-    ".vibecrafted/artifacts/Loctree/aicx/2026_0827/plans/aicx-one-taxonomy-fusion-260827/inputs";
 const RAW_EXTRACT_SIZE_CAP: u64 = 2_000_000;
 const USER_HEADING: &str = "] user:**";
 const ASSISTANT_HEADING: &str = "] assistant:**";
@@ -153,29 +149,6 @@ fn projection_flags(projection: &str) -> Vec<String> {
 
 fn resolve_fixture(raw: &str) -> Result<PathBuf, String> {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    if let Some(rest) = raw.strip_prefix("external:") {
-        let under_inputs = rest
-            .strip_prefix("inputs/")
-            .or_else(|| rest.strip_prefix("inputs"))
-            .unwrap_or(rest)
-            .trim_start_matches('/');
-        let mut candidates = Vec::new();
-        if let Some(home) = std::env::var_os("HOME") {
-            candidates.push(
-                PathBuf::from(home)
-                    .join(PLAN_INPUTS_UNDER_HOME)
-                    .join(under_inputs),
-            );
-        }
-        candidates.push(manifest.join(rest));
-        candidates.push(PathBuf::from(rest));
-        for candidate in candidates {
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
-        }
-        return Err(format!("external fixture not found: {raw}"));
-    }
     let rel = manifest.join(raw);
     if rel.is_file() {
         Ok(rel)
@@ -641,7 +614,7 @@ fn print_table(title: &str, rows: &[Eval]) {
 }
 
 fn truncate(s: &str, max: usize) -> String {
-    if s.len() <= max {
+    if s.chars().count() <= max {
         s.to_string()
     } else {
         format!(

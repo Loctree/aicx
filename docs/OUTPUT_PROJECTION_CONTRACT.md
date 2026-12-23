@@ -74,7 +74,7 @@ No flags means the razor view — complete, not cropped:
 | Axis | Default | Why |
 |---|---|---|
 | Dialogue | Human (every channel) + `AssistantFinal` | Operator speech and the agent's last answers, in full. |
-| Delayed human speech | **Shown** | Echo-bus / `queue-operation` are the operator's own words (`FrameClass::EchoSeal` / `Human { channel: Queue }` on the entry). |
+| Delayed human speech | **Shown** (W4 recovery) | Echo-bus / `queue-operation` are the operator's own words (`FrameClass::EchoSeal` / `Human { channel: Queue }` on the entry). `--user-only` that hid them returned 0 of the 25 messages the operator typed on `claude-faf2151e`; the razor admits `EchoSeal`. `--dialog` additionally renders the seal/channel; `--kind human` narrows to the direct channel. |
 | `InterAgent` | Hidden until `--kind inter_agent` | Never rendered as `assistant`. |
 | `Inject` / `LineageMeta` | Hidden | Noise and parent pointers; lineage is opt-in. |
 | Shell results | Stub: `$ cmd [N lines, sha256:…]` | Count + command + hash are the facts an agent can act on. The body stays in the substrate. |

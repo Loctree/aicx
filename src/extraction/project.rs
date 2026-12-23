@@ -125,8 +125,12 @@ pub(crate) fn project_filter_matches_path(cwd: &str, filters: &[String]) -> bool
 /// else is a separator. Returns true iff some resulting token equals
 /// `repo_lower` byte-for-byte.
 ///
-/// Match whole project tokens in imported text. A substring match would
-/// also accept `olive-portal` for `-p olive`.
+/// This is used by codescribe project-hint inference (sources.rs ~4943):
+/// the prior `lower_body.contains(&repo)` substring match was flagged in
+/// the gemini-code-assist MEDIUM PR #8 review for re-introducing a
+/// suffix-leak (`-p olive` matched bodies mentioning `olive-portal`).
+/// Token-equality is consistent with the rest of pass-4's strict
+/// identity matchers (e.g. `project_filter_matches`).
 pub(crate) fn body_mentions_repo_token(body_lower: &str, repo_lower: &str) -> bool {
     if repo_lower.is_empty() {
         return false;

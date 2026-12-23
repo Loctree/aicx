@@ -2,8 +2,27 @@
 // `loctree-consumer` profile (`--no-default-features`).
 #![cfg(feature = "app")]
 
-//! Search, dashboard and steering must agree on exact project boundaries.
-//! For example, `olive` must not match `olive-portal`.
+//! Wave B close-out cross-cut: strict project filter surface guard.
+//!
+//! Bug #38 cut the last live substring project-filter call-site (the rank
+//! fallback fuzzy path in `src/rank.rs`). With Wave B-1 (dashboard), B-2
+//! (steer-index), and B-3 (rank) all routed through the canonical
+//! `aicx::legacy_archive::project_filter_matches`, every `-p <project>` surface in
+//! the pipeline agrees: `olive` does NOT match `olive-portal`.
+//!
+//! This file is the surface-wide regression: it pins behavior across the
+//! four canonical paths so a future refactor cannot silently re-introduce
+//! `.to_lowercase().contains()` on any of them.
+//!
+//! Sub-cases:
+//! 1. legacy archive path — `legacy_archive::project_filter_matches` direct call.
+//! 2. dashboard — `dashboard::project_matches_filter` public wrapper.
+//! 3. steer-index — replicates the `metadata_matches` split-and-delegate
+//!    shape from `src/steer_index/search.rs`, plus a source-level invariant grep
+//!    so the canonical helper stays wired in.
+//! 4. rank — replicates the `fuzzy_search_store_one` split-and-delegate
+//!    shape from `src/rank.rs`, plus a source-level invariant grep that
+//!    the substring matcher is gone.
 
 use serde_json::Value;
 use std::fs;

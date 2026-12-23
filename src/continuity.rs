@@ -1470,8 +1470,8 @@ fn normalize_targets(targets: &[String]) -> Result<Vec<String>> {
 }
 
 /// Match a session `(agent, session_id)` against a `--as <target>` selector:
-/// - `<agent>/<session_id_or_prefix>` (e.g. `agy/79c9a5ab`)
-/// - `<session_id>` or prefix of length >= 4 (e.g. `79c9a5ab` or full UUID)
+/// - `<agent>/<session_id_or_prefix>` (e.g. `agy/fa550df1`)
+/// - `<session_id>` or prefix of length >= 4 (e.g. `fa550df1` or full UUID)
 /// - `<agent>` provider name (e.g. `agy`, `antigravity`, `claude`, `codex`, `gemini`)
 pub fn session_matches_target(agent: &str, session_id: &str, raw_target: &str) -> bool {
     let target = raw_target.trim().to_ascii_lowercase();

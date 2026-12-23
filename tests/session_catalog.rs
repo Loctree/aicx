@@ -406,7 +406,7 @@ fn scan_matrix_covers_all_agent_header_shapes() {
 #[test]
 fn cursor_transcript_identity_lives_on_filename_under_agent_transcripts() {
     let root = TestRoot::new("cursor-transcript-shape");
-    let project_rel = "Volumes-demo-workspace-vetcoders-depot-log";
+    let project_rel = "Volumes-demo-workspace-vetcoders-leaf-pane";
     root.write(
         format!("{project_rel}/agent-transcripts/{UUID_A}/{UUID_A}.jsonl"),
         r#"{"role":"user","message":{"content":[{"type":"text","text":"hej"}]}}

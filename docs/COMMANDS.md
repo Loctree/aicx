@@ -21,7 +21,7 @@ aicx catalog refresh
 aicx index
 
 # Search CURRENT. Lexical + recency is the default.
-aicx search 'database migration'
+aicx search 'arrows leaf-pane'
 aicx search -p example/olive 'tab routing'
 
 # Opt into dense mmap re-ranking only when needed.
@@ -54,7 +54,7 @@ condition.
 records. `aicx utterances` is the listing that may be read as what a human said.
 
 ```bash
-aicx utterances -p example/olive --since 2026-09-01 --until 2026-09-29
+aicx utterances -p vetcoders/olive --since 2026-09-01 --until 2026-09-29
 ```
 
 The first line is the real span of admitted turns and the end of the window
@@ -161,12 +161,12 @@ selector on retrieval commands retains its single-day semantics.
 
 No command in the current ingestion or indexing path writes per-frame cards.
 
-## Wizard (TUI and session integration)
+## Wizard (TUI + leaf-pane assimilation)
 
 ```bash
 aicx wizard
 aicx wizard --view search
-aicx wizard --view search --query 'harvest report' -p example/orchard -a claude
+aicx wizard --view search --query 'problemy dziwne' -p /seedbook -a claude
 ```
 
 Screens: `1` sessions · `2` doctor · `3` intents · `4` refresh · `5` search.
@@ -180,7 +180,7 @@ Search uses the same engine as `aicx search` (lexical CURRENT). Results always
 declare who answered (`index CURRENT …` vs `fallback FS (bounded, recency)`).
 Missing/stale index shows a drift banner + repair path — never silent empty.
 
-JSON surfaces for plugins:
+JSON surfaces for plugins / leaf-pane Session Gallery:
 
 ```bash
 aicx search --json '<query>'

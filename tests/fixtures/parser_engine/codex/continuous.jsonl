@@ -1,0 +1,141 @@
+{"type":"session_meta","payload":{"id":"fa130000-0000-7000-8000-000000000033","cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:00:00Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:00:01Z"}
+{"type":"compacted","payload":{"message":"Orchard note 0","replacement_history":[]},"timestamp":"2020-01-01T10:00:02Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Rząd 0 ma śliwy."}]},"timestamp":"2020-01-01T10:00:03Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:00:04Z"}
+{"type":"compacted","payload":{"message":"Orchard note 1","replacement_history":[]},"timestamp":"2020-01-01T10:00:05Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Rząd 1 ma śliwy."}]},"timestamp":"2020-01-01T10:00:06Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:00:07Z"}
+{"type":"compacted","payload":{"message":"Orchard note 2","replacement_history":[]},"timestamp":"2020-01-01T10:00:08Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Rząd 2 ma śliwy."}]},"timestamp":"2020-01-01T10:00:09Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:00:10Z"}
+{"type":"compacted","payload":{"message":"Orchard note 3","replacement_history":[]},"timestamp":"2020-01-01T10:00:11Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Rząd 3 ma śliwy."}]},"timestamp":"2020-01-01T10:00:12Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:00:13Z"}
+{"type":"compacted","payload":{"message":"Orchard note 4","replacement_history":[]},"timestamp":"2020-01-01T10:00:14Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Rząd 4 ma śliwy."}]},"timestamp":"2020-01-01T10:00:15Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:00:16Z"}
+{"type":"compacted","payload":{"message":"Orchard note 5","replacement_history":[]},"timestamp":"2020-01-01T10:00:17Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Rząd 5 ma śliwy."}]},"timestamp":"2020-01-01T10:00:18Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:00:19Z"}
+{"type":"compacted","payload":{"message":"Orchard note 6","replacement_history":[]},"timestamp":"2020-01-01T10:00:20Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Rząd 6 ma śliwy."}]},"timestamp":"2020-01-01T10:00:21Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:00:22Z"}
+{"type":"compacted","payload":{"message":"Orchard note 7","replacement_history":[]},"timestamp":"2020-01-01T10:00:23Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Rząd 7 ma śliwy."}]},"timestamp":"2020-01-01T10:00:24Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:00:25Z"}
+{"type":"compacted","payload":{"message":"Orchard note 8","replacement_history":[]},"timestamp":"2020-01-01T10:00:26Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Rząd 8 ma śliwy."}]},"timestamp":"2020-01-01T10:00:27Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:00:28Z"}
+{"type":"compacted","payload":{"message":"Orchard note 9","replacement_history":[]},"timestamp":"2020-01-01T10:00:29Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Rząd 9 ma śliwy."}]},"timestamp":"2020-01-01T10:00:30Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:00:31Z"}
+{"type":"compacted","payload":{"message":"Orchard note 10","replacement_history":[]},"timestamp":"2020-01-01T10:00:32Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Rząd 10 ma śliwy."}]},"timestamp":"2020-01-01T10:00:33Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:00:34Z"}
+{"type":"compacted","payload":{"message":"Orchard note 11","replacement_history":[]},"timestamp":"2020-01-01T10:00:35Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Rząd 11 ma śliwy."}]},"timestamp":"2020-01-01T10:00:36Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:00:37Z"}
+{"type":"compacted","payload":{"message":"Orchard note 12","replacement_history":[]},"timestamp":"2020-01-01T10:00:38Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Rząd 12 ma śliwy."}]},"timestamp":"2020-01-01T10:00:39Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:00:40Z"}
+{"type":"compacted","payload":{"message":"Orchard note 13","replacement_history":[]},"timestamp":"2020-01-01T10:00:41Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Rząd 13 ma śliwy."}]},"timestamp":"2020-01-01T10:00:42Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:00:43Z"}
+{"type":"compacted","payload":{"message":"Orchard note 14","replacement_history":[]},"timestamp":"2020-01-01T10:00:44Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Rząd 14 ma śliwy."}]},"timestamp":"2020-01-01T10:00:45Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:00:46Z"}
+{"type":"compacted","payload":{"message":"Orchard note 15","replacement_history":[]},"timestamp":"2020-01-01T10:00:47Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Rząd 15 ma śliwy."}]},"timestamp":"2020-01-01T10:00:48Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:00:49Z"}
+{"type":"compacted","payload":{"message":"Orchard note 16","replacement_history":[]},"timestamp":"2020-01-01T10:00:50Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Rząd 16 ma śliwy."}]},"timestamp":"2020-01-01T10:00:51Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:00:52Z"}
+{"type":"compacted","payload":{"message":"Orchard note 17","replacement_history":[]},"timestamp":"2020-01-01T10:00:53Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Rząd 17 ma śliwy."}]},"timestamp":"2020-01-01T10:00:54Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:00:55Z"}
+{"type":"compacted","payload":{"message":"Orchard note 18","replacement_history":[]},"timestamp":"2020-01-01T10:00:56Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Rząd 18 ma śliwy."}]},"timestamp":"2020-01-01T10:00:57Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:00:58Z"}
+{"type":"compacted","payload":{"message":"Orchard note 19","replacement_history":[]},"timestamp":"2020-01-01T10:00:59Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Rząd 19 ma śliwy."}]},"timestamp":"2020-01-01T10:01:00Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:01:01Z"}
+{"type":"compacted","payload":{"message":"Orchard note 20","replacement_history":[]},"timestamp":"2020-01-01T10:01:02Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Rząd 20 ma śliwy."}]},"timestamp":"2020-01-01T10:01:03Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:01:04Z"}
+{"type":"compacted","payload":{"message":"Orchard note 21","replacement_history":[]},"timestamp":"2020-01-01T10:01:05Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Rząd 21 ma śliwy."}]},"timestamp":"2020-01-01T10:01:06Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:01:07Z"}
+{"type":"compacted","payload":{"message":"Orchard note 22","replacement_history":[]},"timestamp":"2020-01-01T10:01:08Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Rząd 22 ma śliwy."}]},"timestamp":"2020-01-01T10:01:09Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:01:10Z"}
+{"type":"compacted","payload":{"message":"Orchard note 23","replacement_history":[]},"timestamp":"2020-01-01T10:01:11Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Rząd 23 ma śliwy."}]},"timestamp":"2020-01-01T10:01:12Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:01:13Z"}
+{"type":"compacted","payload":{"message":"Orchard note 24","replacement_history":[]},"timestamp":"2020-01-01T10:01:14Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Rząd 24 ma śliwy."}]},"timestamp":"2020-01-01T10:01:15Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:01:16Z"}
+{"type":"compacted","payload":{"message":"Orchard note 25","replacement_history":[]},"timestamp":"2020-01-01T10:01:17Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Rząd 25 ma śliwy."}]},"timestamp":"2020-01-01T10:01:18Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:01:19Z"}
+{"type":"compacted","payload":{"message":"Orchard note 26","replacement_history":[]},"timestamp":"2020-01-01T10:01:20Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Rząd 26 ma śliwy."}]},"timestamp":"2020-01-01T10:01:21Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:01:22Z"}
+{"type":"compacted","payload":{"message":"Orchard note 27","replacement_history":[]},"timestamp":"2020-01-01T10:01:23Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<user_shell_command>\n<command>\necho 'Jan: Rząd 27 ma śliwy.\nIga: Zapisuję wynik.'\n</command>\n<result>\nJan: Rząd 27 ma śliwy.\nIga: Zapisuję wynik.\n</result>\n</user_shell_command>"}]},"timestamp":"2020-01-01T10:01:24Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:01:25Z"}
+{"type":"compacted","payload":{"message":"Orchard note 28","replacement_history":[]},"timestamp":"2020-01-01T10:01:26Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<user_shell_command>\n<command>\necho 'Jan: Rząd 28 ma śliwy.\nIga: Zapisuję wynik.'\n</command>\n<result>\nJan: Rząd 28 ma śliwy.\nIga: Zapisuję wynik.\n</result>\n</user_shell_command>"}]},"timestamp":"2020-01-01T10:01:27Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:01:28Z"}
+{"type":"compacted","payload":{"message":"Orchard note 29","replacement_history":[]},"timestamp":"2020-01-01T10:01:29Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<user_shell_command>\n<command>\necho 'Jan: Rząd 29 ma śliwy.\nIga: Zapisuję wynik.'\n</command>\n<result>\nJan: Rząd 29 ma śliwy.\nIga: Zapisuję wynik.\n</result>\n</user_shell_command>"}]},"timestamp":"2020-01-01T10:01:30Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:01:31Z"}
+{"type":"compacted","payload":{"message":"Orchard note 30","replacement_history":[]},"timestamp":"2020-01-01T10:01:32Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<user_shell_command>\n<command>\necho 'Jan: Rząd 30 ma śliwy.\nIga: Zapisuję wynik.'\n</command>\n<result>\nJan: Rząd 30 ma śliwy.\nIga: Zapisuję wynik.\n</result>\n</user_shell_command>"}]},"timestamp":"2020-01-01T10:01:33Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:01:34Z"}
+{"type":"compacted","payload":{"message":"Orchard note 31","replacement_history":[]},"timestamp":"2020-01-01T10:01:35Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<user_shell_command>\n<command>\necho 'Jan: Rząd 31 ma śliwy.\nIga: Zapisuję wynik.'\n</command>\n<result>\nJan: Rząd 31 ma śliwy.\nIga: Zapisuję wynik.\n</result>\n</user_shell_command>"}]},"timestamp":"2020-01-01T10:01:36Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:01:37Z"}
+{"type":"compacted","payload":{"message":"Orchard note 32","replacement_history":[]},"timestamp":"2020-01-01T10:01:38Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<user_shell_command>\n<command>\necho 'Jan: Rząd 32 ma śliwy.\nIga: Zapisuję wynik.'\n</command>\n<result>\nJan: Rząd 32 ma śliwy.\nIga: Zapisuję wynik.\n</result>\n</user_shell_command>"}]},"timestamp":"2020-01-01T10:01:39Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:01:40Z"}
+{"type":"compacted","payload":{"message":"Orchard note 33","replacement_history":[]},"timestamp":"2020-01-01T10:01:41Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<user_shell_command>\n<command>\necho 'Jan: Rząd 33 ma śliwy.\nIga: Zapisuję wynik.'\n</command>\n<result>\nJan: Rząd 33 ma śliwy.\nIga: Zapisuję wynik.\n</result>\n</user_shell_command>"}]},"timestamp":"2020-01-01T10:01:42Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:01:43Z"}
+{"type":"compacted","payload":{"message":"Orchard note 34","replacement_history":[]},"timestamp":"2020-01-01T10:01:44Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<user_shell_command>\n<command>\necho 'Jan: Rząd 34 ma śliwy.\nIga: Zapisuję wynik.'\n</command>\n<result>\nJan: Rząd 34 ma śliwy.\nIga: Zapisuję wynik.\n</result>\n</user_shell_command>"}]},"timestamp":"2020-01-01T10:01:45Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:01:46Z"}
+{"type":"compacted","payload":{"message":"Orchard note 35","replacement_history":[]},"timestamp":"2020-01-01T10:01:47Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<user_shell_command>\n<command>\necho 'Jan: Rząd 35 ma śliwy.\nIga: Zapisuję wynik.'\n</command>\n<result>\nJan: Rząd 35 ma śliwy.\nIga: Zapisuję wynik.\n</result>\n</user_shell_command>"}]},"timestamp":"2020-01-01T10:01:48Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:01:49Z"}
+{"type":"compacted","payload":{"message":"Orchard note 36","replacement_history":[]},"timestamp":"2020-01-01T10:01:50Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<user_shell_command>\n<command>\necho 'Jan: Rząd 36 ma śliwy.\nIga: Zapisuję wynik.'\n</command>\n<result>\nJan: Rząd 36 ma śliwy.\nIga: Zapisuję wynik.\n</result>\n</user_shell_command>"}]},"timestamp":"2020-01-01T10:01:51Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:01:52Z"}
+{"type":"compacted","payload":{"message":"Orchard note 37","replacement_history":[]},"timestamp":"2020-01-01T10:01:53Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<user_shell_command>\n<command>\necho 'Jan: Rząd 37 ma śliwy.\nIga: Zapisuję wynik.'\n</command>\n<result>\nJan: Rząd 37 ma śliwy.\nIga: Zapisuję wynik.\n</result>\n</user_shell_command>"}]},"timestamp":"2020-01-01T10:01:54Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:01:55Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<user_shell_command>\n<command>\necho 'Jan: Rząd 38 ma śliwy.\nIga: Zapisuję wynik.'\n</command>\n<result>\nJan: Rząd 38 ma śliwy.\nIga: Zapisuję wynik.\n</result>\n</user_shell_command>"}]},"timestamp":"2020-01-01T10:01:56Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:01:57Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<user_shell_command>\n<command>\necho 'Jan: Rząd 39 ma śliwy.\nIga: Zapisuję wynik.'\n</command>\n<result>\nJan: Rząd 39 ma śliwy.\nIga: Zapisuję wynik.\n</result>\n</user_shell_command>"}]},"timestamp":"2020-01-01T10:01:58Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:01:59Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<user_shell_command>\n<command>\necho 'Jan: Rząd 40 ma śliwy.\nIga: Zapisuję wynik.'\n</command>\n<result>\nJan: Rząd 40 ma śliwy.\nIga: Zapisuję wynik.\n</result>\n</user_shell_command>"}]},"timestamp":"2020-01-01T10:02:00Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:02:01Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<user_shell_command>\n<command>\necho 'Jan: Rząd 41 ma śliwy.\nIga: Zapisuję wynik.'\n</command>\n<result>\nJan: Rząd 41 ma śliwy.\nIga: Zapisuję wynik.\n</result>\n</user_shell_command>"}]},"timestamp":"2020-01-01T10:02:02Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:02:03Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<user_shell_command>\n<command>\necho 'Jan: Rząd 42 ma śliwy.\nIga: Zapisuję wynik.'\n</command>\n<result>\nJan: Rząd 42 ma śliwy.\nIga: Zapisuję wynik.\n</result>\n</user_shell_command>"}]},"timestamp":"2020-01-01T10:02:04Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:02:05Z"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<user_shell_command>\n<command>\necho 'Jan: Rząd 43 ma śliwy.\nIga: Zapisuję wynik.'\n</command>\n<result>\nJan: Rząd 43 ma śliwy.\nIga: Zapisuję wynik.\n</result>\n</user_shell_command>"}]},"timestamp":"2020-01-01T10:02:06Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:02:07Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:02:08Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:02:09Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:02:10Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:02:11Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:02:12Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:02:13Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:02:14Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:02:15Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:02:16Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:02:17Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:02:18Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:02:19Z"}
+{"type":"turn_context","payload":{"cwd":"/Users/user/garden"},"timestamp":"2020-01-01T10:02:20Z"}

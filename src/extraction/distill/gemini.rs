@@ -376,12 +376,17 @@ mod tests {
         let distillate = lane.distill_segment(&model, &model.segments[0]);
 
         let golden_path = fixture_path("tb_oracle/gemini/gemini_golden.json");
-        if !golden_path.exists() {
-            // Self-bootstrap golden if missing
-            let serialized = serde_json::to_string_pretty(&distillate).unwrap();
-            std::fs::write(&golden_path, serialized).expect("write golden file");
+        if std::env::var_os("AICX_BLESS").is_some() {
+            std::fs::write(
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/tb_oracle/gemini/gemini_golden.json"
+                ),
+                serde_json::to_string_pretty(&distillate).unwrap() + "\n",
+            )
+            .unwrap();
+            return;
         }
-
         let golden_text = std::fs::read_to_string(&golden_path).expect("read golden file");
         let golden: SegmentDistillate =
             serde_json::from_str(&golden_text).expect("parse golden json");
