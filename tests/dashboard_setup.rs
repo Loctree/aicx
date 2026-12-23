@@ -781,6 +781,19 @@ fn sessions_pages_filters_and_details_follow_the_rules() {
     }
 }
 
+/// D5. A client that knows no paging asked for every record and gets one page,
+/// without a word that there is more to ask for.
+#[test]
+fn a_client_without_paging_still_gets_every_record() {
+    let home = Home::new();
+    home.sessions(0..60);
+    assert!(home.cli(&["index"]).status.success());
+    let server = Server::start(&home);
+    let reply = server.read("/api/browse");
+    let records = reply["records"].as_array().unwrap();
+    assert_eq!(records.len(), 60);
+}
+
 /// Only an absent model is excused. The index stays usable, the reason shows.
 #[cfg(feature = "native-embedder")]
 #[test]
