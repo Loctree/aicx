@@ -513,6 +513,9 @@ const COVERAGE_RECEIPT: &str = "source-coverage.v1.json";
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct SourceCoverageReceipt {
+    /// Retry evidence only. Never used as the signature of indexed text.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    unfinished_tails: BTreeMap<String, String>,
     /// Absent on older generations. Single-day sessions normally need no
     /// override of their catalog and document dates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1329,6 +1332,7 @@ pub fn build_with_mode(
     let mut extracts_written = 0usize;
     let mut distill_docs = 0usize;
     let mut skipped_by_agent = BTreeMap::new();
+    let mut previous_tails = None;
     let mut coverage_receipt = SourceCoverageReceipt::default();
     let mut activity = ActivitySpans::new();
     let mut next_state = SourceParseState {
@@ -1459,13 +1463,22 @@ pub fn build_with_mode(
             if let Some(cwd) = &entry.cwd {
                 layout.layout(cwd);
             }
-            if crate::catalog::live_source_bundle_fingerprint(&source_path).as_ref()
-                != Some(&observed.1)
-            {
+            let live = crate::catalog::live_source_bundle_fingerprint(&source_path);
+            if live.is_none() && observed.1.physical_identity.is_empty() {
+                // A consistently unstatable bundle has no verifiable bytes.
+                // Its first real fingerprint invalidates this omission.
+                coverage_receipt
+                    .omitted
+                    .insert(session_key, "source_unreadable".into());
+                sources_skipped += 1;
+                *skipped_by_agent.entry(entry.agent.clone()).or_default() += 1;
+                continue;
+            }
+            if live.as_ref() != Some(&observed.1) {
                 deferred.insert(session_key);
                 continue;
             }
-            let (parsed_source, coverage) =
+            let (parsed_source, mut coverage) =
                 match parse_catalog_source_checked(entry, &source_path, &source_allow) {
                     Ok(parsed) => parsed,
                     Err(error) => {
@@ -1497,10 +1510,6 @@ pub fn build_with_mode(
                     != Some(&observed.1)
                 || !observed.0
                 || source_observation(entry, &source_allow) != *observed
-                || coverage
-                    .details()
-                    .uncertain
-                    .contains_key("unfinished_source_tail")
             {
                 // A changed source cannot publish a ledger row. Keep only its
                 // observed days for the generation's coverage calculation.
@@ -1519,6 +1528,50 @@ pub fn build_with_mode(
                 );
                 deferred.insert(session_key);
                 continue;
+            }
+            // The parser excluded the unfinished final unit. Only settle the
+            // complete prefix after a quiet minute or two identical observations
+            // across publications. Movement inside this read always wins above.
+            let mut details = coverage.details();
+            if details.uncertain.remove("unfinished_source_tail").is_some() {
+                let age = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos()
+                    .saturating_sub(observed.1.modified_unix_nanos);
+                if age < Duration::from_secs(60).as_nanos() {
+                    let signature = fingerprint_snapshot(
+                        &[],
+                        std::slice::from_ref(entry),
+                        std::slice::from_ref(observed),
+                        &repo_path_ignore_fingerprint,
+                    );
+                    let previous = previous_tails.get_or_insert_with(|| {
+                        let dir = crate::vector_index::resolve_hybrid_generation_dir(&index_root);
+                        read_coverage_receipt(aicx_home, &dir)
+                            .unwrap_or_default()
+                            .unfinished_tails
+                    });
+                    if previous.get(&session_key) != Some(&signature) {
+                        coverage_receipt
+                            .unfinished_tails
+                            .insert(session_key.clone(), signature);
+                        deferred.insert(session_key);
+                        continue;
+                    }
+                }
+                details.uncertain.remove("incomplete_or_unstable_parse");
+                // Most adapters already counted that unit as malformed.
+                if details.partial_records.is_empty() {
+                    details
+                        .partial_records
+                        .insert("unfinished_source_tail".into(), 1);
+                }
+                let skipped_records = details.partial_records.values().sum();
+                coverage = ConversationCoverage::WithDetails {
+                    base: Box::new(ConversationCoverage::BoundedProjection { skipped_records }),
+                    details,
+                };
             }
             sources_parsed += 1;
             let indexed = index_parsed_session(
