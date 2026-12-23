@@ -198,6 +198,18 @@ fn catalog_rows(
     Ok(rows)
 }
 
+fn catalog_session_by_id(
+    config: &super::DashboardServerConfig,
+    id: usize,
+) -> Result<Option<crate::catalog::CatalogEntry>> {
+    let mut matches = catalog_rows(config)?
+        .into_iter()
+        .filter(|(_, entry)| catalog_id(entry) == id);
+    let entry = matches.next();
+    anyhow::ensure!(matches.next().is_none(), "ambiguous catalog id");
+    Ok(entry.map(|(_, entry)| entry))
+}
+
 fn catalog_page(
     config: &super::DashboardServerConfig,
     params: BrowseParams,
@@ -207,10 +219,11 @@ fn catalog_page(
     let mut projects = BTreeSet::new();
     let mut agents = BTreeSet::new();
     let mut days = BTreeSet::new();
+    let index = crate::onboarding::inspect_index(&config.aicx_home);
+    let hidden = rows.is_empty() && index.catalog_sessions > 0;
     let mut stats = DashboardStats {
         state_loaded: true,
-        index_loaded: !rows.is_empty()
-            && crate::onboarding::inspect_index(&config.aicx_home).index_exists,
+        index_loaded: index.index_exists,
         total_files: rows.len(),
         search_backend: "catalog-live-source".into(),
         ..Default::default()
@@ -248,12 +261,25 @@ fn catalog_page(
             .then_with(|| x.session_id.cmp(&y.session_id))
     });
     let total = rows.len();
-    let limit = params.limit.unwrap_or(50).clamp(1, BROWSE_LIMIT_MAX);
+    // Only the Sessions page opts in to metadata-only pagination. Older
+    // clients expect the complete readable list unless they supply a limit.
+    let limit = params
+        .limit
+        .map(|n| n.clamp(1, BROWSE_LIMIT_MAX))
+        .unwrap_or(if params.catalog { 50 } else { total });
     let records = rows
         .into_iter()
         .skip(params.offset)
-        .take(limit)
-        .map(|(sort_ts, e)| {
+        .filter_map(|(sort_ts, e)| {
+            let note = if params.catalog {
+                None
+            } else {
+                Some(crate::dashboard::read_catalog_conversation_preview(
+                    &config.aicx_home,
+                    &e,
+                    config.preview_chars,
+                )?)
+            };
             let id = catalog_id(&e);
             let stamp = chrono::DateTime::from_timestamp(sort_ts, 0);
             let date = e.date.unwrap_or_else(|| {
@@ -266,9 +292,23 @@ fn catalog_page(
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
-            BrowseRecord {
+            let project = e.project.unwrap_or_else(|| "_unknown".into());
+            let header = if params.catalog {
+                String::new()
+            } else {
+                crate::result_format::result_header(
+                    &project,
+                    &e.agent,
+                    "session",
+                    &date,
+                    None,
+                    &e.session_id,
+                )
+            };
+            let preview = note.as_ref().map(|n| n.preview.clone()).unwrap_or_default();
+            Some(BrowseRecord {
                 id,
-                project: e.project.unwrap_or_else(|| "_unknown".into()),
+                project,
                 agent: e.agent,
                 date,
                 time: stamp.map(|s| s.time().to_string()).unwrap_or_default(),
@@ -277,24 +317,29 @@ fn catalog_page(
                 relative_path: e.source_path.clone(),
                 absolute_path: e.source_path,
                 bytes: e.source_len.unwrap_or_default(),
-                size_human: String::new(),
+                size_human: crate::dashboard::human_size(e.source_len.unwrap_or_default()),
                 modified_utc: stamp.map(|s| s.to_rfc3339()).unwrap_or_default(),
                 sort_ts,
-                entry_count: None,
-                preview: String::new(),
+                entry_count: note.as_ref().and_then(|n| n.entry_count),
+                preview: preview.clone(),
                 session_id: e.session_id,
-                header: String::new(),
-                body: String::new(),
-                body_chars_total: 0,
-                body_truncated: true,
-            }
+                header,
+                body: preview,
+                body_chars_total: note.as_ref().map_or(0, |n| n.body_chars_total),
+                body_truncated: note.is_none_or(|n| n.body_truncated),
+            })
         })
+        .take(limit)
         .collect();
     Ok(BrowseResponse {
         ok: true,
         generated_at: Utc::now().to_rfc3339(),
         stats,
-        assumptions: vec![],
+        assumptions: if hidden {
+            vec!["No sessions are visible under the current scope and rules.".into()]
+        } else {
+            vec![]
+        },
         projects: projects.into_iter().collect(),
         agents: agents.into_iter().collect(),
         kinds: vec!["session".into()],
@@ -449,13 +494,9 @@ pub(super) async fn get_detail(
     if params.id >= CATALOG_ID {
         let id = params.id;
         let result = tokio::task::spawn_blocking(move || -> Result<_> {
-            let mut rows = catalog_rows(&state.config)?
-                .into_iter()
-                .filter(|(_, e)| catalog_id(e) == id);
-            let Some((_, entry)) = rows.next() else {
+            let Some(entry) = catalog_session_by_id(&state.config, id)? else {
                 return Ok(None);
             };
-            anyhow::ensure!(rows.next().is_none(), "ambiguous catalog id");
             let home = &state.config.aicx_home;
             Ok(if super::intents::truthy(&params.full) {
                 crate::dashboard::read_catalog_conversation_full(home, &entry)
@@ -543,6 +584,46 @@ pub(super) async fn get_chunk(
                 .into_response();
         }
     };
+
+    if let Some(id) = params.id.filter(|id| *id >= CATALOG_ID) {
+        // Catalog IDs refer to sessions outside the legacy card store. Read
+        // their scoped, redacted conversation, never the raw provider file.
+        let result = tokio::task::spawn_blocking(move || -> Result<_> {
+            let Some(entry) = catalog_session_by_id(&state.config, id)? else {
+                return Ok(None);
+            };
+            let Some(content) =
+                crate::dashboard::read_catalog_conversation_full(&state.config.aicx_home, &entry)
+            else {
+                return Ok(None);
+            };
+            Ok(Some(ChunkResponse {
+                ok: true,
+                id: Some(id),
+                path: entry.source_path,
+                bytes: content.len() as u64,
+                content,
+                project: entry.project.unwrap_or_else(|| "_unknown".into()),
+                agent: entry.agent,
+                kind: "session".into(),
+                date: entry.date.unwrap_or_default(),
+            }))
+        })
+        .await;
+        return match result {
+            Ok(Ok(Some(chunk))) => redacted_json(chunk).into_response(),
+            Ok(Ok(None)) => (
+                StatusCode::NOT_FOUND,
+                redacted_json(ErrorResponse {
+                    ok: false,
+                    error: "Session unavailable".into(),
+                }),
+            )
+                .into_response(),
+            Ok(Err(e)) => browse_error(e),
+            Err(e) => browse_error(e),
+        };
+    }
 
     let snapshot = state.snapshot.read().await;
     let aicx_home = &state.config.aicx_home;

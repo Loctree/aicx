@@ -15,7 +15,10 @@ use std::path::{Path, PathBuf};
 
 mod assets;
 mod scan;
-pub(crate) use scan::{read_catalog_conversation_full, read_catalog_detail};
+pub(crate) use scan::{
+    human_size, read_catalog_conversation_full, read_catalog_conversation_preview,
+    read_catalog_detail,
+};
 #[cfg(test)]
 mod tests;
 

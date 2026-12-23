@@ -424,7 +424,7 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     ui.list.innerHTML = '';
     if (!rows.length) {
       const e = document.createElement('div'); e.className = 'empty'; e.textContent = emptyReason();
-      if (state.view === 'sessions' && state.mode === 'browse' && state.corpusTotal === 0) {
+      if (state.view === 'sessions' && state.mode === 'browse' && state.corpusTotal === 0 && !state.assumptions.length) {
         e.textContent = 'No sessions in the catalog. ';
         const link = document.createElement('a'); link.href = '#setup/sources'; link.textContent = 'Open Setup';
         e.appendChild(link);

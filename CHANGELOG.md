@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Older dashboard clients get the full readable session list with previews and working chunk IDs. Sessions distinguishes an empty catalog from a list hidden by scope or rules.
+
 - A cataloged session that grew before deletion stays searchable from its verified extract. A returning source replaces the saved text.
 
 - A complete final record needs no newline. Unchanged sessions with malformed records keep partial coverage without forcing another build. First use waits for a stable session when only a torn tail is available.
