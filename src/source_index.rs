@@ -197,8 +197,10 @@ impl ConversationCoverage {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct SourceIndexReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<&'static str>,
     pub catalog_path: String,
     pub sources_total: usize,
     pub sources_parsed: usize,
@@ -1263,6 +1265,7 @@ pub fn build_with_mode(
             crate::onboarding::index_succeeded(aicx_home, false);
         }
         return Ok(SourceIndexReport {
+            waiting: None,
             catalog_path: catalog_path.display().to_string(),
             sources_total: selected.len(),
             sources_parsed: 0,
@@ -1653,6 +1656,38 @@ pub fn build_with_mode(
         ));
     }
 
+    if chunks.is_empty() && !deferred.is_empty() && manifest.is_none() && !dry_run {
+        // With no publication yet, pin_current resolves to the hybrid root.
+        // Leave retry evidence there, never a ledger row for unverified text.
+        if !coverage_receipt.unfinished_tails.is_empty() {
+            write_if_changed(
+                aicx_home,
+                &index_root.join(COVERAGE_RECEIPT),
+                &serde_json::to_vec(&coverage_receipt)?,
+            )?;
+        }
+        return Ok(SourceIndexReport {
+            waiting: Some("waiting for a stable session before publishing the first index"),
+            catalog_path: catalog_path.display().to_string(),
+            sources_total: selected.len(),
+            sources_parsed,
+            sources_reused,
+            sources_skipped,
+            sources_deferred: deferred.len(),
+            pending_count_known: true,
+            freed_bytes,
+            raw_frames,
+            signal_frames,
+            filtered_frames,
+            extracts_written,
+            distill_docs,
+            dense_kind: "optional_not_built".into(),
+            semantic_requested: semantic,
+            wall_ms: started.elapsed().as_millis() as u64,
+            skipped_by_agent,
+            ..Default::default()
+        });
+    }
     if chunks.is_empty() {
         anyhow::bail!(
             "source-driven index produced zero signal extracts from {} cataloged source(s)",
@@ -1924,6 +1959,7 @@ pub fn build_with_mode(
     ));
 
     Ok(SourceIndexReport {
+        waiting: None,
         catalog_path: catalog_path.display().to_string(),
         sources_total: selected.len(),
         sources_parsed,
@@ -3138,6 +3174,24 @@ fn coverage_from_model(model: &aicx_parser::engine::SessionModel) -> Conversatio
                 .or_default() += 1;
         }
     }
+    // A consumed EOF unit needs no retry. A skipped malformed line is
+    // deterministic for these bytes. Preserve the skipped count, and leave
+    // unfinished tails and clock-dependent parses to their own retry paths.
+    if !details.uncertain.contains_key("unfinished_source_tail")
+        && (model.coverage.status.malformed_tail_present
+            || details.partial_records.contains_key("malformed"))
+        && !uses_wall_clock(model)
+    {
+        let skipped_records = details.partial_records.values().sum();
+        return if skipped_records == 0 {
+            ConversationCoverage::CompleteVisible
+        } else {
+            ConversationCoverage::WithDetails {
+                base: Box::new(ConversationCoverage::BoundedProjection { skipped_records }),
+                details,
+            }
+        };
+    }
     model_conversation_coverage(model).with_details(details)
 }
 
@@ -3147,20 +3201,23 @@ fn model_conversation_coverage(model: &aicx_parser::engine::SessionModel) -> Con
         == aicx_parser::engine::VisibleCompleteness::CompleteVisible
         && !status.malformed_tail_present
         && !status.visible_event_lost;
-    // Grok reserves Unknown start provenance for invalid non-empty created_at
-    // that selected its wall-clock fallback. Other adapters (notably stable
-    // Gemini Antigravity) may legitimately have no session-level start while
-    // carrying deterministic timestamps on every turn.
-    let time_dependent = model.provenance.agent == aicx_parser::engine::AgentKind::Grok
-        && matches!(
-            model.provenance.started_at,
-            aicx_parser::engine::Known::Unknown(_)
-        );
-    if complete && !time_dependent {
+    if complete && !uses_wall_clock(model) {
         ConversationCoverage::CompleteVisible
     } else {
         ConversationCoverage::Uncacheable
     }
+}
+
+fn uses_wall_clock(model: &aicx_parser::engine::SessionModel) -> bool {
+    // Grok reserves Unknown start provenance for invalid non-empty created_at
+    // that selected its wall-clock fallback. Other adapters (notably stable
+    // Gemini Antigravity) may legitimately have no session-level start while
+    // carrying deterministic timestamps on every turn.
+    model.provenance.agent == aicx_parser::engine::AgentKind::Grok
+        && matches!(
+            model.provenance.started_at,
+            aicx_parser::engine::Known::Unknown(_)
+        )
 }
 
 fn vibecrafted_timestamp(
@@ -3505,6 +3562,7 @@ fn parse_large_codex_signal_checked(
         file.seek(SeekFrom::Start(0))?;
     }
     let unterminated = !stable;
+    let mut missing_timestamp = false;
     let mut tail_parsed = false;
     let mut reader = BufReader::new(file);
     let mut frames = Vec::new();
@@ -3745,6 +3803,7 @@ fn parse_large_codex_signal_checked(
         let recorded_time = record_timestamp(&value);
         let timestamp = recorded_time.unwrap_or_else(|| {
             stable = false;
+            missing_timestamp = true;
             chrono::DateTime::UNIX_EPOCH
         });
         let mut message_frame = frame(
@@ -3829,8 +3888,14 @@ fn parse_large_codex_signal_checked(
                     .insert("malformed".into(), malformed_records);
             }
             details.merge(&truncated);
-            // Keep the previous uncacheable state if no countable records were lost.
-            if details == CoverageDetails::default() {
+            if !missing_timestamp && (!unterminated || tail_parsed) {
+                ConversationCoverage::WithDetails {
+                    base: Box::new(ConversationCoverage::BoundedProjection {
+                        skipped_records: skipped_records + malformed_records,
+                    }),
+                    details,
+                }
+            } else if details == CoverageDetails::default() {
                 ConversationCoverage::Uncacheable
             } else {
                 ConversationCoverage::Uncacheable.with_details(details)

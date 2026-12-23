@@ -129,7 +129,7 @@ fn maintain(scheduled: bool, json: bool) -> Result<()> {
         json,
         &MaintainReport {
             status: "ok",
-            reason: None,
+            reason: index.waiting,
             catalog_rebuilt,
             catalog_sessions,
             index_lexical_docs: Some(index.lexical_docs),
@@ -144,7 +144,9 @@ fn maintain(scheduled: bool, json: bool) -> Result<()> {
             "aicx maintain: catalog {catalog_sessions} session(s){} · index {} lexical doc(s){} · deferred={} freed_bytes={} · {wall_ms} ms",
             if catalog_rebuilt { " (rebuilt)" } else { "" },
             index.lexical_docs,
-            if index.unchanged {
+            if index.waiting.is_some() {
+                " (waiting for a stable session)"
+            } else if index.unchanged {
                 " (incremental no-op)"
             } else {
                 ""

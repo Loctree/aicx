@@ -38,8 +38,29 @@ Index and scheduled maintenance publish the source versions they verified.
 A change during a read defers that session. An earlier extract can stand in
 when its checksum, policy and repository scope still match. A truncated final
 record is excluded and the complete prefix marked partial after one quiet
-minute or a matching observation in the previous publication. A later append
-invalidates that evidence. An unreadable source is reported as skipped.
+minute or a matching observation on the previous run. A later append
+invalidates that evidence. On first use, if no document can be published yet,
+the command reports a wait for a stable session and exits successfully.
+Complete JSON at EOF needs no newline. Malformed records remain visible in
+partial coverage without forcing repeated builds on unchanged input.
+
+A writer that changes the file during every read can delay new lines until
+it pauses. In an optimized build with synthetic tool output, the following
+checks measured whether a complete line was still missing after the next run.
+The timing depends on machine load. An earlier verified extract stays searchable.
+
+| Session size | Append interval | Late checks |
+| --- | --- | --- |
+| 3 MB | 0.2 s | None |
+| 8 or 16 MB | 1 s | None |
+| 30 MB | 1 s | 4 of 6 |
+| 60 MB | 1 s | 4 of 4 |
+| 30, 60 or 63 MB | 3 s | 1 of 12, one line present on the following run |
+| 30, 60 or 63 MB | 6 or 10 s | None |
+| 70, 120 or 400 MB | 1 or 2 s | None |
+
+The parser streams files above 64 MB. A smaller file just below that threshold
+can take longer to read than a larger streamed file.
 
 A change after the read is counted for the next run. If discovery fails during
 the final census, `pending_count_known` is false and `sources_deferred` is a

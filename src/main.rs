@@ -8438,7 +8438,9 @@ fn run_index(
             "aicx {mode}: {} lexical session document(s) in {} ms{}",
             report.lexical_docs,
             report.wall_ms,
-            if report.unchanged {
+            if report.waiting.is_some() {
+                " (waiting for a stable session)"
+            } else if report.unchanged {
                 " (incremental no-op)"
             } else if dry_run {
                 " (dry run)"
