@@ -8,7 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - Direct local dashboard visits open a one-time sign-in link in the server
-  user's default browser. Remote and headless clients can sign in with a token.
+  user's default browser. Local `localhost` visits first redirect to the
+  server's numeric loopback address, where the link also opens. Remote
+  and headless clients can sign in with a token.
   Sessions expire after 30 days and renew on use after 15 days. They survive
   restarts unless the server cannot store a private session key. In that case
   the server warns once and asks you to sign in again after restart.

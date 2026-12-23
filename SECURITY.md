@@ -45,6 +45,11 @@ data requires a Bearer token or a valid session cookie. MCP HTTP requests
 require the Bearer token. The server does not embed the master token in
 links, pages or scripts.
 
+Local dashboard visits to `localhost` redirect to the listener's numeric
+loopback address before sign-in. One-time links use that address and port
+because `localhost` can resolve to a different listener. A cookie saved
+for `localhost` does not transfer to the numeric address.
+
 On a loopback listener, a direct local visit can ask the server to open
 a single-use link in its desktop browser. A visit from another site requires
 a click first. The link expires after 30 seconds. On Linux, exchange also
