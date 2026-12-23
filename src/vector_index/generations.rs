@@ -129,7 +129,7 @@ fn inspect(dir: &Path, lexical: bool) -> Result<u64> {
             )
         };
         ensure!(
-            kind.is_file() && known,
+            kind.is_file() && (known || name == ".DS_Store"),
             "unrecognized generation entry {name}"
         );
         bytes = bytes.saturating_add(entry.metadata()?.len());
@@ -219,7 +219,14 @@ pub(crate) fn prune(root: &Path) -> Result<u64> {
     Ok(freed)
 }
 
-pub(crate) fn check_space(root: &Path, source_bytes: u64) -> Result<()> {
+pub(crate) fn report_cleanup(result: Result<u64>) -> u64 {
+    result.unwrap_or_else(|error| {
+        eprintln!("aicx: generation cleanup skipped: {error:#}");
+        0
+    })
+}
+
+fn estimate_space(root: &Path, source_bytes: u64) -> Result<(u64, u64)> {
     let current = resolve_hybrid_generation_dir(root);
     let prior = if current != root {
         check_path(&current)?;
@@ -233,10 +240,21 @@ pub(crate) fn check_space(root: &Path, source_bytes: u64) -> Result<()> {
         .find(|p| p.is_dir())
         .context("cannot locate index volume")?;
     let available = fs4::available_space(volume)?;
+    Ok((expected, available))
+}
+
+pub(crate) fn check_space(root: &Path, source_bytes: u64) -> Result<()> {
+    let (expected, available) = match estimate_space(root, source_bytes) {
+        Ok(values) => values,
+        Err(error) => {
+            eprintln!("aicx: index size estimate unavailable: {error:#}");
+            return Ok(());
+        }
+    };
     ensure!(
         available >= expected,
         "insufficient disk space for index: estimated {expected} bytes, available {available} bytes on {}",
-        volume.display()
+        root.display()
     );
     Ok(())
 }

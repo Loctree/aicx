@@ -741,10 +741,7 @@ fn publish_hybrid_generation(hybrid_root: &Path, generation_dir: &Path) -> Resul
     }
     // Pointer is durable. Prune is best-effort: a leftover dir is disk waste,
     // not a search-correctness failure.
-    Ok(generations::prune(hybrid_root).unwrap_or_else(|error| {
-        eprintln!("aicx: generation cleanup skipped: {error:#}");
-        0
-    }))
+    Ok(generations::report_cleanup(generations::prune(hybrid_root)))
 }
 
 fn generation_has_dense(dir: &Path) -> bool {

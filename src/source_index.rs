@@ -1129,8 +1129,10 @@ pub fn build_with_mode(
     let mut freed_bytes = if dry_run {
         0
     } else {
-        let _lock = crate::locks::acquire_exclusive(crate::locks::lance_lock_path()?)?;
-        crate::vector_index::generations::prune(&index_root)?
+        crate::vector_index::generations::report_cleanup((|| {
+            let _lock = crate::locks::acquire_exclusive(crate::locks::lance_lock_path()?)?;
+            crate::vector_index::generations::prune(&index_root)
+        })())
     };
     let sync_rules = || -> Result<_> {
         let path = aicx_home.join(".megaignore");
