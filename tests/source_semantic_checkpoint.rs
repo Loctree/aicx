@@ -1340,6 +1340,53 @@ impl Reporter for AppendBeforeParse {
     fn phase_finish(&self, _: &Phase, _: &PhaseOutcome) {}
 }
 
+/// An omitted session has no text in the publication, but its vectors were paid
+/// for. Compaction must not treat them as obsolete.
+#[test]
+fn a_session_left_out_of_a_publication_keeps_its_cached_passages() {
+    test_home::isolated_home!();
+    let _guard = SERIAL.lock().unwrap();
+    let (fixture, _server) = contract_fixture();
+    let root = &fixture.root;
+    catalog_members(root, &[1, 2]);
+    let path = root.join("00000000-0000-4000-8000-000000000001.jsonl");
+    let message = |text: String| {
+        let row = json!({"timestamp":"2026-10-01T10:10:00Z","type":"event_msg",
+            "payload":{"type":"user_message","message":text}});
+        format!("{row}\n")
+    };
+    let mut rows = std::fs::read_to_string(&path).unwrap();
+    for n in 0..90 {
+        rows.push_str(&message(format!("Point {n}: {}", "the plan ".repeat(18))));
+    }
+    std::fs::write(&path, rows).unwrap();
+    let first = aicx::source_index::build(root, &[], false, false, true).unwrap();
+    assert!(first.dense_docs > 3, "fixture must span multiple passages");
+
+    // Without the ledger there is no earlier extract to stand in.
+    std::fs::remove_file(root.join("indexed/_all/source_parse_state.v1.json")).unwrap();
+    let (moving, late) = (path.clone(), message("one late message".into()));
+    aicx::source_index::set_after_source_read_hook(Some(Arc::new(move |read: &Path| {
+        if read.file_name() == moving.file_name() {
+            let mut file = std::fs::OpenOptions::new().append(true).open(read).unwrap();
+            file.write_all(late.as_bytes()).unwrap();
+        }
+    })));
+    let partial = aicx::source_index::build(root, &[], false, true, true).unwrap();
+    aicx::source_index::set_after_source_read_hook(None);
+    assert_eq!((partial.sources_deferred, partial.lexical_docs), (1, 1));
+
+    let resumed = aicx::source_index::build(root, &[], false, false, true).unwrap();
+    assert_eq!((resumed.sources_deferred, resumed.lexical_docs), (0, 2));
+    assert!(
+        resumed.dense_embedded <= 2 && resumed.dense_reused + 2 >= first.dense_docs,
+        "embedded {} reused {} of {}",
+        resumed.dense_embedded,
+        resumed.dense_reused,
+        first.dense_docs
+    );
+}
+
 #[test]
 fn deferred_session_keeps_cached_passages_across_runs_and_append() {
     test_home::isolated_home!();
