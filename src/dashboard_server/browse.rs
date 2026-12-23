@@ -80,6 +80,7 @@ struct BrowseResponse {
     projects: Vec<String>,
     agents: Vec<String>,
     kinds: Vec<String>,
+    total: usize,
     records: Vec<BrowseRecord>,
 }
 
@@ -95,6 +96,10 @@ pub(super) struct BrowseParams {
     /// `1..=BROWSE_LIMIT_MAX`. `projects`, `agents`, `kinds` and `stats` still
     /// describe the whole corpus.
     limit: Option<usize>,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default)]
+    pub(super) catalog: bool,
 }
 
 /// Largest `?limit=` `/api/browse` honors.
@@ -140,6 +145,175 @@ struct ChunkResponse {
     bytes: u64,
 }
 
+const CATALOG_ID: usize = if usize::BITS < 53 {
+    1 << (usize::BITS - 1)
+} else {
+    (1u64 << 52) as usize
+};
+
+fn catalog_id(entry: &crate::catalog::CatalogEntry) -> usize {
+    // Stay exactly representable in JavaScript and separate from legacy row numbers.
+    let key = format!("{}\0{}", entry.agent, entry.session_id);
+    let mut bytes = [0; size_of::<usize>()];
+    bytes.copy_from_slice(&blake3::hash(key.as_bytes()).as_bytes()[..size_of::<usize>()]);
+    CATALOG_ID | (usize::from_le_bytes(bytes) & (CATALOG_ID - 1))
+}
+
+fn catalog_rows(
+    config: &super::DashboardServerConfig,
+) -> Result<Vec<(i64, crate::catalog::CatalogEntry)>> {
+    let scope = config.scope.normalized();
+    let home = &config.aicx_home;
+    let user = crate::os_user_home().unwrap_or_else(|| home.clone());
+    let ignore = crate::legacy_archive::load_repo_path_ignore(home, &user)?;
+    let mut rows = Vec::new();
+    for entry in crate::catalog::read_entries_at(home)? {
+        let project = entry.project.as_deref().unwrap_or("_unknown");
+        if !project_matches_filter(project, scope.project.as_deref())
+            || ignore.ignores_cwd(entry.cwd.as_deref())
+        {
+            continue;
+        }
+        let ts = entry
+            .source_mtime_ns
+            .map(|n| (n / 1_000_000_000) as i64)
+            .or_else(|| {
+                let date = crate::legacy_archive::expand_compact_date(entry.date.as_deref()?);
+                Some(
+                    chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d")
+                        .ok()?
+                        .and_hms_opt(0, 0, 0)?
+                        .and_utc()
+                        .timestamp(),
+                )
+            });
+        if crate::dashboard::sort_ts_matches_hours_scope(
+            ts,
+            entry.date.as_deref().unwrap_or_default(),
+            scope.hours,
+        ) {
+            rows.push((ts.unwrap_or_default(), entry));
+        }
+    }
+    Ok(rows)
+}
+
+fn catalog_page(
+    config: &super::DashboardServerConfig,
+    params: BrowseParams,
+) -> Result<BrowseResponse> {
+    use std::collections::BTreeSet;
+    let mut rows = catalog_rows(config)?;
+    let mut projects = BTreeSet::new();
+    let mut agents = BTreeSet::new();
+    let mut days = BTreeSet::new();
+    let mut stats = DashboardStats {
+        state_loaded: true,
+        index_loaded: !rows.is_empty()
+            && crate::onboarding::inspect_index(&config.aicx_home).index_exists,
+        total_files: rows.len(),
+        search_backend: "catalog-live-source".into(),
+        ..Default::default()
+    };
+    let since = params.since.as_deref().and_then(parse_relative_time);
+    rows.retain(|(ts, e)| {
+        let project = e.project.as_deref().unwrap_or("_unknown");
+        projects.insert(project.to_owned());
+        agents.insert(e.agent.clone());
+        if let Some(day) = &e.date {
+            days.insert((project.to_owned(), day.clone()));
+        }
+        stats.total_bytes = stats
+            .total_bytes
+            .saturating_add(e.source_len.unwrap_or_default());
+        project_matches_filter(project, params.project.as_deref())
+            && params
+                .agent
+                .as_ref()
+                .is_none_or(|a| a.eq_ignore_ascii_case(&e.agent))
+            && params.kind.as_ref().is_none_or(|k| k == "session")
+            && since.is_none_or(|cutoff| *ts >= cutoff)
+    });
+    stats.total_projects = projects.len();
+    stats.total_days = days.len();
+    stats.agents_detected = agents.len();
+    rows.sort_by(|(a, x), (b, y)| {
+        let order = if params.sort == "oldest" {
+            a.cmp(b)
+        } else {
+            b.cmp(a)
+        };
+        order
+            .then_with(|| x.agent.cmp(&y.agent))
+            .then_with(|| x.session_id.cmp(&y.session_id))
+    });
+    let total = rows.len();
+    let limit = params.limit.unwrap_or(50).clamp(1, BROWSE_LIMIT_MAX);
+    let records = rows
+        .into_iter()
+        .skip(params.offset)
+        .take(limit)
+        .map(|(sort_ts, e)| {
+            let id = catalog_id(&e);
+            let stamp = chrono::DateTime::from_timestamp(sort_ts, 0);
+            let date = e.date.unwrap_or_else(|| {
+                stamp
+                    .map(|s| s.date_naive().to_string())
+                    .unwrap_or_default()
+            });
+            let file_name = Path::new(&e.source_path)
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            BrowseRecord {
+                id,
+                project: e.project.unwrap_or_else(|| "_unknown".into()),
+                agent: e.agent,
+                date,
+                time: stamp.map(|s| s.time().to_string()).unwrap_or_default(),
+                kind: "session".into(),
+                file_name,
+                relative_path: e.source_path.clone(),
+                absolute_path: e.source_path,
+                bytes: e.source_len.unwrap_or_default(),
+                size_human: String::new(),
+                modified_utc: stamp.map(|s| s.to_rfc3339()).unwrap_or_default(),
+                sort_ts,
+                entry_count: None,
+                preview: String::new(),
+                session_id: e.session_id,
+                header: String::new(),
+                body: String::new(),
+                body_chars_total: 0,
+                body_truncated: true,
+            }
+        })
+        .collect();
+    Ok(BrowseResponse {
+        ok: true,
+        generated_at: Utc::now().to_rfc3339(),
+        stats,
+        assumptions: vec![],
+        projects: projects.into_iter().collect(),
+        agents: agents.into_iter().collect(),
+        kinds: vec!["session".into()],
+        total,
+        records,
+    })
+}
+
+fn browse_error(error: impl std::fmt::Display) -> Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        redacted_json(ErrorResponse {
+            ok: false,
+            error: error.to_string(),
+        }),
+    )
+        .into_response()
+}
+
 /// Browse all records with optional server-side filtering.
 pub(super) async fn get_browse(
     State(state): State<Arc<DashboardServerState>>,
@@ -158,6 +332,15 @@ pub(super) async fn get_browse(
                 .into_response();
         }
     };
+
+    if params.catalog || crate::catalog::sessions_path_for(&state.config.aicx_home).is_file() {
+        return match tokio::task::spawn_blocking(move || catalog_page(&state.config, params)).await
+        {
+            Ok(Ok(page)) => redacted_json(page).into_response(),
+            Ok(Err(e)) => browse_error(e),
+            Err(e) => browse_error(e),
+        };
+    }
 
     let snapshot = match state.snapshot.try_read() {
         Ok(snapshot) => snapshot,
@@ -208,6 +391,7 @@ pub(super) async fn get_browse(
         "oldest" => records.sort_by_key(|r| r.sort_ts),
         _ => records.sort_by_key(|b| std::cmp::Reverse(b.sort_ts)),
     }
+    let total = records.len();
     if let Some(limit) = params.limit {
         records.truncate(limit.clamp(1, BROWSE_LIMIT_MAX));
     }
@@ -216,6 +400,7 @@ pub(super) async fn get_browse(
         StatusCode::OK,
         redacted_json(BrowseResponse {
             ok: true,
+            total,
             generated_at: snapshot.payload.generated_at.clone(),
             stats: snapshot.stats.clone(),
             assumptions: snapshot.assumptions.clone(),
@@ -261,6 +446,43 @@ pub(super) async fn get_detail(
         }
     };
 
+    if params.id >= CATALOG_ID {
+        let id = params.id;
+        let result = tokio::task::spawn_blocking(move || -> Result<_> {
+            let mut rows = catalog_rows(&state.config)?
+                .into_iter()
+                .filter(|(_, e)| catalog_id(e) == id);
+            let Some((_, entry)) = rows.next() else {
+                return Ok(None);
+            };
+            anyhow::ensure!(rows.next().is_none(), "ambiguous catalog id");
+            let home = &state.config.aicx_home;
+            Ok(if super::intents::truthy(&params.full) {
+                crate::dashboard::read_catalog_conversation_full(home, &entry)
+            } else {
+                crate::dashboard::read_catalog_detail(home, &entry)
+            })
+        })
+        .await;
+        return match result {
+            Ok(Ok(Some(detail_text))) => redacted_json(DetailResponse {
+                ok: true,
+                id,
+                detail_text,
+            })
+            .into_response(),
+            Ok(Ok(None)) => (
+                StatusCode::NOT_FOUND,
+                redacted_json(ErrorResponse {
+                    ok: false,
+                    error: "Session unavailable".into(),
+                }),
+            )
+                .into_response(),
+            Ok(Err(e)) => browse_error(e),
+            Err(e) => browse_error(e),
+        };
+    }
     let snapshot = state.snapshot.read().await;
     // Record IDs are 1-based (assigned during the legacy archive scan), so look up by
     // matching the id field rather than using it as a raw array index.

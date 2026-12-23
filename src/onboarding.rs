@@ -2588,7 +2588,7 @@ pub(crate) fn index_succeeded(home: &Path) {
     }
 }
 
-fn inspect_index(home: &Path) -> OnboardingIndex {
+pub(crate) fn inspect_index(home: &Path) -> OnboardingIndex {
     let catalog_exists = crate::catalog::sessions_path_for(home).is_file();
     let hybrid_root = home.join("indexed").join("_all").join("hybrid");
     let manifest =

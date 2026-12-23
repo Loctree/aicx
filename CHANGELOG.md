@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Sessions filters the current catalog before paging, opens conversation details on demand and links an empty catalog to Setup.
+
 - Index builds check disk space, retire unused generations and report reclaimed bytes. Active builds and searches pin their generation.
 
 - Index and scheduled maintenance publish completed session reads while agents keep writing. Later changes are counted for the next pass.

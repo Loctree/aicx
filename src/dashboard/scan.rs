@@ -597,6 +597,13 @@ pub(crate) fn read_catalog_conversation_full(
     Some(turns.join("\n\n"))
 }
 
+pub(crate) fn read_catalog_detail(
+    home: &Path,
+    entry: &crate::catalog::CatalogEntry,
+) -> Option<String> {
+    read_catalog_conversation_preview(home, entry, 0).map(|note| note.detail_text)
+}
+
 fn read_catalog_conversation_preview(
     aicx_home: &Path,
     entry: &crate::catalog::CatalogEntry,
