@@ -506,21 +506,37 @@ fn local_visit(state: &DashboardServerState, request: &axum::extract::Request) -
     {
         return false;
     }
+    let bound = request.extensions().get::<super::DashboardListener>();
+    let port = bound.map_or(state.config.port, |listener| listener.0.port());
+    match loopback_name(headers, port) {
+        Some(LoopbackName::Localhost) => true,
+        Some(LoopbackName::Literal(ip)) => bound.is_none_or(|listener| listener.0.ip() == ip),
+        None => false,
+    }
+}
+
+enum LoopbackName {
+    Localhost,
+    Literal(std::net::IpAddr),
+}
+
+// Select a known name, never interpolate a request header into a launch URL.
+fn loopback_name(headers: &HeaderMap, port: u16) -> Option<LoopbackName> {
     let mut hosts = headers.get_all(header::HOST).iter();
-    let Some((name, port)) = hosts
-        .next()
-        .and_then(|v| v.to_str().ok())
-        .and_then(|host| host.rsplit_once(':'))
-    else {
-        return false;
-    };
-    hosts.next().is_none()
-        && port == state.config.port.to_string()
-        && (name.eq_ignore_ascii_case("localhost") || matches!(name, "127.0.0.1" | "[::1]"))
+    let (name, requested_port) = hosts.next()?.to_str().ok()?.rsplit_once(':')?;
+    if hosts.next().is_some() || requested_port != port.to_string() {
+        return None;
+    }
+    match name {
+        "127.0.0.1" => Some(LoopbackName::Literal(std::net::Ipv4Addr::LOCALHOST.into())),
+        "[::1]" => Some(LoopbackName::Literal(std::net::Ipv6Addr::LOCALHOST.into())),
+        _ if name.eq_ignore_ascii_case("localhost") => Some(LoopbackName::Localhost),
+        _ => None,
+    }
 }
 
 /// Only the desktop launcher receives the URL. HTTP clients receive a status.
-pub(super) async fn launch_browser(bound: super::DashboardListener) -> bool {
+pub(super) async fn launch_browser(bound: super::DashboardListener, localhost: bool) -> bool {
     if !bound.0.ip().is_loopback() || !crate::onboarding::gui_available() {
         return false;
     }
@@ -529,7 +545,7 @@ pub(super) async fn launch_browser(bound: super::DashboardListener) -> bool {
         auth::Handoff::Waiting => return true,
         auth::Handoff::Unavailable => return false,
     };
-    let url = super::exchange_url(bound.0, &code);
+    let url = super::exchange_url(bound.0, &code, localhost);
     // A foreground browser may keep xdg-open alive until the browser closes.
     // Time out only the HTTP wait. The task still reaps the child and revokes
     // an unused code on a late failure, even if the request was disconnected.
@@ -569,7 +585,8 @@ async fn handoff(state: &DashboardServerState, request: axum::extract::Request) 
         .extensions()
         .get::<super::DashboardListener>()
         .copied()
-        && launch_browser(bound).await
+        && let Some(name) = loopback_name(request.headers(), bound.0.port())
+        && launch_browser(bound, matches!(name, LoopbackName::Localhost)).await
     {
         StatusCode::ACCEPTED
     } else {
