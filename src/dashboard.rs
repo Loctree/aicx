@@ -452,6 +452,7 @@ pub fn render_server_shell_html_for(title: &str, _local_open: bool, show_survey:
             <a href='#setup/sources'>Open wizard</a>
             <button type="button" id="ctx-ob-continuity">Continue to Continuity</button>
           </div>
+          <p class="meta" id="ctx-ob-index-notice" role="status" hidden></p>
           <header class="ob-welcome">
             <button id="ctx-ob-retry" type="button">Refresh setup status</button>
             <h1 id="ctx-ob-title" tabindex="-1">Setup</h1>
