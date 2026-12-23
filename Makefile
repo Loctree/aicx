@@ -534,26 +534,3 @@ help:
 	@printf '    $(HELP_C_GREEN)%-18s$(HELP_C_RESET) %s\n' 'install' '- Contributor/local operator setup'
 	@printf '    $(HELP_C_GREEN)%-18s$(HELP_C_RESET) %s\n' 'check' '- Full local verification'
 	@printf '    $(HELP_C_GREEN)%-18s$(HELP_C_RESET) %s\n' 'release-plan' '- Review release flow before tagging'
-
-.PHONY: daily-build
-daily-build:
-	@"$(PYTHON)" tools/daily_build.py
-
-DAILY_PLIST := $(HOME)/Library/LaunchAgents/com.loctree.aicx.daily.plist
-.PHONY: install-daily uninstall-daily
-install-daily:
-	@test -n "$$LOCTREE_GPG_KEY_ID" || { echo "Set the public LOCTREE_GPG_KEY_ID"; exit 1; }
-	@mkdir -p "$(HOME)/Library/LaunchAgents" "$(HOME)/Library/Logs"
-	@set -e; file=$$(mktemp "$(DAILY_PLIST).XXXXXX"); trap 'rm -f "$$file"' EXIT; \
-	cp tools/com.loctree.aicx.daily.plist "$$file"; \
-	plutil -insert WorkingDirectory -string "$(CURDIR)" "$$file"; \
-	plutil -insert EnvironmentVariables.PATH -string "$(HOME)/.cargo/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$$file"; \
-	plutil -insert EnvironmentVariables.LOCTREE_GPG_KEY_ID -string "$$LOCTREE_GPG_KEY_ID" "$$file"; \
-	plutil -insert StandardErrorPath -string "$(HOME)/Library/Logs/aicx-daily.log" "$$file"; \
-	plutil -lint "$$file"; mv "$$file" "$(DAILY_PLIST)"
-	launchctl bootstrap gui/$$(id -u) "$(DAILY_PLIST)"
-
-uninstall-daily:
-	@if launchctl print gui/$$(id -u)/com.loctree.aicx.daily >/dev/null 2>&1; then \
-		launchctl bootout gui/$$(id -u)/com.loctree.aicx.daily || exit 1; fi
-	rm -f "$(DAILY_PLIST)"

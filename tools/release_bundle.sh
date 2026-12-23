@@ -22,13 +22,13 @@ set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
-# The daily driver runs this reviewed bundler against a pristine main checkout.
-DAILY=0
-if [[ -n "${AICX_DAILY_SOURCE:-}" ]]; then
-  DAILY=1
-  REPO_ROOT=$(cd "$AICX_DAILY_SOURCE" && pwd)
-  [[ $(launchctl managername) == Aqua ]] || { echo "Daily signing requires Aqua" >&2; exit 1; }
-fi
+PRIVATE_KEYCHAIN="${AICX_PRIVATE_KEYCHAIN:-0}"
+case "$PRIVATE_KEYCHAIN" in
+  0|1) ;;
+  *) echo "AICX_PRIVATE_KEYCHAIN must be 0 or 1" >&2; exit 1 ;;
+esac
+# Never let inherited cleanup state remove an unrelated keychain.
+TEMP_KEYCHAIN_PATH=""
 
 # Pick the newest Python ≥ 3.11 available. tomllib is stdlib only from 3.11,
 # and bash scripts don't inherit .zshrc PATH ordering, so we detect explicitly
@@ -79,6 +79,8 @@ Usage:
 
 Environment:
   KEYS / AICX_KEYS_DIR      Path to keys directory (default: ~/.keys)
+  AICX_PRIVATE_KEYCHAIN=1   Sign in Aqua using only a temporary keychain.
+                            Requires file-based notarization credentials.
   NOTARY_PROFILE            notarytool keychain profile to use
   AICX_NOTARY_PROFILE       env fallback for NOTARY_PROFILE
   TARGET                    Rust target triple (default: host triple)
@@ -219,7 +221,7 @@ PY
 
 cleanup() {
   local status=$?
-  if [[ "$DAILY" == 1 ]]; then
+  if [[ "$PRIVATE_KEYCHAIN" == 1 ]]; then
     if [[ -n "${TEMP_KEYCHAIN_PATH:-}" && -f "$TEMP_KEYCHAIN_PATH" ]]; then
       security delete-keychain "$TEMP_KEYCHAIN_PATH" || exit 1
     fi
@@ -469,6 +471,10 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   exit 1
 fi
 
+if [[ "$PRIVATE_KEYCHAIN" == 1 && "$DRY_RUN" != 1 && $(launchctl managername) != Aqua ]]; then
+  echo "Private keychain signing requires Aqua" >&2
+  exit 1
+fi
 require_cmd codesign
 require_cmd security
 require_cmd xcrun
@@ -498,13 +504,13 @@ NOTARY_ENV_FILE="$KEYS_DIR/.notary.env"
 if [[ -f "$NOTARY_ENV_FILE" ]]; then
   # Local trusted operator-owned file.
   # Keep file credentials out of Cargo and other child environments.
-  if [[ "$DAILY" == 0 ]]; then set -a; fi
+  if [[ "$PRIVATE_KEYCHAIN" == 0 ]]; then set -a; fi
   # shellcheck disable=SC1090
   source "$NOTARY_ENV_FILE"
   set +a
 fi
 
-if [[ "$DAILY" == 1 ]]; then
+if [[ "$PRIVATE_KEYCHAIN" == 1 ]]; then
   NOTARY_PROFILE_VALUE="" # No login-keychain profile or interactive fallback.
 elif [[ -z "$NOTARY_PROFILE_VALUE" && -n "${NOTARY_KEYCHAIN_PROFILE:-}" ]]; then
   NOTARY_PROFILE_VALUE="$NOTARY_KEYCHAIN_PROFILE"
@@ -549,11 +555,11 @@ echo "Cargo features:  ${FEATURES_VALUE:-<none>}"
 echo "Cleanup target:  $CLEAN_AFTER_BUILD"
 echo "Keys dir:        $KEYS_DIR"
 echo "Dist dir:        $DIST_DIR"
-if [[ "$DAILY" == 0 ]]; then echo "Signing identity:$SIGNING_IDENTITY"; fi
+if [[ "$PRIVATE_KEYCHAIN" == 0 ]]; then echo "Signing identity:$SIGNING_IDENTITY"; fi
 if [[ -n "$NOTARY_PROFILE_VALUE" ]]; then
   echo "Notary auth:     keychain profile ($NOTARY_PROFILE_VALUE)"
 elif [[ -n "${NOTARY_APPLE_ID:-}" && -n "${NOTARY_TEAM_ID:-}" && -n "${NOTARY_PASSWORD:-}" ]]; then
-  export -n NOTARY_APPLE_ID NOTARY_TEAM_ID NOTARY_PASSWORD
+  if [[ "$PRIVATE_KEYCHAIN" == 1 ]]; then export -n NOTARY_APPLE_ID NOTARY_TEAM_ID NOTARY_PASSWORD; fi
   echo "Notary auth:     KEYS/.notary.env credentials"
 else
   echo "Error: no notarization credentials found. Set NOTARY_PROFILE or provide KEYS/.notary.env." >&2
@@ -603,9 +609,13 @@ write_release_manifest "$BUNDLE_DIR/release-manifest.json" "$VERSION" "$TARGET" 
 chmod +x "$BUNDLE_DIR/install.sh"
 
 echo "[2/6] Preparing temporary signing keychain..."
-TEMP_KEYCHAIN_PATH="$DIST_DIR/${BUNDLE_BASENAME}.keychain-db"
 TEMP_KEYCHAIN_PASSWORD="$(uuidgen | tr '[:upper:]' '[:lower:]')"
-if [[ "$DAILY" == 0 ]]; then
+if [[ "$PRIVATE_KEYCHAIN" == 1 ]]; then
+  TEMP_KEYCHAIN_PATH="$DIST_DIR/$(uuidgen).keychain-db"
+else
+  TEMP_KEYCHAIN_PATH="$DIST_DIR/${BUNDLE_BASENAME}.keychain-db"
+fi
+if [[ "$PRIVATE_KEYCHAIN" == 0 ]]; then
   EXISTING_KEYCHAINS="$(security list-keychains -d user | tr -d '"' | tr '\n' ' ')"
   # Snapshot the pre-modification search list so cleanup can restore it verbatim.
   # `delete-keychain` only drops the temp entry while the keychain FILE exists; a
@@ -613,12 +623,11 @@ if [[ "$DAILY" == 0 ]]; then
   # dangling reference, which is what surfaces later as a "Keychain Not Found"
   # dialog and breaks `security unlock-keychain` for every subsequent session.
   ORIGINAL_KEYCHAIN_LIST="$EXISTING_KEYCHAINS"
-
 fi
 security create-keychain -p "$TEMP_KEYCHAIN_PASSWORD" "$TEMP_KEYCHAIN_PATH"
 security set-keychain-settings -lut 21600 "$TEMP_KEYCHAIN_PATH"
 security unlock-keychain -p "$TEMP_KEYCHAIN_PASSWORD" "$TEMP_KEYCHAIN_PATH"
-if [[ "$DAILY" == 0 ]]; then
+if [[ "$PRIVATE_KEYCHAIN" == 0 ]]; then
   # shellcheck disable=SC2086 # legacy runner expects the complete path list
   security list-keychains -d user -s "$TEMP_KEYCHAIN_PATH" $EXISTING_KEYCHAINS >/dev/null
   # Make the temp keychain the default. Under a launchd runner session
@@ -659,7 +668,7 @@ security set-key-partition-list \
 SESSION_MANAGER="$(launchctl managername 2>/dev/null || echo '<unknown>')"
 if ! security find-identity -v -p codesigning "$TEMP_KEYCHAIN_PATH" 2>/dev/null \
     | grep -qF -- "$SIGNING_IDENTITY"; then
-  if [[ "$DAILY" == 1 ]]; then
+  if [[ "$PRIVATE_KEYCHAIN" == 1 ]]; then
     echo "No codesigning identity in private keychain ($SESSION_MANAGER)" >&2
     exit 1
   fi
@@ -669,7 +678,7 @@ if ! security find-identity -v -p codesigning "$TEMP_KEYCHAIN_PATH" 2>/dev/null 
     echo "       (launchctl managername: $SESSION_MANAGER — must be: Aqua)."
     echo ""
     echo "codesign resolves a keychain identity only inside the logged-in user's"
-    echo "Aqua GUI session. Run the dragon-macos runner as a per-user LaunchAgent"
+    echo "Aqua GUI session. Run the signing runner as a per-user LaunchAgent"
     echo "bootstrapped into gui/\$(id -u) WHILE LOGGED IN — never from a system"
     echo "LaunchDaemon or a detached non-Aqua supervisor."
     echo "See docs/RELEASES.md -> 'macOS Signing Runner Session Requirement'."
@@ -681,7 +690,7 @@ if ! security find-identity -v -p codesigning "$TEMP_KEYCHAIN_PATH" 2>/dev/null 
 fi
 echo "[2b/6] Signing identity resolvable in session ($SESSION_MANAGER)."
 
-if [[ "$DAILY" == 1 ]]; then
+if [[ "$PRIVATE_KEYCHAIN" == 1 ]]; then
   # Use an unambiguous certificate hash scoped to this temporary keychain.
   SIGNING_IDENTITY=$(security find-identity -v -p codesigning "$TEMP_KEYCHAIN_PATH" |
     grep -F -- "$SIGNING_IDENTITY" | awk '{print $2}')
