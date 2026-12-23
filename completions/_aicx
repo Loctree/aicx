@@ -2419,7 +2419,7 @@ _aicx_commands() {
 'refs:List recent extract/catalog inventory under ~/.aicx/' \
 'state:Manage extraction dedup state (watermarks and hashes)' \
 'dashboard:Generate a searchable HTML dashboard from extracts/catalog, or serve it locally' \
-'reports:Browse supported workflow reports in a standalone HTML file' \
+'reports:Browse workflow reports in a standalone HTML explorer' \
 'corpus:Audit or repair derived corpus markdown' \
 'reports-extractor:Deprecated compatibility shim for \`aicx reports\`' \
 'dashboard-serve:Deprecated compatibility shim for \`aicx dashboard --serve\`' \
@@ -2950,7 +2950,7 @@ _aicx__subcmd__help_commands() {
 'refs:List recent extract/catalog inventory under ~/.aicx/' \
 'state:Manage extraction dedup state (watermarks and hashes)' \
 'dashboard:Generate a searchable HTML dashboard from extracts/catalog, or serve it locally' \
-'reports:Browse supported workflow reports in a standalone HTML file' \
+'reports:Browse workflow reports in a standalone HTML explorer' \
 'corpus:Audit or repair derived corpus markdown' \
 'reports-extractor:Deprecated compatibility shim for \`aicx reports\`' \
 'dashboard-serve:Deprecated compatibility shim for \`aicx dashboard --serve\`' \
