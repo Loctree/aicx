@@ -22,6 +22,13 @@ set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
+# The daily driver runs this reviewed bundler against a pristine main checkout.
+DAILY=0
+if [[ -n "${AICX_DAILY_SOURCE:-}" ]]; then
+  DAILY=1
+  REPO_ROOT=$(cd "$AICX_DAILY_SOURCE" && pwd)
+  [[ $(launchctl managername) == Aqua ]] || { echo "Daily signing requires Aqua" >&2; exit 1; }
+fi
 
 # Pick the newest Python ≥ 3.11 available. tomllib is stdlib only from 3.11,
 # and bash scripts don't inherit .zshrc PATH ordering, so we detect explicitly
@@ -212,6 +219,12 @@ PY
 
 cleanup() {
   local status=$?
+  if [[ "$DAILY" == 1 ]]; then
+    if [[ -n "${TEMP_KEYCHAIN_PATH:-}" && -f "$TEMP_KEYCHAIN_PATH" ]]; then
+      security delete-keychain "$TEMP_KEYCHAIN_PATH" || exit 1
+    fi
+    exit "$status"
+  fi
   # Restore the operator's original default keychain before tearing the
   # temporary one down (see the default-keychain switch in the signing path).
   if [[ -n "${ORIGINAL_DEFAULT_KEYCHAIN:-}" ]]; then
@@ -484,13 +497,16 @@ NOTARY_ENV_FILE="$KEYS_DIR/.notary.env"
 
 if [[ -f "$NOTARY_ENV_FILE" ]]; then
   # Local trusted operator-owned file.
+  # Keep file credentials out of Cargo and other child environments.
+  if [[ "$DAILY" == 0 ]]; then set -a; fi
   # shellcheck disable=SC1090
-  set -a
   source "$NOTARY_ENV_FILE"
   set +a
 fi
 
-if [[ -z "$NOTARY_PROFILE_VALUE" && -n "${NOTARY_KEYCHAIN_PROFILE:-}" ]]; then
+if [[ "$DAILY" == 1 ]]; then
+  NOTARY_PROFILE_VALUE="" # No login-keychain profile or interactive fallback.
+elif [[ -z "$NOTARY_PROFILE_VALUE" && -n "${NOTARY_KEYCHAIN_PROFILE:-}" ]]; then
   NOTARY_PROFILE_VALUE="$NOTARY_KEYCHAIN_PROFILE"
 fi
 
@@ -533,10 +549,11 @@ echo "Cargo features:  ${FEATURES_VALUE:-<none>}"
 echo "Cleanup target:  $CLEAN_AFTER_BUILD"
 echo "Keys dir:        $KEYS_DIR"
 echo "Dist dir:        $DIST_DIR"
-echo "Signing identity:$SIGNING_IDENTITY"
+if [[ "$DAILY" == 0 ]]; then echo "Signing identity:$SIGNING_IDENTITY"; fi
 if [[ -n "$NOTARY_PROFILE_VALUE" ]]; then
   echo "Notary auth:     keychain profile ($NOTARY_PROFILE_VALUE)"
 elif [[ -n "${NOTARY_APPLE_ID:-}" && -n "${NOTARY_TEAM_ID:-}" && -n "${NOTARY_PASSWORD:-}" ]]; then
+  export -n NOTARY_APPLE_ID NOTARY_TEAM_ID NOTARY_PASSWORD
   echo "Notary auth:     KEYS/.notary.env credentials"
 else
   echo "Error: no notarization credentials found. Set NOTARY_PROFILE or provide KEYS/.notary.env." >&2
@@ -588,35 +605,40 @@ chmod +x "$BUNDLE_DIR/install.sh"
 echo "[2/6] Preparing temporary signing keychain..."
 TEMP_KEYCHAIN_PATH="$DIST_DIR/${BUNDLE_BASENAME}.keychain-db"
 TEMP_KEYCHAIN_PASSWORD="$(uuidgen | tr '[:upper:]' '[:lower:]')"
-EXISTING_KEYCHAINS="$(security list-keychains -d user | tr -d '"' | tr '\n' ' ')"
-# Snapshot the pre-modification search list so cleanup can restore it verbatim.
-# `delete-keychain` only drops the temp entry while the keychain FILE exists; a
-# killed run or a wiped DIST_DIR leaves the file gone but the entry behind as a
-# dangling reference, which is what surfaces later as a "Keychain Not Found"
-# dialog and breaks `security unlock-keychain` for every subsequent session.
-ORIGINAL_KEYCHAIN_LIST="$EXISTING_KEYCHAINS"
+if [[ "$DAILY" == 0 ]]; then
+  EXISTING_KEYCHAINS="$(security list-keychains -d user | tr -d '"' | tr '\n' ' ')"
+  # Snapshot the pre-modification search list so cleanup can restore it verbatim.
+  # `delete-keychain` only drops the temp entry while the keychain FILE exists; a
+  # killed run or a wiped DIST_DIR leaves the file gone but the entry behind as a
+  # dangling reference, which is what surfaces later as a "Keychain Not Found"
+  # dialog and breaks `security unlock-keychain` for every subsequent session.
+  ORIGINAL_KEYCHAIN_LIST="$EXISTING_KEYCHAINS"
 
+fi
 security create-keychain -p "$TEMP_KEYCHAIN_PASSWORD" "$TEMP_KEYCHAIN_PATH"
 security set-keychain-settings -lut 21600 "$TEMP_KEYCHAIN_PATH"
 security unlock-keychain -p "$TEMP_KEYCHAIN_PASSWORD" "$TEMP_KEYCHAIN_PATH"
-security list-keychains -d user -s "$TEMP_KEYCHAIN_PATH" $EXISTING_KEYCHAINS >/dev/null
-# Make the temp keychain the default. Under a launchd runner session
-# (`SessionCreate=true`), codesign resolves a signing identity BY NAME from
-# the default keychain only — the search-list set above is not consulted, so
-# without this codesign reports "no identity found" even though the import
-# succeeded. `cleanup` restores the original default on exit.
-# A non-interactive runner session may have no default keychain at all
-# (`SecKeychainCopyDomainDefault user: A default keychain could not be found`),
-# which would abort under `set -e`. Tolerate the empty case; cleanup only
-# restores when a previous default actually existed.
-ORIGINAL_DEFAULT_KEYCHAIN="$(security default-keychain -d user 2>/dev/null | tr -d ' "' || true)"
-security default-keychain -d user -s "$TEMP_KEYCHAIN_PATH"
-# Also set the COMMON (dynamic/session) default — not just the `-d user` domain.
-# Under a headless LaunchDaemon runner session codesign resolves the signing
-# identity from the session default, which the user-domain set above does not
-# populate: that is why a clean import (verified: 1 valid identity) still failed
-# `[3/6]` with "no identity found" on the release runner. No-op interactively.
-security default-keychain -s "$TEMP_KEYCHAIN_PATH" 2>/dev/null || true
+if [[ "$DAILY" == 0 ]]; then
+  # shellcheck disable=SC2086 # legacy runner expects the complete path list
+  security list-keychains -d user -s "$TEMP_KEYCHAIN_PATH" $EXISTING_KEYCHAINS >/dev/null
+  # Make the temp keychain the default. Under a launchd runner session
+  # (`SessionCreate=true`), codesign resolves a signing identity BY NAME from
+  # the default keychain only — the search-list set above is not consulted, so
+  # without this codesign reports "no identity found" even though the import
+  # succeeded. `cleanup` restores the original default on exit.
+  # A non-interactive runner session may have no default keychain at all
+  # (`SecKeychainCopyDomainDefault user: A default keychain could not be found`),
+  # which would abort under `set -e`. Tolerate the empty case; cleanup only
+  # restores when a previous default actually existed.
+  ORIGINAL_DEFAULT_KEYCHAIN="$(security default-keychain -d user 2>/dev/null | tr -d ' "' || true)"
+  security default-keychain -d user -s "$TEMP_KEYCHAIN_PATH"
+  # Also set the COMMON (dynamic/session) default — not just the `-d user` domain.
+  # Under a headless LaunchDaemon runner session codesign resolves the signing
+  # identity from the session default, which the user-domain set above does not
+  # populate: that is why a clean import (verified: 1 valid identity) still failed
+  # `[3/6]` with "no identity found" on the release runner. No-op interactively.
+  security default-keychain -s "$TEMP_KEYCHAIN_PATH" 2>/dev/null || true
+fi
 security import "$CERT_P12" \
   -k "$TEMP_KEYCHAIN_PATH" \
   -P "$CERT_PASSWORD" \
@@ -637,6 +659,10 @@ security set-key-partition-list \
 SESSION_MANAGER="$(launchctl managername 2>/dev/null || echo '<unknown>')"
 if ! security find-identity -v -p codesigning "$TEMP_KEYCHAIN_PATH" 2>/dev/null \
     | grep -qF -- "$SIGNING_IDENTITY"; then
+  if [[ "$DAILY" == 1 ]]; then
+    echo "No codesigning identity in private keychain ($SESSION_MANAGER)" >&2
+    exit 1
+  fi
   {
     echo "Error: signing identity '$SIGNING_IDENTITY' imported into the temp"
     echo "       keychain but NOT resolvable for codesigning in this session"
@@ -655,6 +681,12 @@ if ! security find-identity -v -p codesigning "$TEMP_KEYCHAIN_PATH" 2>/dev/null 
 fi
 echo "[2b/6] Signing identity resolvable in session ($SESSION_MANAGER)."
 
+if [[ "$DAILY" == 1 ]]; then
+  # Use an unambiguous certificate hash scoped to this temporary keychain.
+  SIGNING_IDENTITY=$(security find-identity -v -p codesigning "$TEMP_KEYCHAIN_PATH" |
+    grep -F -- "$SIGNING_IDENTITY" | awk '{print $2}')
+  [[ "$SIGNING_IDENTITY" =~ ^[[:xdigit:]]{40}$ ]] || exit 1
+fi
 echo "[3/6] Signing release binaries..."
 for binary in "$BUNDLE_DIR/aicx" "$BUNDLE_DIR/aicx-mcp"; do
   codesign \
@@ -663,7 +695,10 @@ for binary in "$BUNDLE_DIR/aicx" "$BUNDLE_DIR/aicx-mcp"; do
     --options runtime \
     --sign "$SIGNING_IDENTITY" \
     --keychain "$TEMP_KEYCHAIN_PATH" \
-    "$binary"
+    "$binary" || {
+      echo "codesign failed using explicit keychain ($SESSION_MANAGER)" >&2
+      exit 1
+    }
   codesign --verify --verbose=2 "$binary" >/dev/null
 done
 
