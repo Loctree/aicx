@@ -684,6 +684,19 @@ pub(super) async fn handoff_page(
             return Some(sign_in_page("Checking session…", &login, CHECK_SESSION));
         }
         StatusCode::NO_CONTENT
+    } else if request
+        .headers()
+        .get("sec-fetch-site")
+        .is_some_and(|site| site == "none")
+        && !state
+            .session_secret
+            .signed_in(&state.config.auth, request.headers())
+    {
+        // A direct localhost redirect still reports "none", but Chromium can
+        // withhold the listener's Strict cookie. Let the same-origin request
+        // to handoff check it before deciding whether to launch.
+        let script = WAIT_SCRIPT.replace("/*before-wait*/", CHECK_LOCAL);
+        return Some(sign_in_page("Checking session…", LOGIN_FORM_HTML, &script));
     } else {
         handoff(state, request).await
     };
@@ -844,10 +857,28 @@ const CHECK_SESSION: &str = r#"<script>
 })();
 </script>"#;
 
+const CHECK_LOCAL: &str = r#"
+  try {
+    const local = await fetch("/api/auth/local", {
+      mode: "same-origin", credentials: "same-origin", cache: "no-store",
+      redirect: "error", signal: AbortSignal.timeout(5000)
+    });
+    if (local.status === 204) return openDashboard();
+    if (local.status !== 202) throw new Error();
+    document.querySelector("h1").textContent = "Opening AICX in your browser…";
+  } catch {
+    document.querySelector("h1").textContent = "Could not open AICX automatically. Sign in with a token.";
+    section.hidden = false;
+    return;
+  }
+"#;
+
 const WAIT_SCRIPT: &str = r#"<script>
 (async () => {
   const section = document.querySelector("section");
   if (!section.hidden) return;
+  const openDashboard = () => location.replace(location.pathname === "/" ? "/" + location.search : "/");
+  /*before-wait*/
   const timer = setTimeout(() => {
     document.querySelector("h1").textContent = "No sign-in reached this browser within 10 seconds. Sign in with a token.";
     section.hidden = false;
@@ -858,7 +889,7 @@ const WAIT_SCRIPT: &str = r#"<script>
       const session = await fetch("/api/auth/session", { credentials: "same-origin", cache: "no-store" });
       if (session.ok) {
         clearTimeout(timer);
-        location.replace(location.pathname === "/" ? "/" + location.search : "/");
+        openDashboard();
         return;
       }
     } catch { /* Keep waiting until the deadline. */ }
