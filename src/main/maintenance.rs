@@ -36,6 +36,8 @@ struct MaintainReport {
     index_lexical_docs: Option<usize>,
     index_unchanged: Option<bool>,
     sources_deferred: Option<usize>,
+    pending_count_known: bool,
+    pending_census_ms: u64,
     freed_bytes: u64,
     wall_ms: u64,
 }
@@ -82,6 +84,8 @@ fn maintain(scheduled: bool, json: bool) -> Result<()> {
                     index_lexical_docs: None,
                     index_unchanged: None,
                     sources_deferred: None,
+                    pending_count_known: false,
+                    pending_census_ms: 0,
                     freed_bytes: 0,
                     wall_ms: started.elapsed().as_millis() as u64,
                 },
@@ -131,6 +135,8 @@ fn maintain(scheduled: bool, json: bool) -> Result<()> {
             index_lexical_docs: Some(index.lexical_docs),
             index_unchanged: Some(index.unchanged),
             sources_deferred: Some(index.sources_deferred),
+            pending_count_known: index.pending_count_known,
+            pending_census_ms: index.pending_census_ms,
             freed_bytes: index.freed_bytes,
             wall_ms,
         },
@@ -143,7 +149,11 @@ fn maintain(scheduled: bool, json: bool) -> Result<()> {
             } else {
                 ""
             },
-            index.sources_deferred,
+            if index.pending_count_known {
+                index.sources_deferred.to_string()
+            } else {
+                format!("unknown(min={})", index.sources_deferred)
+            },
             index.freed_bytes,
         ),
     )

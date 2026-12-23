@@ -726,6 +726,8 @@ pub(crate) fn prime_live_delta_cache_for_tests(
     });
 }
 
+pub const INDEX_CENSUS_HOURS: u64 = 48;
+
 pub(crate) fn live_delta_uncached(
     home: &Path,
     user_home: &Path,

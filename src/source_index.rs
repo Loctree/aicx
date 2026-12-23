@@ -207,6 +207,9 @@ pub struct SourceIndexReport {
     pub sources_skipped: usize,
     /// Sources whose bytes changed during this build.
     pub sources_deferred: usize,
+    /// False means sources_deferred is only a lower bound.
+    pub pending_count_known: bool,
+    pub pending_census_ms: u64,
     pub freed_bytes: u64,
     /// Deferred sources published from the previous complete extract.
     ///
@@ -1268,6 +1271,8 @@ pub fn build_with_mode(
             sources_reused: 0,
             sources_skipped: 0,
             sources_deferred: 0,
+            pending_count_known: true,
+            pending_census_ms: 0,
             freed_bytes,
             sources_carried_forward: 0,
             raw_frames: 0,
@@ -1655,6 +1660,9 @@ pub fn build_with_mode(
         &repo_path_ignore_fingerprint,
     );
     let mut pending = deferred.clone();
+    let mut pending_count_known = true;
+    let mut pending_census_ms = 0;
+    let mut publication_lock = None;
     let check_contract = || -> Result<()> {
         let current = current_source_manifest()?;
         anyhow::ensure!(
@@ -1692,13 +1700,6 @@ pub fn build_with_mode(
         Duration::from_secs(15),
     );
     let publication: Result<_> = (|| {
-        let _lance_lock = if dry_run {
-            None
-        } else {
-            Some(crate::locks::acquire_exclusive(
-                crate::locks::lance_lock_path()?,
-            )?)
-        };
         if dry_run {
             return Ok((
                 None,
@@ -1724,41 +1725,65 @@ pub fn build_with_mode(
                 let checked = (|| -> Result<()> {
                     // This immutable candidate describes completed reads. A later
                     // append invalidates reuse on the next pass, never this read.
-                    let live = crate::catalog::read_entries_at(aicx_home)?;
-                    anyhow::ensure!(
-                        live.iter()
-                            .all(|e| e.schema == crate::catalog::CATALOG_SCHEMA),
-                        "unsupported catalog schema"
-                    );
-                    let mut rows: BTreeMap<_, _> = live
-                        .iter()
-                        .map(|e| (session_state_key(&e.agent, &e.session_id), e))
-                        .collect();
-                    let mut fresh_layout = ScopeLayoutProbe::default();
-                    for (entry, observed) in selected.iter().zip(&source_snapshot) {
-                        let key = session_state_key(&entry.agent, &entry.session_id);
-                        let moved = next_state.sessions.get(&key).is_some_and(|r| {
-                            r.scope_environment
-                                != fresh_layout.fingerprint(r.cwd.as_deref(), &r.scope_paths)
-                        });
-                        if rows.remove(&key) != Some(entry)
-                            || moved
-                            || source_observation(entry, &source_allow) != *observed
-                        {
-                            pending.insert(key);
+                    let started = Instant::now();
+                    let live = crate::catalog::read_entries_at(aicx_home);
+                    if let Ok(rows) = &live {
+                        anyhow::ensure!(
+                            rows.iter()
+                                .all(|e| e.schema == crate::catalog::CATALOG_SCHEMA),
+                            "unsupported catalog schema"
+                        );
+                    }
+                    let census = (|| -> Result<()> {
+                        let live = live?;
+                        let mut rows: BTreeMap<_, _> = live
+                            .iter()
+                            .map(|e| (session_state_key(&e.agent, &e.session_id), e))
+                            .collect();
+                        let mut fresh_layout = ScopeLayoutProbe::default();
+                        for (entry, observed) in selected.iter().zip(&source_snapshot) {
+                            let key = session_state_key(&entry.agent, &entry.session_id);
+                            let moved = next_state.sessions.get(&key).is_some_and(|r| {
+                                r.scope_environment
+                                    != fresh_layout.fingerprint(r.cwd.as_deref(), &r.scope_paths)
+                            });
+                            if rows.remove(&key) != Some(entry)
+                                || moved
+                                || source_observation(entry, &source_allow) != *observed
+                            {
+                                pending.insert(key);
+                            }
                         }
+                        pending.extend(rows.into_keys());
+                        // Only the scheduled admission window can bring new rows
+                        // into the next pass. Cold history needs a full census.
+                        let cutoff = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .saturating_sub(Duration::from_secs(
+                                crate::catalog::INDEX_CENSUS_HOURS * 3600,
+                            ));
+                        let delta = crate::catalog::live_delta_uncached(
+                            aicx_home,
+                            &crate::source_path::discovery_home()
+                                .unwrap_or_else(|| user_home.clone()),
+                            cutoff.as_nanos(),
+                        )?;
+                        for entry in delta.unadmitted {
+                            if source_allow.resolve_file(&entry.source_path).is_ok() {
+                                pending.insert(session_state_key(&entry.agent, &entry.session_id));
+                            }
+                        }
+                        Ok(())
+                    })();
+                    pending_census_ms = started.elapsed().as_millis() as u64;
+                    if let Err(error) = census {
+                        pending_count_known = false;
+                        eprintln!(
+                            "aicx: pending count unknown (at least {}): {error:#}",
+                            pending.len()
+                        );
                     }
-                    pending.extend(rows.into_keys());
-                    for entry in crate::catalog::live_delta_uncached(
-                        aicx_home,
-                        &crate::source_path::discovery_home().unwrap_or_else(|| user_home.clone()),
-                        0,
-                    )?
-                    .unadmitted
-                    {
-                        pending.insert(session_state_key(&entry.agent, &entry.session_id));
-                    }
-                    check_contract()?;
                     let mut receipt = coverage_receipt.clone();
                     for key in &deferred {
                         if !carried.contains(key) {
@@ -1797,11 +1822,16 @@ pub fn build_with_mode(
                         &generation.join(COVERAGE_RECEIPT),
                         &serde_json::to_vec(&receipt)?,
                     )?;
-                    Ok(())
+                    // Hold through the pointer rename and ledger write. A
+                    // competing publication during discovery must still win.
+                    publication_lock = Some(crate::locks::acquire_exclusive(
+                        crate::locks::lance_lock_path()?,
+                    )?);
+                    check_contract()
                 })();
                 match &checked {
                     Ok(()) => {
-                        phase.finish_ok("source snapshot validated");
+                        phase.finish_ok(format!("source snapshot validated pending_count_known={pending_count_known} pending_census_ms={pending_census_ms}"));
                     }
                     Err(error) => {
                         phase.finish_err(error, None);
@@ -1835,7 +1865,9 @@ pub fn build_with_mode(
         // Compaction is an optimization. Only an admitted complete run
         // can prove that omitted checkpoint rows are obsolete; a partial
         // run retains both previous and newly appended embedding work.
-        if pending.is_empty()
+        // Later appends and discovery hints do not omit any checkpoint
+        // rows from this verified read. Only actual deferrals do.
+        if deferred.is_empty()
             && let Some(payload) = semantic_payload.as_ref()
             && let Err(error) = payload.compact(&chunks)
         {
@@ -1856,6 +1888,7 @@ pub fn build_with_mode(
             manifest.dense_kind,
         ))
     })();
+    drop(publication_lock);
     publish_hb.stop();
     let (manifest_path, dense_docs, dense_kind) = match publication {
         Ok(published) => published,
@@ -1890,6 +1923,8 @@ pub fn build_with_mode(
         sources_reused,
         sources_skipped,
         sources_deferred: pending.len(),
+        pending_count_known,
+        pending_census_ms,
         freed_bytes,
         sources_carried_forward: carried.len(),
         raw_frames,

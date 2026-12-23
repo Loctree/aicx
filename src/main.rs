@@ -8337,7 +8337,7 @@ impl SemanticFallbackNotice {
 /// per-frame cards or embedding NDJSON intermediates.
 /// Hot window for the census `aicx index` runs before parsing. Mirrors the
 /// wizard's refresh screen so both entry points admit the same sessions.
-const INDEX_CENSUS_HOURS: u64 = 48;
+const INDEX_CENSUS_HOURS: u64 = aicx::catalog::INDEX_CENSUS_HOURS;
 
 /// `aicx index` is the one rebuild command. Before parsing it refreshes the
 /// session census itself (a missing catalog gets the full first census), so
@@ -8452,7 +8452,11 @@ fn run_index(
             report.sources_parsed,
             report.sources_reused,
             report.sources_skipped,
-            report.sources_deferred,
+            if report.pending_count_known {
+                report.sources_deferred.to_string()
+            } else {
+                format!("unknown(min={})", report.sources_deferred)
+            },
             report.sources_carried_forward,
             report.freed_bytes
         );
