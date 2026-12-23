@@ -32,21 +32,28 @@ aicx search --deep 'routing strzałek taby'
 file per session under `~/.aicx/extracts/`. Without that flag, source logs and
 the published index remain the content owners.
 
-During indexing, agent logs may continue to grow. Sources that change while
-being read or prepared for publication are reported as `deferred` and omitted
-from that generation; stable sessions can still publish. Deferred sources have
-no successful parse receipt and are retried by the next `aicx index`. A partial
-generation remains stale rather than claiming that the entire live corpus is
-current. Completed dense passage checkpoints remain reusable on retry. If
-another source changes while a generation is being built, admission retries
-with that source deferred, up to three attempts without repeating parsing or
-embedding. If no stable signal sources remain, CURRENT is preserved.
+### Publication and reader lifetime
 
-Changes to the catalog, checkout privacy rules, or repository scope layout
-still refuse publication and preserve the previous CURRENT. Repeated late
-source changes may also prevent publication; the error identifies source drift
-separately from policy changes. Switching to `--semantic` does not repair either
-condition.
+Index and scheduled maintenance publish the source versions they verified.
+A change during a read defers that session. An earlier extract can stand in
+when its checksum, policy and repository scope still match. A truncated final
+record is excluded and the complete prefix marked partial after one quiet
+minute or a matching observation in the previous publication. A later append
+invalidates that evidence. An unreadable source is reported as skipped.
+
+A change after the read is counted for the next run. If discovery fails during
+the final census, `pending_count_known` is false and `sources_deferred` is a
+lower bound. The census runs before the publication lock. A competing writer,
+a damaged pointer, unsupported schema or changed privacy rules still block
+publication. With no usable documents, CURRENT stays in place.
+
+Each search pins the generation before opening its manifest. If cleanup wins
+that race, the reader follows the new CURRENT. The lexical adapter holds a
+shared lock and coverage keeps a separate lease through the last receipt read.
+Dashboard and MCP search handlers return result data. Neither server stores
+the adapter or lease in its session state, so leaving a client connected does
+not retain old generations. Cleanup requires an exclusive lock and retries
+busy generations on subsequent passes.
 
 ## Human utterances
 
