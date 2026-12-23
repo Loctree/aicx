@@ -208,9 +208,49 @@ pub(crate) fn prune(root: &Path) -> Result<u64> {
     if !dirs.try_exists()? {
         return Ok(0);
     }
+    let entries = fs::read_dir(&dirs)?
+        .map(|entry| entry.map(|e| e.path()))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let mut reserve = None;
+    if !root.join("CURRENT").try_exists()? {
+        // Keep a recoverable publication until the replacement is durable.
+        // Never elect a build in progress as the sole recovery copy.
+        for dir in &entries {
+            if dir.is_symlink()
+                || !dir
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(generated)
+                || !dir.is_dir()
+            {
+                continue;
+            }
+            let lock = lock_file(dir)?;
+            if lock.try_lock().is_err() {
+                continue;
+            }
+            inspect(dir, false)?;
+            let manifest = dir.join("manifest.json");
+            if !manifest.try_exists()? || !dir.join("tantivy_lex/meta.json").try_exists()? {
+                continue;
+            }
+            let published = aicx_retrieve::Manifest::read_from_path(&manifest)?;
+            published.validate_against(&published)?;
+            if published.dense_count > 0 && !super::generation_has_dense(dir) {
+                continue;
+            }
+            reserve = reserve.max(Some((published.build_completed_at, dir.clone())));
+        }
+    }
     let mut freed = 0u64;
-    for entry in fs::read_dir(dirs)? {
-        let dir = entry?.path();
+    for dir in entries {
+        if reserve.as_ref().is_some_and(|(_, saved)| saved == &dir) {
+            eprintln!(
+                "aicx: CURRENT missing, keeping recovery generation {}",
+                dir.display()
+            );
+            continue;
+        }
         match remove(root, &dir) {
             Ok(bytes) => freed = freed.saturating_add(bytes),
             Err(error) => eprintln!("aicx: generation kept {}: {error:#}", dir.display()),
