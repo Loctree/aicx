@@ -97,6 +97,22 @@ fn code_in(text: &str) -> Option<String> {
     Some(rest.chars().take_while(char::is_ascii_hexdigit).collect())
 }
 
+/// Free at this moment. A server that loses it is started again.
+fn free_port(host: &str) -> u16 {
+    let listener = TcpListener::bind((host, 0)).expect("free port");
+    listener.local_addr().unwrap().port()
+}
+
+/// The server prints this once it owns the port. A successful connection is
+/// weaker evidence: something else may answer there.
+const LISTENING: &str = "aicx HTTP service running";
+
+fn lost_the_port(log: &str) -> bool {
+    ["48", "98", "10048"]
+        .iter()
+        .any(|code| log.contains(&format!("(os error {code})")))
+}
+
 struct Server {
     child: Child,
     host: &'static str,
@@ -110,19 +126,12 @@ impl Server {
     }
 
     /// `Err` carries the output of a server that never listened.
-    fn start_with(home: &Home, adjust: impl Fn(&mut Command)) -> Result<Self, String> {
+    fn start_with(home: &Home, adjust: fn(&mut Command)) -> Result<Self, String> {
         Self::start_on(home, "127.0.0.1", adjust)
     }
 
-    fn start_on(
-        home: &Home,
-        host: &'static str,
-        adjust: impl Fn(&mut Command),
-    ) -> Result<Self, String> {
-        let port = TcpListener::bind((host, 0))
-            .and_then(|listener| listener.local_addr())
-            .unwrap()
-            .port();
+    fn start_on(home: &Home, host: &'static str, adjust: fn(&mut Command)) -> Result<Self, String> {
+        let port = free_port(host);
         let log = home.0.join("server.log");
         let output = fs::File::create(&log).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_aicx-mcp"));
@@ -151,11 +160,15 @@ impl Server {
         adjust(&mut command);
         let mut child = command.spawn().expect("start aicx-mcp");
         let deadline = Instant::now() + Duration::from_secs(60);
-        while TcpStream::connect((host, port)).is_err() {
+        while !fs::read_to_string(&log).unwrap().contains(LISTENING) {
             if child.try_wait().unwrap().is_some() || Instant::now() > deadline {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(fs::read_to_string(&log).unwrap());
+                let log = fs::read_to_string(&log).unwrap();
+                if lost_the_port(&log) {
+                    return Self::start_on(home, host, adjust);
+                }
+                return Err(log);
             }
             std::thread::sleep(Duration::from_millis(25));
         }
@@ -441,6 +454,276 @@ fn an_opener_that_does_not_return_does_not_block_sign_in() {
     assert!(begun.elapsed() < Duration::from_secs(12));
 }
 
+/// The address of the link the opener received, without the code.
+fn link_authority(launch: &str) -> &str {
+    let link = launch.split_once("http://").unwrap().1;
+    link.split_once("/auth/exchange?code=").unwrap().0
+}
+
+/// Another process may hold a lock on the directory or on the lock file. An
+/// existing token must start the server anyway, soon, and nothing may be
+/// repaired or created without the lock.
+#[test]
+fn a_held_lock_does_not_stop_an_existing_token() {
+    let secret = "ab".repeat(32);
+    let hold = |path: PathBuf| {
+        let file = fs::File::open(path).unwrap();
+        file.lock().unwrap();
+        file
+    };
+    let timed = |home: &Home| {
+        let begun = Instant::now();
+        let server = Server::start_with(home, |_| {});
+        (server, begun.elapsed())
+    };
+    for stored in [Some(secret.as_str()), Some("damaged"), None] {
+        let home = Home::new();
+        home.write(".credentials.lock", "", 0o600);
+        if let Some(content) = stored {
+            home.write("session-secret", content, 0o600);
+        }
+        let _lock = hold(home.aicx().join(".credentials.lock"));
+        let _directory = hold(home.aicx());
+        let (server, waited) = timed(&home);
+        let server = server.unwrap_or_else(|log| panic!("{stored:?}: {log}"));
+        // About 2 s for the locks. The rest is room for a busy machine.
+        assert!(waited < Duration::from_secs(5), "{stored:?}: {waited:?}");
+        assert_eq!(server.bearer("/api/status"), 200, "{stored:?}");
+        assert_ne!(server.bearer("/mcp"), 401, "{stored:?}");
+        let login = server.login();
+        let cookie = login.cookie().expect("sign-in").to_string();
+        assert!(server.opens_data(&cookie), "{stored:?}");
+        let now = fs::read_to_string(home.aicx().join("session-secret")).ok();
+        assert_eq!(now.as_deref(), stored, "changed without the lock");
+        let temporary = server.log().contains("process-only key");
+        assert_eq!(temporary, stored != Some(&secret), "{stored:?}");
+        drop(server);
+        // A valid key was really used: the session outlives the process.
+        let again = Server::start(&home);
+        assert_eq!(again.opens_data(&cookie), !temporary, "{stored:?}");
+    }
+
+    // Without a token there is nothing safe to do. Fail soon and say where.
+    let home = Home::new();
+    fs::remove_file(home.aicx().join("auth-token")).unwrap();
+    home.write(".credentials.lock", "", 0o600);
+    let lock = hold(home.aicx().join(".credentials.lock"));
+    let (server, waited) = timed(&home);
+    let log = server.err().expect("started without a token");
+    assert!(waited < Duration::from_secs(5), "{waited:?}");
+    assert!(log.contains(".credentials.lock"), "{log}");
+    assert!(!home.aicx().join("auth-token").exists());
+    drop(lock);
+    // A lock on the directory alone, which other accounts can take, is no
+    // obstacle even to a first start.
+    let _directory = hold(home.aicx());
+    Server::start(&home);
+    assert!(home.aicx().join("auth-token").exists());
+}
+
+#[test]
+fn a_symlink_is_never_used_as_the_lock() {
+    for token in [true, false] {
+        let home = Home::new();
+        let target = home.0.join("target");
+        symlink(&target, home.aicx().join(".credentials.lock")).unwrap();
+        if !token {
+            fs::remove_file(home.aicx().join("auth-token")).unwrap();
+        }
+        let server = Server::start_with(&home, |_| {});
+        assert!(!target.exists(), "created a file through the symlink");
+        assert!(!home.aicx().join("session-secret").exists());
+        match server {
+            Ok(server) => {
+                assert!(token, "created a token without the lock");
+                assert_eq!(server.bearer("/api/status"), 200);
+            }
+            Err(log) => {
+                assert!(!token, "{log}");
+                assert!(log.contains(".credentials.lock"), "{log}");
+                assert!(!home.aicx().join("auth-token").exists());
+            }
+        }
+    }
+}
+
+/// `xdg-open` may run the browser in the foreground. The link must outlive the
+/// wait for the opener, and only a real failure may revoke it.
+#[test]
+fn a_slow_opener_keeps_its_link_until_it_fails() {
+    let home = Home::new();
+    home.opener("sleep 15");
+    let server = Server::start(&home);
+    let page = server.visit("/");
+    std::thread::sleep(Duration::from_secs(1));
+    let signed_in = server.redeem(&home.code());
+    assert!(
+        signed_in.cookie().is_some(),
+        "the opened tab got a dead link"
+    );
+    assert!(page.0.contains(WAITING_PAGE), "a browser did open");
+
+    let home = Home::new();
+    home.opener("sleep 5; exit 1");
+    let server = Server::start(&home);
+    assert_eq!(server.visit("/api/auth/local").status(), 202);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while server.visit("/api/auth/local").status() != 503 {
+        assert!(Instant::now() < deadline, "the late failure went unnoticed");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(
+        server.redeem(&home.code()).cookie().is_none(),
+        "not revoked"
+    );
+    assert_eq!(home.launches().len(), 1);
+    // The opener names its record after its own process id. An exited child
+    // keeps that id until the server collects it.
+    let record = fs::read_dir(home.0.join("launches")).unwrap().next();
+    let pid = record.unwrap().unwrap().path();
+    let pid = pid.file_stem().unwrap().to_str().unwrap().parse().unwrap();
+    // SAFETY: signal 0 only asks whether the process id is in use.
+    let gone = unsafe { libc::kill(pid, 0) } == -1;
+    assert!(gone, "the finished opener was not collected");
+}
+
+/// A link on another site must not open tabs here, and must not ask a
+/// signed-in visitor to sign in.
+#[test]
+fn a_visit_from_another_site_launches_only_after_a_click() {
+    let home = Home::new();
+    let server = Server::start(&home);
+    let login = server.login();
+    let cookie = login.cookie().unwrap();
+    let mut script = String::new();
+    for path in ["/", "/auth"] {
+        for site in ["cross-site", "same-site"] {
+            let from = format!("{}Sec-Fetch-Site: {site}\r\n", server.host());
+            let page = server.send("GET", path, &from, "");
+            page.assert_empty_handed(site);
+            assert_eq!(page.status(), 200);
+            // The dashboard shell recovers from a 401 by asking for a launch.
+            assert!(!page.0.contains("/api/auth/local"), "{path} {site}");
+            for part in [
+                "Open AICX in this browser",
+                "<form action=\"/auth\" method=\"get\">",
+                "id=\"login-token\"",
+            ] {
+                assert!(page.0.contains(part), "{path} {site}: no {part}");
+            }
+            assert_eq!(page.header("x-frame-options"), Some("DENY"));
+            script = page.0.split("<script>").last().unwrap().to_string();
+
+            let session = format!("{from}Cookie: {cookie}\r\n");
+            let visit = server.send("GET", path, &session, "");
+            visit.assert_empty_handed("signed-in visit");
+            if path == "/" {
+                assert_eq!(visit.status(), 200);
+                assert!(!visit.0.contains("login-token"), "{site}: asks to sign in");
+            } else {
+                assert_eq!(visit.header("location"), Some("/"));
+            }
+        }
+    }
+    assert!(home.launches().is_empty(), "opened without a click");
+    let click = format!("{}Sec-Fetch-Site: same-origin\r\n", server.host());
+    let page = server.send("GET", "/auth?", &click, "");
+    assert!(page.0.contains(WAITING_PAGE));
+    assert_eq!(home.launches().len(), 1, "the button starts the hand-off");
+
+    // Strict cookies are missing on the first request, so the page asks once.
+    let script = script.split("</script>").next().unwrap();
+    let output = node(&format!(
+        r#"const run = async answer => {{
+            const calls = [], gone = [], section = {{ hidden: true }}, h1 = {{}};
+            const document = {{ querySelector: q => q === 'section' ? section : h1 }};
+            const location = {{ replace: to => gone.push(to) }};
+            const fetch = async url => {{ calls.push(url); return answer(); }};
+            {script}
+            await new Promise(resolve => setTimeout(resolve, 50));
+            console.log(`${{calls}} -> ${{gone}}, form: ${{!section.hidden}}`);
+        }};
+        (async () => {{
+            await run(() => ({{ status: 204 }}));
+            await run(() => ({{ status: 401 }}));
+            await run(() => {{ throw new TypeError('blocked'); }});
+        }})();"#
+    ));
+    if let Some(output) = output {
+        assert_eq!(
+            output,
+            "/api/auth/session -> /, form: false\n\
+             /api/auth/session -> , form: true\n\
+             /api/auth/session -> , form: true\n"
+        );
+    }
+}
+
+/// The waiting tab signs in only when the link has a name it can share cookies
+/// with, and a request header must never reach the link.
+#[test]
+fn the_link_uses_a_known_loopback_name() {
+    for host in ["127.0.0.1", "::1"] {
+        if TcpListener::bind((host, 0)).is_err() {
+            eprintln!("[skip] this machine has no {host}");
+            continue;
+        }
+        for name in ["", "localhost", "LocalHost"] {
+            let home = Home::new();
+            let server = Server::start_on(&home, host, |_| {}).unwrap();
+            let literal = server.authority();
+            let localhost = format!("localhost:{}", server.port);
+            let port = server.port;
+            let other = if host == "::1" { "127.0.0.1" } else { "[::1]" };
+            for foreign in [
+                format!("{other}:{port}"),
+                format!("localhost.example.org:{port}"),
+                format!("localhost:{port}/x:{port}"),
+                format!("user@localhost:{port}"),
+            ] {
+                let reply = server.send(
+                    "GET",
+                    "/api/auth/local",
+                    &format!("Host: {foreign}\r\n"),
+                    "",
+                );
+                assert_ne!(reply.status(), 202, "{foreign}");
+            }
+            assert!(home.launches().is_empty());
+            let opened = if name.is_empty() {
+                literal.clone()
+            } else {
+                format!("{name}:{port}")
+            };
+            let headers = format!("Host: {opened}\r\n");
+            let reply = server.send("GET", "/api/auth/local", &headers, "");
+            assert_eq!(reply.status(), 202, "{opened}");
+            let launch = home.launches().join("");
+            let link = link_authority(&launch);
+            if name.is_empty() {
+                assert_eq!(link, literal);
+            } else {
+                assert!(link == localhost || link == literal, "{opened}: {link}");
+            }
+            let path = format!("/auth/exchange?code={}", home.code());
+            let signed_in = server.send("GET", &path, &format!("Host: {link}\r\n"), "");
+            assert!(server.opens_data(signed_in.cookie().expect(&opened)));
+        }
+    }
+}
+
+/// `None` when this machine has no Node. Hosted CI must have it.
+fn node(script: &str) -> Option<String> {
+    let Ok(output) = Command::new("node").arg("-e").arg(script).output() else {
+        assert!(std::env::var_os("GITHUB_ACTIONS").is_none(), "CI has node");
+        eprintln!("[skip] page script: `node` not on PATH");
+        return None;
+    };
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{errors}");
+    Some(String::from_utf8(output.stdout).unwrap())
+}
+
 /// The waiting page, run in Node on a virtual clock.
 #[test]
 fn waiting_page_continues_by_itself_or_shows_the_form_after_ten_seconds() {
@@ -468,17 +751,12 @@ fn waiting_page_continues_by_itself_or_shows_the_form_after_ten_seconds() {
         }};
         (async () => {{ await run(1200); await run(Infinity); }})();"#
     );
-    let Ok(output) = Command::new("node").arg("-e").arg(harness).output() else {
-        assert!(std::env::var_os("GITHUB_ACTIONS").is_none(), "CI has node");
-        eprintln!("[skip] waiting page test: `node` not on PATH");
-        return;
-    };
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        "gone: / at 1500, form: null, reason: false\ngone: null, form: 10000, reason: true\n",
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    if let Some(output) = node(&harness) {
+        assert_eq!(
+            output,
+            "gone: / at 1500, form: null, reason: false\ngone: null, form: 10000, reason: true\n"
+        );
+    }
 }
 
 /// Every token file 0.17.5 could read must survive the upgrade untouched.
