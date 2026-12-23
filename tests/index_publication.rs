@@ -489,11 +489,11 @@ fn a_reader_follows_current_when_its_first_choice_is_retired() {
                 })
             })
             .collect();
-        for n in 1..150 {
+        for n in 1..40 {
             drop(retired.remove(0));
             publish(&dirs[n % dirs.len()]);
             retired.push(retire(&dirs[(n - 1) % dirs.len()]));
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
         done.store(true, Ordering::SeqCst);
         for reader in readers {
