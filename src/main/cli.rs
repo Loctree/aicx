@@ -1662,7 +1662,7 @@ pub(crate) enum Commands {
     #[command(hide = true)]
     Dashboard(#[command(flatten)] DashboardArgs),
 
-    /// Browse supported workflow reports in a standalone HTML file.
+    /// Browse workflow reports in a standalone HTML explorer.
     #[command(hide = true)]
     Reports(#[command(flatten)] ReportsArgs),
 
