@@ -3,9 +3,8 @@
 #![cfg(feature = "app")]
 
 //! Integration test for `doctor --prune-empty-bodies --apply` quarantine
-//! pathway. Closes audit gap H-1 (P2): the production
-//! `apply_empty_body_quarantine` path had no dedicated integration test
-//! verifying the rename-not-delete contract from outside the crate.
+//! pathway. Verify from outside the crate that the command moves files
+//! into quarantine instead of deleting them.
 //!
 //! Contract under test:
 //! - empty-body chunk + sidecar are moved (renamed) into the recoverable

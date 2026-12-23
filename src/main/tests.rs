@@ -3565,12 +3565,8 @@ fn test_dedup_keyed_per_canonical_repo() {
     );
 }
 
-/// PR #8 review regression guard (chatgpt-codex-connector P1):
-/// under `--full-rescan` the in-memory dedup state must be shared
-/// across all segments of the same canonical repo, not recreated
-/// per segment. Before the fix in this commit, two segments of the
-/// same repo carrying the same logical entry both survived dedup,
-/// regressing full_rescan to segment-local behavior.
+/// Full rescans must share deduplication state across segments for the
+/// same repository, matching incremental scans.
 #[test]
 fn test_full_rescan_dedups_across_segments_within_same_repo() {
     // Same content, same timestamp, same agent — both entries

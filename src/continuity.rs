@@ -1,4 +1,4 @@
-//! Continuity pack — the multi-agent session-resume surface (P1).
+//! Continuity pack — the multi-agent session-resume surface.
 //!
 //! `aicx continuity show|write` renders one deterministic markdown pack per
 //! project bucket + time window: open work (NOW), what each peer agent did

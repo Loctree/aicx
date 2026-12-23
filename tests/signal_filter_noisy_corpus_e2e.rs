@@ -187,7 +187,7 @@ fn noisy_corpus_reduces_frames_at_least_5x() {
     );
     assert!(
         reduction >= 5.0,
-        "mission expects ≥5× reduction on noisy corpus; got {reduction:.2}x (raw={raw} signal={signal}) report={report}"
+        "expected ≥5× reduction on noisy corpus; got {reduction:.2}x (raw={raw} signal={signal}) report={report}"
     );
 
     let search = run_aicx(

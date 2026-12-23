@@ -59,7 +59,7 @@ fn index_path_collapses_slashes_to_underscores() {
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
 #[test]
 fn partition_incremental_files_keeps_only_unembedded_and_fresh() {
-    // G-3 partition logic on a synthetic corpus. The committed
+    // Partition logic on a synthetic corpus. The committed
     // baseline knows about ids `a` and `b`; chunk `c` is brand new.
     // `a` is older than cutoff AND committed -> skip; `b` is newer
     // than cutoff but already committed -> skip (crash-recovery
@@ -187,7 +187,7 @@ fn partition_incremental_files_reembeds_missing_id_with_old_mtime() {
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
 #[test]
 fn copy_committed_body_into_streams_data_rows_only() {
-    // G-3 incremental seed: existing committed index has 5 data rows
+    // Incremental seed: existing committed index has 5 data rows
     // plus a header. The seed helper must write exactly those 5 rows
     // into the tmp writer (header dropped because the caller writes a
     // fresh placeholder of its own).
@@ -291,7 +291,7 @@ fn incremental_round_trip_appends_only_new_rows() {
         }
     }
 
-    // 3. Truthful header rewrite (D-2 contract) + atomic rename
+    // 3. Truthful header rewrite + atomic rename
     //    onto the canonical target.
     let truthful = IndexHeader {
         entry_count: 8,

@@ -108,9 +108,8 @@ pub fn semantic_segments(entries: &[TimelineEntry]) -> Vec<SemanticSegment> {
 /// Same as [`semantic_segments`] but emits per-session cumulative
 /// entry-processed counts to `progress`, so callers can pin a
 /// `Heartbeat` floor to real work done (rather than ticking blind).
-/// Pass-4 follow-up: the segment phase moved AHEAD of dedup, so for
-/// large corpora the progress bar needs a real denominator to stay
-/// honest.
+/// Segmentation precedes deduplication, so the progress denominator must
+/// include duplicate entries.
 pub fn semantic_segments_with_progress(
     entries: &[TimelineEntry],
     progress: impl FnMut(usize),

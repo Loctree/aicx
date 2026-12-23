@@ -2,7 +2,7 @@
 // `loctree-consumer` profile (`--no-default-features`).
 #![cfg(feature = "app")]
 
-//! Mixed-workstream fail-closed surface (cut A+B).
+//! Mixed-workstream fail-closed surface.
 //!
 //! Real-shaped Codex rollout: the session baseline (`session_meta` + every
 //! `turn_context`) stays in repo `olive`, but one whole turn window runs its

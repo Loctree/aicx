@@ -1152,15 +1152,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    // Replaces the legacy `test_state_path_is_under_store` which asserted
-    // `path.contains(".aicx")` — a literal-pattern relic from before
-    // `$AICX_HOME` override existed. Under any pinned `AICX_HOME` (e.g.
-    // the operator's `AICX_HOME=/Users/user/aicx`) that asserted
-    // false-positive failed silently as a "baseline failure". Pass-4
-    // op-agent + operator agreed to refuse that anti-pattern: the
-    // contract is "state path lives under base dir, named state.json"
-    // — env resolution and `mkdir` are tested separately in
-    // `src/store.rs::tests`.
+    // A configured home may have any name. Only the base and filename matter.
     #[test]
     fn test_state_path_for_lives_under_home_and_named_state_json() {
         let home = PathBuf::from("/tmp/test-aicx-state");

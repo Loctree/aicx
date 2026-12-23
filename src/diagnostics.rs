@@ -851,7 +851,7 @@ mod tests {
     #[test]
     fn summary_aggregates_per_extractor() {
         let _serial = serial_guard();
-        // G-4 stores diagnostics in a process-global `Mutex<DiagnosticsState>`.
+        // The module stores diagnostics in a process-global `Mutex<DiagnosticsState>`.
         // Other tests can call production paths (extract_*_file) that record
         // into this same global. To make this test deterministic under
         // parallel `cargo test`, hold the lock for the entire test body and

@@ -25,7 +25,7 @@ pub use cloud::{
     CloudEmbeddingConfig, DEFAULT_CLOUD_DIMENSION, DEFAULT_CLOUD_EMBED_BATCH, DEFAULT_TIMEOUT_SECS,
 };
 
-/// Maximum input byte length any embedder backend will accept (D-9). Inputs
+/// Maximum input byte length any embedder backend will accept. Inputs
 /// over this size short-circuit with a structured error before the embedder
 /// touches the tokenizer, HTTP body, or local context. 32 KiB is large
 /// enough for any sane prefix slice yet small enough to keep cloud POSTs

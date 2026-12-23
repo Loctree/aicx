@@ -77,6 +77,7 @@ IP_OCTETS = re.compile(r"\b100(?:u8)?,\s*(6[4-9]|[7-9]\d|1[01]\d|12[0-7]),\s*(\d
 RUN = re.compile(r"\b[a-z]{2,12}-\d{6}-(\d{6})-(\d{5})\b")
 INTERNAL = re.compile(
     r"\b(?:w\d+-[tr]?\d+|[a-z]-p\d+-\d+|round [iv]+ / oś|lanes? [1-5](?:[-–][1-5])?\b|"
+    r"(?:pre-|post-)[a-z]-\d+\b|(?:[dg]-\d+|e\.\d+):\s|area e\.\d+\b|aud-\d+\b|"
     r"pre-[bc][1-7]\b|c\d+x\s+(?:owns|rewires|convergence)|c\d+h\s+(?:intake|compact-recall)|"
     r"l\d{2}\s*\([bcd]\)|audit item \d+ / |[abcdf]-?\d+:\s+(?:the|bug|disabled|re-apply)\b|"
     r"fleet\s+cuts?|embarg[o]\b|live\s+case\b|signed:\s*(?:claude|codex|gemini)\b|"
