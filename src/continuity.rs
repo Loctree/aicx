@@ -116,7 +116,7 @@ pub struct IndexHealthLine {
     pub note: Option<String>,
 }
 
-/// Collect the continuity pack for one window. Source order is the doctrine:
+/// Collect the continuity pack for one window. Sources are read in this order:
 /// live parse (intents live window) → census fingerprints → index status.
 /// No embedder involvement anywhere on this path.
 ///
@@ -2352,7 +2352,7 @@ mod tests {
 
     use aicx_parser::engine::{RefusalReason, ScopeStatus};
 
-    /// Finding (P1-05): a session mixed only by a proven conflict or by a
+    /// A session mixed only by a proven conflict or by a
     /// scope `.aicxignore` hid has at most one visible cwd. The refusal was
     /// rebuilt from cwds alone, so it no longer read as mixed, and the
     /// `expect` on it panicked the whole command.

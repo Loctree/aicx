@@ -2243,7 +2243,7 @@ mod tests {
         );
     }
 
-    /// Finding (P2-03): the session join let `MixedCandidate` outrank
+    /// The session join let `MixedCandidate` outrank
     /// `Unattributed`, so an ordinary branch switch in one checkout erased a
     /// window whose evidence this host could not place — and handed the
     /// session the one status that no longer refuses attribution.
@@ -2536,7 +2536,7 @@ mod tests {
             vec![None, Some(fleet_str.as_str()), None],
             "the resolved repo identity rides the non-canonical field"
         );
-        // Finding (P2-02): every recorded cwd is `olive`, so a session verdict
+        // Every recorded cwd is `olive`, so a session verdict
         // read from `cwd` alone called this one checkout with no drift.
         assert_eq!(
             model.scope_status(),
@@ -2769,7 +2769,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "private operator fixture; run explicitly for C2 performance proof"]
+    #[ignore = "requires an external performance fixture"]
     fn private_large_rollout_stays_below_two_seconds_and_stable() {
         let path = Path::new(
             "/Users/user/.codex/sessions/2026/04/10/rollout-2026-04-10T17-42-48-fade4d2d-0000-7000-8000-37cf7ec7a51d.jsonl",

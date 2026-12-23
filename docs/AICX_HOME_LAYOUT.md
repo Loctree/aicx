@@ -1,14 +1,14 @@
 # AICX home layout
 
 `AICX_HOME` defaults to `~/.aicx`. The runtime root is resolved by
-`src/aicx_home.rs` and contains compact identity metadata, optional readable
+`src/aicx_home.rs` and contains compact identity metadata, cached readable
 extracts, derived indexes, and operator state.
 
 ```text
 $AICX_HOME/
   catalog/
     sessions.jsonl
-  extracts/                         # optional whole-session cache
+  extracts/                         # whole-session cache
   indexed/
     _all/
       hybrid/
@@ -42,7 +42,7 @@ $AICX_HOME/
 ## `.aicxignore`
 
 `$AICX_HOME/.aicxignore` lists checkout paths that must not enter search
-memory. `~/Repozytoria/moje_prywatne` covers that directory and every
+memory. `~/projects/excluded` covers that directory and every
 nested repo under it. Absolute paths work the same way.
 
 The catalog still records the session. Multi-root sessions already split
@@ -56,7 +56,7 @@ retrieval stop instead of admitting unfiltered content.
 
 ```
 # ~/.aicx/.aicxignore
-~/Repozytoria/moje_prywatne
+~/projects/excluded
 /data/example/excluded
 ```
 
@@ -123,13 +123,13 @@ Inspect drift without rewriting: `aicx catalog status` (see
 ## Extract cache
 
 `aicx extract` renders one readable session on request.
-`aicx index --cache-extracts` may cache those renderings under `extracts/`.
+`aicx index` caches session extracts under `extracts/` for incremental reuse.
 Deleting the cache does not delete source truth.
 
 ## Search generations
 
-`indexed/_all/hybrid/CURRENT` names the published generation. Tantivy is the
-default query path. Dense mmap is optional and read only for `--deep`.
+`indexed/_all/hybrid/CURRENT` names the published generation. AICX combines
+Tantivy results with semantic matches when this generation includes vectors.
 
 After the `CURRENT` pointer flips, superseded complete
 `generations/<id>/` directories are deleted, leaving the live generation and

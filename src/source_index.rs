@@ -230,7 +230,7 @@ pub struct SourceIndexReport {
     pub signal_frames: usize,
     pub filtered_frames: usize,
     pub extracts_written: usize,
-    /// Documents this run materialized with the card.v3 distill block
+    /// Documents this run materialized with the card.v3 distill block.
     /// Reused cached extracts stay v2 until re-parsed, so this is
     /// the incremental coverage delta, not the corpus total.
     #[serde(default)]
@@ -2711,7 +2711,7 @@ fn merge_context_spans(
 }
 
 /// One parsed catalog source: the signal timeline plus, when the source went
-/// through the full session parser, the card.v3 distillate materialization
+/// through the full session parser, the card.v3 distillate materialization.
 /// Signal-only fast paths (vibecrafted transcripts, oversized codex
 /// rollouts) carry no model, so they stay v2-coverage — reported, not faked.
 struct ParsedCatalogSource {
@@ -4563,7 +4563,7 @@ fn fingerprint_snapshot(
     // Per-source live size+mtime is the change detector. Catalog-embedded
     // fingerprints lag until rebuild; hashing LIVE stats means an append to
     // an existing JSONL moves the generation digest without inventing a new
-    // session id (audit P0: source-CHANGE incremental, not only session-ADD).
+    // session id even when the session count stays constant.
     for (entry, (resolved, fingerprint)) in entries.iter().zip(observations) {
         hasher.update(entry.agent.as_bytes());
         hasher.update([0]);
@@ -6883,7 +6883,7 @@ mod tests {
         );
         assert_eq!(message_frames[0].cwd.as_deref(), Some("/sessions/olive"));
     }
-    /// Finding (P1-01/02): the scope verdicts stored in the parse ledger are
+    /// The scope verdicts stored in the parse ledger are
     /// resolved against the local filesystem, but the ledger fingerprinted
     /// the scope report's cwds — AFTER reduction — and the generation
     /// short-circuit never consulted it at all. A tool workdir its baseline

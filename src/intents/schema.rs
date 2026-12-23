@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-// ── Export envelope (P0 temporal contract) ───────────────────────
+// ── Export envelope (timestamp contract) ───────────────────────
 
 /// Earliest/latest source-message timestamps covered by an export, RFC3339.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1627,7 +1627,7 @@ mod tests {
         assert_eq!(line.source_role, "user");
         assert_eq!(line.entry_type, "decision");
         assert_eq!(line.session_id, "s1");
-        // P0 temporal: absolute source timestamp + extraction stamp, explicit
+        // absolute source timestamp + extraction stamp, explicit
         // partial marker
         assert_eq!(line.timestamp.as_deref(), Some("2026-06-09T20:41:00Z"));
         assert!(!line.timestamp_partial);
@@ -1646,7 +1646,10 @@ mod tests {
         let claims = extract_claims(&sources, "2026-06-09T21:00:00Z");
         let lines = extract_user_intent_lines(&sources, "2026-06-09T21:00:00Z");
         assert_eq!(claims.len(), 1, "completion text is an audit target");
-        assert!(lines.is_empty(), "agent text must never enter the intent pipeline");
+        assert!(
+            lines.is_empty(),
+            "agent text must never enter human attribution"
+        );
     }
 
     #[test]
@@ -1663,7 +1666,7 @@ mod tests {
 
     #[test]
     fn claims_carry_absolute_time_and_mark_partial_explicitly() {
-        // P0 temporal: a claim must carry the absolute source timestamp (with
+        // a claim must carry the absolute source timestamp (with
         // year) AND the extraction timestamp; a missing source time is marked
         // partial — never silently presented as full temporal truth.
         let mut with_time = mk_source("assistant", "fixed the parser", "a1");
@@ -1857,7 +1860,7 @@ mod tests {
 
     #[test]
     fn classify_claim_matches_word_boundaries_not_substrings() {
-        // P2-12: substring matching produced false positives; token-boundary
+        // Substring matching produced false positives; token-boundary
         // matching must not see a marker inside a larger word.
         assert_eq!(classify_claim("the spec is incomplete"), None);
         assert_eq!(classify_claim("abandoned the approach"), None);
@@ -1906,7 +1909,7 @@ mod tests {
 
     #[test]
     fn green_claim_is_high_risk_applause() {
-        // P2-14: "all green" is the classic applause verdict without evidence.
+        // "all green" is the classic applause verdict without evidence.
         assert!(ClaimType::Green.is_high_risk());
         assert!(ClaimType::ReadyToPush.is_high_risk());
         assert!(!ClaimType::Fixed.is_high_risk());
@@ -1931,7 +1934,7 @@ mod tests {
 
     #[test]
     fn claim_ids_are_deterministic_and_content_scoped() {
-        // P2-02: claim-<sid>-<i> collided across separate extract_claims calls;
+        // Claim-<sid>-<i> collided across separate extract_claims calls;
         // the content hash disambiguates while staying deterministic.
         let a = vec![mk_source("assistant", "fixed the parser", "a1")];
         let b = vec![mk_source("assistant", "fixed the linter", "a1")];
@@ -1958,7 +1961,7 @@ mod tests {
 
     #[test]
     fn clarify_breaks_severity_ties_deterministically_by_claim_id() {
-        // P3-10: >cap fractures of the same severity must yield a stable,
+        // >cap fractures of the same severity must yield a stable,
         // input-order-independent selection (secondary sort key: claim_id).
         let mk = |id: &str| ContractFracture {
             claim_id: id.to_string(),
@@ -1994,7 +1997,7 @@ mod tests {
 
     #[test]
     fn artifact_evidence_redacts_home_prefix_in_excerpt() {
-        // P2-03: absolute paths under the user's home must not leak the local
+        // Absolute paths under the user's home must not leak the local
         // username into exported excerpts. Uses the real home dir (read-only,
         // no env mutation) with a path that is guaranteed not to exist.
         let home = dirs::home_dir().expect("home dir resolvable in tests");
@@ -2026,7 +2029,7 @@ mod tests {
 
     #[test]
     fn empty_inputs_yield_empty_outputs() {
-        // P3-14 edge: empty pipelines stay empty, no panics, no manufactured
+        // Empty pipelines stay empty, no panics, no manufactured
         // records.
         assert!(extract_claims(&[], "2026-06-09T21:00:00Z").is_empty());
         assert!(generate_clarify(&[], 5).is_empty());

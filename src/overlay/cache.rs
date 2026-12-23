@@ -3767,7 +3767,7 @@ mod tests {
             subsequent
                 .iter()
                 .all(|entry| entry.evidence_event_id == "ev1:new-c6"),
-            "retired C6 claims must not reappear on a later normal build"
+            "retired projection claims must not reappear on a later normal build"
         );
     }
 

@@ -2633,19 +2633,8 @@ pub(crate) fn count_corpus_buckets(store_root: &Path) -> Result<usize> {
 /// Scan top-level corpus buckets and return only the **suspicious** ones —
 /// folder names that fail [`is_valid_repo_bucket_name`] / [`is_valid_repo_project_slug`].
 ///
-/// The validator is intentionally permissive (case-preserving CamelCase,
-/// dot-prefix `.aicx`/`.github`/`.scripts`, underscore-prefix `_internal`)
-/// after the 2026-05-12 relax. What remains "suspicious" is real
-/// extractor-bug evidence: template-placeholder leaks (`${RELEASE_REPO}`,
-/// `<owner>`, `{target_owner}`), and mid-segment shell-metacharacter /
-/// newline / quote garbage (`loctree.git\ncd`,
-/// `vc-skills.git\"><span`).
-///
-/// Pre-2026-05-12 the validator also rejected CamelCase orgs and
-/// dot-prefixed names, which on 2026-05-09 mass-quarantined ~89k
-/// legitimate chunks across `LibraxisAI/`, `vetcoders/`, `Loctree/`,
-/// and other org buckets. Relaxing the validator (not adding
-/// canonicalization magic) was the correct response.
+/// Preserve case and leading dots or underscores. Report template placeholders,
+/// embedded shell punctuation, newlines and invalid path components.
 pub(crate) fn scan_corpus_buckets(store_root: &Path) -> Result<Vec<String>> {
     let mut suspicious = Vec::new();
     if !store_root.exists() {

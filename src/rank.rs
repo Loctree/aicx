@@ -1641,7 +1641,7 @@ Some boilerplate text.
 
     [14:30:00] user: Decision: rewrite auth middleware for compliance
     [14:31:00] user: Outcome: P0=0, P1=0, P2=0, Score: 100/100
-    [14:32:00] user: Deploy to olivecare.ai complete
+    [14:32:00] user: Deploy to depot.invalid complete
     [14:33:00] user: Release v0.8.16 tagged
 "#;
         let score = score_chunk_content(content);

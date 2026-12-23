@@ -3,7 +3,7 @@
 //!
 //! Supports shapes from AICX legacy Antigravity and Gemini session exports without
 //! filesystem discovery. Whole-file roots and nested logical units (messages, parts,
-//! thoughts, tool calls) are modeled explicitly per C0A taxonomy and C4 contract.
+//! thoughts, tool calls) are modeled explicitly by the frame taxonomy.
 //! Raw accounting stays honest: physical units reflect framing (1 for WholeDocument,
 //! 1-per-line for JsonLines); logical ordinals are post-physical with parent links.
 //!

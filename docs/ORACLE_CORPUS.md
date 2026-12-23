@@ -1,20 +1,9 @@
-# AICX Oracle Corpus Contract
+# Verifying search and intent results
 
-AICX is source-first. Raw agent logs own session content; the catalog owns
-session identity and project attribution. Every search, steer, intent, BM25,
-Lance, or embedding surface is a derived view that must be rebuildable from
-those sources plus the compact catalog.
-
-## Layers
-
-- Layer 0 source logs: Claude, Codex, Gemini, Junie, Codescribe, and other
-  local transcript sources. These are raw evidence.
-- Layer 1 catalog and optional extracts: compact identity metadata under
-  `$HOME/.aicx/catalog/` and, when requested, one readable whole-session file
-  under `$HOME/.aicx/extracts/`.
-- Derived views: filesystem fuzzy search, steering metadata indexes, BM25,
-  Lance, native embeddings, and external rust-memex semantic indexes. These are
-  accelerators, not sources of truth.
+The original provider logs contain the session content. The catalog records
+session identity and project attribution. AICX caches readable extracts for
+incremental use and publishes an index for text and semantic search.
+Use the original session to verify a claim from any of these derived views.
 
 ## Operator Surfaces
 

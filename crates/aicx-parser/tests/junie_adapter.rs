@@ -86,7 +86,7 @@ use aicx_parser::engine::{
 use junie::JunieAdapter;
 
 #[test]
-fn junie_routes_human_and_tool_frames_through_the_taxonomy_throne() {
+fn junie_routes_human_and_tool_frames_through_the_taxonomy_classifier() {
     let source = include_str!("../src/adapters/junie.rs");
 
     assert!(source.contains("use crate::engine::frames"));

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Vibecrafted prepare-commit-msg hook.
+# Prepare commit trailers.
 #
 # Fills the mechanical provenance trailers so an agent never has to reconstruct
 # them by hand. commit-msg runs this again after the editor: plain `git commit`
@@ -21,7 +21,7 @@
 # Toggle for the optional session_pid trailer, highest precedence first:
 #   VC_SESSION_PID=0|1                     (one commit)
 #   git config vetcoders.sessionPid false  (repo, then global)
-#   default: enabled
+#   default: enabled only with aicx.sessionTrailers=true
 
 set -euo pipefail
 
@@ -65,28 +65,13 @@ session_agent="$agent"
 case "$agent" in
     cursor-agent) session_agent=cursor ;;
     gemini-antigravity) session_agent=gemini ;;
-        copilot-cli|github-copilot|github-copilot-cli) session_agent=copilot ;;
+    copilot-cli|github-copilot|github-copilot-cli) session_agent=copilot ;;
     pi|oh-my-pi) session_agent=omp ;;
     antigravity|antigravity-cli) session_agent=agy ;;
 esac
 
-# Humans keep a human address. Mirrors the commit-msg human lane exactly; if the
-# two ever disagree, this hook writes a trailer the validator then rejects.
-human_agents='jan|iga'
-authored_by=""
-authored_by_human=""
-if [[ "$agent" =~ ^(${human_agents})$ ]] || [ "$runtime_lane" = "manual" ]; then
-    authored_by_human=1
-    case "$agent" in
-        iga) authored_by="iga <hello@vetcoders.io>" ;;
-        jan) authored_by="jan <void@div0.space>" ;;
-        # Human runtime lane under an agent name: the address is not derivable,
-        # so leave whatever the author wrote for commit-msg to judge.
-        *) authored_by="" ;;
-    esac
-else
-    authored_by="${agent} <agents@vetcoders.io>"
-fi
+source "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)/author.sh"
+configure_commit_author "$agent" "$runtime_lane"
 
 # session_id identifies a TRANSCRIPT, not a process. Two live processes resuming
 # one session share it legitimately; use session_pid to tell them apart.
@@ -98,7 +83,10 @@ fi
 session_raw=""
 session_source=""
 session_rejected=""
-if [ -n "$authored_by_human" ]; then
+if [ "$session_trailers" != true ]; then
+    # Public commits should not disclose the shell or transcript identity.
+    :
+elif [ -n "$authored_by_human" ]; then
     if [ -n "${ATUIN_SESSION:-}" ]; then
         session_raw="$ATUIN_SESSION"
         session_source="ATUIN_SESSION"
@@ -195,16 +183,16 @@ session_raw="$(printf '%s' "$session_raw" | tr -d '[:space:]')"
 
 session_id=""
 # Junie ids are the session directory minus the "session-" prefix
-# (src/sessions.rs): 260408-214715-abcd, not a UUID. Other lanes stay UUID-only.
+# (src/sessions.rs): 200101-120000-demo, not a UUID. Other lanes stay UUID-only.
 junie_session_re='^[0-9]{6}(-[A-Za-z0-9]+)+$'
 # Gemini keeps the sessionId string from the transcript JSON. The e2e fixture
-# is session-gemini-marble-l1-coverage; other saved ids are short tokens.
+# is session-gemini-example; other saved ids are short tokens.
 gemini_session_re='^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
 # Kimi main lane is the bare session uuid. A subagent lane is
 # <uuid>:<agentId> (src/sessions.rs discover_kimi_sessions).
 kimi_session_re='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}:[A-Za-z0-9._+-]+$'
 # Codex discovery keeps session_meta.payload.id as written, including
-# non-UUID fixtures such as fa82a601-codex.
+# non-UUID fixtures such as sample-codex.
 codex_session_re='^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'
 if [ -z "$session_rejected" ] && printf '%s' "$session_raw" | grep -Eq '^[0-9a-fA-F]{32}$'; then
     session_id="$(printf '%s' "$session_raw" \
@@ -248,7 +236,7 @@ session_pid_enabled() {
         0|off|false|no|disabled) return 1 ;;
     esac
     # git config resolves repo-local before global, so one setting covers both
-    # "this repo only" and "the whole fleet on this machine".
+    # this repository and the current user’s defaults.
     # Git accepts TRUE/FALSE/yes/no/on/off/0/1. --bool normalizes them.
     case "$(git config --bool --get vetcoders.sessionPid 2>/dev/null || true)" in
         false) return 1 ;;
@@ -262,7 +250,7 @@ session_pid_enabled() {
 # parsed value in place made VC_SESSION_PID=0 a no-op on amend.
 session_pid=""
 drop_pid=0
-if ! session_pid_enabled; then
+if [ "$session_trailers" != true ] || ! session_pid_enabled; then
     drop_pid=1
 elif [ -z "$authored_by_human" ]; then
     case "$agent" in
@@ -349,6 +337,7 @@ apply_trailers() {
     # so a later exit of this hook does not remove an unrelated file.
     trap 'rm -f "$tmp"' EXIT
     awk \
+        -v session_trailers="$session_trailers" \
         -v authored_by="$authored_by" \
         -v session_id="$session_id" \
         -v time_value="$time_value" \
@@ -546,6 +535,11 @@ apply_trailers() {
             else if (session_pid != "") spid = session_pid
             if (time_value != "") tm = time_value
             if (runtime != "") rt = runtime
+            if (session_trailers != "true") {
+                sid = ""
+                spid = ""
+                rt = ""
+            }
 
             body_end = end
             while (body_end >= 1 && is_blank(lines[body_end])) body_end--
@@ -631,7 +625,7 @@ if [ -n "$session_rejected" ]; then
                 "$session_source" >&2
         fi
     fi
-elif [ -z "$session_id" ]; then
+elif [ "$session_trailers" = true ] && [ -z "$session_id" ]; then
     printf 'prepare-commit-msg: session identity not measurable; not inventing one.\n' >&2
     if [ -n "$authored_by_human" ]; then
         printf '  Human lane reads ATUIN_SESSION only.\n' >&2

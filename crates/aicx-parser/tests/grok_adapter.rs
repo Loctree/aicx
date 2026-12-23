@@ -30,7 +30,7 @@ fn grok_adapter_api_call_graph_enforces_explicit_source_handle() {
 }
 
 #[test]
-fn grok_adapter_imports_taxonomy_throne() {
+fn grok_adapter_imports_taxonomy_classifier() {
     let src = include_str!("../src/adapters/grok.rs");
     assert!(
         src.contains("engine::frames"),
@@ -65,7 +65,7 @@ fn grok_adapter_has_no_private_speech_taxonomy() {
 }
 
 #[test]
-fn grok_user_turns_only_from_throne_classify() {
+fn grok_user_turns_only_from_classifier_classify() {
     let src = include_str!("../src/adapters/grok.rs");
     assert!(
         src.contains("classified.turn_kind"),

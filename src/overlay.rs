@@ -7,8 +7,8 @@
 //!
 //! Primary feed: durable catalog sessions → typed intent records
 //! (`aicx catalog rebuild`, then `aicx intents` / in-process extraction).
-//! Residual C6 `canonical-projection-v1` fixtures remain a **fallback**
-//! only (golden/legacy fixtures). The C6 write mill is retired
+//! Legacy `canonical-projection-v1` fixtures remain a **fallback**
+//! only (golden/legacy fixtures). The projection writer is retired
 //! (`write_canonical_projection_at` fails closed). There is no palette
 //! command named "canonical ingest".
 //!
@@ -61,11 +61,11 @@ pub const FEED_SOURCE_CATALOG: &str = "catalog-v1";
 pub const FEED_SOURCE_RESIDUAL_C6: &str = "residual-c6";
 
 /// Fail-closed operator message when neither catalog intents nor residual
-/// C6 fixtures can supply claims for the target repo identity.
+/// projection fixtures can supply claims for the target repo identity.
 /// Must never name a phantom palette command (e.g. "canonical ingest").
 pub const MISSING_C6_PROJECTION_HINT: &str = "overlay feed is empty for this repo under the AICX home \
-    (no catalog typed intents matched identity, and residual C6 \
-    canonical-projection-v1 fixtures are absent — mill retired: \
+    (no catalog typed intents matched identity, and legacy \
+    canonical-projection-v1 fixtures are absent — writer retired: \
     write_canonical_projection_at fails closed). \
     Live path: `aicx catalog rebuild` then `aicx intents -p <owner/repo>`, \
     then re-run `aicx overlay --repo <path>`. \
@@ -247,7 +247,7 @@ pub struct OverlayBuildStats {
     pub feed_cache_hit: bool,
 }
 
-/// Normalized claim seed for the side-index (catalog intents or residual C6).
+/// Normalized claim seed for the side-index (catalog intents or legacy projections).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct OverlayFeedItem {
     evidence_event_id: String,
@@ -440,7 +440,7 @@ pub fn build_overlay(options: &OverlayOptions) -> Result<(OverlayDocument, Overl
     Ok((output, stats))
 }
 
-/// Primary: catalog typed intents. Fallback: residual C6 projection fixtures.
+/// Primary: catalog typed intents. Fallback: legacy projection fixtures.
 fn load_overlay_feed(
     aicx_home: &Path,
     repo_id: &str,
@@ -587,7 +587,7 @@ fn intent_record_to_feed_item(record: &IntentRecord) -> Option<OverlayFeedItem> 
 fn frozen_intent_evidence_ref(record: &IntentRecord) -> String {
     // Stable, content-addressed evidence id for catalog-era claims.
     // Binds session + durable source path + claim text so re-extraction of the
-    // same intent retains identity without depending on C6 event ids.
+    // same intent retains identity without depending on projection event ids.
     let material = [
         record.session_id.as_str(),
         record.source_chunk.as_str(),
@@ -754,12 +754,12 @@ fn discover_projection_roots(
         return Ok(());
     }
     let mut children = read_dir_rebuilt_under_base(base, &open_root)
-        .with_context(|| format!("read legacy C6 archive directory {}", open_root.display()))?
+        .with_context(|| format!("read legacy archive directory {}", open_root.display()))?
         .collect::<std::io::Result<Vec<_>>>()?;
     children.sort_by_key(|entry| entry.file_name());
     if children.len() > 10_000 {
         bail!(
-            "legacy C6 archive directory exceeds bounded scan: {}",
+            "legacy archive directory exceeds bounded scan: {}",
             open_root.display()
         );
     }
@@ -781,11 +781,11 @@ fn overlay_project_identity_matches(card_project: &str, repo_id: &str) -> bool {
 
 fn combined_store_revision(revisions: &BTreeSet<String>) -> Result<String> {
     if revisions.is_empty() {
-        bail!("legacy C6 archive manifests did not expose store_revision");
+        bail!("legacy archive manifests did not expose store_revision");
     }
     if revisions.len() != 1 {
         bail!(
-            "target repo spans {} distinct legacy C6 revisions under residual projections; \
+            "target repo spans {} distinct legacy revisions under residual projections; \
              refuse to synthesize a downstream revision (canonical mill is retired — \
              do not expect a palette 'rebuild projection' command). Isolate one \
              store_revision fixture set or wait for extract-era overlay feed wiring.",
@@ -1197,7 +1197,7 @@ fn retire_absent_residual_claims(index: &mut SideIndex, feed: &[OverlayFeedItem]
                 .map(|thesis| claim_key(&item.evidence_event_id, thesis))
         })
         .collect();
-    // Explicit C6 rebuild historically prunes absent residual claims. Preserve
+    // Explicit projection rebuild historically prunes absent residual claims. Preserve
     // that behavior without erasing inactive catalog identity registrations.
     index.entries.retain(|entry| {
         entry.evidence_event_id.starts_with("intent1:")
@@ -1997,11 +1997,11 @@ mod tests {
         );
         assert!(
             hint.contains("aicx ingest"),
-            "must disambiguate operator-md ingest from C6 projection"
+            "must disambiguate operator-md ingest from legacy projection"
         );
         assert!(
             hint.contains("retired") || hint.contains("mill retired"),
-            "must state that the C6 write mill is retired"
+            "must state that the projection writer is retired"
         );
     }
 
@@ -2139,7 +2139,7 @@ mod tests {
         )
         .unwrap();
 
-        // No C6 under home — if the emitter still requires residual projection,
+        // No projection under home — if the emitter still requires residual projection,
         // this build must fail closed. Catalog feed is the only source.
         assert!(!home.join("store").exists());
         assert!(!home.join("canonical-projection-v1").exists());
@@ -2181,7 +2181,7 @@ mod tests {
             "every attribution/ref must carry frozen intent1 evidence_ref; entries={:?} unresolved={:?}",
             doc.entries, doc.unresolved_attributions
         );
-        // Residual C6 still not required / not created.
+        // No legacy store or projection is created.
         assert!(!home.join("store").exists());
         if std::env::var_os("AICX_OVERLAY_TEST_ROOT").is_none() {
             let _ = fs::remove_dir_all(root);

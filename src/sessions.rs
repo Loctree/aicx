@@ -5,7 +5,7 @@
 //! remembering session ids. This is the data core behind the `aicx sessions
 //! list` / `aicx session show` CLI surface.
 //!
-//! P0 temporal discipline (vc-intents MASTER): every [`SessionInfo`] carries
+//! Timestamp contract: every [`SessionInfo`] carries
 //! ABSOLUTE time — `started_at` / `updated_at` are full `DateTime<Utc>`
 //! (RFC3339 / ISO-8601 with offset on serialize), never a bare `HH:MM:SS`. When
 //! a session exposes no parseable timestamp the record says so explicitly via

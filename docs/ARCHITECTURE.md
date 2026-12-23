@@ -8,7 +8,7 @@ flowchart LR
   CATALOG --> PARSER[Parser adapters]
   PARSER --> FILTER[Signal filter]
   FILTER --> LEX[Tantivy lexical generation]
-  FILTER --> EXTRACTS[Optional whole-session extracts]
+  FILTER --> EXTRACTS[Cached whole-session extracts]
   LEX --> CURRENT[_all CURRENT]
   CURRENT --> SEARCH[Lexical + recency search]
   CURRENT --> DEEP[Optional dense mmap rerank]
@@ -21,13 +21,10 @@ flowchart LR
 - **Live source roots** own session content.
 - **Catalog** owns session identity, topical project attribution, canonical
   source path, and live fingerprint.
-- **Extract cache** is optional readable duplication, one file per session.
+- **Extract cache** stores readable session content for incremental reuse.
 - **CURRENT generation** is a derived, atomically published search view.
 - **Legacy archive** is read/recovery-only for old card trees and projection
   stages.
-
-The removed card mill is not an authority boundary and cannot be re-grown by a
-production command.
 
 ## Main modules
 
@@ -132,12 +129,12 @@ that owner is `aicx_home`.
 
 ## Runtime interfaces
 
-CLI and MCP share project resolution and typed retrieval outcomes. The wizard's
-Rebuild screen shells:
+CLI and MCP share project resolution and typed retrieval outcomes.
+To rebuild the catalog and update the index manually, run
 
-```text
+```bash
 aicx catalog rebuild
-aicx index --cache-extracts
+aicx index
 ```
 
 `index status` is bounded. When no catalog/CURRENT exists it returns `missing`

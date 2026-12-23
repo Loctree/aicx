@@ -348,7 +348,7 @@ fn write_plain_wrapper_rollout(root: &Path, olive: &Path) -> String {
 /// machinery — wrapper prompts in, verdicts out. The whole session is
 /// preserved in the catalog/extract/search as audit evidence but yields zero
 /// operator intents; the identical wrapper phrase in a plain session stays an
-/// operator utterance (regression R4).
+/// operator utterance.
 #[test]
 fn guardian_wrapper_prompts_produce_no_operator_intents() {
     test_home::isolated_home!();
@@ -380,7 +380,7 @@ fn guardian_wrapper_prompts_produce_no_operator_intents() {
             .map(|record| &record.summary)
             .collect::<Vec<_>>()
     );
-    // Regression R4 at the public surface: the same phrase in a plain
+    // At the public surface the same phrase in a plain
     // session is an operator utterance and its intent survives.
     assert!(
         records.iter().any(|record| record.session_id == plain_sid

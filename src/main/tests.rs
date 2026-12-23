@@ -543,7 +543,7 @@ fn index_status_routes_through_index_canonical_resolver() {
         ("/Loctree", &["loctree_loctree", "sampleorg_loctree"]),
     ];
 
-    // World-model fix (F3, P0-4): a bare name with more than one identity
+    // A bare name with more than one identity
     // FAILS CLOSED with candidates — it must never fan out across orgs.
     let bare_error = aicx::legacy_archive::resolve_filters_to_slugs_at(
         &canonical_root,
@@ -860,7 +860,7 @@ fn dashboard_preview_chars_defaults_to_result_body_constant() {
 
 #[test]
 fn retrieval_limit_is_a_true_option_so_explicit_ten_is_honored() {
-    // P2-11: `--limit 10` used to collide with the default sentinel and
+    // `--limit 10` used to collide with the default sentinel and
     // silently meant "no limit" for intents. Now omission is None and an
     // explicit 10 is Some(10).
     let cli = Cli::try_parse_from(["aicx", "intents", "--limit", "10"])
@@ -879,7 +879,7 @@ fn retrieval_limit_is_a_true_option_so_explicit_ten_is_honored() {
 
 #[test]
 fn sessions_list_agent_filter_rejects_typos_at_parse_time() {
-    // P2-07: a typo'd --agent must be a clap error, not a silent empty list.
+    // A typo'd --agent must be a clap error, not a silent empty list.
     let err = Cli::try_parse_from(["aicx", "sessions", "list", "--agent", "claud"])
         .expect_err("unknown agent must fail parsing");
     assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
@@ -892,7 +892,7 @@ fn sessions_list_agent_filter_rejects_typos_at_parse_time() {
 
 #[test]
 fn clarify_max_enforces_documented_one_to_five_range() {
-    // P3-11: the doc promises <1-5>; out-of-range values are clap errors.
+    // The doc promises <1-5>; out-of-range values are clap errors.
     for bad in ["0", "6"] {
         let err = Cli::try_parse_from(["aicx", "clarify", "--session", "s", "--max", bad])
             .expect_err("out-of-range --max must fail parsing");
@@ -1501,7 +1501,7 @@ fn default_session_extract_path_oversized_with_extension_like_suffix_is_capped()
 #[test]
 fn default_session_extract_path_normal_input_passthrough() {
     crate::test_home::isolated_home!();
-    // Closes audit gap I-3 (P3): a UUID-like session id that
+    // A UUID-like session id that
     // uses only the safe charset (`[a-zA-Z0-9-_.]`) and fits under
     // DEFAULT_SESSION_EXTRACT_FILENAME_STEM_MAX_BYTES must round-trip
     // verbatim into the filename — no hash suffix, no sanitization
@@ -3777,7 +3777,7 @@ fn config_subcommands_parse_after_module_split() {
 
 #[test]
 fn lane_time_coverage_normalizes_offsets_to_utc_z() {
-    // P2-06: the envelope declares UTC, so offset-bearing source stamps must
+    // The envelope declares UTC, so offset-bearing source stamps must
     // come out shifted to UTC with a literal `Z` suffix — never `+02:00`.
     let a = DateTime::parse_from_rfc3339("2026-06-08T10:30:00+02:00").unwrap();
     let b = DateTime::parse_from_rfc3339("2026-06-08T12:00:00+02:00").unwrap();
@@ -3802,7 +3802,7 @@ fn lane_time_coverage_normalizes_offsets_to_utc_z() {
 
 #[test]
 fn lane_claim_source_filter_uses_shared_agent_role_predicate() {
-    // P2-04: load_session_claims filters claim sources with
+    // Load_session_claims filters claim sources with
     // intents::is_agent_role — the SAME predicate extract_claims re-guards
     // with. Assert the re-exported predicate (the one the binary links)
     // upholds the role_filter="agent_only" contract.

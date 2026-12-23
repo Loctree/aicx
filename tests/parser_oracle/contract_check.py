@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Executable gate for the AICX parser normative contract (C0A).
+"""Executable gate for the AICX parser normative contract.
 
 Validates, against docs/PARSER_NORMATIVE_CONTRACT.md:
 
@@ -557,7 +557,7 @@ def self_test() -> list[str]:
         "schema": "aicx.parser.normative_fields.v1",
         "donor_schema_version": "1.2.0",
         "field": [{
-            "path": "session_id", "class": "normative", "owner": "C1 kernel",
+            "path": "session_id", "class": "normative", "owner": "parser kernel",
             "kernel_fingerprint": True, "reason": "x",
         }],
         "aicx_field": [],
@@ -569,7 +569,7 @@ def self_test() -> list[str]:
     # Heuristic field in the kernel fingerprint must be rejected.
     entry = {
         "path": "intent.summary", "class": "heuristic_projection",
-        "owner": "A1 overlay", "kernel_fingerprint": True, "reason": "x",
+        "owner": "overlay", "kernel_fingerprint": True, "reason": "x",
     }
     if not any("FORBIDDEN" in e for e in check_field_entry(entry, donor=True)):
         errors.append("self-test: heuristic-in-fingerprint not rejected")

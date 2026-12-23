@@ -2419,7 +2419,7 @@ _aicx_commands() {
 'refs:List recent extract/catalog inventory under ~/.aicx/' \
 'state:Manage extraction dedup state (watermarks and hashes)' \
 'dashboard:Generate a searchable HTML dashboard from extracts/catalog, or serve it locally' \
-'reports:Extract Vibecrafted workflow and marbles reports into a standalone HTML explorer' \
+'reports:Browse supported workflow reports in a standalone HTML file' \
 'corpus:Audit or repair derived corpus markdown' \
 'reports-extractor:Deprecated compatibility shim for \`aicx reports\`' \
 'dashboard-serve:Deprecated compatibility shim for \`aicx dashboard --serve\`' \
@@ -2520,7 +2520,7 @@ _aicx__subcmd__catalog__subcmd__status_commands() {
 (( $+functions[_aicx__subcmd__claims_commands] )) ||
 _aicx__subcmd__claims_commands() {
     local commands; commands=(
-'extract:Extract unverified claims from a session'\''s conversation' \
+'extract:Extract Unverified claims from a session'\''s conversation' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'aicx claims commands' commands "$@"
@@ -2533,7 +2533,7 @@ _aicx__subcmd__claims__subcmd__extract_commands() {
 (( $+functions[_aicx__subcmd__claims__subcmd__help_commands] )) ||
 _aicx__subcmd__claims__subcmd__help_commands() {
     local commands; commands=(
-'extract:Extract unverified claims from a session'\''s conversation' \
+'extract:Extract Unverified claims from a session'\''s conversation' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'aicx claims help commands' commands "$@"
@@ -2950,7 +2950,7 @@ _aicx__subcmd__help_commands() {
 'refs:List recent extract/catalog inventory under ~/.aicx/' \
 'state:Manage extraction dedup state (watermarks and hashes)' \
 'dashboard:Generate a searchable HTML dashboard from extracts/catalog, or serve it locally' \
-'reports:Extract Vibecrafted workflow and marbles reports into a standalone HTML explorer' \
+'reports:Browse supported workflow reports in a standalone HTML file' \
 'corpus:Audit or repair derived corpus markdown' \
 'reports-extractor:Deprecated compatibility shim for \`aicx reports\`' \
 'dashboard-serve:Deprecated compatibility shim for \`aicx dashboard --serve\`' \
@@ -3013,7 +3013,7 @@ _aicx__subcmd__help__subcmd__catalog__subcmd__status_commands() {
 (( $+functions[_aicx__subcmd__help__subcmd__claims_commands] )) ||
 _aicx__subcmd__help__subcmd__claims_commands() {
     local commands; commands=(
-'extract:Extract unverified claims from a session'\''s conversation' \
+'extract:Extract Unverified claims from a session'\''s conversation' \
     )
     _describe -t commands 'aicx help claims commands' commands "$@"
 }
@@ -3323,7 +3323,7 @@ _aicx__subcmd__help__subcmd__sessions_commands() {
 'current:Print the current agent session id for commit trailers and handoffs' \
 'list:List discovered agent sessions, newest first' \
 'show:Show one session'\''s metadata, located by id (or a unique prefix)' \
-'report:Report human requests, agent claims, supporting evidence, discrepancies and clarification questions for one session' \
+'report:Unified truth report for one session\: human intents, agent claims + evidence verification, contract fractures and clarify decisions in a single rendering' \
     )
     _describe -t commands 'aicx help sessions commands' commands "$@"
 }
@@ -3534,7 +3534,7 @@ _aicx__subcmd__sessions_commands() {
 'current:Print the current agent session id for commit trailers and handoffs' \
 'list:List discovered agent sessions, newest first' \
 'show:Show one session'\''s metadata, located by id (or a unique prefix)' \
-'report:Report human requests, agent claims, supporting evidence, discrepancies and clarification questions for one session' \
+'report:Unified truth report for one session\: human intents, agent claims + evidence verification, contract fractures and clarify decisions in a single rendering' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'aicx sessions commands' commands "$@"
@@ -3550,7 +3550,7 @@ _aicx__subcmd__sessions__subcmd__help_commands() {
 'current:Print the current agent session id for commit trailers and handoffs' \
 'list:List discovered agent sessions, newest first' \
 'show:Show one session'\''s metadata, located by id (or a unique prefix)' \
-'report:Report human requests, agent claims, supporting evidence, discrepancies and clarification questions for one session' \
+'report:Unified truth report for one session\: human intents, agent claims + evidence verification, contract fractures and clarify decisions in a single rendering' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'aicx sessions help commands' commands "$@"

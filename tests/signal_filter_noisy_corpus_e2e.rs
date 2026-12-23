@@ -2,7 +2,7 @@
 // `loctree-consumer` profile (`--no-default-features`).
 #![cfg(feature = "app")]
 
-//! Mission A3 filtering-ratio acceptance (audit P1):
+//! Measure the share of filtered input.
 //! Realistic noisy corpus at old-store proportions (~77% tool_call / noise)
 //! must reduce by ≥5× when indexed through the source-driven path.
 

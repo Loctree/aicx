@@ -3269,13 +3269,13 @@ mod tests {
     fn vibecrafted_worktree_paths_resolve_and_heal_to_owner_repo() {
         assert_eq!(
             project_from_cwd(
-                "/Users/user/.vibecrafted/worktrees/vetcoders/olive-next/2026_1128/claude-job-200101-000000-00000"
+                "/Users/user/.vibecrafted/worktrees/vetcoders/olive-next/2026_1128/claude-work-261128-000000-00001"
             ),
             Some("vetcoders/olive-next".to_string())
         );
         assert_eq!(
             project_from_cwd(
-                "/Users/user/.vibecrafted/worktrees/LibraxisAI/garden-api/2026_1119/grok-job-200101-000000-00000/api-router"
+                "/Users/user/.vibecrafted/worktrees/LibraxisAI/garden-api/2026_1119/grok-work-261119-000000-00002/api-router"
             ),
             Some("libraxisai/garden-api".to_string())
         );
@@ -3293,7 +3293,7 @@ mod tests {
                 project: Some("2026_1128/claude-work-261128-000000-00001".to_string()),
                 date: Some("2026-11-28".to_string()),
                 cwd: Some(
-                    "/Users/user/.vibecrafted/worktrees/vetcoders/olive-next/2026_1128/claude-job-200101-000000-00000"
+                    "/Users/user/.vibecrafted/worktrees/vetcoders/olive-next/2026_1128/claude-work-261128-000000-00001"
                         .to_string(),
                 ),
                 source_path: "/nonexistent/s1.jsonl".to_string(),

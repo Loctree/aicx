@@ -1827,7 +1827,7 @@ fn resolve_filters_to_slugs_at_or_error_rejects_unknown_filters() {
 
 #[test]
 fn resolve_filters_to_store_or_index_slugs_supports_index_bucket_dirs() {
-    // Doctrine 2026-07-23: project identities come from bucket directory
+    // project identities come from bucket directory
     // names (and store dirs / catalog), never from streaming embeddings.ndjson.
     let root = migration_test_root("resolve-index-only");
     fs::create_dir_all(root.join("indexed").join("vetcoders_Olive")).unwrap();
@@ -1924,7 +1924,7 @@ fn bare_filter_ambiguity_uses_directory_bucket_identities() {
 
 #[test]
 fn project_identities_for_search_uses_index_dirs_not_ndjson() {
-    // Doctrine 2026-07-23: search `-p` resolution must never stream
+    // search `-p` resolution must never stream
     // multi-GB embeddings.ndjson. Bucket directory names + store dirs only.
     let root = migration_test_root("resolve-index-dirs-only");
     let indexed = root.join("indexed");

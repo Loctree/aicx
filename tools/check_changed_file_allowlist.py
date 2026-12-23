@@ -44,7 +44,7 @@ def normalize_path(raw: str) -> str:
 
 def changed_paths_for_commit(repo: Path, commit: str) -> list[str]:
     if not commit.strip():
-        raise AllowlistError("--commit requires a non-empty explicit cut commit")
+        raise AllowlistError("--commit requires a non-empty commit identifier")
     run_git(repo, "rev-parse", "--verify", f"{commit}^{{commit}}")
     output = run_git(
         repo,
@@ -105,16 +105,16 @@ def self_test() -> None:
             "schema_version = 1\n", encoding="utf-8"
         )
         run_git(repo, "add", "tests/parser_oracle/manifest.toml", env=env)
-        run_git(repo, "commit", "-q", "-m", "cut", env=env)
-        cut_commit = run_git(repo, "rev-parse", "HEAD").strip()
+        run_git(repo, "commit", "-q", "-m", "add test manifest", env=env)
+        selected_commit = run_git(repo, "rev-parse", "HEAD").strip()
 
-        # A foreign concurrent commit after the cut must never enter the cut envelope.
+        # Later commits must not change the path list for a pinned revision.
         (repo / "foreign.txt").write_text("foreign\n", encoding="utf-8")
         run_git(repo, "add", "foreign.txt", env=env)
         run_git(repo, "commit", "-q", "-m", "foreign concurrent commit", env=env)
-        paths = changed_paths_for_commit(repo, cut_commit)
+        paths = changed_paths_for_commit(repo, selected_commit)
         if paths != ["tests/parser_oracle/manifest.toml"]:
-            raise AllowlistError(f"explicit cut commit was not isolated: {paths!r}")
+            raise AllowlistError(f"selected commit was not isolated: {paths!r}")
         if check_paths(paths, exact=[], prefixes=["tests/parser_oracle"]):
             raise AllowlistError("allowed prefix unexpectedly failed")
         if check_paths(
@@ -139,7 +139,7 @@ def self_test() -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group()
-    source.add_argument("--commit", help="exact cut commit to inspect; never inferred")
+    source.add_argument("--commit", help="commit to inspect by revision")
     source.add_argument(
         "--stdin", action="store_true", help="read newline/NUL paths from stdin"
     )
@@ -161,7 +161,7 @@ def main() -> int:
             return 0
         if not args.commit and not args.stdin:
             raise AllowlistError(
-                "choose explicit --commit <cut-sha> or --stdin; HEAD^ is never inferred"
+                "choose explicit --commit <sha> or --stdin; HEAD^ is never inferred"
             )
         if not args.allow and not args.allow_prefix:
             raise AllowlistError("at least one --allow or --allow-prefix is required")

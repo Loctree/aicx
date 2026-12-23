@@ -864,7 +864,7 @@ fn format_chunk_text_inner(
     //
     // Turn lines carry only `[HH:MM:SS]`, so a window crossing midnight
     // would read as time running backwards. Anchor every day change with a
-    // standalone `— YYYY-MM-DD —` line (O5). The separator deliberately does
+    // standalone `— YYYY-MM-DD —` line. The separator deliberately does
     // not start with `[`, so `rank.rs::is_conversation_line` and the hook
     // regexes over turn lines never match it; day-partitioned windows (the
     // `chunk_entries` norm) never change dates mid-window and stay
@@ -2585,7 +2585,7 @@ mod tests {
         assert_eq!(open_texts, vec!["honest task"]);
     }
 
-    // ── B1: typed CardSignal records + [signals] rendered from records ──
+    // ── Typed CardSignal records + [signals] rendered from records ──
 
     /// The exact `[signals]` families the legacy renderer consumed, as plain
     /// strings. Kept only for the golden comparison below.

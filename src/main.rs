@@ -119,7 +119,7 @@ fn first_subcommand_index(args: &[String]) -> Option<usize> {
 /// StructuredFailure)` pair when the canonical bad shape is present,
 /// `None` otherwise.
 ///
-/// Covers (Wave C §3.2):
+/// Covers:
 /// - `aicx ingest` with no `--source <SOURCE>`
 /// - `aicx conversations` with no `--out-dir <DIR>`
 /// - `aicx sources` with no subcommand
@@ -325,7 +325,7 @@ fn main() -> Result<()> {
 
     // Pre-parse intercept: clap-default "missing required
     // argument" rendering doesn't match the structured failure-as-state
-    // identity (Wave B §1.2). For the boundary cases where the surface
+    // identity. For the boundary cases where the surface
     // is most likely to be hit by new operators — `aicx ingest`,
     // `aicx conversations`, `aicx sources` — emit the structured
     // envelope and exit 2 instead of letting clap own the output.
@@ -550,9 +550,7 @@ fn run_command(command: Option<Commands>, project_fuzzy: bool) -> Result<()> {
         }) => {
             let json = aicx::cli::failure::want_json_envelope(false);
 
-            // `--agent <a>` is a DEPRECATED ALIAS for the agent subcommand
-            // (restored 2026-07-16: hard removal broke fleet-wide silent
-            // consumers — hooks with `|| true` never read the migration hint).
+            // Keep the deprecated `--agent` alias for existing scripted clients.
             // `--format` stays removed; `hours`/`include_assistant` have no
             // new-grammar equivalent, so they still route to the hard error.
             let alias_eligible = agent.is_some()
@@ -1457,7 +1455,7 @@ fn run_command(command: Option<Commands>, project_fuzzy: bool) -> Result<()> {
                     // historical `--prune-empty-bodies` crash class (chunk
                     // path outside aicx root) and any other run failure
                     // here so the surface stays uniform with the rest of
-                    // the family (per Wave B §1.2 / Cut D2 contract).
+                    // the family.
                     let json = aicx::cli::failure::want_json_envelope(format == "json");
                     let message = format!("{err:#}");
                     let kind = if message.contains("outside aicx canonical root")
@@ -1571,7 +1569,7 @@ fn run_claims_command(command: ClaimsCommand) -> Result<()> {
 }
 
 /// Everything the lane CLIs (claims / results / clarify) share: the session's
-/// claims plus the temporal export-envelope context (P0 contract).
+/// claims plus the temporal export-envelope context.
 struct LaneSessionContext {
     canonical_id: String,
     agent: String,
@@ -2047,10 +2045,7 @@ fn run_session_report(
         );
     }
 
-    println!(
-        "\n## agent claims vs evidence ({})\n",
-        ctx.claims.len()
-    );
+    println!("\n## agent claims vs evidence ({})\n", ctx.claims.len());
     for c in &ctx.claims {
         let status = format!("{:?}", c.verification_status).to_lowercase();
         let flag = if c.risk_flags.is_empty() {
@@ -2095,10 +2090,7 @@ fn run_session_report(
         );
     }
 
-    println!(
-        "\n## clarify ({} question(s), cap 5)\n",
-        questions.len()
-    );
+    println!("\n## clarify ({} question(s), cap 5)\n", questions.len());
     if questions.is_empty() {
         println!("No unresolved human decisions detected from this session's claims.");
     }
@@ -3102,7 +3094,7 @@ fn catalog_lag_hours() -> Option<f64> {
     Some(age.as_secs_f64() / 3600.0)
 }
 
-/// P0 live-window report header: never let a hot query masquerade as a pure
+/// Live-window report header: never let a hot query masquerade as a pure
 /// census read. Printed on text surfaces only (JSON carries the same truth
 /// inside `completeness.live_sessions`).
 fn print_live_window_header(live_sessions: usize) {
@@ -3182,7 +3174,7 @@ fn run_intents(
         _ => unreachable!("clap validates this"),
     });
 
-    // F2 / dead `--unresolved`: the unresolved filter marks a session "resolved"
+    // The unresolved filter marks a session "resolved"
     // when it contains an Outcome. If a `--kind` filter strips Outcomes at
     // extraction time, the filter sees none and silently no-ops (output is
     // byte-identical to unfiltered). When `--unresolved` is active we defer the
@@ -3243,7 +3235,7 @@ fn run_intents(
             // Score sort isn't meaningful for intents (no score field); fall back to newest.
             SortOrder::Score => intents::IntentSortOrder::Newest,
         }),
-        // F3 / default-limit clip (P2-11): `--limit` is a true Option now.
+        // `--limit` is a true Option now.
         // None means "no limit" so a full intents roadmap (often 20-30
         // planned items) survives by default, while an explicit `--limit 10`
         // is honored instead of being mistaken for a default sentinel.
@@ -3267,7 +3259,7 @@ fn run_intents(
         records.truncate(limit);
     }
 
-    // P2.8 fail-closed: an empty result served from a census older than half
+    // Fail closed: an empty result served from a census older than half
     // the requested window, with nothing admitted live, is indistinguishable
     // from "nothing happened" — and that silence is a lie. Refuse it.
     if records.is_empty()
@@ -3752,7 +3744,7 @@ fn run_tail(
 ) -> Result<()> {
     if !follow {
         // One-shot mode: default to 20 when no explicit --limit was passed
-        // (an explicit `--limit 10` now means 10 — P2-11).
+        // (an explicit `--limit 10` now means 10.
         if filters.limit.is_none() {
             filters.limit = Some(20);
         }
@@ -4090,7 +4082,7 @@ fn run_conversations_batch(mut options: ConversationsBatchOptions) -> Result<()>
 
     let batch = sources::extract_agent_sessions(agent, &config)?;
     emit_session_batch_summary(agent.as_str(), &batch);
-    // Unified all-skipped contract (O4): every batch surface exits 3 when
+    // Unified all-skipped contract: every batch surface exits 3 when
     // every selected session was skipped by diagnostics, with the same
     // condition as `run_extraction` (`skipped == selected`;
     // `-p`-filtered sessions live outside `selected`). An empty window
@@ -4426,7 +4418,7 @@ fn single_project_label(projects: &[String]) -> Option<String> {
 /// locate-before-parse) or `--file <path>` (direct handle, no discovery).
 fn run_extract_target(agent: ExtractAgent, args: ExtractAgentArgs) -> Result<()> {
     let json = aicx::cli::failure::want_json_envelope(false);
-    // One clock read for the whole command (Decision 4).
+    // One clock read for the whole command.
     let cutoff = Utc::now();
     let projection = match projection_spec_for_extract(&args) {
         Ok(spec) => spec,
@@ -4505,7 +4497,7 @@ fn run_extract_all(args: ExtractAllArgs) -> Result<()> {
     use aicx::extraction::bulk;
 
     let json_failure = aicx::cli::failure::want_json_envelope(false);
-    // Decision 4: one clock read, shared by every session in the run.
+    // one clock read, shared by every session in the run.
     let cutoff = Utc::now();
 
     let agents = match resolve_bulk_agents(&args.provider) {
@@ -5186,7 +5178,7 @@ fn emit_catalog_failure(agent: ExtractAgent, error: aicx::session_catalog::Catal
 
 /// Build a direct `SourceHandle` for one already-selected artifact path.
 ///
-/// This is the bounded first-class consumer contract (C0A §7): after the path
+/// This is the bounded first-class consumer contract (parser contract §7): after the path
 /// is supplied there is no discovery, no corpus scan, and no store access.
 ///
 /// Note: multi-artifact Grok handles (chat_history + summary.json) currently
@@ -6194,8 +6186,7 @@ const MUTATION_WARN_DELAY_SECONDS_DEFAULT: u64 = 3;
 /// artifacts under AICX home. Operators occasionally
 /// trigger them by accident (typoed subcommand, muscle-memory from a
 /// different repo, etc.). This warning gives a 3-second confirmation
-/// window without changing the dry-run-default polarity (that lands in
-/// D4 if approved).
+/// window without changing the command defaults.
 ///
 /// Suppressed entirely when `AICX_NO_MUTATION_WARN=1` is set so shipped
 /// scripts (`vc-init`, `vibecrafted-mcp`, `install.sh`, automation) can
@@ -7526,7 +7517,7 @@ fn resolve_project_filters_or_error(
         });
     }
     let aicx_home = aicx::aicx_home::ensure()?;
-    // Search doctrine: never stream retired multi-GB embeddings.ndjson for
+    // Never stream retired multi-GB embeddings.ndjson for
     // `-p` resolution. Exact `owner/repo` forms pass through; bare names use
     // shallow store dirs + indexed bucket names + durable catalog.
     let corpus = if include_index {
@@ -8309,13 +8300,7 @@ impl SemanticFallbackNotice {
     }
 }
 
-/// Build (or preview) the source-driven lexical index.
-///
-/// The catalog plus live sources are the corpus. The producer renders one
-/// in-memory extract per session and publishes Tantivy directly; it writes
-/// readable extract files only with `--cache-extracts`, and never materializes
-/// per-frame cards or embedding NDJSON intermediates.
-/// Hot window for the census `aicx index` runs before parsing. Mirrors the
+/// Time window for the incremental catalog refresh before indexing.
 /// wizard's refresh screen so both entry points admit the same sessions.
 const INDEX_CENSUS_HOURS: u64 = 48;
 

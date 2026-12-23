@@ -102,11 +102,11 @@ pub fn write_conversation_markdown_with_redaction(
                 writeln!(file, "CWD: `{}`\n", sp)?;
             }
 
-            // P0 cognitive: per-message stamps below are time-only. Emit a date
+            // per-message stamps below are time-only. Emit a date
             // heading whenever the day changes so a reader can tell "yesterday"
             // from "8 months ago" — the year/date was previously absent from the
             // extract, leaving bare `[HH:MM:SS]` stamps with no anchor.
-            // P3-12: timestamps are UTC; say so on the heading (the per-message
+            // Timestamps are UTC; say so on the heading (the per-message
             // `[HH:MM:SS]` stamps inherit the timezone from their day heading),
             // matching the explicit "UPDATED (TZ)" label in `sessions list`.
             let mut last_date: Option<String> = None;
@@ -208,7 +208,7 @@ fn redact_conversation_messages(messages: &[ConversationMessage]) -> Vec<Convers
 }
 
 // ============================================================================
-// SessionModel projection (C7 model-backed output layer)
+// SessionModel projection (model-backed output layer)
 // ============================================================================
 
 use super::report::timeline_entries_from_model;

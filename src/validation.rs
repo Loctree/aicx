@@ -62,7 +62,6 @@ mod tests {
         assert!(is_valid_repo_bucket_name("mlx-batch-server.git"));
 
         // CamelCase GitHub org names — case-preserving canonical form
-        // (relaxed 2026-05-12 from lowercase-only):
         assert!(is_valid_repo_bucket_name("Vetcoders"));
         assert!(is_valid_repo_bucket_name("LibraxisAI"));
         assert!(is_valid_repo_bucket_name("Loctree"));
@@ -73,8 +72,7 @@ mod tests {
 
         // Dot-prefix: standard UNIX hidden-dir convention plus GitHub special
         // repos (`.github` org-config repo, operator's `.aicx`, `.codescribe`,
-        // `.scripts` local backups). Relaxed 2026-05-12 from prior leading
-        // `[a-z0-9]`-only restriction.
+        // and hidden backup directories).
         assert!(is_valid_repo_bucket_name(".github"));
         assert!(is_valid_repo_bucket_name(".aicx"));
         assert!(is_valid_repo_bucket_name(".codescribe"));

@@ -628,7 +628,7 @@ fn doctor_store_reconciliation_composes_identity_apply_with_stage_quarantine() {
 }
 
 /// dry-run path: `aicx doctor --prune-empty-bodies`
-/// (no `--apply`) renders a reviewable bash script. Before D1 the script
+/// (no `--apply`) renders a reviewable bash script. Previously the script
 /// rendering also crashed on `non-repository-contexts` candidates because
 /// the same prefix check was used. Verify the script renders cleanly and
 /// references the non-repo chunk path.

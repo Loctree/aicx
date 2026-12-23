@@ -1,4 +1,4 @@
-//! Byte-stable serialization of C0A normative fields only.
+//! Byte-stable serialization of normative fields only.
 
 use super::coverage::{
     BoundaryFlags, CoverageReport, CoverageWarning, OrdinalRange, ParseStatus, SkippedReason,

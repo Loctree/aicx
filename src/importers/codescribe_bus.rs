@@ -1,7 +1,7 @@
 //! Codescribe Transcript Bus as a source of operator speech.
 //!
 //! The operator talks (or types) to named agents through the bus of the x9bus
-//! app (`~/.x9bus/agent-bridge/buses`; before the 2026-11-12 rename
+//! app (`~/.x9bus/agent-bridge/buses`; before the rename
 //! `~/.codescribe/agent-bridge/buses`, still read for its history). An agent
 //! reads each delivery with `x9bus --read-pending` (formerly `cs-bus`), so
 //! inside the agent's own transcript the operator's
@@ -35,7 +35,7 @@ use super::codescribe::CODESCRIBE_AGENT;
 
 /// Bus roots under the operator home, the current product first; each is also
 /// an approved source root. The app has written under `~/.x9bus` since the
-/// x9bus rename (2026-11-12); `~/.codescribe` keeps the ledgers from before it.
+/// x9bus rename; `~/.codescribe` keeps the ledgers from before it.
 pub const BUS_ROOTS_RELATIVE: [&str; 2] = [
     ".x9bus/agent-bridge/buses",
     ".codescribe/agent-bridge/buses",

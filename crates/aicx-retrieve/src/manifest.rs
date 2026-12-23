@@ -97,7 +97,7 @@ pub struct Manifest {
     pub schema_version: String,
     pub generation_id: String,
     /// Version of the writer that built this generation. Empty on manifests
-    /// written before provenance hardening (2026-08-10).
+    /// written before provenance hardening.
     #[serde(default)]
     pub writer_version: String,
     /// Exact build identity of the writer (`<version>+g<sha>[.dirty]` when

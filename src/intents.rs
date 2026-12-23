@@ -575,7 +575,7 @@ fn extract_intents_from_files_with_stats(
             row.human_messages = weight;
         }
 
-        // oś 3: stamp records with the chunk's canonical bucket (file.project),
+        // stamp records with the chunk's canonical bucket (file.project),
         // not the query filter (config.project) — empty/aliased filters must not
         // leak into record provenance.
         let (mut signal_candidates, signal_tasks) =
@@ -2087,8 +2087,8 @@ pub(crate) fn extract_overlay_intents_from_conversations(
     Ok(records)
 }
 
-/// Admit sessions the durable catalog census does not know yet (P0 live
-/// window): scan live source roots, keep entries whose conversation date
+/// Admit sessions the durable catalog census does not know yet.
+/// Scan live source roots, keep entries whose conversation date
 /// (or last frame, when undated) is inside the window, parse them through
 /// the same catalog-source reader, and stamp records with the `open_session`
 /// honesty frame. Source mtime is not a membership clock.
@@ -2837,7 +2837,7 @@ fn extract_signal_candidates(
 
         let built = match declared {
             // Section-tagged line: the [signals] header is a strong hint, but it
-            // must pass the shared classifier before becoming a record (oś 1).
+            // must pass the shared classifier before becoming a record.
             Some(declared) => revalidate_signal_kind(declared, payload).and_then(|verdict| {
                 build_candidate(
                     verdict.kind,
@@ -3883,7 +3883,7 @@ fn build_candidate(
         ));
     }
 
-    // Anti-bełkot sanity gate:
+    // Reject unreadable or malformed text:
     if kind == IntentKind::Intent
         && context.is_none()
         && evidence.is_empty()
@@ -5429,7 +5429,10 @@ mod universal_phrases_tests {
             ("We will weigh the crates", EntryType::Commitment),
             ("We'll weigh the crates", EntryType::Commitment),
             ("Nie używamy mokrych etykiet", EntryType::Decision),
-            ("Regula jest taka: jedna paczka na półce", EntryType::Decision),
+            (
+                "Regula jest taka: jedna paczka na półce",
+                EntryType::Decision,
+            ),
             ("Do not use the loading dock", EntryType::Decision),
             ("The scale must not round weights", EntryType::Intent),
         ] {

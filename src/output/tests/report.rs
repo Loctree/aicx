@@ -608,7 +608,7 @@ fn test_multiline_without_code_uses_blockquote_lines() {
     cleanup(&dir);
 }
 
-// --- Markdown safety policy (Area C P2) ---
+// --- Markdown safety policy ---
 
 fn render_message_markdown(msg: &str) -> String {
     let mut buf: Vec<u8> = Vec::new();
@@ -695,7 +695,7 @@ fn test_dynamic_fence_avoids_collision() {
     assert!(!out.contains("``````\n")); // exactly one more than the inner run
 }
 
-// --- JSON regression (Area C P2 — confirm serde_json is RFC-compliant) ---
+// --- JSON regression (confirm serde_json is RFC-compliant) ---
 
 fn json_roundtrip_entry(msg: &str) -> serde_json::Value {
     let dir = unique_test_dir("json_regression");
@@ -779,7 +779,7 @@ fn test_json_invalid_input_rejected_upstream() {
     assert_eq!(recovered, msg);
 }
 
-// --- strip_footer tail-scan + atomic rewrite (Area C P3.3) ---
+// --- strip_footer tail-scan + atomic rewrite ---
 
 #[test]
 fn test_strip_footer_small_file_works() {

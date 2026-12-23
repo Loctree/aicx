@@ -736,7 +736,7 @@ pub(crate) fn write_markdown_footer(w: &mut impl Write) -> Result<()> {
 }
 
 // ============================================================================
-// SessionModel projections (C7 model-backed output layer)
+// SessionModel projections (model-backed output layer)
 // ============================================================================
 
 use crate::timeline::FrameKind;

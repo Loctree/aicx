@@ -310,7 +310,7 @@ fn grok_and_gemini_catalog_index_search_and_filter_ratio() {
         "search must surface GEMINI-only token in CURRENT hits: {gemini_hits}"
     );
 
-    // 4) Self-echo negative: the current marbles prompt marker is not in corpus.
+    // 4) Self-echo negative: the synthetic query marker is not in corpus.
     let echo_search = run_aicx(
         &home,
         &[

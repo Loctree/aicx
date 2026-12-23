@@ -25,8 +25,7 @@ pub fn session_distillates(model: &SessionModel) -> Vec<SegmentDistillate> {
 ///
 /// Flat scalars exist because the tantivy adapter's `filter_matches` is a
 /// generic equality over top-level metadata keys — `has_decisions: "true"`
-/// is filterable today without any adapter or schema-version change (and
-/// therefore without the button for a full reindex).
+/// can be filtered without changing the adapter or forcing a reindex.
 pub fn index_metadata(distillates: &[SegmentDistillate]) -> IndexDistillate {
     let mut decisions = Vec::new();
     let mut gates = Vec::new();

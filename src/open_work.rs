@@ -119,7 +119,7 @@ pub struct CommitFacts {
 /// Never fails the pack: an unreadable catalog, a vanished checkout or a git
 /// error is counted and rendered, not raised. Recorded workdirs resolve
 /// through [`normalize_workdir`], which folds a linked worktree into its
-/// principal checkout — the HEAD that matters is the one fleet worktrees
+/// principal checkout — the HEAD that matters is the one linked worktrees
 /// branch from, not the HEAD of whichever worktree a session ran in.
 pub fn collect(aicx_home: &Path, projects: &[String]) -> OpenWork {
     let mut open = OpenWork {

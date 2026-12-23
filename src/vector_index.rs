@@ -2051,7 +2051,7 @@ pub fn write_index_with_options(
         }
     }
 
-    // Bug A1: `materialize_hybrid_index` does a full, destructive tantivy
+    // `materialize_hybrid_index` does a full, destructive tantivy
     // rebuild on every call. Skip it when this incremental run added nothing
     // and the committed manifest still matches the embedder — keeps the
     // last-good hybrid index queryable and avoids the 98%-CPU / 12-min
@@ -2431,7 +2431,7 @@ pub(crate) fn decide_hybrid_materialization(
 
 /// Pure decision: should `materialize_hybrid_index` be SKIPPED on this run?
 ///
-/// Bug A1: `materialize_hybrid_index` triggers a full tantivy lexical rebuild
+/// `materialize_hybrid_index` triggers a full tantivy lexical rebuild
 /// (`remove_dir_all` + reindex of every doc) and is otherwise called
 /// unconditionally after each dense commit — so a no-op incremental run
 /// (zero new chunks) needlessly burns CPU and tears down the last-good

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Manifest validation and differential comparison for parser replacement C0."""
+"""Manifest validation and differential comparison for parser replacement."""
 
 from __future__ import annotations
 
@@ -208,7 +208,7 @@ def parse_manifest(path: Path, *, require_normative_matrix: bool = False) -> lis
     if matrix_path.exists():
         validate_normative_matrix(matrix_path)
     elif require_normative_matrix:
-        raise OracleError(f"C0A normative matrix is not available: {matrix_path}")
+        raise OracleError(f"normative matrix is not available: {matrix_path}")
     return cases
 
 

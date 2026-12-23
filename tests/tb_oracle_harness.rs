@@ -1,14 +1,8 @@
-//! Differential oracle harness against a frozen Transcript Builder package.
+//! Compare synthetic Transcript Builder (TB) summaries with index records
+//! and selected AICX parser outputs. The tests read local fixtures and
+//! require no external TB installation.
 //!
-//! TB is the *differential oracle*, never a runtime dependency: the harness
-//! reads a real `tbflow` package from `tests/fixtures/tb_oracle/_shared/`
-//! (human.md frontmatter + index_payload.jsonl of session `fa272b9b`),
-//! extracts the common field set both tools claim to know, and reports a
-//! field-by-field diff. W0 proves the loader + diff on the package's own
-//! internal consistency; W2 feeds the aicx-derived side into the same
-//! `diff_common_fields`.
-//!
-//! Contract: `docs/DISTILL_CONTRACT.md` (TB→aicx field mapping).
+//! See `docs/DISTILL_CONTRACT.md` for the field mapping.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -259,7 +253,7 @@ fn tb_claude_package_common_fields_agree() {
 }
 
 /// Differential direction for the claude lane: the aicx-parsed model agrees
-/// with the frozen `tbflow claude` package on every common field both tools
+/// with the synthetic Claude package on every common field both tools
 /// claim to know about the same fixture bytes. `map_id` is TB vocabulary with
 /// no aicx counterpart, so the TB value is carried through as the neutral
 /// element rather than invented on the aicx side.
@@ -292,14 +286,7 @@ fn aicx_model_agrees_with_tb_claude_package() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// codex lane: aicx-side of the differential oracle.
-//
-// TB package generated with `tbflow tests/fixtures/tb_oracle/codex/
-// rollout-2026-08-04-faf4c017.jsonl` (TB 0.6.0) from the synthetic
-// rollout fixture. This is the first test that feeds the *aicx-parsed* side
-// into `diff_common_fields` (W0 proved the loader on TB-internal consistency).
-// ---------------------------------------------------------------------------
+// Codex fixture and parser comparison.
 
 fn codex_fixture_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tb_oracle/codex")
@@ -427,8 +414,7 @@ fn codex_package_index_payload_names_same_session() {
     assert_eq!(segments.len() as u64, human.segments);
 }
 
-/// Smoke: the written contract exists and carries the sections the W1 wave
-/// builds on (TB→aicx mapping table + append-only rule).
+/// Keep both field mapping and compatibility guidance in the contract.
 #[test]
 fn distill_contract_doc_sections_present() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/DISTILL_CONTRACT.md");
@@ -477,7 +463,7 @@ fn load_grok_fixture(name: &str) -> String {
         .unwrap_or_else(|error| panic!("cannot read grok fixture {}: {error}", path.display()))
 }
 
-/// Green: the grok TB package agrees with itself on the W0 common field set.
+/// Green: the grok TB package agrees with itself on the common field set.
 #[test]
 fn grok_tb_package_common_fields_agree() {
     let human = common_fields_from_human(&load_grok_fixture("human.md"));

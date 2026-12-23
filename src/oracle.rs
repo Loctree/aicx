@@ -92,7 +92,7 @@ pub enum OracleBackend {
     /// hybrid execution, never a healthy semantic claim.
     SemanticDenseOnly,
     /// Lexical-first path against the published hybrid generation's Tantivy
-    /// artifact (default 2026-07-23). Not filesystem-fuzzy; not dense fusion.
+    /// artifact. Not filesystem-fuzzy; not dense fusion.
     #[serde(rename = "lexical_tantivy")]
     LexicalTantivy,
     /// The caller produced results but carried no execution evidence; health

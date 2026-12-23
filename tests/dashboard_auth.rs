@@ -176,7 +176,7 @@ fn test_dashboard_non_loopback_without_token_refuses_bind() {
         source: AuthSource::Cli,
     };
 
-    // D2: loopback bind also requires Bearer auth.
+    // Loopback bind also requires Bearer auth.
     assert!(
         validate_dashboard_host_policy(
             "127.0.0.1".parse().expect("loopback"),

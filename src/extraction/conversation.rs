@@ -157,11 +157,11 @@ pub fn is_shell_result_entry(entry: &TimelineEntry) -> bool {
 pub fn spec_admits_entry(spec: &ProjectionSpec, entry: &TimelineEntry) -> bool {
     let role_ok = projection_role_for_entry(entry).is_some_and(|role| spec.emits_role(role));
     let kind_ok = projection_kind_for_entry(entry).is_some_and(|kind| spec.emits_kind(kind));
-    // Human channel (Decision 7): delayed speech (echo bus / queue) is a
+    // Human channel: delayed speech (echo bus / queue) is a
     // channel the spec may withhold even when the kind is admitted.
     let channel_ok =
         human_channel_for_entry(entry).is_none_or(|channel| spec.emits_human_channel(channel));
-    // Executor axis (Decision 5): only shell actions carry it. When the axis
+    // Executor axis: only shell actions carry it. When the axis
     // is unnarrowed an unprovable executor is admitted; when the caller asked
     // for one executor specifically, an entry that cannot prove which one it
     // is stays out — showing an agent tool run under `--user-commands` would
@@ -1399,7 +1399,7 @@ mod harness_noise_tests {
     }
 
     #[test]
-    fn bridge_maps_flattened_model_onto_throne_kinds() {
+    fn bridge_maps_flattened_model_onto_classifier_kinds() {
         assert_eq!(
             projection_kind_for_entry(&entry("user", "hi", 1)),
             Some(ProjectionKind::Human)
@@ -1483,7 +1483,7 @@ mod harness_noise_tests {
         use aicx_parser::engine::{HumanChannel, Known};
         // EchoSeal used to arrive as `UserMsg` and was indistinguishable
         // from direct human speech; with the class carried it is its own
-        // kind. The razor admits it (it is the operator's speech, W4
+        // kind. The razor admits it (it is the operator's speech,
         // recovery); `--kind human` narrows to the direct channel.
         let echo = classed(
             "user",
@@ -1561,10 +1561,7 @@ mod harness_noise_tests {
         );
     }
 
-    /// Fixture shaped after `fork-vs-parent-user-messages-side-by-side.md`
-    /// (2026-08-27): parent `b92324bf` and fork `fbf5c7b2` share a 12-record
-    /// prefix with identical UUIDs; the fork continues with its own turns
-    /// and the parent with its own. The shared prefix is counted once.
+    /// Count a shared 12-record prefix once when parent and fork diverge.
     #[test]
     fn fork_prefix_is_inherited_once_and_parent_branch_is_tagged() {
         let shared: Vec<TimelineEntry> = (0..12)
@@ -2003,7 +2000,7 @@ mod harness_noise_tests {
         let entries = vec![
             entry(
                 "user",
-                "<command-message>vc-init</command-message>\n<command-name>/vc-init</command-name>\n\nBase directory for this skill: /Users/user/.claude/skills/vc-init\n# vc-init — Technical Due Diligence",
+                "<command-message>crate-count</command-message>\n<command-name>/crate-count</command-name>\n\nBase directory for this skill: /Users/user/.claude/skills/crate-count\n# crate-count — Count the Crates",
                 1,
             ),
             entry("assistant", "The rack holds six blue crates.", 2),
@@ -2097,10 +2094,10 @@ mod harness_noise_tests {
 
     #[test]
     fn drops_standalone_skill_body_but_keeps_pasted_transcript_quoting_it() {
-        let standalone_skill_body = "Base directory for this skill: /Users/user/.claude/skills/vc-init\n\n# vc-init — Technical Due Diligence\n\nThis is harness-injected skill content.";
+        let standalone_skill_body = "Base directory for this skill: /Users/user/.claude/skills/crate-count\n\n# crate-count — Count the Crates\n\nThis is harness-injected skill content.";
         // A pasted transcript that QUOTES a skill body deeper in the body must
         // survive: it does not start with the skill-body signature.
-        let pasted = "1\t# Conversation Transcript\n2\t\n3\tBase directory for this skill: /Users/user/.claude/skills/vc-init\nPASTED_KEEP";
+        let pasted = "1\t# Conversation Transcript\n2\t\n3\tBase directory for this skill: /Users/user/.claude/skills/crate-count\nPASTED_KEEP";
         let entries = vec![
             entry("user", standalone_skill_body, 1),
             entry("user", pasted, 2),
@@ -2131,9 +2128,7 @@ mod harness_noise_tests {
 /// `--agent-commands` / `--user-commands` / `--kind shell_action` over real
 /// Claude and Codex records, through the path `extract` runs: parse ->
 /// `timeline_entries_from_model` -> `fold_shell_results` ->
-/// `apply_projection_at` (aicx-problems 2026-10-13: the agent lane admitted
-/// nothing for any provider, and Codex agent runs never reached
-/// `shell_action` at all).
+/// `apply_projection_at`. Both providers must preserve the executor.
 #[cfg(all(test, feature = "app"))]
 mod agent_command_lane_tests {
     use super::*;

@@ -65,7 +65,7 @@ fn test_conversation_json_extract_stats_are_additive() {
 
 #[test]
 fn write_conversation_markdown_emits_date_heading_for_recency() {
-    // P0 cognitive: extracts carried time-only stamps; a reader could not tell a
+    // extracts carried time-only stamps; a reader could not tell a
     // session from yesterday apart from one 8 months old. The markdown must carry
     // the full date (with year) once per session day, including day boundaries.
     let dir = unique_test_dir("conversation_md_date_heading");
