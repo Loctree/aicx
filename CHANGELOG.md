@@ -23,6 +23,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A successful index run clears previous dashboard errors, even when nothing
   changed. A failed refresh leaves a usable setup configured and shows how to retry.
 - Build index discovers sessions before indexing, including on the first run.
+- With no local model, Build index publishes keyword search and gives download
+  instructions. Existing semantic indexes stay intact until the model is restored.
 
 ## [0.17.5] - 2026-12-22
 

@@ -794,7 +794,7 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     const first = states.findIndex((status, i) => status !== 'Done' &&
       !(i === 4 && usable && status === 'Error'));
     const notice = $('ctx-ob-index-notice');
-    notice.textContent = onboarding.building ? '' : (onboarding.indexError || index.refresh_error && indexGuidance('Refresh failed. ' + index.refresh_error) || '');
+    notice.textContent = onboarding.building ? '' : (onboarding.indexError || indexNotice(index));
     notice.hidden = !notice.textContent || !usable || first >= 0;
     const hint = $('ctx-onboarding');
     obBadge('ctx-ob-readiness', first < 0 ? 'Configured' : 'Setup needed', first < 0 ? 'ready' : 'attention');
@@ -845,6 +845,10 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
       : 'Review your setup and retry.';
     return message + ' ' + action;
   };
+  const indexNotice = index => [
+    index.refresh_error && indexGuidance('Refresh failed. ' + index.refresh_error),
+    index.notice,
+  ].filter(Boolean).join(' ');
   const indexFailure = message => {
     onboarding.indexError = indexGuidance(message);
     obText('ctx-index-status', onboarding.indexError);
@@ -915,7 +919,7 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
   };
   const renderOnboardingState = (data) => {
     const previous = onboarding.data?.index;
-    if (previous?.last_error || previous?.refresh_error) obText('ctx-index-status', '');
+    if (previous?.last_error || previous?.refresh_error || previous?.notice) obText('ctx-index-status', '');
     onboarding.data = data;
     onboarding.building = data.rebuilding === true;
     const serviceSave = $('ctx-onboarding-save');
@@ -967,10 +971,10 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
       onboarding.sidebarBuild = false;
       if (onboarding.indexError) obText('ctx-ob-finish-status', onboarding.indexError);
       else { indexFailure(index.last_error); onboarding.indexError = null; }
-    } else if (index.refresh_error) {
+    } else if (index.refresh_error || index.notice) {
       onboarding.finishing = false;
       onboarding.sidebarBuild = false;
-      const warning = indexGuidance('Refresh failed. ' + index.refresh_error);
+      const warning = indexNotice(index);
       obText('ctx-index-status', warning);
       obText('ctx-ob-finish-status', warning);
     } else if (onboarding.finishing) {

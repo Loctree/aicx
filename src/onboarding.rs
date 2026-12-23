@@ -73,6 +73,7 @@ pub const DASHBOARD_URL: &str = "http://127.0.0.1:8044/";
 const SERVICE_ERROR_REL: &str = "state/service-install-error";
 const WHATS_NEW_OFFERED_REL: &str = "state/whats-new-offered";
 const WHATS_NEW_ACKED_REL: &str = "state/whats-new-acked";
+const INDEX_NOTICE_REL: &str = "state/onboarding-index-notice";
 const INDEX_ERROR_REL: &str = "state/onboarding-index-error";
 const REINDEX_UNIT_REL: &str = "Library/LaunchAgents/com.loctree.aicx.reindex.plist";
 
@@ -2210,6 +2211,8 @@ pub struct OnboardingIndex {
     /// A failed refresh leaves an existing, searchable index in place.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refresh_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 /// `GET /api/onboarding/state`.
@@ -2576,10 +2579,12 @@ fn count_catalog_rows(home: &Path) -> usize {
 /// All writers, including successful no-op runs, settle earlier dashboard errors.
 /// Called under the index writer lock, never from a state read or dry run.
 pub(crate) fn index_succeeded(home: &Path) {
-    if let Err(error) = std::fs::remove_file(home.join(INDEX_ERROR_REL))
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        tracing::warn!(%error, "could not clear the previous dashboard index error");
+    for marker in [INDEX_ERROR_REL, INDEX_NOTICE_REL] {
+        if let Err(error) = std::fs::remove_file(home.join(marker))
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(%error, marker, "could not clear the previous dashboard index status");
+        }
     }
 }
 
@@ -2617,6 +2622,10 @@ fn inspect_index(home: &Path) -> OnboardingIndex {
         indexed_documents,
         last_error,
         refresh_error,
+        notice: std::fs::read_to_string(home.join(INDEX_NOTICE_REL))
+            .ok()
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty()),
     }
 }
 
@@ -3469,17 +3478,65 @@ fn refresh_dashboard_catalog(home: &Path, user_home: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Only an absent local model allows a lexical refresh. Leave partial caches,
+/// load errors and configured HTTP providers to the normal semantic builder.
+#[cfg(feature = "native-embedder")]
+fn missing_model_notice() -> Option<String> {
+    use crate::embedder::{BackendPreference, EmbeddingConfig};
+    use aicx_embeddings::hf_cache::{HfCacheMiss, find_snapshot_with_file_verbose};
+
+    let config = EmbeddingConfig::from_env();
+    match config.backend {
+        BackendPreference::Gguf => {}
+        BackendPreference::Auto if config.cloud.is_none() => {}
+        _ => return None,
+    }
+    let model = config.resolved_model();
+    if let Some(path) = config.model_path {
+        return (path.try_exists().ok() == Some(false)).then(|| format!(
+            "The local model is missing. Restore {} at the configured path or update AICX_EMBEDDER_PATH, then retry Build index.",
+            model.filename
+        ));
+    }
+    match find_snapshot_with_file_verbose(&model.repo, &model.filename) {
+        Err(HfCacheMiss::NotPresent) => Some(format!(
+            "The local model is missing. Run `hf download {} {}` and retry Build index.",
+            model.repo, model.filename
+        )),
+        _ => None,
+    }
+}
+
 pub(crate) fn build_dashboard_index(home: &Path) -> Result<()> {
     let user_home = crate::source_path::discovery_home().context("No source home directory")?;
     refresh_dashboard_catalog(home, &user_home)?;
-    crate::source_index::build_with_reporter(
-        home,
-        &[],
-        false,
-        false,
-        true,
-        crate::progress::select_reporter(true),
-    )?;
+    #[cfg(feature = "native-embedder")]
+    let missing = missing_model_notice();
+    #[cfg(not(feature = "native-embedder"))]
+    let missing: Option<String> = None;
+
+    // A hybrid generation requires a vector for every lexical session. Stop
+    // before publication if new sessions cannot meet that contract.
+    let preserve = missing.is_some() && crate::vector_index::current_has_semantic_index();
+    if !preserve {
+        crate::source_index::build_with_reporter(
+            home,
+            &[],
+            false,
+            false,
+            missing.is_none(),
+            crate::progress::select_reporter(true),
+        )?;
+    }
+    if let Some(hint) = missing {
+        let outcome = if preserve {
+            "Kept the existing semantic index. Neither keyword nor semantic search was refreshed. New sessions are not indexed."
+        } else {
+            "Keyword index available. Semantic search is unavailable."
+        };
+        let notice = crate::redact::redact_secrets(&format!("{outcome} {hint}"));
+        write_state_line(home, INDEX_NOTICE_REL, &notice)?;
+    }
     Ok(())
 }
 
@@ -3510,6 +3567,7 @@ pub fn run_onboarding_index_job(home: &Path) {
 
 pub(crate) fn track_index_result(home: &Path, build: impl FnOnce() -> Result<()>) {
     if let Err(error) = build() {
+        let _ = std::fs::remove_file(home.join(INDEX_NOTICE_REL));
         tracing::error!(%error, "dashboard index build failed");
         let detail = clamp_chars(
             &crate::redact::redact_secrets(&format!("{error:#}")),
