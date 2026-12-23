@@ -5,16 +5,13 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
 fn check_path(path: &Path) -> Result<()> {
-    for parent in path.ancestors().take(5) {
-        if parent.as_os_str().is_empty() {
-            break;
-        }
-        ensure!(
-            !parent.is_symlink(),
-            "symlink in generation path {}",
-            parent.display()
-        );
-    }
+    // Store locations (including indexed) may be operator-provided aliases.
+    // Generation entries themselves must always be real directories.
+    ensure!(
+        !path.is_symlink(),
+        "symlink in generation path {}",
+        path.display()
+    );
     Ok(())
 }
 
@@ -56,7 +53,9 @@ pub(super) struct Candidate {
 impl Candidate {
     pub(super) fn create(dir: &Path) -> Result<Self> {
         check_path(dir)?;
-        fs::create_dir_all(dir.parent().context("missing generations directory")?)?;
+        let parent = dir.parent().context("missing generations directory")?;
+        check_path(parent)?;
+        fs::create_dir_all(parent)?;
         fs::create_dir(dir)?;
         #[cfg(not(unix))]
         {
@@ -168,6 +167,12 @@ fn remove(root: &Path, dir: &Path) -> Result<u64> {
     file.try_lock().context("generation busy")?;
     check_path(dir)?;
     let validated = crate::sanitize::validate_dir_path(dir)?;
+    let parent = root.join(HYBRID_GENERATIONS_DIR_NAME);
+    check_path(&parent)?;
+    ensure!(
+        validated.parent() == Some(parent.canonicalize()?.as_path()),
+        "generation escaped store"
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;

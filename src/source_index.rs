@@ -629,7 +629,9 @@ pub(crate) fn source_coverage_warning(home: &Path, generation: &Path) -> Option<
 
 fn read_coverage_receipt(aicx_home: &Path, generation: &Path) -> Option<SourceCoverageReceipt> {
     let path = generation.join(COVERAGE_RECEIPT);
-    let bytes = crate::source_path::read_bytes_under_aicx_home(aicx_home, &path).ok()?;
+    let bytes = crate::source_path::SourceAllowlist::from_roots([aicx_home.join("indexed")])
+        .read_bytes(&path)
+        .ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
@@ -4199,7 +4201,9 @@ fn load_parse_state(aicx_home: &Path, repo_path_ignore_fingerprint: &str) -> Sou
     if !path.is_file() {
         return SourceParseState::default();
     }
-    let Ok(raw) = crate::source_path::read_under_aicx_home(aicx_home, &path) else {
+    let Ok(raw) = crate::source_path::SourceAllowlist::from_roots([aicx_home.join("indexed")])
+        .read_to_string(&path)
+    else {
         return SourceParseState::default();
     };
     let Ok(state) = serde_json::from_str::<SourceParseState>(&raw) else {
@@ -4223,7 +4227,7 @@ fn write_parse_state(aicx_home: &Path, state: &SourceParseState) -> Result<()> {
     let body = serde_json::to_vec_pretty(state).context("serialize source parse state")?;
     let write_path = crate::sanitize::validate_write_path(&path)
         .with_context(|| format!("validate parse-state path {}", path.display()))?;
-    let tmp = write_path.with_extension("json.tmp");
+    let tmp = path.with_extension("json.tmp");
     let tmp_write = crate::sanitize::validate_write_path(&tmp)
         .with_context(|| format!("validate parse-state tmp {}", tmp.display()))?;
     fs::write(&tmp_write, body)
