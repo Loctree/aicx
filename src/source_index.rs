@@ -1214,6 +1214,10 @@ pub fn build_with_mode(
         }
     {
         let (dense_kind, dense_docs) = current_dense_stats();
+        let lexical_docs = crate::vector_index::current_lexical_doc_count()?.unwrap_or(0);
+        if !dry_run {
+            crate::onboarding::index_succeeded(aicx_home);
+        }
         return Ok(SourceIndexReport {
             catalog_path: catalog_path.display().to_string(),
             sources_total: selected.len(),
@@ -1227,7 +1231,7 @@ pub fn build_with_mode(
             filtered_frames: 0,
             extracts_written: 0,
             distill_docs: 0,
-            lexical_docs: crate::vector_index::current_lexical_doc_count()?.unwrap_or(0),
+            lexical_docs,
             dense_docs,
             dense_reused: dense_docs,
             dense_embedded: 0,
@@ -1777,6 +1781,9 @@ pub fn build_with_mode(
             return Err(error);
         }
     };
+    if !dry_run {
+        crate::onboarding::index_succeeded(aicx_home);
+    }
     publish_phase.finish_ok(format!(
         "lexical_docs={} dense_docs={dense_docs} deferred={} carried_forward={}{}",
         chunks.len(),

@@ -18,6 +18,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   restarts unless the server cannot store a private session key. In that case
   the server warns once and asks you to sign in again after restart.
 
+### Fixed
+
+- A successful index run clears previous dashboard errors, even when nothing
+  changed. A failed refresh leaves a usable setup configured and shows how to retry.
+
 ## [0.17.5] - 2026-12-22
 
 ### Upgrade

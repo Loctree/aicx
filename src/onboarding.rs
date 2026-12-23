@@ -2204,9 +2204,12 @@ pub struct OnboardingIndex {
     pub catalog_sessions: usize,
     pub index_exists: bool,
     pub indexed_documents: usize,
-    /// Why the last onboarding build failed, when it did.
+    /// A failed build that leaves no usable index.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// A failed refresh leaves an existing, searchable index in place.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refresh_error: Option<String>,
 }
 
 /// `GET /api/onboarding/state`.
@@ -2570,19 +2573,39 @@ fn count_catalog_rows(home: &Path) -> usize {
         .count()
 }
 
-/// Documents in the generation `CURRENT` points at, the one search reads.
-fn current_index_documents(home: &Path) -> usize {
-    let hybrid_root = home.join("indexed").join("_all").join("hybrid");
-    let manifest =
-        crate::vector_index::resolve_hybrid_generation_dir(&hybrid_root).join("manifest.json");
-    aicx_retrieve::Manifest::read_from_path(&manifest)
-        .map(|manifest| manifest.lexical_doc_count)
-        .unwrap_or(0)
+/// All writers, including successful no-op runs, settle earlier dashboard errors.
+/// Called under the index writer lock, never from a state read or dry run.
+pub(crate) fn index_succeeded(home: &Path) {
+    if let Err(error) = std::fs::remove_file(home.join(INDEX_ERROR_REL))
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(%error, "could not clear the previous dashboard index error");
+    }
 }
 
 fn inspect_index(home: &Path) -> OnboardingIndex {
     let catalog_exists = crate::catalog::sessions_path_for(home).is_file();
-    let indexed_documents = current_index_documents(home);
+    let hybrid_root = home.join("indexed").join("_all").join("hybrid");
+    let manifest =
+        crate::vector_index::resolve_hybrid_generation_dir(&hybrid_root).join("manifest.json");
+    let indexed_documents = aicx_retrieve::Manifest::read_from_path(&manifest)
+        .map(|manifest| manifest.lexical_doc_count)
+        .unwrap_or(0);
+    let usable = catalog_exists && indexed_documents > 0;
+    // Older writers did not clear the error. Only a strictly newer published
+    // generation supersedes it when inspecting a home from before the upgrade.
+    let path = home.join(INDEX_ERROR_REL);
+    let modified = |file: &Path| std::fs::metadata(file).and_then(|m| m.modified()).ok();
+    let error = std::fs::read_to_string(&path)
+        .ok()
+        .filter(|_| {
+            indexed_documents == 0
+                || !matches!((modified(&manifest), modified(&path)),
+                (Some(published), Some(failed)) if published > failed)
+        })
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty());
+    let (last_error, refresh_error) = if usable { (None, error) } else { (error, None) };
     OnboardingIndex {
         catalog_exists,
         catalog_sessions: if catalog_exists {
@@ -2592,10 +2615,8 @@ fn inspect_index(home: &Path) -> OnboardingIndex {
         },
         index_exists: indexed_documents > 0,
         indexed_documents,
-        last_error: std::fs::read_to_string(home.join(INDEX_ERROR_REL))
-            .ok()
-            .map(|text| text.trim().to_string())
-            .filter(|text| !text.is_empty()),
+        last_error,
+        refresh_error,
     }
 }
 
@@ -3470,7 +3491,6 @@ pub fn run_onboarding_index_job(home: &Path) {
 }
 
 pub(crate) fn track_index_result(home: &Path, build: impl FnOnce() -> Result<()>) {
-    let _ = std::fs::remove_file(home.join(INDEX_ERROR_REL));
     if let Err(error) = build() {
         tracing::error!(%error, "dashboard index build failed");
         let detail = clamp_chars(

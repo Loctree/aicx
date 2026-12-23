@@ -790,7 +790,12 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
       badge.dataset.tone = states[i] === 'Done' ? 'ready' : states[i] === 'Error' ? 'attention' : '';
     });
     obText('ctx-ob-total', String(index.indexed_documents || 0));
-    const first = states.findIndex(status => status !== 'Done');
+    const usable = index.catalog_exists && index.index_exists && !index.last_error;
+    const first = states.findIndex((status, i) => status !== 'Done' &&
+      !(i === 4 && usable && status === 'Error'));
+    const notice = $('ctx-ob-index-notice');
+    notice.textContent = onboarding.building ? '' : (onboarding.indexError || index.refresh_error && indexGuidance('Refresh failed. ' + index.refresh_error) || '');
+    notice.hidden = !notice.textContent || !usable || first >= 0;
     const hint = $('ctx-onboarding');
     obBadge('ctx-ob-readiness', first < 0 ? 'Configured' : 'Setup needed', first < 0 ? 'ready' : 'attention');
     if (hint) {
@@ -832,13 +837,16 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     const reason = body && (body.detail || body.message || body.error);
     return new Error('HTTP ' + response.status + ' · ' + (typeof reason === 'string' ? reason : text || response.statusText));
   };
-  const indexFailure = message => {
+  const indexGuidance = message => {
     const action = /401|403|unauthorized/i.test(message) ? 'Sign in and retry.'
       : /409|lock|in progress|already running/i.test(message) ? 'Wait for the current operation to finish, then retry.'
       : /source|session|catalog/i.test(message) ? 'Check Sources, then retry.'
       : /fetch|network/i.test(message) ? 'Check the dashboard connection and retry.'
       : 'Review your setup and retry.';
-    onboarding.indexError = message + ' ' + action;
+    return message + ' ' + action;
+  };
+  const indexFailure = message => {
+    onboarding.indexError = indexGuidance(message);
     obText('ctx-index-status', onboarding.indexError);
     obText('ctx-ob-finish-status', onboarding.indexError);
     updateSteps();
@@ -906,6 +914,8 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     }
   };
   const renderOnboardingState = (data) => {
+    const previous = onboarding.data?.index;
+    if (previous?.last_error || previous?.refresh_error) obText('ctx-index-status', '');
     onboarding.data = data;
     onboarding.building = data.rebuilding === true;
     const serviceSave = $('ctx-onboarding-save');
@@ -957,6 +967,12 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
       onboarding.sidebarBuild = false;
       if (onboarding.indexError) obText('ctx-ob-finish-status', onboarding.indexError);
       else { indexFailure(index.last_error); onboarding.indexError = null; }
+    } else if (index.refresh_error) {
+      onboarding.finishing = false;
+      onboarding.sidebarBuild = false;
+      const warning = indexGuidance('Refresh failed. ' + index.refresh_error);
+      obText('ctx-index-status', warning);
+      obText('ctx-ob-finish-status', warning);
     } else if (onboarding.finishing) {
       onboarding.finishing = false;
       if (data.ready && !data.survey_required) {
