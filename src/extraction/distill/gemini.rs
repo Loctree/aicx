@@ -346,8 +346,8 @@ mod tests {
         .expect("memory artifact");
         let source = SourceHandle::new(
             AgentKind::Gemini,
-            "d071a9f1-db43-4dbf-8976-5b3c39826594",
-            Some("d071a9f1-db43-4dbf-8976-5b3c39826594".to_owned()),
+            "fa7105bb-0000-4000-8000-355a4de04eba",
+            Some("fa7105bb-0000-4000-8000-355a4de04eba".to_owned()),
             vec![artifact],
         )
         .expect("source handle");
@@ -376,12 +376,17 @@ mod tests {
         let distillate = lane.distill_segment(&model, &model.segments[0]);
 
         let golden_path = fixture_path("tb_oracle/gemini/gemini_golden.json");
-        if !golden_path.exists() {
-            // Self-bootstrap golden if missing
-            let serialized = serde_json::to_string_pretty(&distillate).unwrap();
-            std::fs::write(&golden_path, serialized).expect("write golden file");
+        if std::env::var_os("AICX_BLESS").is_some() {
+            std::fs::write(
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/tb_oracle/gemini/gemini_golden.json"
+                ),
+                serde_json::to_string_pretty(&distillate).unwrap() + "\n",
+            )
+            .unwrap();
+            return;
         }
-
         let golden_text = std::fs::read_to_string(&golden_path).expect("read golden file");
         let golden: SegmentDistillate =
             serde_json::from_str(&golden_text).expect("parse golden json");
@@ -400,9 +405,9 @@ mod tests {
         for distillate in &distillates {
             for signal in &distillate.handoff_signals {
                 // Ensure thought text is not present in signal
-                assert!(!signal.text.contains("Commencing Next Phase"));
-                assert!(!signal.text.contains("Executing Quick Wins Now"));
-                assert!(!signal.text.contains("Implementing Initial Quick Wins"));
+                assert!(!signal.text.contains("Seed quality"));
+                assert!(!signal.text.contains("Root depth"));
+                assert!(!signal.text.contains("Leaf colour"));
                 assert!(!signal.text.is_empty());
             }
         }
@@ -418,7 +423,7 @@ mod tests {
         model.segments = vec![
             Segment {
                 segment_id: 0,
-                cwd: Known::value("/Users/polyversai/Libraxis/prview".to_owned()),
+                cwd: Known::value("/Users/user/Libraxis/pearview".to_owned()),
                 branch: Known::value("main".to_owned()),
                 started_at: Known::value("2026-04-15T03:15:16.852Z".to_owned()),
                 ended_at: Known::value("2026-04-15T03:18:10.000Z".to_owned()),
@@ -433,7 +438,7 @@ mod tests {
             },
             Segment {
                 segment_id: 1,
-                cwd: Known::value("/Users/polyversai/Libraxis/prview".to_owned()),
+                cwd: Known::value("/Users/user/Libraxis/pearview".to_owned()),
                 branch: Known::value("feature/quick-wins".to_owned()),
                 started_at: Known::value("2026-04-15T03:19:00.000Z".to_owned()),
                 ended_at: Known::value("2026-04-15T03:20:00.000Z".to_owned()),

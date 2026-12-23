@@ -553,8 +553,8 @@ mod tests {
         SpokenFrame {
             timestamp: ts(when),
             session_id: "sess-september".to_string(),
-            source_path: "/tmp/vista/session.jsonl".to_string(),
-            project: "vetcoders/vista".to_string(),
+            source_path: "/tmp/olive/session.jsonl".to_string(),
+            project: "vetcoders/olive".to_string(),
             role: role.to_string(),
             frame_kind: kind,
             text: text.to_string(),
@@ -584,7 +584,7 @@ mod tests {
         let review = "Review suggestion: rename the helper before shipping.";
         let settlement = settle(
             &[SessionRead::Whole {
-                project: "vetcoders/vista".to_string(),
+                project: "vetcoders/olive".to_string(),
                 frames: vec![
                     frame(
                         "2026-09-15T12:00:00Z",
@@ -601,7 +601,7 @@ mod tests {
                 ],
             }],
             september_window(),
-            &["marbles/vista".to_string(), "vetcoders/vista".to_string()],
+            &["marbles/olive".to_string(), "vetcoders/olive".to_string()],
         );
         let report = settlement.render();
         let first = report.lines().next().expect("span line");
@@ -638,7 +638,7 @@ mod tests {
         let speech = "Keep my own words under the human heading.";
         let settlement = settle(
             &[SessionRead::Whole {
-                project: "vetcoders/vista".to_string(),
+                project: "vetcoders/olive".to_string(),
                 frames: vec![
                     frame(
                         "2026-09-29T15:00:00Z",
@@ -650,7 +650,7 @@ mod tests {
                 ],
             }],
             september_window(),
-            &["vetcoders/vista".to_string()],
+            &["vetcoders/olive".to_string()],
         );
         let report = settlement.render();
 
@@ -680,7 +680,7 @@ mod tests {
         let comment = "// keep the old parser";
         let settlement = settle(
             &[SessionRead::Whole {
-                project: "vetcoders/vista".to_string(),
+                project: "vetcoders/olive".to_string(),
                 frames: vec![frame(
                     "2026-09-29T16:00:00Z",
                     "user",
@@ -689,7 +689,7 @@ mod tests {
                 )],
             }],
             september_window(),
-            &["vetcoders/vista".to_string()],
+            &["vetcoders/olive".to_string()],
         );
         let report = settlement.render();
 
@@ -699,7 +699,7 @@ mod tests {
         assert!(machine_body(&report).contains(comment));
         assert_eq!(settlement.human.len(), 1);
         assert_eq!(settlement.human[0].session_id, "sess-september");
-        assert_eq!(settlement.human[0].source_path, "/tmp/vista/session.jsonl");
+        assert_eq!(settlement.human[0].source_path, "/tmp/olive/session.jsonl");
     }
 
     #[test]
@@ -708,7 +708,7 @@ mod tests {
         let settlement = settle(
             &[
                 SessionRead::Whole {
-                    project: "vetcoders/vista".to_string(),
+                    project: "vetcoders/olive".to_string(),
                     frames: vec![frame(
                         "2026-09-29T16:00:00Z",
                         "human",
@@ -718,8 +718,8 @@ mod tests {
                 },
                 SessionRead::Hole(SessionHole {
                     session_id: "sess-cut".to_string(),
-                    source_path: "/tmp/vista/cut.jsonl".to_string(),
-                    project: "vista".to_string(),
+                    source_path: "/tmp/olive/cut.jsonl".to_string(),
+                    project: "olive".to_string(),
                     reason: HoleReason::Omitted,
                 }),
             ],
@@ -732,7 +732,7 @@ mod tests {
         assert!(report.contains("sess-cut"));
         assert!(report.contains("omitted whole"));
         assert!(!report.contains(leaked));
-        assert!(report.contains("vista"));
+        assert!(report.contains("olive"));
     }
 
     #[test]
@@ -740,12 +740,12 @@ mod tests {
         let settlement = settle(
             &[SessionRead::Hole(SessionHole {
                 session_id: "sess-partial".to_string(),
-                source_path: "/tmp/vista/partial.jsonl".to_string(),
-                project: "vetcoders/vista".to_string(),
+                source_path: "/tmp/olive/partial.jsonl".to_string(),
+                project: "vetcoders/olive".to_string(),
                 reason: HoleReason::Partial,
             })],
             september_window(),
-            &["vetcoders/vista".to_string()],
+            &["vetcoders/olive".to_string()],
         );
         let report = settlement.render();
         let first = report.lines().next().expect("span line");
@@ -817,7 +817,7 @@ mod tests {
         let home = TempHome::new("missing");
         let settlement = settle_catalog(
             home.0.as_path(),
-            &["vetcoders/vista".to_string()],
+            &["vetcoders/olive".to_string()],
             september_window(),
         )
         .expect("missing catalog is an empty read");
@@ -858,7 +858,7 @@ mod tests {
             &[
                 catalog_entry(
                     "sess-later",
-                    "vetcoders/vista",
+                    "vetcoders/olive",
                     "2026-10-06",
                     &source,
                     Some(std::fs::metadata(&source).unwrap().len()),
@@ -874,7 +874,7 @@ mod tests {
                 ),
                 catalog_entry(
                     "sess-guardian",
-                    "vetcoders/vista",
+                    "vetcoders/olive",
                     "2026-09-20",
                     &guardian,
                     Some(4),
@@ -885,7 +885,7 @@ mod tests {
 
         let settlement = settle_catalog(
             &home.0,
-            &["vetcoders/vista".to_string()],
+            &["vetcoders/olive".to_string()],
             september_window(),
         )
         .expect("catalog reads");
@@ -914,7 +914,7 @@ mod tests {
             &[
                 catalog_entry(
                     "sess-missing",
-                    "vetcoders/vista",
+                    "vetcoders/olive",
                     "2026-10-06",
                     &missing,
                     Some(12),
@@ -922,7 +922,7 @@ mod tests {
                 ),
                 catalog_entry(
                     "sess-huge",
-                    "vetcoders/vista",
+                    "vetcoders/olive",
                     "2026-09-02",
                     &huge,
                     Some(SESSION_BYTE_BUDGET + 1),
@@ -933,7 +933,7 @@ mod tests {
 
         let settlement = settle_catalog(
             &home.0,
-            &["vetcoders/vista".to_string()],
+            &["vetcoders/olive".to_string()],
             september_window(),
         )
         .expect("holes are a settlement, not an I/O error");
@@ -981,7 +981,7 @@ mod tests {
             &[
                 catalog_entry(
                     "sess-stale",
-                    "vetcoders/vista",
+                    "vetcoders/olive",
                     "2026-10-06",
                     &stale,
                     Some(std::fs::metadata(&stale).unwrap().len()),
@@ -989,7 +989,7 @@ mod tests {
                 ),
                 catalog_entry(
                     "sess-fresh",
-                    "vetcoders/vista",
+                    "vetcoders/olive",
                     "2026-09-29",
                     &fresh,
                     Some(std::fs::metadata(&fresh).unwrap().len()),
@@ -1000,7 +1000,7 @@ mod tests {
 
         let settlement = settle_catalog(
             &home.0,
-            &["vetcoders/vista".to_string()],
+            &["vetcoders/olive".to_string()],
             september_window(),
         )
         .expect("stale sources are a settlement, not an I/O error");
@@ -1031,7 +1031,7 @@ mod tests {
             &[
                 catalog_entry(
                     "sess-margin",
-                    "vetcoders/vista",
+                    "vetcoders/olive",
                     "2026-04-15",
                     &margin,
                     Some(SESSION_BYTE_BUDGET + 1),
@@ -1039,7 +1039,7 @@ mod tests {
                 ),
                 catalog_entry(
                     "sess-fresh",
-                    "vetcoders/vista",
+                    "vetcoders/olive",
                     "2026-09-29",
                     &fresh,
                     Some(std::fs::metadata(&fresh).unwrap().len()),
@@ -1050,7 +1050,7 @@ mod tests {
 
         let settlement = settle_catalog(
             &home.0,
-            &["vetcoders/vista".to_string()],
+            &["vetcoders/olive".to_string()],
             september_window(),
         )
         .expect("an in-margin source is still a settlement");

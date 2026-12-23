@@ -3688,7 +3688,7 @@ fn collect_intents_pack_keyword_hits(sections: &[IntentPackSection]) -> Vec<Inte
         "clean repo",
         "public seed",
         "fresh history",
-        "vista-leak",
+        "leak",
         "privacy",
         "secret",
         "depr",
@@ -5866,7 +5866,7 @@ fn run_extract_direct_file(
         .map_err(anyhow::Error::from)?;
     if let Some(refusal) = parsed.refusal_if_empty(&options.projection) {
         // Typed refusal instead of a silent `Wrote 0 entries` (W2-T12 on the
-        // direct-file seam; oracle `grok-019fdeca-typed-refusal`).
+        // direct-file seam; oracle `grok-fac599d8-typed-refusal`).
         return Err(anyhow::Error::new(refusal));
     }
     let entries = parsed.entries;

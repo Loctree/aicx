@@ -13,7 +13,7 @@ use super::{
 };
 use aicx_parser::engine::{AgentKind, Segment, SessionModel, Turn, TurnKind, TurnRole};
 
-/// Sentinel used in the redacted fixture; also treated as opaque in production
+/// Sentinel used in the synthetic fixture; also treated as opaque in production
 /// if a substrate leak ever carries the same token.
 const OPAQUE_SENTINEL: &str = "OPAQUE_ENCRYPTED_SENTINEL_DO_NOT_DISTILL";
 
@@ -522,11 +522,10 @@ mod tests {
     };
 
     const SENTINEL: &str = OPAQUE_SENTINEL;
-    const CWD: &str =
-        "/Users/polyversai/.vibecrafted/worktrees/Loctree/aicx/2026_0827/W2-T9-grok-on-throne";
-    const BRANCH: &str = "cut/W2-T9-grok-on-throne";
+    const CWD: &str = "/Users/user/garden";
+    const BRANCH: &str = "topic/pear";
     const TS: &str = "2026-08-27T18:51:24Z";
-    const SESSION: &str = "01a04490-036f-7c50-bb60-3f51bb3afcf7";
+    const SESSION: &str = "fae66212-0000-7000-8000-590d2fb5aff7";
 
     #[test]
     fn grok_lane_matches_golden() {
@@ -541,6 +540,17 @@ mod tests {
         let got = serde_json::to_value(&distillates[0]).expect("serialize distillate");
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/tb_oracle/grok/golden.json");
+        if std::env::var_os("AICX_BLESS").is_some() {
+            std::fs::write(
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/tb_oracle/grok/golden.json"
+                ),
+                serde_json::to_string_pretty(&got).unwrap() + "\n",
+            )
+            .unwrap();
+            return;
+        }
         let expected: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(&path)
                 .unwrap_or_else(|e| panic!("read {}: {e}", path.display())),
@@ -562,7 +572,7 @@ mod tests {
             "encrypted_content key leaked into distillate"
         );
         assert!(
-            !blob.contains("The user wants me to implement a specific cut"),
+            !blob.contains("Private orchard reasoning"),
             "reasoning summary leaked into distillate"
         );
     }
@@ -664,7 +674,7 @@ mod tests {
                 0,
                 TurnRole::System,
                 TurnKind::SystemNote,
-                "W2-T9 grok-on-throne taxonomy fusion implement. agent_outcome: partial.",
+                "Pear harvest. agent_outcome: partial.",
                 "summary",
                 "summary.json",
                 None,
@@ -673,7 +683,7 @@ mod tests {
                 1,
                 TurnRole::User,
                 TurnKind::UserMsg,
-                "<user_query>Implement W2-T9 grok-on-throne: speech class through the taxonomy throne.</user_query>",
+                "<user_query>Sort the pears.</user_query>",
                 "user",
                 "chat_history.jsonl",
                 None,
@@ -709,7 +719,7 @@ mod tests {
                 5,
                 TurnRole::Assistant,
                 TurnKind::AgentReply,
-                "Grok speech class now goes through the taxonomy throne. Local `type=user` → `UserMsg` mapping is gone.\n\n**Commit:** `252caef` on `cut/W2-T9-grok-on-throne` — not pushed.\nGATE=green PHASE=W2 BUILD/LINT/TEST=NOT_ASSESSED (embargo W2)",
+                "Using a basket for pears.\nGATE=green NOT_ASSESSED",
                 "assistant",
                 "chat_history.jsonl",
                 None,
@@ -718,7 +728,7 @@ mod tests {
                 6,
                 TurnRole::User,
                 TurnKind::UserMsg,
-                "Do we still need a W2-T12 extract-level refusal for degenerate 019fdeca?",
+                "Should we sort the apples too?",
                 "user",
                 "chat_history.jsonl",
                 None,
@@ -764,7 +774,7 @@ mod tests {
                 2,
                 TurnRole::User,
                 TurnKind::UserMsg,
-                "Now switch to pensieve docs?",
+                "Now switch to seedbook docs?",
                 "user",
                 "chat_history.jsonl",
                 None,
@@ -773,7 +783,7 @@ mod tests {
                 3,
                 TurnRole::Assistant,
                 TurnKind::AgentReply,
-                "Using a second workstream for pensieve; not averaging outcomes.",
+                "Using a second workstream for seedbook; not averaging outcomes.",
                 "assistant",
                 "chat_history.jsonl",
                 None,
@@ -796,7 +806,7 @@ mod tests {
             },
             Segment {
                 segment_id: 1,
-                cwd: Known::value("/Volumes/vc-workspace/vetcoders/pensieve".to_owned()),
+                cwd: Known::value("/Volumes/demo-workspace/vetcoders/seedbook".to_owned()),
                 branch: Known::value("feat/swift-6-transformation".to_owned()),
                 started_at: Known::value(TS.to_owned()),
                 ended_at: Known::value(TS.to_owned()),

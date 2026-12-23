@@ -2555,19 +2555,19 @@ mod tests {
         .unwrap();
         let source = fixture.home.join("session-0.jsonl");
         let mut body = String::from(
-            r#"{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"s0","cwd":"/sessions/vista"}}
-{"timestamp":"2026-01-01T00:01:00Z","type":"turn_context","payload":{"cwd":"/sessions/vista"}}
-{"timestamp":"2026-01-01T00:01:10Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"DECISION: preserve the vista claim in src/vista.rs\nWHY: keep every original evidence reference."}]}}
+            r#"{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"s0","cwd":"/sessions/olive"}}
+{"timestamp":"2026-01-01T00:01:00Z","type":"turn_context","payload":{"cwd":"/sessions/olive"}}
+{"timestamp":"2026-01-01T00:01:10Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"DECISION: preserve the olive claim in src/olive.rs\nWHY: keep every original evidence reference."}]}}
 "#,
         );
         if closed {
             body.push_str(
-                "{\"timestamp\":\"2026-01-01T00:01:20Z\",\"type\":\"turn_context\",\"payload\":{\"cwd\":\"/sessions/vista\"}}\n",
+                "{\"timestamp\":\"2026-01-01T00:01:20Z\",\"type\":\"turn_context\",\"payload\":{\"cwd\":\"/sessions/olive\"}}\n",
             );
         }
         fs::write(&source, body).unwrap();
         fixture.rows[0].agent = "codex".to_owned();
-        fixture.rows[0].cwd = Some("/sessions/vista".to_owned());
+        fixture.rows[0].cwd = Some("/sessions/olive".to_owned());
         fixture.rows[0].source_path = source.to_string_lossy().into_owned();
         fixture.write_catalog();
         (source, fleet)
@@ -2601,7 +2601,7 @@ mod tests {
     fn open_codex_window_drops_json_escaped_windows_verbatim_ignored_workdir() {
         let mut fixture = Fixture::new();
         let (source, _) = retarget_session_0_to_codex(&mut fixture, false);
-        let windows_verbatim = r"\\?\C:\Users\runneradmin\AppData\Local\Temp\fleet-checkout";
+        let windows_verbatim = r"\\?\C:\Users\user\AppData\Local\Temp\fleet-checkout";
         fs::write(
             fixture.home.join(".aicxignore"),
             format!("{windows_verbatim}\n"),
@@ -2617,7 +2617,7 @@ mod tests {
         assert!(
             frames
                 .iter()
-                .all(|frame| !frame.message.contains("vista claim")),
+                .all(|frame| !frame.message.contains("olive claim")),
             "a fresh parse drops the window once its Windows verbatim workdir is ignored: {frames:?}"
         );
         assert_eq!(scope.hidden_scopes, 1);
@@ -2643,7 +2643,7 @@ mod tests {
         assert!(
             frames
                 .iter()
-                .all(|frame| !frame.message.contains("vista claim")),
+                .all(|frame| !frame.message.contains("olive claim")),
             "a fresh parse drops the window once its workdir is ignored: {frames:?}"
         );
         assert_eq!(receipt.scope_windows_closed, Some(false));
@@ -2765,7 +2765,7 @@ mod tests {
         // One component per join: `a/b` keeps a `/` inside a Windows path, and
         // the recorded workdir is normalised to one separator.
         let parent = fixture.home.join("workspace").join("aicx");
-        let nested = parent.join("vendor").join("fleet-bus");
+        let nested = parent.join("vendor").join("orchard-bus");
         fs::create_dir_all(parent.join(".git")).unwrap();
         fs::create_dir_all(&nested).unwrap();
         let row = &mut fixture.rows[0];

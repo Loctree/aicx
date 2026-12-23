@@ -38,7 +38,7 @@
       "body": "internal-all"
     },
     {
-      "identity": "vetcoders/Vista-deprecated",
+      "identity": "vetcoders/Olive-deprecated",
       "session_id": "session-deprecated",
       "relative": "2026_0720/context/claude/deprecated.payload",
       "body": "deprecated-but-retained"
@@ -56,7 +56,7 @@
       "body": "divergent-copy-b"
     },
     {
-      "identity": "vetcoders_vista",
+      "identity": "vetcoders_olive",
       "session_id": "session-style-drift",
       "relative": "2026_0720/context/codex/style.payload",
       "body": "style-drift-retained"

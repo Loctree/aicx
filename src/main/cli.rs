@@ -526,7 +526,7 @@ pub(crate) enum SessionsCommand {
         #[arg(long, default_value = "table")]
         format: String,
 
-        /// Alias for `--format json` (vc-frame / plugin assimilation).
+        /// Alias for `--format json` (leaf-pane / plugin assimilation).
         #[arg(short = 'j', long)]
         json: bool,
     },
@@ -540,7 +540,7 @@ pub(crate) enum SessionsCommand {
         #[arg(long, default_value = "markdown")]
         format: String,
 
-        /// Alias for `--format json` (vc-frame / plugin assimilation).
+        /// Alias for `--format json` (leaf-pane / plugin assimilation).
         #[arg(short = 'j', long)]
         json: bool,
     },
@@ -1030,7 +1030,7 @@ pub(crate) enum ContinuityAction {
         distill_mixed: bool,
         /// Target agent/session/addressee selectors (repeatable or comma-separated):
         /// Codescribe bus addressee names (`--as Andrzej`), session IDs or prefixes
-        /// (`--as 79c9a5ab`), `<agent>/<session_id>` (`--as agy/79c9a5ab`), or
+        /// (`--as fa550df1`), `<agent>/<session_id>` (`--as agy/fa550df1`), or
         /// provider names (`--as agy`).
         #[arg(long = "as", value_name = "NAME", value_delimiter = ',')]
         addressees: Vec<String>,
@@ -1065,7 +1065,7 @@ pub(crate) enum ContinuityAction {
         distill_mixed: bool,
         /// Target agent/session/addressee selectors (repeatable or comma-separated):
         /// Codescribe bus addressee names (`--as Andrzej`), session IDs or prefixes
-        /// (`--as 79c9a5ab`), `<agent>/<session_id>` (`--as agy/79c9a5ab`), or
+        /// (`--as fa550df1`), `<agent>/<session_id>` (`--as agy/fa550df1`), or
         /// provider names (`--as agy`).
         #[arg(long = "as", value_name = "NAME", value_delimiter = ',')]
         addressees: Vec<String>,
@@ -1587,7 +1587,7 @@ pub(crate) enum Commands {
 
     /// Interactive daily-driver entrypoint for catalog, extracts, index, and doctor.
     ///
-    /// Start directly in Search for vc-frame / plugin assimilation:
+    /// Start directly in Search for leaf-pane / plugin assimilation:
     /// `aicx wizard --view search --query "…" [--project p] [--agent a]`.
     /// Missing index is a banner inside the TUI — never a stdin prompt.
     #[command(display_order = 9)]
@@ -1625,8 +1625,8 @@ pub(crate) enum Commands {
 
         /// Strict project filter: `owner/repo`, `/repo` (cross-org repo
         /// name), `owner/` (org wildcard), or a unique exact `name`.
-        /// Substring matching is intentionally disabled — `-p vista`
-        /// no longer leaks into `vista-portal`/`vista-datasets`.
+        /// Substring matching is intentionally disabled — `-p olive`
+        /// no longer leaks into `olive-portal`/`olive-datasets`.
         #[arg(short, long)]
         project: Option<String>,
 
@@ -1958,9 +1958,9 @@ pub(crate) enum Commands {
         ///   `-p name`         unique exact owner or repo name; ambiguity fails
         ///
         /// Multiple `-p` flags or a comma list (`-p a,b`) form a union.
-        /// Substring matching is intentionally not supported — `-p vista`
-        /// no longer matches `vista-portal` / `vista-docs`. Use `-p vetcoders/Vista`
-        /// or `-p /Vista` if you want exactness.
+        /// Substring matching is intentionally not supported — `-p olive`
+        /// no longer matches `olive-portal` / `olive-docs`. Use `-p vetcoders/Olive`
+        /// or `-p /Olive` if you want exactness.
         #[arg(short, long, value_delimiter = ',')]
         project: Vec<String>,
 
@@ -2071,8 +2071,8 @@ pub(crate) enum Commands {
         ///   `-p name`         unique exact owner or repo name; ambiguity fails
         ///
         /// Multiple `-p` flags or a comma list (`-p a,b`) form a union.
-        /// Substring matching is intentionally not supported — `-p vista`
-        /// no longer matches `vista-portal` / `vista-docs`.
+        /// Substring matching is intentionally not supported — `-p olive`
+        /// no longer matches `olive-portal` / `olive-docs`.
         #[arg(short, long, value_delimiter = ',')]
         project: Vec<String>,
 

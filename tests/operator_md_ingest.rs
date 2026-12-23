@@ -124,18 +124,18 @@ Outcome: Existing agent-only ingest missed the bug log.
 fn operator_markdown_explicit_input_extracts_chatgpt_prompt_response_sections() {
     let root = unique_test_dir("explicit-chatgpt-md");
     let home = root.join("home");
-    fs::create_dir_all(home.join("Libraxis/vc-runtime/screenscribe")).expect("create repo hint");
+    fs::create_dir_all(home.join("Libraxis/vc-runtime/leafview")).expect("create repo hint");
 
-    let export = root.join("exports").join("ChatGPT-screenscribe.md");
+    let export = root.join("exports").join("ChatGPT-leafview.md");
     write_file(
         &export,
-        r#"# screenscribe 1
+        r#"# leafview 1
 
 **Created:** 5/27/2026 1:07:20
 **Updated:** 6/17/2026 10:31:54
 
 ## Prompt:
-hej, zapoznaj sie szczegolowo z repozytorium vetcoders/screenscribe.
+hej, zapoznaj sie szczegolowo z repozytorium vetcoders/leafview.
 
 ## Response:
 Jasne. P0 - branch ma literalne artefakty diffa w Pythonie.
@@ -157,7 +157,7 @@ Decision: naprawiamy najpierw syntax error, potem MIME.
     assert_eq!(discovered.len(), 1);
 
     let config = ExtractionConfig {
-        project_filter: vec!["screenscribe".to_string()],
+        project_filter: vec!["leafview".to_string()],
         // cutoff before the export's Created date (5/27): oś 5 now dates the
         // conversation to Created, not the 6/17 mtime, so a 6/1 cutoff would
         // (correctly) exclude it. This test exercises section parsing, not date
@@ -196,7 +196,7 @@ Decision: naprawiamy najpierw syntax error, potem MIME.
         entry
             .cwd
             .as_deref()
-            .is_some_and(|cwd| cwd.ends_with("screenscribe"))
+            .is_some_and(|cwd| cwd.ends_with("leafview"))
     }));
     assert!(
         entries
@@ -310,7 +310,7 @@ fn operator_markdown_emits_structural_import_provenance() {
 fn operator_markdown_frontmatter_preserves_historical_project_metadata() {
     let root = unique_test_dir("frontmatter-chatgpt-md");
     let home = root.join("home");
-    let repo = home.join("Git").join("Screenscribe");
+    let repo = home.join("Git").join("Leafview");
     fs::create_dir_all(&repo).expect("create repo hint");
 
     let export = root.join("foreign").join("note.md");
@@ -319,15 +319,15 @@ fn operator_markdown_frontmatter_preserves_historical_project_metadata() {
         r#"---
 aicx_import: 1
 project: vetcoders/screen_scribe
-cwd: ~/Git/Screenscribe
+cwd: ~/Git/Leafview
 date: 2026-06-17
 source_format: chatgpt-export
 author: tester
-session_id: manual-chatgpt-screenscribe
+session_id: manual-chatgpt-leafview
 ---
 
 ## Prompt:
-ustal priorytety dla Screenscribe.
+ustal priorytety dla Leafview.
 
 ## Response:
 Decision: najpierw kontrakt exportu, potem UI copy.
@@ -349,7 +349,7 @@ Decision: najpierw kontrakt exportu, potem UI copy.
         Utc.with_ymd_and_hms(2026, 6, 17, 0, 0, 1).unwrap(),
     ];
     assert!(entries.iter().all(|entry| {
-        entry.session_id == "manual-chatgpt-screenscribe"
+        entry.session_id == "manual-chatgpt-leafview"
             && expected_timestamps.contains(&entry.timestamp)
     }));
     assert!(entries.iter().all(|entry| {

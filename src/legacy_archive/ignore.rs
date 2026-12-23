@@ -266,7 +266,7 @@ impl RepoPathIgnoreMatcher {
 /// `value` is `prefix` or lives under it.
 ///
 /// A Windows drive path compares without regard to case, as Windows resolves
-/// it: `c:/users/dev/private` is the checkout a `C:\Users\Dev\private` rule
+/// it: `c:/users/user/private` is the checkout a `C:\Users\user\private` rule
 /// denies. Canonicalization cannot close that gap for a checkout that is gone
 /// or for a Windows rollout read on another OS, and a workdir the model typed
 /// into a tool call is spelled however the model spelled it. Folding more than
@@ -385,7 +385,7 @@ pub fn load_repo_path_ignore(aicx_home: &Path, user_home: &Path) -> Result<RepoP
 /// an error: the literal comparison still stands on its own.
 ///
 /// Only a path absolute on THIS host is asked about. Any other spelling — a
-/// Windows `C:/Users/dev/private` read on Unix, a relative cwd — would be
+/// Windows `C:/Users/user/private` read on Unix, a relative cwd — would be
 /// resolved against the process cwd, and a `C:` directory that happens to sit
 /// there would turn a foreign rule into a canonical prefix for an unrelated
 /// local path.
@@ -687,17 +687,17 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         let aicx_home = root.join(".aicx");
         let user_home = root.join("user");
-        write_ignore(&aicx_home, "C:\\Users\\Dev\\private\n");
+        write_ignore(&aicx_home, "C:\\Users\\user\\private\n");
         let ignore = load_repo_path_ignore(&aicx_home, &user_home).unwrap();
         for cwd in [
-            r"C:\Users\Dev\private",
-            r"c:\users\dev\private",
-            "c:/USERS/dev/Private/crate",
+            r"C:\Users\user\private",
+            r"c:\users\user\private",
+            "c:/USERS/user/Private/crate",
         ] {
             assert!(ignore.ignores_cwd(Some(cwd)), "{cwd}");
         }
         // Still boundary-aware in any case, and a Unix rule keeps its case.
-        assert!(!ignore.ignores_cwd(Some(r"c:\users\dev\private-sibling")));
+        assert!(!ignore.ignores_cwd(Some(r"c:\users\user\private-sibling")));
         write_ignore(&aicx_home, "/repos/Private\n");
         let unix = load_repo_path_ignore(&aicx_home, &user_home).unwrap();
         assert!(unix.ignores_cwd(Some("/repos/Private/crate")));
@@ -707,7 +707,7 @@ mod tests {
 
     /// Finding: every deny-list spelling was canonicalized on the host
     /// filesystem, and one that is not absolute HERE — a Windows
-    /// `C:/Users/Dev/private` read on Unix — resolved against the process
+    /// `C:/Users/user/private` read on Unix — resolved against the process
     /// cwd. A `C:` directory sitting there turned the foreign rule into a
     /// canonical prefix for an unrelated local path.
     #[test]
@@ -717,7 +717,7 @@ mod tests {
         assert!(Path::new("src").is_dir());
         assert_eq!(canonical_cwd_display("src"), None);
         if !cfg!(windows) {
-            assert_eq!(canonical_cwd_display("C:/Users/Dev/private"), None);
+            assert_eq!(canonical_cwd_display("C:/Users/user/private"), None);
         }
         let here = std::env::temp_dir();
         assert_eq!(
@@ -807,33 +807,33 @@ mod tests {
         // must not trip `contains_glob_meta` on `?` and must match both verbatim and plain cwds.
         write_ignore(
             &aicx_home,
-            "\\\\?\\C:\\Users\\runneradmin\\AppData\\Local\\Temp\\fleet-checkout\n",
+            "\\\\?\\C:\\Users\\user\\AppData\\Local\\Temp\\fleet-checkout\n",
         );
         let verbatim_rule = load_repo_path_ignore(&aicx_home, &user_home).unwrap();
         for cwd in [
-            r"\\?\C:\Users\runneradmin\AppData\Local\Temp\fleet-checkout",
-            r"\\?\C:\Users\runneradmin\AppData\Local\Temp\fleet-checkout\subdir",
-            r"C:\Users\runneradmin\AppData\Local\Temp\fleet-checkout",
-            "c:/users/runneradmin/appdata/local/temp/fleet-checkout/subdir",
-            "//?/C:/Users/runneradmin/AppData/Local/Temp/fleet-checkout",
+            r"\\?\C:\Users\user\AppData\Local\Temp\fleet-checkout",
+            r"\\?\C:\Users\user\AppData\Local\Temp\fleet-checkout\subdir",
+            r"C:\Users\user\AppData\Local\Temp\fleet-checkout",
+            "c:/users/user/appdata/local/temp/fleet-checkout/subdir",
+            "//?/C:/Users/user/AppData/Local/Temp/fleet-checkout",
         ] {
             assert!(verbatim_rule.ignores_cwd(Some(cwd)), "{cwd}");
         }
         assert!(!verbatim_rule.ignores_cwd(Some(
-            r"\\?\C:\Users\runneradmin\AppData\Local\Temp\fleet-checkout-sibling"
+            r"\\?\C:\Users\user\AppData\Local\Temp\fleet-checkout-sibling"
         )));
 
         // Plain Windows rule must also match verbatim cwds emitted by `fs::canonicalize` or tool calls.
         write_ignore(
             &aicx_home,
-            "C:\\Users\\runneradmin\\AppData\\Local\\Temp\\fleet-checkout\n",
+            "C:\\Users\\user\\AppData\\Local\\Temp\\fleet-checkout\n",
         );
         let plain_rule = load_repo_path_ignore(&aicx_home, &user_home).unwrap();
+        assert!(
+            plain_rule.ignores_cwd(Some(r"\\?\C:\Users\user\AppData\Local\Temp\fleet-checkout"))
+        );
         assert!(plain_rule.ignores_cwd(Some(
-            r"\\?\C:\Users\runneradmin\AppData\Local\Temp\fleet-checkout"
-        )));
-        assert!(plain_rule.ignores_cwd(Some(
-            r"\\?\c:\users\runneradmin\appdata\local\temp\fleet-checkout\pkg"
+            r"\\?\c:\users\user\appdata\local\temp\fleet-checkout\pkg"
         )));
 
         // UNC verbatim rules and plain UNC cwds also normalize onto the same form.
@@ -843,7 +843,7 @@ mod tests {
         assert!(unc_rule.ignores_cwd(Some(r"\\?\UNC\FILES\TEAM\fleet-checkout")));
 
         // Genuine globs under a verbatim prefix still fail closed.
-        write_ignore(&aicx_home, "\\\\?\\C:\\Users\\runneradmin\\*\n");
+        write_ignore(&aicx_home, "\\\\?\\C:\\Users\\user\\*\n");
         assert!(load_repo_path_ignore(&aicx_home, &user_home).is_err());
 
         let _ = fs::remove_dir_all(&root);

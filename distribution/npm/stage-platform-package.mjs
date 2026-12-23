@@ -88,8 +88,8 @@ function listFiles(root, output = []) {
 
 // windows-latest resolves `gpg` to Git for Windows' MSYS build. Spawned from
 // node (no MSYS shell in between) it receives Windows paths verbatim and treats
-// `C:\Users\...` as a relative name — the 0.13.0 publish run died importing the
-// release key into `/d/a/aicx/aicx/C:\Users\RUNNER~1\...`. That gpg understands
+// `C:\Users\user\...` as a relative name — the 0.13.0 publish run died importing the
+// release key into `/d/a/aicx/aicx/C:\Users\user\...`. That gpg understands
 // POSIX paths, and ships `cygpath` to produce them; a native gpg (Gpg4win) takes
 // Windows paths as-is, so convert only when the resolved gpg is the MSYS one.
 let gpgWantsPosixPaths;

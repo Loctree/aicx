@@ -650,22 +650,22 @@ mod tests {
             ParserEngine, SourceArtifact, SourceFraming, SourceHandle, ValidatedParse,
         };
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let fixture = root.join("tests/fixtures/tb_oracle/codex/rollout-2026-08-04-019fc9dd.jsonl");
-        let golden_path = root.join("tests/fixtures/tb_oracle/codex/019fc9dd_golden.json");
+        let fixture = root.join("tests/fixtures/tb_oracle/codex/rollout-2026-08-04-faf4c017.jsonl");
+        let golden_path = root.join("tests/fixtures/tb_oracle/codex/faf4c017_golden.json");
         // Memory artifact: `validated_file` enforces the runtime allowed-roots
         // policy and rejects checkouts outside the session-store roots
         // (e.g. /Volumes/...), which would tie this test to the clone path.
         let body = std::fs::read(&fixture)
             .unwrap_or_else(|error| panic!("cannot read fixture {}: {error}", fixture.display()));
         let artifact = SourceArtifact::memory(
-            "rollout-2026-08-04-019fc9dd.jsonl",
+            "rollout-2026-08-04-faf4c017.jsonl",
             body,
             SourceFraming::JsonLines,
         )
         .expect("fixture readable");
         let handle = SourceHandle::new(
             AgentKind::Codex,
-            "019fc9dd-codex-fixture",
+            "faf4c017-codex-fixture",
             None,
             vec![artifact],
         )

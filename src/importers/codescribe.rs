@@ -425,9 +425,9 @@ fn parse_codescribe_transcript_with_lexicon(
                 .map(|(_, r)| r)
                 .unwrap_or(filter)
                 .to_ascii_lowercase();
-            // Use token-equality (not raw substring) so `-p vista` does
+            // Use token-equality (not raw substring) so `-p olive` does
             // not falsely attribute a transcript that mentions
-            // `vista-portal`. This addresses the gemini-code-assist
+            // `olive-portal`. This addresses the gemini-code-assist
             // MEDIUM comment on PR #8: substring `lower_body.contains`
             // re-introduced the suffix-leak shape that the strict
             // identity matchers in this PR were specifically removing.

@@ -123,8 +123,8 @@ struct SteerSearchResponse {
 /// `projects` filters into a single list. The rollup is canonical-equality
 /// only: a request filter is kept when it matches the startup scope
 /// case-insensitively after trimming. The previous reverse-substring
-/// rollup (`request.contains(scope)`) silently collapsed `vista` +
-/// `vista-portal` into the same bucket — that's bug #28 and intentionally
+/// rollup (`request.contains(scope)`) silently collapsed `olive` +
+/// `olive-portal` into the same bucket — that's bug #28 and intentionally
 /// gone here.
 pub(super) fn merge_project_scopes(
     scope: Option<&str>,
@@ -602,45 +602,45 @@ mod tests {
     use super::*;
 
     // Bug #28 regression: `merge_project_scopes` must roll up by canonical
-    // case-insensitive equality, not by reverse substring. `vista` no longer
-    // collapses `vista-portal` into the same bucket.
+    // case-insensitive equality, not by reverse substring. `olive` no longer
+    // collapses `olive-portal` into the same bucket.
     #[test]
     fn merge_project_scopes_rejects_substring_rollup() {
         let merged = merge_project_scopes(
-            Some("vista"),
+            Some("olive"),
             None,
-            vec!["vista-portal".to_string(), "vetcoders/vista".to_string()],
+            vec!["olive-portal".to_string(), "vetcoders/olive".to_string()],
         );
         assert_eq!(
             merged,
-            vec!["vista".to_string()],
-            "reverse-substring rollup leaked: vista-portal / vetcoders/vista must NOT be retained when scope is `vista`"
+            vec!["olive".to_string()],
+            "reverse-substring rollup leaked: olive-portal / vetcoders/olive must NOT be retained when scope is `olive`"
         );
     }
 
     #[test]
     fn merge_project_scopes_keeps_canonical_match_case_insensitive() {
         let merged = merge_project_scopes(
-            Some("vetcoders/Vista"),
+            Some("vetcoders/Olive"),
             None,
             vec![
-                "vetcoders/vista".to_string(),
-                "vetcoders/vista-portal".to_string(),
+                "vetcoders/olive".to_string(),
+                "vetcoders/olive-portal".to_string(),
             ],
         );
         assert_eq!(
             merged,
-            vec!["vetcoders/vista".to_string()],
+            vec!["vetcoders/olive".to_string()],
             "canonical-equality rollup must keep only the exact match (case-insensitive)"
         );
     }
 
     #[test]
     fn merge_project_scopes_falls_back_to_scope_when_no_overlap() {
-        let merged = merge_project_scopes(Some("vista"), None, vec!["vista-portal".to_string()]);
+        let merged = merge_project_scopes(Some("olive"), None, vec!["olive-portal".to_string()]);
         assert_eq!(
             merged,
-            vec!["vista".to_string()],
+            vec!["olive".to_string()],
             "when no request matches the scope canonically, fall back to scope alone"
         );
     }

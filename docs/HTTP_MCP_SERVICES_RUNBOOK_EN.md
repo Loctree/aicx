@@ -49,7 +49,7 @@ of `/health`, MCP initialization, and index readiness.
 ### 2.2. Installation & Makefile Targets
 * **Standard install (with wizard):**
   ```bash
-  cd /Volumes/vc-workspace/Loctree/aicx
+  cd ~/projects/Loctree/aicx
   make install
   ```
   *(Runs `install.sh`, installs binaries, registers `com.loctree.aicx.mcp`, and writes Claude/Codex/Gemini `mcpServers.aicx` as `{"url":"http://127.0.0.1:8044/mcp"}` — not stdio `command`. That server is a reader; index refresh stays with the separate maintenance owner. `AICX_SKIP_MCP_SERVICE=1` keeps stdio.)*
@@ -96,7 +96,7 @@ loct watch --http --port 5174 &
 ### 3.2. Installation & Makefile Targets
 * **Standard install in `loctree-suite`:**
   ```bash
-  cd /Volumes/vc-workspace/Loctree/loctree-suite
+  cd ~/projects/Loctree/loctree-suite
   make install-all
   ```
   *(Compiles `loct`, `loctree`, `loctree-mcp`, `loctree-lsp`, codesigns, and registers the `com.loctree.loctree.mcp` launchd service).*

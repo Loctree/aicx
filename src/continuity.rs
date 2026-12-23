@@ -1470,8 +1470,8 @@ fn normalize_targets(targets: &[String]) -> Result<Vec<String>> {
 }
 
 /// Match a session `(agent, session_id)` against a `--as <target>` selector:
-/// - `<agent>/<session_id_or_prefix>` (e.g. `agy/79c9a5ab`)
-/// - `<session_id>` or prefix of length >= 4 (e.g. `79c9a5ab` or full UUID)
+/// - `<agent>/<session_id_or_prefix>` (e.g. `agy/fa550df1`)
+/// - `<session_id>` or prefix of length >= 4 (e.g. `fa550df1` or full UUID)
 /// - `<agent>` provider name (e.g. `agy`, `antigravity`, `claude`, `codex`, `gemini`)
 pub fn session_matches_target(agent: &str, session_id: &str, raw_target: &str) -> bool {
     let target = raw_target.trim().to_ascii_lowercase();
@@ -3223,7 +3223,7 @@ mod tests {
 
     #[test]
     fn heavier_older_session_outranks_newer_thin_ones() {
-        let heavy_id = "01a0f7e1-d2c3-72b2-aacf-d029ac5370cc";
+        let heavy_id = "fa344ad7-0000-7000-8000-b282514bf3ba";
         let mut records = vec![weighted_decision(
             heavy_id,
             "heavy.jsonl",
@@ -3484,28 +3484,28 @@ mod tests {
     fn session_matches_target_supports_prefix_full_id_agent_and_pair() {
         assert!(session_matches_target(
             "agy",
-            "79c9a5ab-f30e-4a23-9c03-ff1a1e178b7c",
-            "79c9a5ab"
+            "fa550df1-0000-4000-8000-9afb167c6094",
+            "fa550df1"
         ));
         assert!(session_matches_target(
             "agy",
-            "79c9a5ab-f30e-4a23-9c03-ff1a1e178b7c",
-            "agy/79c9a5ab"
+            "fa550df1-0000-4000-8000-9afb167c6094",
+            "agy/fa550df1"
         ));
         assert!(session_matches_target(
             "agy",
-            "79c9a5ab-f30e-4a23-9c03-ff1a1e178b7c",
-            "antigravity/79c9a5ab"
+            "fa550df1-0000-4000-8000-9afb167c6094",
+            "antigravity/fa550df1"
         ));
         assert!(session_matches_target(
             "agy",
-            "79c9a5ab-f30e-4a23-9c03-ff1a1e178b7c",
+            "fa550df1-0000-4000-8000-9afb167c6094",
             "agy"
         ));
         assert!(!session_matches_target(
             "claude",
             "11112222-3333-4444-5555-666677778888",
-            "79c9a5ab"
+            "fa550df1"
         ));
     }
 
@@ -3539,7 +3539,7 @@ mod tests {
             count: None,
             first_chunk: None,
             last_chunk: None,
-            source_chunk: "/tmp/79c9a5ab.db".to_string(),
+            source_chunk: "/tmp/fa550df1.db".to_string(),
             source: None,
             honesty: Default::default(),
         };
@@ -3547,8 +3547,8 @@ mod tests {
         let mut pack = ContinuityPack {
             selection: vec![intents::SourceSelection {
                 agent: "agy".to_string(),
-                session_id: "79c9a5ab-f30e-4a23-9c03-ff1a1e178b7c".to_string(),
-                path: "/tmp/79c9a5ab.db".to_string(),
+                session_id: "fa550df1-0000-4000-8000-9afb167c6094".to_string(),
+                path: "/tmp/fa550df1.db".to_string(),
                 status: "qualified".to_string(),
                 admitted: true,
                 qualified_frames: 2,
@@ -3565,7 +3565,7 @@ mod tests {
             hours: 24,
             live_sessions: 1,
             records: vec![make_record(
-                "79c9a5ab-f30e-4a23-9c03-ff1a1e178b7c",
+                "fa550df1-0000-4000-8000-9afb167c6094",
                 "seg:0:msg:1",
                 "2026-11-08T09:30:00Z",
                 "Keep CONTINUITY.md append-only and never overwrite history",
@@ -3597,7 +3597,7 @@ mod tests {
             &pack,
             ContinuityMode::Handoff,
             false,
-            &["79c9a5ab".to_string()],
+            &["fa550df1".to_string()],
             t1,
         )
         .expect("first write");
@@ -3640,7 +3640,7 @@ mod tests {
 
         // Third write adds one new record: must append only the new record and deduplicate the first!
         pack.records.push(make_record(
-            "79c9a5ab-f30e-4a23-9c03-ff1a1e178b7c",
+            "fa550df1-0000-4000-8000-9afb167c6094",
             "seg:1:msg:3",
             "2026-11-08T10:08:00Z",
             "Deduplicate prior claims on every append",

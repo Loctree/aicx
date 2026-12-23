@@ -884,7 +884,7 @@ mod tests {
                 "claude:test": "2026-05-20T12:00:00Z"
             },
             "seen_hashes": {
-                "Vista": [101_u64, 202_u64]
+                "Olive": [101_u64, 202_u64]
             },
             "runs": [
                 {
@@ -933,7 +933,7 @@ mod tests {
         let invalid_current_state = serde_json::json!({
             "last_processed": {},
             "seen_hashes": {
-                "Vista": [101_u64]
+                "Olive": [101_u64]
             },
             "runs": [],
             "hash_algorithm": migration::BLAKE3_128_ALGORITHM
@@ -1095,7 +1095,7 @@ mod tests {
         state.hash_algorithm.clear();
         state
             .seen_hashes
-            .entry("Vista".to_string())
+            .entry("Olive".to_string())
             .or_default()
             .insert("42".to_string());
 
@@ -1112,12 +1112,12 @@ mod tests {
         let mut state = StateManager::default();
         state
             .seen_hashes
-            .entry("Vista".to_string())
+            .entry("Olive".to_string())
             .or_default()
             .insert("1".to_string());
         state
             .seen_hashes
-            .entry("vista".to_string())
+            .entry("olive".to_string())
             .or_default()
             .insert("2".to_string());
 
@@ -1127,8 +1127,8 @@ mod tests {
         assert_eq!(report.lowercased_seen_hash_buckets, 1);
         assert_eq!(report.merged_seen_hash_buckets, 1);
         assert_eq!(state.seen_hashes.len(), 1);
-        assert!(!state.is_new("vista", "1"));
-        assert!(!state.is_new("Vista", "2"));
+        assert!(!state.is_new("olive", "1"));
+        assert!(!state.is_new("Olive", "2"));
     }
 
     #[test]
@@ -1138,8 +1138,8 @@ mod tests {
             Utc::now().timestamp_nanos_opt().unwrap()
         ));
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("Vetcoders").join("Vista")).unwrap();
-        std::fs::create_dir_all(root.join("vetcoders").join("vista")).unwrap();
+        std::fs::create_dir_all(root.join("Vetcoders").join("Olive")).unwrap();
+        std::fs::create_dir_all(root.join("vetcoders").join("olive")).unwrap();
 
         let plan = migration::generate_case_bucket_merge_script(&root).unwrap();
 
@@ -1147,7 +1147,7 @@ mod tests {
         assert!(plan.script.contains("Review before running"));
         assert!(plan.script.contains("vetcoders"));
         assert!(plan.script.contains("Vetcoders"));
-        assert!(root.join("Vetcoders").join("Vista").exists());
+        assert!(root.join("Vetcoders").join("Olive").exists());
 
         let _ = std::fs::remove_dir_all(&root);
     }

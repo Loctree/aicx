@@ -128,7 +128,7 @@ pub(crate) fn project_filter_matches_path(cwd: &str, filters: &[String]) -> bool
 /// This is used by codescribe project-hint inference (sources.rs ~4943):
 /// the prior `lower_body.contains(&repo)` substring match was flagged in
 /// the gemini-code-assist MEDIUM PR #8 review for re-introducing a
-/// suffix-leak (`-p vista` matched bodies mentioning `vista-portal`).
+/// suffix-leak (`-p olive` matched bodies mentioning `olive-portal`).
 /// Token-equality is consistent with the rest of pass-4's strict
 /// identity matchers (e.g. `project_filter_matches`).
 pub(crate) fn body_mentions_repo_token(body_lower: &str, repo_lower: &str) -> bool {
@@ -144,10 +144,10 @@ pub(crate) fn body_mentions_repo_token(body_lower: &str, repo_lower: &str) -> bo
 ///
 /// The Claude on-disk encoding is the original cwd with `/` replaced by
 /// `-` (optionally prefixed with a leading `-` for absolute paths). The
-/// encoding is **inherently lossy** — given `-Users-user-Git-vista` we
-/// cannot recover whether the original was `/Users/user/Git/vista`
-/// (single-segment repo `vista`) or `/Users/user/Git/nextra-docs-vista`
-/// or `/Users-user/Git/vista`, etc.
+/// encoding is **inherently lossy** — given `-Users-user-Git-olive` we
+/// cannot recover whether the original was `/Users/user/Git/olive`
+/// (single-segment repo `olive`) or `/Users/user/Git/nextra-docs-olive`
+/// or `/Users-user/Git/olive`, etc.
 ///
 /// This function therefore acts as a **permissive pre-filter** at the
 /// directory-listing stage. Three legal match shapes for a bare `repo`
@@ -162,9 +162,9 @@ pub(crate) fn body_mentions_repo_token(body_lower: &str, repo_lower: &str) -> bo
 /// For `owner/repo` filters (containing `/`), we defer to the strict
 /// path-shaped matcher on a best-effort decoded form.
 ///
-/// Case 3 reintroduces a controlled ambiguity — `-p vista` will match
-/// both `-Users-user-Git-vista` (correct) **and**
-/// `-Users-user-Git-nextra-docs-vista` (likely not what the operator
+/// Case 3 reintroduces a controlled ambiguity — `-p olive` will match
+/// both `-Users-user-Git-olive` (correct) **and**
+/// `-Users-user-Git-nextra-docs-olive` (likely not what the operator
 /// meant). That ambiguity is **inherent** to the Claude encoding and
 /// cannot be resolved from the directory name alone. The strict
 /// per-entry `cwd` filter inside the Claude extraction pipeline

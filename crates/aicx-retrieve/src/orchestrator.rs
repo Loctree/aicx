@@ -814,7 +814,7 @@ mod tests {
             metadata: json!({
                 "agent": "codex",
                 "date": "20260603",
-                "project": "vetcoders/Vista",
+                "project": "vetcoders/Olive",
             }),
         }
     }

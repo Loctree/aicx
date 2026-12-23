@@ -920,7 +920,7 @@ fn claude_branch_drift_in_one_checkout_is_not_a_scope_conflict() {
     use aicx_parser::engine::{SourceArtifact, SourceFraming, SourceHandle};
 
     const SESSION: &str = "9d0f7c14-0000-4000-8000-0000000000aa";
-    const CWD: &str = "/Users/tester/Git/vista";
+    const CWD: &str = "/Users/user/Git/olive";
     let body = [
         serde_json::json!({
             "type": "user",

@@ -28,3 +28,5 @@ This harness may consume it but must not change it.
 
 Fixtures are small synthetic sessions. The private benchmark rollout is used
 in place by `tools/bench_single_session.sh` and must never appear here.
+
+Set TRANSCRIPT_BUILDER_ROOT to the directory containing the donor executable for live comparisons.

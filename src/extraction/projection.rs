@@ -190,7 +190,7 @@ impl ProjectionSpec {
     ///
     /// Human speech includes its delayed channels (`EchoSeal`: echo bus and
     /// queue-operation) — the operator typed those words, and `--user-only`
-    /// that hides them lies by omission (oracle `claude-67025fed-user-only`
+    /// that hides them lies by omission (oracle `claude-faf2151e-user-only`
     /// = 25 on the pre-fusion baseline). `--dialog` additionally reveals the
     /// seal metadata; `--kind` narrows. `InterAgent` is withheld until
     /// `--kind inter_agent`. Result bodies stay hashed.

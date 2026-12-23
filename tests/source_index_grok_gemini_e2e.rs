@@ -82,7 +82,7 @@ fn parse_json(output: &Output) -> Value {
 /// plus a tool_call-ish noise line that must not dominate signal.
 fn seed_grok_session(home: &Path) -> PathBuf {
     // cwd encodes to owner/repo path segments for catalog project inference.
-    let encoded_cwd = "%2FVolumes%2Fvc-workspace%2Fvetcoders%2Fvibecrafted";
+    let encoded_cwd = "%2FVolumes%2Fdemo-workspace%2Fvetcoders%2Fvibecrafted";
     let session_dir = home
         .join(".grok")
         .join("sessions")
@@ -118,7 +118,7 @@ fn seed_grok_session(home: &Path) -> PathBuf {
     write_file(
         &session_dir.join("summary.json"),
         &json!({
-            "info": {"id": GROK_SESSION_ID, "cwd": "/Volumes/vc-workspace/vetcoders/vibecrafted"},
+            "info": {"id": GROK_SESSION_ID, "cwd": "/Volumes/demo-workspace/vetcoders/vibecrafted"},
             "session_summary": format!("Grok coverage {GROK_ONLY_TOKEN}"),
             "created_at": "2026-07-23T00:00:00Z",
             "updated_at": "2026-07-23T00:00:01Z",

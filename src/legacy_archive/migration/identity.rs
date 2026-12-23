@@ -1269,9 +1269,9 @@ mod tests {
     #[test]
     fn edit_distance_gate_is_tight() {
         assert!(edit_distance_at_most_one("ai-contexers", "ai-contexters"));
-        assert!(edit_distance_at_most_one("vista", "vistas"));
-        assert!(!edit_distance_at_most_one("vista", "vista"));
-        assert!(!edit_distance_at_most_one("vista", "vista-portal"));
+        assert!(edit_distance_at_most_one("olive", "olives"));
+        assert!(!edit_distance_at_most_one("olive", "olive"));
+        assert!(!edit_distance_at_most_one("olive", "olive-portal"));
         assert!(!edit_distance_at_most_one("aicx", "loctree"));
     }
 

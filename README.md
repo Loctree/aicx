@@ -77,7 +77,7 @@ aicx index                   # the one rebuild command: census + incremental par
 aicx index status            # lexical_status + dense_status planes
 aicx index --semantic        # opt-in dense on owner workstation
 aicx catalog status          # power user: identity staleness without a write (see --help-full)
-aicx search 'arrows vc-frame'
+aicx search 'arrows leaf-pane'
 aicx search --deep '…'       # needs --semantic on this home
 aicx search -p vetcoders/vibecrafted 'routing strzałek taby'
 ```

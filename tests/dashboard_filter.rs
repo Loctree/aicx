@@ -19,29 +19,29 @@ use aicx::dashboard::project_matches_filter;
 
 #[test]
 fn project_filter_does_not_match_substring_leak() {
-    // Bug #27: a startup scope / request filter of `vista` MUST NOT match
-    // `vetcoders/vista-portal`. The dashboard layer used to route this
+    // Bug #27: a startup scope / request filter of `olive` MUST NOT match
+    // `vetcoders/olive-portal`. The dashboard layer used to route this
     // through `lowercase().contains()` and silently merged the two
     // projects together.
     assert!(
-        !project_matches_filter("vetcoders/vista-portal", Some("vista")),
-        "strict filter must reject `vista` against canonical project `vetcoders/vista-portal`"
+        !project_matches_filter("vetcoders/olive-portal", Some("olive")),
+        "strict filter must reject `olive` against canonical project `vetcoders/olive-portal`"
     );
     assert!(
-        !project_matches_filter("vista-portal", Some("vista")),
-        "strict filter must reject `vista` against canonical bucket `vista-portal`"
+        !project_matches_filter("olive-portal", Some("olive")),
+        "strict filter must reject `olive` against canonical bucket `olive-portal`"
     );
 
-    // Positive control: the canonical `vetcoders/vista` slug MUST match
-    // `-p vista` via the cross-org repo-name rule that lives in
+    // Positive control: the canonical `vetcoders/olive` slug MUST match
+    // `-p olive` via the cross-org repo-name rule that lives in
     // `aicx::legacy_archive::project_filter_matches`. The dashboard surface now
     // agrees with store / mcp / rank / steer on this.
     assert!(
-        project_matches_filter("vetcoders/vista", Some("vista")),
-        "strict filter must accept `vista` against canonical project `vetcoders/vista` (cross-org repo-name match)"
+        project_matches_filter("vetcoders/olive", Some("olive")),
+        "strict filter must accept `olive` against canonical project `vetcoders/olive` (cross-org repo-name match)"
     );
     assert!(
-        project_matches_filter("vetcoders/vista", Some("vetcoders/vista")),
+        project_matches_filter("vetcoders/olive", Some("vetcoders/olive")),
         "strict filter must accept exact `<owner>/<repo>` slug"
     );
 

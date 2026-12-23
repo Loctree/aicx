@@ -1,0 +1,28 @@
+{
+  "info": {
+    "id": "fabccd86-0000-7000-8000-247ea6e96e28",
+    "cwd": "/Users/user/garden"
+  },
+  "session_summary": "Próbka 0 z sadu fa6d.",
+  "created_at": "2026-08-25T12:37:20.605386Z",
+  "updated_at": "2026-08-25T12:51:11.249800Z",
+  "num_messages": 711,
+  "num_chat_messages": 206,
+  "current_model_id": "sample-model",
+  "next_trace_turn": 1,
+  "chat_format_version": 1,
+  "git_root_dir": "/Users/user/garden",
+  "git_remotes": [
+    "https://example.org/demo/garden.git",
+    "https://example.org/demo/garden.git"
+  ],
+  "head_commit": "29331830839265c5cfe7fc230543a628bb82aa12",
+  "head_branch": "topic/pear",
+  "request_id": "fa0c5829-0000-4000-8000-aac41a07692c",
+  "grok_home": "Próbka 0 z sadu 83c1.",
+  "last_active_at": "2026-08-25T12:51:11.249800Z",
+  "generated_title": "Próbka 0 z sadu fa6d.",
+  "agent_name": "Próbka 0 z sadu 90f1.",
+  "sandbox_profile": "off",
+  "reasoning_effort": "high"
+}

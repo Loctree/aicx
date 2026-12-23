@@ -21,7 +21,7 @@ aicx catalog refresh
 aicx index
 
 # Search CURRENT. Lexical + recency is the default.
-aicx search 'arrows vc-frame'
+aicx search 'arrows leaf-pane'
 aicx search -p vetcoders/vibecrafted 'routing strzałek taby'
 
 # Opt into dense mmap re-ranking only when needed.
@@ -54,7 +54,7 @@ condition.
 records. `aicx utterances` is the listing that may be read as what a human said.
 
 ```bash
-aicx utterances -p vetcoders/vista --since 2026-09-01 --until 2026-09-29
+aicx utterances -p vetcoders/olive --since 2026-09-01 --until 2026-09-29
 ```
 
 The first line is the real span of admitted turns and the end of the window
@@ -161,12 +161,12 @@ selector on retrieval commands retains its single-day semantics.
 
 No command in the current ingestion or indexing path writes per-frame cards.
 
-## Wizard (TUI + vc-frame assimilation)
+## Wizard (TUI + leaf-pane assimilation)
 
 ```bash
 aicx wizard
 aicx wizard --view search
-aicx wizard --view search --query 'problemy dziwne' -p /pensieve -a claude
+aicx wizard --view search --query 'problemy dziwne' -p /seedbook -a claude
 ```
 
 Screens: `1` sessions · `2` doctor · `3` intents · `4` refresh · `5` search.
@@ -180,7 +180,7 @@ Search uses the same engine as `aicx search` (lexical CURRENT). Results always
 declare who answered (`index CURRENT …` vs `fallback FS (bounded, recency)`).
 Missing/stale index shows a drift banner + repair path — never silent empty.
 
-JSON surfaces for plugins / vc-frame Session Gallery:
+JSON surfaces for plugins / leaf-pane Session Gallery:
 
 ```bash
 aicx search --json '<query>'
@@ -457,8 +457,8 @@ spread or passed by name, a nested `options.workdir` or
 window is unattributed instead of re-scoped to a directory no call ran in.
 Comments are skipped wherever JavaScript allows them, before the key as well
 as before the value, so `{cmd, /* note */ workdir: targetDir}` is read. A readable value runs to the quote that opened it, in any of the three
-quote styles, so `"/Users/O'Brien/repo"` is one path, and it counts only as
-the whole value: `"/repos/vista" + "-private"` is an expression and
+quote styles, so `"/Users/user/O'Brien/repo"` is one path, and it counts only as
+the whole value: `"/repos/olive" + "-private"` is an expression and
 unreadable. Backslashes stay as written, so `C:\repo\crate` is read, except
 that an escape able to spell a dot, a separator or a drive colon (`\x2e`,
 `\u002f`, `\56`, `\.`, `\/`, `\:`, or a backslash before a line break) makes
@@ -543,17 +543,17 @@ missing any is not `complete`. The Markdown answer of `aicx intents` and MCP
 sessions not served whole and the unplaced frames; an answer the filters
 emptied no longer reads as a project with nothing in it. A frame whose cwd resolves to a
 real checkout here and cannot prove membership is dropped rather than handed
-to the legacy path-name filter: a checkout at `…/vista/vendor/fleet-bus` spells
-`vista` without being it, and that fallback exists only for paths that resolve
+to the legacy path-name filter: a checkout at `…/olive/vendor/orchard-bus` spells
+`olive` without being it, and that fallback exists only for paths that resolve
 to nothing at all — the frame's cwd and the session's checkout alike. A frame
 cwd gone from this host is dropped beside a live session checkout, or when the
-session records no checkout, because a removed `vendor/fleet-bus` spells
-`vista` just as well.
+session records no checkout, because a removed `vendor/orchard-bus` spells
+`olive` just as well.
 
 A submodule is recognised from the checkout root's `.gitmodules`, whatever
 subdirectory the session ran in, and its descendants belong to it: a vanished
-`vendor/fleet-bus/src` is inside the declared `vendor/fleet-bus`. The boundary
-is a path component, so `vendor/fleet-bus-old` is an ordinary directory. Under
+`vendor/orchard-bus/src` is inside the declared `vendor/orchard-bus`. The boundary
+is a path component, so `vendor/orchard-bus-old` is an ordinary directory. Under
 a Windows root a declaration is matched the way containment compares paths,
 ignoring letter case and separator, so a vanished `C:\Repo\vendor\fleet` is
 the declared `Vendor/Fleet`.
@@ -579,8 +579,8 @@ bytes and catalog rows are unchanged.
 **What this removes, and what it does not re-home.** Foreign frames are
 removed from the parent project's answer; they are *not* re-filed under the
 foreign project. Both intent lanes iterate sessions by their cataloged
-project, so a session cataloged as `vista` never appears under
-`-p fleet-bus`, whatever its frames' effective scope. Per-frame re-homing is a
+project, so a session cataloged as `olive` never appears under
+`-p orchard-bus`, whatever its frames' effective scope. Per-frame re-homing is a
 separate change.
 
 The committed index stores whole-session chunks, so it cannot express that

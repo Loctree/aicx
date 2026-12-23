@@ -46,10 +46,13 @@ fn per_frame_cwd_prevents_cross_repo_session_contamination() {
         source_line_span: None,
     };
     let mut frames = vec![
-        frame(Some("/Volumes/vc-workspace/Loctree/aicx"), "aicx decision"),
         frame(
-            Some("/Volumes/vc-workspace/vetcoders/pensieve"),
-            "pensieve decision",
+            Some("/Volumes/demo-workspace/Loctree/aicx"),
+            "aicx decision",
+        ),
+        frame(
+            Some("/Volumes/demo-workspace/vetcoders/seedbook"),
+            "seedbook decision",
         ),
         frame(None, "legacy frame without cwd"),
     ];
@@ -59,7 +62,7 @@ fn per_frame_cwd_prevents_cross_repo_session_contamination() {
     retain_frames_for_project(
         &mut frames,
         "Loctree/aicx",
-        Some("/Volumes/vc-workspace/Loctree/aicx-archived"),
+        Some("/Volumes/demo-workspace/Loctree/aicx-archived"),
         false,
     );
 
@@ -73,26 +76,26 @@ fn per_frame_cwd_prevents_cross_repo_session_contamination() {
     assert!(
         frames
             .iter()
-            .all(|frame| frame.message != "pensieve decision")
+            .all(|frame| frame.message != "seedbook decision")
     );
 
     // Remote-derived identity: the checkout path spells neither `vetcoders`
     // nor `vibecrafted` as adjacent segments, yet frames inside the session
     // checkout (or its subdirs) inherit the session identity. Frames that
     // left the checkout still need the strict path proof.
-    let suite_checkout = "/Volumes/vc-workspace/vetcoders/vibecrafted-suite/vibecrafted";
+    let suite_checkout = "/Volumes/demo-workspace/vetcoders/garden-suite/vibecrafted";
     let mut frames = vec![
         frame(Some(suite_checkout), "suite decision"),
         frame(
-            Some("/Volumes/vc-workspace/vetcoders/vibecrafted-suite/vibecrafted/labs"),
+            Some("/Volumes/demo-workspace/vetcoders/garden-suite/vibecrafted/labs"),
             "suite subdir decision",
         ),
         frame(
-            Some("/Volumes/vc-workspace/vetcoders/vibecrafted-suitcase"),
+            Some("/Volumes/demo-workspace/vetcoders/vibecrafted-suitcase"),
             "prefix-sibling decision",
         ),
         frame(
-            Some("/Volumes/vc-workspace/vetcoders/pensieve"),
+            Some("/Volumes/demo-workspace/vetcoders/seedbook"),
             "foreign decision",
         ),
     ];
@@ -126,8 +129,8 @@ fn nested_checkout_frames_do_not_inherit_the_parent_project() {
         Utc::now().timestamp_nanos_opt().unwrap_or_default()
     ));
     let _ = fs::remove_dir_all(&root);
-    let parent = root.join("vista");
-    let nested = parent.join("vendor/fleet-bus");
+    let parent = root.join("olive");
+    let nested = parent.join("vendor/orchard-bus");
     let parent_subdir = parent.join("crates/core");
     fs::create_dir_all(parent.join(".git")).expect("parent git dir");
     fs::create_dir_all(nested.join(".git")).expect("nested git dir");
@@ -154,14 +157,14 @@ fn nested_checkout_frames_do_not_inherit_the_parent_project() {
         source_line_span: None,
     };
     let mut frames = vec![
-        frame(&parent, "vista root turn"),
-        frame(&parent_subdir, "vista subdir turn"),
-        frame(&nested, "vendored fleet-bus turn"),
+        frame(&parent, "olive root turn"),
+        frame(&parent_subdir, "olive subdir turn"),
+        frame(&nested, "vendored orchard-bus turn"),
     ];
 
     retain_frames_for_project(
         &mut frames,
-        "vetcoders/vista",
+        "vetcoders/olive",
         Some(parent.to_string_lossy().as_ref()),
         false,
     );
@@ -169,25 +172,25 @@ fn nested_checkout_frames_do_not_inherit_the_parent_project() {
     let kept: Vec<&str> = frames.iter().map(|frame| frame.message.as_str()).collect();
     assert_eq!(
         kept,
-        vec!["vista root turn", "vista subdir turn"],
+        vec!["olive root turn", "olive subdir turn"],
         "{kept:?}"
     );
 
-    // Bare-name filter: the nested checkout's own path still SPELLS `vista`,
+    // Bare-name filter: the nested checkout's own path still SPELLS `olive`,
     // so the legacy path-segment fallback would re-admit exactly what repo
     // identity just rejected.
     let mut frames = vec![
-        frame(&parent, "vista root turn"),
-        frame(&nested, "vendored fleet-bus turn"),
+        frame(&parent, "olive root turn"),
+        frame(&nested, "vendored orchard-bus turn"),
     ];
     retain_frames_for_project(
         &mut frames,
-        "/vista",
+        "/olive",
         Some(parent.to_string_lossy().as_ref()),
         false,
     );
     let kept: Vec<&str> = frames.iter().map(|frame| frame.message.as_str()).collect();
-    assert_eq!(kept, vec!["vista root turn"], "{kept:?}");
+    assert_eq!(kept, vec!["olive root turn"], "{kept:?}");
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -206,7 +209,7 @@ fn a_resolvable_frame_fails_closed_against_a_vanished_baseline() {
     ));
     let _ = fs::remove_dir_all(&root);
     // A real, resolvable checkout whose path spells the requested project.
-    let foreign = root.join("vista").join("vendor").join("fleet-bus");
+    let foreign = root.join("olive").join("vendor").join("orchard-bus");
     fs::create_dir_all(foreign.join(".git")).expect("foreign git dir");
 
     let frame = |cwd: &str, message: &str| crate::timeline::TimelineEntry {
@@ -236,9 +239,9 @@ fn a_resolvable_frame_fails_closed_against_a_vanished_baseline() {
     )];
     retain_frames_for_project(
         &mut frames,
-        "/vista",
+        "/olive",
         // The checkout this session was cataloged under is gone.
-        Some("/nonexistent-aicx-scope/vista"),
+        Some("/nonexistent-aicx-scope/olive"),
         false,
     );
     let kept: Vec<&str> = frames.iter().map(|frame| frame.message.as_str()).collect();
@@ -250,13 +253,13 @@ fn a_resolvable_frame_fails_closed_against_a_vanished_baseline() {
     // An UNRESOLVABLE cwd is the one case with no identity to be had, so the
     // legacy spelling fallback is still the only evidence available.
     let mut frames = vec![frame(
-        "/nonexistent-aicx-scope/vista/crates/core",
+        "/nonexistent-aicx-scope/olive/crates/core",
         "replayed turn",
     )];
     retain_frames_for_project(
         &mut frames,
-        "/vista",
-        Some("/nonexistent-aicx-scope/vista"),
+        "/olive",
+        Some("/nonexistent-aicx-scope/olive"),
         false,
     );
     assert_eq!(frames.len(), 1, "replayed sessions must still be servable");
@@ -279,10 +282,10 @@ fn an_unresolved_frame_is_spelled_in_only_beside_an_unresolved_root() {
         Utc::now().timestamp_nanos_opt().unwrap_or_default()
     ));
     let _ = fs::remove_dir_all(&root);
-    let vista = root.join("vista");
-    fs::create_dir_all(vista.join(".git")).expect("vista git dir");
+    let olive = root.join("olive");
+    fs::create_dir_all(olive.join(".git")).expect("olive git dir");
     // The nested checkout was removed: its path resolves to nothing here.
-    let removed_nested = vista.join("vendor").join("fleet-bus");
+    let removed_nested = olive.join("vendor").join("orchard-bus");
 
     let frame = |cwd: &str| crate::timeline::TimelineEntry {
         timestamp: Utc::now(),
@@ -308,21 +311,21 @@ fn an_unresolved_frame_is_spelled_in_only_beside_an_unresolved_root() {
     let mut frames = vec![frame(removed_nested.to_string_lossy().as_ref())];
     retain_frames_for_project(
         &mut frames,
-        "/vista",
-        Some(vista.to_string_lossy().as_ref()),
+        "/olive",
+        Some(olive.to_string_lossy().as_ref()),
         false,
     );
     assert!(frames.is_empty(), "resolved root: {frames:?}");
 
-    let mut frames = vec![frame("/nonexistent-aicx-scope/vista/vendor/fleet-bus")];
-    retain_frames_for_project(&mut frames, "/vista", None, false);
+    let mut frames = vec![frame("/nonexistent-aicx-scope/olive/vendor/orchard-bus")];
+    retain_frames_for_project(&mut frames, "/olive", None, false);
     assert!(frames.is_empty(), "no session root: {frames:?}");
 
     // Both sides historical: spelling is all the session left behind.
-    let mut frames = vec![frame("/nonexistent-aicx-scope/vista/crates/core")];
+    let mut frames = vec![frame("/nonexistent-aicx-scope/olive/crates/core")];
     retain_frames_for_project(
         &mut frames,
-        "/vista",
+        "/olive",
         Some("/nonexistent-aicx-scope/aicx"),
         false,
     );
@@ -555,29 +558,28 @@ fn mixed_session_filter_is_fail_closed_for_unproven_frames() {
         source_line_span: None,
     };
     let mut frames = vec![
-        frame(Some("/Users/silver/Git/vista"), false, "vista opening"),
-        frame(Some("/Users/silver/Git/fleet-bus"), false, "fleet-bus turn"),
+        frame(Some("/Users/user/Git/olive"), false, "olive opening"),
+        frame(
+            Some("/Users/user/Git/orchard-bus"),
+            false,
+            "orchard-bus turn",
+        ),
         frame(None, false, "no evidence frame"),
         frame(None, true, "conflicting workdirs frame"),
     ];
 
-    // Mixed session: only positively Vista-scoped frames survive `-p /vista`.
-    retain_frames_for_project(&mut frames, "/vista", Some("/Users/silver/Git/vista"), true);
+    // Mixed session: only positively Olive-scoped frames survive `-p /olive`.
+    retain_frames_for_project(&mut frames, "/olive", Some("/Users/user/Git/olive"), true);
 
     assert_eq!(frames.len(), 1, "{frames:?}");
-    assert_eq!(frames[0].message, "vista opening");
+    assert_eq!(frames[0].message, "olive opening");
 
     // Homogeneous session: a no-evidence frame still inherits the bucket.
     let mut frames = vec![
-        frame(Some("/Users/silver/Git/vista"), false, "vista opening"),
+        frame(Some("/Users/user/Git/olive"), false, "olive opening"),
         frame(None, false, "legacy frame without cwd"),
     ];
-    retain_frames_for_project(
-        &mut frames,
-        "/vista",
-        Some("/Users/silver/Git/vista"),
-        false,
-    );
+    retain_frames_for_project(&mut frames, "/olive", Some("/Users/user/Git/olive"), false);
     assert_eq!(frames.len(), 2, "{frames:?}");
 }
 
@@ -886,7 +888,7 @@ fn catalog_source_replaces_retired_cards_for_intent_extraction() {
         agent: "vibecrafted".to_string(),
         project: Some("Loctree/aicx".to_string()),
         date: Some("2026-07-24".to_string()),
-        cwd: Some("/Volumes/vc-workspace/Loctree/aicx".to_string()),
+        cwd: Some("/Volumes/demo-workspace/Loctree/aicx".to_string()),
         source_path: source.display().to_string(),
         source_len: None,
         source_mtime_ns: None,
@@ -1369,7 +1371,7 @@ Intent:
 
 [12:00:00] user: <local-command-caveat>DO NOT respond to these messages</local-command-caveat>
 [12:00:00] user: <bash-stdout>curl output
-* subjectAltName: host "api.libraxis.cloud" matched cert's "api.libraxis.cloud"
+* subjectAltName: host "api.example.org" matched cert's "api.example.org"
 * issuer: C=US; O=Let's Encrypt; CN=E7
 * SSL certificate verify ok.
 </bash-stdout>
@@ -1416,10 +1418,10 @@ Intent:
 - 10. Use `cron` to keep heartbeat and schedule the next step when the session
 - Input: "You drive. I want this local AI stack to feel production-ready."
 Notes:
-- Base directory for this skill: /Users/tester/.claude/skills/vc-ownership
+- Base directory for this skill: /Users/user/.claude/skills/vc-ownership
 [/signals]
 
-[12:00:00] user: Base directory for this skill: /Users/tester/.claude/skills/vc-ownership
+[12:00:00] user: Base directory for this skill: /Users/user/.claude/skills/vc-ownership
 
 # vc-ownership
 
@@ -1454,7 +1456,7 @@ fn charter_block_does_not_become_intent_or_outcome() {
         "charter-block-filter",
         r#"[project: demo | agent: codex | date: 2026-03-15 | frame_kind: user_msg]
 
-[12:00:00] user: # AGENTS.md instructions for /Users/tester/vc-workspace/vetcoders/aicx
+[12:00:00] user: # AGENTS.md instructions for /Users/user/vc-workspace/vetcoders/aicx
 <INSTRUCTIONS>
 <!-- loctree-doctrine: v1 -->
 ## **LOCTREE + AICX + VIBECRAFTED — ZŁOTE RUNO**
@@ -1568,10 +1570,10 @@ fn collapse_session_merges_exact_daily_duplicates_within_session() {
     let make_record = |source_chunk: &str| IntentRecord {
         provenance: None,
         kind: IntentKind::Intent,
-        summary: "przerobimy Screenscribe na portal".to_string(),
+        summary: "przerobimy Leafview na portal".to_string(),
         context: None,
         evidence: vec![],
-        project: "vetcoders/Screenscribe".to_string(),
+        project: "vetcoders/Leafview".to_string(),
         agent: "codex".to_string(),
         date: "2026-05-31".to_string(),
         timestamp: None,
@@ -1797,7 +1799,7 @@ fn collapse_session_tolerates_existing_none_count() {
         summary: summary.to_string(),
         context: None,
         evidence: vec![],
-        project: "vetcoders/Screenscribe".to_string(),
+        project: "vetcoders/Leafview".to_string(),
         agent: "codex".to_string(),
         date: "2026-05-31".to_string(),
         timestamp: None,
@@ -1920,22 +1922,22 @@ fn zadanie_head_is_typed_directive_and_becomes_task() {
 #[test]
 fn user_question_and_why_lines_bridge_into_main_intents_view() {
     let extraction = extract_demo_extraction(
-        "md-radar-question-why-bridge",
+        "leaf-map-question-why-bridge",
         "[project: demo | agent: codex | date: 2026-03-15 | frame_kind: user_msg]\n\n\
-         [12:00:00] user: Question: should md-radar keep the current storage model?\n\
+         [12:00:00] user: Question: should leaf-map keep the current storage model?\n\
          [12:01:00] user: why: human intent must stay visible before agent outcomes\n\
-         [12:02:00] user: Task: decide whether md-radar keeps current storage before migration work\n",
+         [12:02:00] user: Task: decide whether leaf-map keeps current storage before migration work\n",
     );
 
     assert!(
         extraction.stats.candidate_count > 0,
-        "md-radar fixture produced no candidates: {extraction:?}"
+        "leaf-map fixture produced no candidates: {extraction:?}"
     );
     let records = extraction.records;
     assert!(
         records.iter().any(|record| {
             record.kind == IntentKind::Intent
-                && record.summary == "should md-radar keep the current storage model?"
+                && record.summary == "should leaf-map keep the current storage model?"
         }),
         "user question did not surface as Lane 1 intent: {records:?}"
     );
@@ -1950,41 +1952,41 @@ fn user_question_and_why_lines_bridge_into_main_intents_view() {
 
 #[test]
 fn md_radar_style_user_messages_surface_in_main_intents_view() {
-    let root = migration_test_root("md-radar-natural-human-lines");
+    let root = migration_test_root("leaf-map-natural-human-lines");
     let _ = fs::remove_dir_all(&root);
     let directory = root
         .join("store")
         .join("example-org")
-        .join("md-radar")
+        .join("leaf-map")
         .join("2026_0615")
         .join("conversations")
         .join("codex");
-    fs::create_dir_all(&directory).expect("create canonical md-radar bucket");
+    fs::create_dir_all(&directory).expect("create canonical leaf-map bucket");
     let chunk = directory.join(crate::legacy_archive::session_basename(
         "2026-06-15",
         "codex",
-        "md-radar-intentstest",
+        "leaf-map-intentstest",
         1,
     ));
     fs::write(
         &chunk,
-        "[project: example-org/md-radar | agent: codex | date: 2026-06-15 | frame_kind: user_msg]\n\n\
-         [12:00:00] user: Proszę odpal /vc-init na tym repo i ustal, gdzie zaczęła się wcześniejsza sesja.\n\
-         [12:01:00] user: Czy AICX umie wyciągać intents z JSONL?\n\
-         [12:02:00] user: Usuń hardkody i ścieżki z README, bo to ma być gotowe dla świeżego repo.\n",
+        "[project: example-org/leaf-map | agent: codex | date: 2026-06-15 | frame_kind: user_msg]\n\n\
+         [12:00:00] user: Proszę uruchom /vc-init dla sadu i odszukaj tabelę z odmianami.\n\
+         [12:01:00] user: Czy plik JSONL pomieści opisy jabłoni?\n\
+         [12:02:00] user: Usuń stare etykiety z listy, bo mamy już nowy wzór.\n",
     )
-    .expect("write md-radar card");
+    .expect("write leaf-map card");
     write_sidecar(
         &chunk,
-        "example-org/md-radar",
+        "example-org/leaf-map",
         "codex",
         "2026-06-15",
-        "md-radar-intentstest",
+        "leaf-map-intentstest",
         Some(FrameKind::UserMsg),
     );
     let extraction = extract_intents_from_root_at_with_stats(
         &IntentsConfig {
-            project: "example-org/md-radar".to_string(),
+            project: "example-org/leaf-map".to_string(),
             hours: 24 * 365,
             strict: false,
             min_confidence: None,
@@ -2001,15 +2003,15 @@ fn md_radar_style_user_messages_surface_in_main_intents_view() {
             Utc,
         ),
     )
-    .expect("extract md-radar intents");
+    .expect("extract leaf-map intents");
 
     assert!(
         extraction.stats.scanned_count == 1,
-        "md-radar fixture should scan one user_msg chunk: {extraction:?}"
+        "leaf-map fixture should scan one user_msg chunk: {extraction:?}"
     );
     assert!(
         extraction.stats.candidate_count >= 3,
-        "md-radar-style user messages produced no candidates: {extraction:?}"
+        "leaf-map-style user messages produced no candidates: {extraction:?}"
     );
     assert_eq!(extraction.stats.identity_source, PERSISTED_IDENTITY_SOURCE);
 
@@ -2017,7 +2019,7 @@ fn md_radar_style_user_messages_surface_in_main_intents_view() {
     assert!(
         records.iter().any(|record| {
             record.kind == IntentKind::Intent
-                && record.summary.contains("Proszę odpal /vc-init na tym repo")
+                && record.summary.contains("Proszę uruchom /vc-init dla sadu")
         }),
         "human /vc-init request disappeared from Lane 1: {records:?}"
     );
@@ -2026,14 +2028,14 @@ fn md_radar_style_user_messages_surface_in_main_intents_view() {
             record.kind == IntentKind::Intent
                 && record
                     .summary
-                    .contains("Czy AICX umie wyciągać intents z JSONL?")
+                    .contains("Czy plik JSONL pomieści opisy jabłoni?")
         }),
         "human question disappeared from Lane 1: {records:?}"
     );
     assert!(
         records.iter().any(|record| {
             matches!(record.kind, IntentKind::Intent | IntentKind::Decision)
-                && record.summary.contains("Usuń hardkody i ścieżki z README")
+                && record.summary.contains("Usuń stare etykiety z listy")
         }),
         "human cleanup request disappeared from Lane 1: {records:?}"
     );
@@ -2050,14 +2052,14 @@ fn user_comment_after_local_command_output_still_surfaces() {
          * issuer: C=US; O=Let's Encrypt; CN=E7\n\
          * SSL certificate verify ok.\n\
          </bash-stdout>\n\
-         Question: should md-radar keep the current storage model after this evidence?\n",
+         Question: should leaf-map keep the current storage model after this evidence?\n",
     );
 
     assert!(
         records.iter().any(|record| {
             record.kind == IntentKind::Intent
                 && record.summary
-                    == "should md-radar keep the current storage model after this evidence?"
+                    == "should leaf-map keep the current storage model after this evidence?"
         }),
         "human question after command output was dropped with the artifact entry: {records:?}"
     );
@@ -3478,10 +3480,8 @@ mod classifier {
 
     #[test]
     fn classifies_required_artifact_property_as_decision() {
-        let result = classify_line_entry_type(
-            "Materiał ma być deterministyczny — musi mieć source_hash",
-            true,
-        );
+        let result =
+            classify_line_entry_type("Raport ma być powtarzalny — musi mieć source_hash", true);
         assert_eq!(result.map(|r| r.0), Some(EntryType::Decision));
     }
 
@@ -4027,9 +4027,7 @@ mod quality {
     #[test]
     fn metadata_only_summary_dropped() {
         assert!(is_metadata_only_summary("1 Wierność źródłu"));
-        assert!(is_metadata_only_summary(
-            "4 Deterministyczność transformacji"
-        ));
+        assert!(is_metadata_only_summary("4 Powtarzalność transformacji"));
         assert!(is_metadata_only_summary("2."));
         assert!(is_metadata_only_summary("3) Section heading"));
         assert!(is_metadata_only_summary("..."));
@@ -4056,7 +4054,7 @@ mod quality {
         assert!(is_section_heading_noise(
             "1 Wierność źródłu | 2 Retrieval quality",
         ));
-        assert!(is_section_heading_noise("4 Deterministyczność | 5 Dedup"));
+        assert!(is_section_heading_noise("4 Powtarzalność | 5 Dedup"));
         // Real prose with pipes is not noise:
         assert!(!is_section_heading_noise(
             "He said X and we agreed | She replied Y so we shipped Z",
@@ -4120,16 +4118,16 @@ mod quality {
         let _ = fs::remove_dir_all(&tmp);
 
         let body = "[project: demo | agent: codex | date: 2026-05-02]\n\n\
-                    [11:00:00] user: Materiał ma być deterministyczny — musi mieć source_hash i być wygenerowany z raw JSONL.\n";
+                    [11:00:00] user: Raport ma być powtarzalny — musi mieć source_hash i być wygenerowany z raw JSONL.\n";
 
         // Same operator-decision text appearing in two distinct sessions.
-        write_chunk_with_session(&tmp, "demo", "2026-05-02", "codex", "019dcceb-48c", 3, body);
+        write_chunk_with_session(&tmp, "demo", "2026-05-02", "codex", "fa000124-000", 3, body);
         write_chunk_with_session(
             &tmp,
             "demo",
             "2026-05-04",
             "codex",
-            "019df273-2c1",
+            "fa000123-000",
             27,
             body,
         );
@@ -4176,7 +4174,7 @@ mod quality {
             record.session_id,
             stem,
         );
-        assert_eq!(record.session_id, "019df273-2c1");
+        assert_eq!(record.session_id, "fa000123-000");
 
         let _ = fs::remove_dir_all(tmp);
     }
@@ -4190,16 +4188,16 @@ mod quality {
         let _ = fs::remove_dir_all(&tmp);
 
         let body_a = "[project: demo | agent: codex | date: 2026-05-02]\n\n\
-                    [11:00:00] user: Materiał ma być deterministyczny — musi mieć source_hash.\n";
+                    [11:00:00] user: Raport ma być powtarzalny — musi mieć source_hash.\n";
         let body_b = "[project: demo | agent: codex | date: 2026-05-04]\n\n\
-                    [11:00:00] user: Materiał ma być audytowalny — musi mieć source_manifest.\n";
+                    [11:00:00] user: Raport ma być czytelny — musi mieć source_manifest.\n";
 
         write_chunk_with_session(
             &tmp,
             "demo",
             "2026-05-02",
             "codex",
-            "019dcceb-48c",
+            "fa000124-000",
             3,
             body_a,
         );
@@ -4208,7 +4206,7 @@ mod quality {
             "demo",
             "2026-05-04",
             "codex",
-            "019df273-2c1",
+            "fa000123-000",
             27,
             body_b,
         );
@@ -4259,15 +4257,15 @@ mod quality {
         let _ = fs::remove_dir_all(&tmp);
 
         let body = "[project: demo | agent: codex | date: 2026-05-04]\n\n\
-                    [10:00:00] user: 4 Deterministyczność transformacji\n\
-                    [10:01:00] user: Materiał musi mieć source_hash i być deterministycznie wygenerowany z raw JSONL.\n";
+                    [10:00:00] user: 4 Powtarzalność transformacji\n\
+                    [10:01:00] user: Raport musi mieć source_hash oraz datę zbioru każdej odmiany.\n";
 
         write_chunk_with_session(
             &tmp,
             "demo",
             "2026-05-04",
             "codex",
-            "019df273-2c1",
+            "fa000123-000",
             27,
             body,
         );
@@ -4291,12 +4289,12 @@ mod quality {
 
         let records = extract_intents_from_root_at(&config, &tmp, now).expect("extract intents");
 
-        // Numeric-list heading "4 Deterministyczność transformacji" must
+        // Numeric-list heading "4 Powtarzalność transformacji" must
         // not appear as the top decision/intent.
         assert!(
             !records
                 .iter()
-                .any(|r| r.summary.starts_with("4 Deterministyczność")),
+                .any(|r| r.summary.starts_with("4 Powtarzalność")),
             "metadata-only heading leaked into records: {records:?}",
         );
 
@@ -4304,7 +4302,7 @@ mod quality {
         assert!(
             records
                 .iter()
-                .any(|r| r.summary.starts_with("Materiał musi mieć source_hash")),
+                .any(|r| r.summary.starts_with("Raport musi mieć source_hash")),
             "real decision line dropped: records={records:?}",
         );
 
@@ -4325,12 +4323,12 @@ mod quality {
             agent: "codex".to_string(),
             date: "2026-05-04".to_string(),
             timestamp: None,
-            session_id: "019dcceb-48c".to_string(),
+            session_id: "fa000124-000".to_string(),
             count: None,
             first_chunk: None,
             last_chunk: None,
             source_chunk:
-                "/store/Loctree/aicx/2026_0504/conversations/codex/2026_0504_codex_019df273-2c1_027.md"
+                "/store/Loctree/aicx/2026_0504/conversations/codex/2026_0504_codex_fa000123-000_027.md"
                     .to_string(),
             source: None,
             honesty: Default::default(),
@@ -4339,7 +4337,7 @@ mod quality {
         reconcile_session_id_with_path(&mut records);
 
         assert_eq!(
-            records[0].session_id, "019df273-2c1",
+            records[0].session_id, "fa000123-000",
             "session_id should reflect what the cited filename actually contains",
         );
     }
@@ -4356,12 +4354,12 @@ mod quality {
             agent: "codex".to_string(),
             date: "2026-05-04".to_string(),
             timestamp: None,
-            session_id: "019df273-2c1".to_string(),
+            session_id: "fa000123-000".to_string(),
             count: None,
             first_chunk: None,
             last_chunk: None,
             source_chunk:
-                "/store/Loctree/aicx/2026_0504/conversations/codex/2026_0504_codex_019df273-2c1_027.md"
+                "/store/Loctree/aicx/2026_0504/conversations/codex/2026_0504_codex_fa000123-000_027.md"
                     .to_string(),
             source: None,
             honesty: Default::default(),
@@ -4369,22 +4367,22 @@ mod quality {
 
         reconcile_session_id_with_path(&mut records);
 
-        assert_eq!(records[0].session_id, "019df273-2c1");
+        assert_eq!(records[0].session_id, "fa000123-000");
     }
 
     #[test]
     fn truncated_duplicate_record_is_dropped_when_full_source_twin_exists() {
-        let source_chunk = "/tmp/2026_0504_codex_019df273-2c1_067.md".to_string();
+        let source_chunk = "/tmp/2026_0504_codex_fa000123-000_067.md".to_string();
         let mut records = vec![
             IntentRecord {
                 provenance: None,
                 kind: IntentKind::Decision,
-                summary: "nie mamy ani jednego użytkownika. Jesteśmy teraz w San Francisco i potrzebujemy strategii. Zrób sobie aicx search...[truncated]".to_string(),
+                summary: "Na działce mamy trzy grusze i dwie śliwy. Do zbiorów zostały dwa tygodnie i potrzebujemy skrzynek. Przygotuj listę...[truncated]".to_string(),
                 evidence: Vec::new(),
                 project: "aicx".to_string(),
                 agent: "codex".to_string(),
                 date: "2026-05-04".to_string(),
-                session_id: "019df273-2c1".to_string(),
+                session_id: "fa000123-000".to_string(),
                 count: None,
                 first_chunk: None,
                 last_chunk: None,
@@ -4397,12 +4395,12 @@ mod quality {
             IntentRecord {
                 provenance: None,
                 kind: IntentKind::Decision,
-                summary: "nie mamy ani jednego użytkownika. Jesteśmy teraz w San Francisco i potrzebujemy strategii. Zrób sobie aicx search 'repozytoria libraxis loctree vetcoders' i pomóż.".to_string(),
+                summary: "Na działce mamy trzy grusze i dwie śliwy. Do zbiorów zostały dwa tygodnie i potrzebujemy skrzynek. Przygotuj listę zakupów, uwzględnij także sznurek i etykiety.".to_string(),
                 evidence: Vec::new(),
                 project: "aicx".to_string(),
                 agent: "codex".to_string(),
                 date: "2026-05-04".to_string(),
-                session_id: "019df273-2c1".to_string(),
+                session_id: "fa000123-000".to_string(),
                 count: None,
                 first_chunk: None,
                 last_chunk: None,
@@ -4893,7 +4891,7 @@ mod flexible_dates {
         use chrono::Utc;
         use std::path::PathBuf;
 
-        let text_repro = "Pamiętaj, że chcę to wrzucić w Injust mechanizm launchera VC-Ship, który zgodnie z moim specem dowiezie to od Arozet w całej intencjonalnej read/write kadensy. Zabezpieczam.";
+        let text_repro = "Pamiętaj o workach na jabłka. Zapisz Injust w tabeli, popraw Arozet przed zbiorem i dodaj opis odmiany do etykiety.";
         let chunk_file = StoredChunkFile {
             agent: "agy".to_string(),
             date: "2026-06-12".to_string(),
@@ -4932,7 +4930,7 @@ mod flexible_dates {
         let candidate_with_context = build_candidate(
             IntentKind::Intent,
             text_repro,
-            Some("Why: user explicitly requested SF strategy".to_string()),
+            Some("Why: user explicitly requested a harvest checklist".to_string()),
             &chunk_file,
             "aicx",
             "chunk.md",

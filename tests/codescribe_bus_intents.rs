@@ -90,7 +90,7 @@ fn at(base: DateTime<Utc>, seconds: i64) -> String {
 fn write_claude_session(root: &Path, repo: &Path, base: DateTime<Utc>) {
     let cwd = repo.display().to_string();
     // Claude Code names the project directory after the cwd with every
-    // separator and drive colon spelled `-`: `C:\Users\x` -> `C--Users-x`.
+    // separator and drive colon spelled `-`: `C:\Users\user` -> `C--Users-user`.
     // Replacing only `/` left a Windows cwd absolute, and `join` then wrote
     // the session outside `.claude/projects`.
     let dir = root

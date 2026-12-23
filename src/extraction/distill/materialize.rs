@@ -163,12 +163,12 @@ mod tests {
     fn claude_fixture_model() -> SessionModel {
         use aicx_parser::adapters::registered_adapter;
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/tb_oracle/claude/6abdbe22_session.jsonl");
+            .join("tests/fixtures/tb_oracle/claude/fac8e3f5_session.jsonl");
         let body = std::fs::read(&path)
             .unwrap_or_else(|error| panic!("cannot read fixture {}: {error}", path.display()));
         let artifact = SourceArtifact::memory("session.jsonl", body, SourceFraming::JsonLines)
             .expect("memory artifact");
-        let session_id = "6abdbe22-43e0-4544-a5ef-7314ece85078";
+        let session_id = "fac8e3f5-0000-4000-8000-5f4741be83e3";
         let source = SourceHandle::new(
             AgentKind::Claude,
             session_id,

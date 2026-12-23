@@ -8,7 +8,7 @@
 //! fallback fuzzy path in `src/rank.rs`). With Wave B-1 (dashboard), B-2
 //! (steer-index), and B-3 (rank) all routed through the canonical
 //! `aicx::legacy_archive::project_filter_matches`, every `-p <project>` surface in
-//! the pipeline agrees: `vista` does NOT match `vista-portal`.
+//! the pipeline agrees: `olive` does NOT match `olive-portal`.
 //!
 //! This file is the surface-wide regression: it pins behavior across the
 //! four canonical paths so a future refactor cannot silently re-introduce
@@ -37,11 +37,11 @@ use aicx::dashboard::project_matches_filter;
 use aicx::intents::{IntentExtraction, IntentsConfig};
 use aicx::legacy_archive::{ProjectMatchMode, project_filter_matches, require_project_resolution};
 
-const LEAKY_FILTER: &str = "vista";
+const LEAKY_FILTER: &str = "olive";
 const LEAKY_CANDIDATE_ORG: &str = "vetcoders";
-const LEAKY_CANDIDATE_REPO: &str = "vista-portal";
-const LEAKY_CANDIDATE_SLUG: &str = "vetcoders/vista-portal";
-const CANONICAL_TARGET_SLUG: &str = "vetcoders/vista";
+const LEAKY_CANDIDATE_REPO: &str = "olive-portal";
+const LEAKY_CANDIDATE_SLUG: &str = "vetcoders/olive-portal";
+const CANONICAL_TARGET_SLUG: &str = "vetcoders/olive";
 static NEXT_STORE_ID: AtomicU64 = AtomicU64::new(0);
 
 fn split_slug(slug: &str) -> (&str, &str) {
@@ -125,10 +125,10 @@ fn write_ownerless_intent_chunk(
 
 fn strict_filter_corpus() -> PathBuf {
     let root = unique_store_root("corpus");
-    write_intent_chunk(&root, "LibraxisAI/vista", "TARGET", 1);
-    write_intent_chunk(&root, "LibraxisAI/VistaScribe-dev", "SCRIBE", 2);
-    write_intent_chunk(&root, "vetcoders/vista-portal", "PORTAL", 3);
-    write_intent_chunk(&root, "Another/vista", "CROSS_ORG", 4);
+    write_intent_chunk(&root, "LibraxisAI/olive", "TARGET", 1);
+    write_intent_chunk(&root, "LibraxisAI/OliveScribe-dev", "SCRIBE", 2);
+    write_intent_chunk(&root, "vetcoders/olive-portal", "PORTAL", 3);
+    write_intent_chunk(&root, "Another/olive", "CROSS_ORG", 4);
     root
 }
 
@@ -508,23 +508,23 @@ fn mcp_intents_payload_with_options(
 
 #[test]
 fn legacy_archive_path_rejects_substring_leak() {
-    // Direct contract: `vista` is a bare cross-org repo-name token. Strict
-    // semantics accept `vetcoders/vista` (org-or-repo equality) but reject
-    // `vetcoders/vista-portal` (no substring fallback).
+    // Direct contract: `olive` is a bare cross-org repo-name token. Strict
+    // semantics accept `vetcoders/olive` (org-or-repo equality) but reject
+    // `vetcoders/olive-portal` (no substring fallback).
     assert!(
         !project_filter_matches(LEAKY_CANDIDATE_ORG, LEAKY_CANDIDATE_REPO, LEAKY_FILTER),
-        "store: `-p vista` must NOT match `vetcoders/vista-portal`"
+        "store: `-p olive` must NOT match `vetcoders/olive-portal`"
     );
     assert!(
-        project_filter_matches("vetcoders", "vista", LEAKY_FILTER),
-        "store: `-p vista` MUST match `vetcoders/vista` via cross-org repo-name rule"
+        project_filter_matches("vetcoders", "olive", LEAKY_FILTER),
+        "store: `-p olive` MUST match `vetcoders/olive` via cross-org repo-name rule"
     );
     assert!(
-        project_filter_matches("vetcoders", "vista", CANONICAL_TARGET_SLUG),
+        project_filter_matches("vetcoders", "olive", CANONICAL_TARGET_SLUG),
         "store: exact `<owner>/<repo>` slug filter must match"
     );
     assert!(
-        !project_filter_matches("vetcoders", "vista-portal", CANONICAL_TARGET_SLUG),
+        !project_filter_matches("vetcoders", "olive-portal", CANONICAL_TARGET_SLUG),
         "store: exact slug must not leak into substring sibling"
     );
 }
@@ -534,11 +534,11 @@ fn dashboard_path_rejects_substring_leak() {
     // Dashboard wraps the canonical helper via `project_matches_filter`.
     assert!(
         !project_matches_filter(LEAKY_CANDIDATE_SLUG, Some(LEAKY_FILTER)),
-        "dashboard: `-p vista` must NOT match `vetcoders/vista-portal`"
+        "dashboard: `-p olive` must NOT match `vetcoders/olive-portal`"
     );
     assert!(
         project_matches_filter(CANONICAL_TARGET_SLUG, Some(LEAKY_FILTER)),
-        "dashboard: `-p vista` MUST match `vetcoders/vista`"
+        "dashboard: `-p olive` MUST match `vetcoders/olive`"
     );
     assert!(
         project_matches_filter(CANONICAL_TARGET_SLUG, Some(CANONICAL_TARGET_SLUG)),
@@ -557,13 +557,13 @@ fn steer_current_path_rejects_substring_leak() {
     let (organization, repository) = split_slug(LEAKY_CANDIDATE_SLUG);
     assert!(
         !project_filter_matches(organization, repository, LEAKY_FILTER),
-        "steer: candidate `vetcoders/vista-portal` must NOT match `-p vista`"
+        "steer: candidate `vetcoders/olive-portal` must NOT match `-p olive`"
     );
 
     let (organization, repository) = split_slug(CANONICAL_TARGET_SLUG);
     assert!(
         project_filter_matches(organization, repository, LEAKY_FILTER),
-        "steer: candidate `vetcoders/vista` MUST match `-p vista`"
+        "steer: candidate `vetcoders/olive` MUST match `-p olive`"
     );
 
     // Source-level invariant: the canonical helper is invoked from the
@@ -588,13 +588,13 @@ fn rank_path_rejects_substring_leak() {
     let (organization, repository) = split_slug(LEAKY_CANDIDATE_SLUG);
     assert!(
         !project_filter_matches(organization, repository, LEAKY_FILTER),
-        "rank: stored `vetcoders/vista-portal` must NOT match `-p vista`"
+        "rank: stored `vetcoders/olive-portal` must NOT match `-p olive`"
     );
 
     let (organization, repository) = split_slug(CANONICAL_TARGET_SLUG);
     assert!(
         project_filter_matches(organization, repository, LEAKY_FILTER),
-        "rank: stored `vetcoders/vista` MUST match `-p vista`"
+        "rank: stored `vetcoders/olive` MUST match `-p olive`"
     );
 
     // Source-level invariant: the rank fallback fuzzy path routes through
@@ -618,39 +618,39 @@ fn resolver_world_model_is_exact_fail_closed_and_explicitly_fuzzy() {
         aicx::legacy_archive::project_identities_in_store_at(&root).expect("discover corpus");
 
     let ambiguous =
-        require_project_resolution(&["vista".to_string()], &corpus, ProjectMatchMode::Exact)
+        require_project_resolution(&["olive".to_string()], &corpus, ProjectMatchMode::Exact)
             .expect_err("two exact bare identities must fail closed");
     assert_eq!(
         ambiguous.candidates(),
-        ["Another/vista", "LibraxisAI/vista"]
+        ["Another/olive", "LibraxisAI/olive"]
     );
 
     let exact = require_project_resolution(
-        &["LibraxisAI/vista".to_string()],
+        &["LibraxisAI/olive".to_string()],
         &corpus,
         ProjectMatchMode::Exact,
     )
     .expect("owner/repo exact");
-    assert_eq!(exact.selected, ["LibraxisAI/vista"]);
+    assert_eq!(exact.selected, ["LibraxisAI/olive"]);
 
     let unique = require_project_resolution(
-        &["vista-portal".to_string()],
+        &["olive-portal".to_string()],
         &corpus,
         ProjectMatchMode::Exact,
     )
     .expect("unique bare repo");
-    assert_eq!(unique.selected, ["vetcoders/vista-portal"]);
+    assert_eq!(unique.selected, ["vetcoders/olive-portal"]);
 
     let fuzzy =
-        require_project_resolution(&["vista".to_string()], &corpus, ProjectMatchMode::Fuzzy)
+        require_project_resolution(&["olive".to_string()], &corpus, ProjectMatchMode::Fuzzy)
             .expect("explicit fuzzy family search");
     assert_eq!(
         fuzzy.selected,
         [
-            "Another/vista",
-            "LibraxisAI/VistaScribe-dev",
-            "LibraxisAI/vista",
-            "vetcoders/vista-portal",
+            "Another/olive",
+            "LibraxisAI/OliveScribe-dev",
+            "LibraxisAI/olive",
+            "vetcoders/olive-portal",
         ]
     );
 
@@ -661,7 +661,7 @@ fn resolver_world_model_is_exact_fail_closed_and_explicitly_fuzzy() {
             "--project-fuzzy",
             "intents",
             "-p",
-            "vista",
+            "olive",
             "--emit",
             "json",
             "-H",
@@ -678,7 +678,7 @@ fn resolver_world_model_is_exact_fail_closed_and_explicitly_fuzzy() {
     let mcp_payload = mcp_intents_payload_with_arguments(
         &root,
         serde_json::json!({
-            "project": "vista",
+            "project": "olive",
             "project_match": "fuzzy",
             "hours": 0,
             "emit": "json",
@@ -705,14 +705,14 @@ fn intents_cli_and_mcp_resolution_path_share_selected_session_set() {
     let corpus =
         aicx::legacy_archive::project_identities_in_store_at(&root).expect("discover corpus");
     let selected = require_project_resolution(
-        &["LibraxisAI/vista".to_string()],
+        &["LibraxisAI/olive".to_string()],
         &corpus,
         ProjectMatchMode::Exact,
     )
     .expect("shared exact resolution");
 
     let mcp = render_mcp_api_payload(&root, &selected.selected[0]);
-    assert_eq!(payload_projects(&mcp), ["LibraxisAI/vista"]);
+    assert_eq!(payload_projects(&mcp), ["LibraxisAI/olive"]);
 
     let cli = Command::new(env!("CARGO_BIN_EXE_aicx"))
         .env("AICX_HOME", &root)
@@ -720,7 +720,7 @@ fn intents_cli_and_mcp_resolution_path_share_selected_session_set() {
         .args([
             "intents",
             "-p",
-            "LibraxisAI/vista",
+            "LibraxisAI/olive",
             "--emit",
             "json",
             "-H",
@@ -740,14 +740,14 @@ fn intents_cli_and_mcp_resolution_path_share_selected_session_set() {
     let ambiguous_cli = Command::new(env!("CARGO_BIN_EXE_aicx"))
         .env("AICX_HOME", &root)
         .env("AICX_ALLOW_TMP", "1")
-        .args(["intents", "-p", "vista", "--emit", "json", "-H", "0"])
+        .args(["intents", "-p", "olive", "--emit", "json", "-H", "0"])
         .output()
         .expect("run ambiguous CLI intents");
     assert!(!ambiguous_cli.status.success());
     let stderr = String::from_utf8_lossy(&ambiguous_cli.stderr);
-    assert!(stderr.contains("Another/vista"), "{stderr}");
-    assert!(stderr.contains("LibraxisAI/vista"), "{stderr}");
-    assert!(!stderr.contains("vista-portal"), "{stderr}");
+    assert!(stderr.contains("Another/olive"), "{stderr}");
+    assert!(stderr.contains("LibraxisAI/olive"), "{stderr}");
+    assert!(!stderr.contains("olive-portal"), "{stderr}");
 
     let intents_source = read_source("src/intents.rs");
     assert!(intents_source.contains("legacy_archive::project_filter_matches"));
@@ -926,19 +926,16 @@ fn deprecated_checkout_does_not_capture_historical_sessions_via_catalog() {
     let aicx_home = seed_codex_session_with_catalog_identity(
         &root,
         &checkout,
-        "screenscribe-history",
+        "leafview-history",
         "DEPRECATED",
         "vetcoders/screen_scribe",
     );
 
-    set_remote(
-        &checkout,
-        "https://github.com/vetcoders/screen_scribe_depr.git",
-    );
+    set_remote(&checkout, "https://github.com/vetcoders/leaf_view_depr.git");
 
-    let entry = aicx::catalog::resolve_session(&aicx_home, "screenscribe-history")
+    let entry = aicx::catalog::resolve_session(&aicx_home, "leafview-history")
         .expect("resolve catalog session")
-        .expect("screenscribe-history must remain in durable catalog");
+        .expect("leafview-history must remain in durable catalog");
     assert_eq!(entry.project.as_deref(), Some("vetcoders/screen_scribe"));
 
     let identities = aicx::catalog::project_identities_from_catalog_at(&aicx_home)
@@ -952,7 +949,7 @@ fn deprecated_checkout_does_not_capture_historical_sessions_via_catalog() {
     assert!(
         !identities
             .iter()
-            .any(|p| p.eq_ignore_ascii_case("vetcoders/screen_scribe_depr")),
+            .any(|p| p.eq_ignore_ascii_case("vetcoders/leaf_view_depr")),
         "deprecated remote must not capture catalog identity: {identities:?}"
     );
 
@@ -966,11 +963,11 @@ fn deprecated_checkout_does_not_capture_historical_sessions_via_catalog() {
     assert!(
         !search_ids
             .iter()
-            .any(|p| p.eq_ignore_ascii_case("vetcoders/screen_scribe_depr")),
+            .any(|p| p.eq_ignore_ascii_case("vetcoders/leaf_view_depr")),
         "deprecated-only identity must not enter search corpus: {search_ids:?}"
     );
 
-    let cli = cli_catalog_resolve(&aicx_home, "screenscribe-history");
+    let cli = cli_catalog_resolve(&aicx_home, "leafview-history");
     assert!(
         cli.status.success(),
         "catalog resolve CLI must stay green: {}",
@@ -991,7 +988,7 @@ fn deprecated_checkout_does_not_capture_historical_sessions_via_catalog() {
         "historical project must resolve against catalog-backed corpus: {historical_resolution:?}"
     );
     let depr_resolution = aicx::legacy_archive::require_project_resolution(
-        &["vetcoders/screen_scribe_depr".to_string()],
+        &["vetcoders/leaf_view_depr".to_string()],
         &search_ids,
         ProjectMatchMode::Exact,
     );

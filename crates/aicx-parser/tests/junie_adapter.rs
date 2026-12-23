@@ -207,7 +207,7 @@ fn junie_a2ux_live_envelope_maps_roles_and_latest_snapshots() {
     let source = fixture_source_with_session(
         "a2ux-live",
         include_str!("../../../tests/fixtures/parser_engine/junie/session-a2ux-live/events.jsonl"),
-        "session-260713-155923-jemh",
+        "session-200112-131200-demo",
     );
     let read = RawUnitReader::new(ReaderPolicy::default())
         .read(&source)
@@ -283,11 +283,11 @@ fn junie_native_golden_matches_reviewed_fixture() {
 }
 
 #[test]
-fn junie_human_shape_260528_does_not_drop_below_frozen_cardinality() {
+fn junie_human_shape_200102_does_not_drop_below_frozen_cardinality() {
     let source = fixture_source_with_session(
-        "human-shape-260528",
-        include_str!("../../../tests/fixtures/parser_engine/junie/human_shape_260528.jsonl"),
-        "session-260528-231721-1ksa",
+        "human-shape-200102",
+        include_str!("../../../tests/fixtures/parser_engine/junie/human_shape_200102.jsonl"),
+        "session-200102-120000-demo",
     );
     let read = RawUnitReader::new(ReaderPolicy::default())
         .read(&source)

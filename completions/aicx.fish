@@ -528,12 +528,12 @@ complete -c aicx -n "__fish_aicx_using_subcommand sessions; and __fish_seen_subc
 complete -c aicx -n "__fish_aicx_using_subcommand sessions; and __fish_seen_subcommand_from list" -l format -d 'Output format: table | json' -r
 complete -c aicx -n "__fish_aicx_using_subcommand sessions; and __fish_seen_subcommand_from list" -l cwd -d 'Restrict to sessions whose repo/cwd matches the current directory'
 complete -c aicx -n "__fish_aicx_using_subcommand sessions; and __fish_seen_subcommand_from list" -l all -d 'Scan the full session history (slower) instead of the default last-30-days window'
-complete -c aicx -n "__fish_aicx_using_subcommand sessions; and __fish_seen_subcommand_from list" -s j -l json -d 'Alias for `--format json` (vc-frame / plugin assimilation)'
+complete -c aicx -n "__fish_aicx_using_subcommand sessions; and __fish_seen_subcommand_from list" -s j -l json -d 'Alias for `--format json` (leaf-pane / plugin assimilation)'
 complete -c aicx -n "__fish_aicx_using_subcommand sessions; and __fish_seen_subcommand_from list" -s v -l verbose -d 'Verbose diagnostics: echo per-file extractor warnings to stderr'
 complete -c aicx -n "__fish_aicx_using_subcommand sessions; and __fish_seen_subcommand_from list" -l project-fuzzy -d 'Opt in to project-family matching. By default project filters are exact and an ambiguous bare repository name fails closed'
 complete -c aicx -n "__fish_aicx_using_subcommand sessions; and __fish_seen_subcommand_from list" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c aicx -n "__fish_aicx_using_subcommand sessions; and __fish_seen_subcommand_from show" -l format -d 'Output format: markdown | json' -r
-complete -c aicx -n "__fish_aicx_using_subcommand sessions; and __fish_seen_subcommand_from show" -s j -l json -d 'Alias for `--format json` (vc-frame / plugin assimilation)'
+complete -c aicx -n "__fish_aicx_using_subcommand sessions; and __fish_seen_subcommand_from show" -s j -l json -d 'Alias for `--format json` (leaf-pane / plugin assimilation)'
 complete -c aicx -n "__fish_aicx_using_subcommand sessions; and __fish_seen_subcommand_from show" -s v -l verbose -d 'Verbose diagnostics: echo per-file extractor warnings to stderr'
 complete -c aicx -n "__fish_aicx_using_subcommand sessions; and __fish_seen_subcommand_from show" -l project-fuzzy -d 'Opt in to project-family matching. By default project filters are exact and an ambiguous bare repository name fails closed'
 complete -c aicx -n "__fish_aicx_using_subcommand sessions; and __fish_seen_subcommand_from show" -s h -l help -d 'Print help (see more with \'--help\')'
@@ -597,7 +597,7 @@ complete -c aicx -n "__fish_aicx_using_subcommand wizard" -s v -l verbose -d 'Ve
 complete -c aicx -n "__fish_aicx_using_subcommand wizard" -l project-fuzzy -d 'Opt in to project-family matching. By default project filters are exact and an ambiguous bare repository name fails closed'
 complete -c aicx -n "__fish_aicx_using_subcommand wizard" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c aicx -n "__fish_aicx_using_subcommand refs" -s H -l hours -d 'Hours to look back (filter by canonical chunk date)' -r
-complete -c aicx -n "__fish_aicx_using_subcommand refs" -s p -l project -d 'Strict project filter: `owner/repo`, `/repo` (cross-org repo name), `owner/` (org wildcard), or a unique exact `name`. Substring matching is intentionally disabled — `-p vista` no longer leaks into `vista-portal`/`vista-datasets`' -r
+complete -c aicx -n "__fish_aicx_using_subcommand refs" -s p -l project -d 'Strict project filter: `owner/repo`, `/repo` (cross-org repo name), `owner/` (org wildcard), or a unique exact `name`. Substring matching is intentionally disabled — `-p olive` no longer leaks into `olive-portal`/`olive-datasets`' -r
 complete -c aicx -n "__fish_aicx_using_subcommand refs" -l emit -d 'What to print to stdout: summary, paths (default: summary)' -r -f -a "summary\t'Print a compact per-project summary'
 paths\t'Print raw file paths (one per line)'"
 complete -c aicx -n "__fish_aicx_using_subcommand refs" -s s -l summary -d 'Legacy alias for `--emit summary`'

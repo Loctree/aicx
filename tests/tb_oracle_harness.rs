@@ -2,7 +2,7 @@
 //!
 //! TB is the *differential oracle*, never a runtime dependency: the harness
 //! reads a real `tbflow` package from `tests/fixtures/tb_oracle/_shared/`
-//! (human.md frontmatter + index_payload.jsonl of session `ae59aa08`),
+//! (human.md frontmatter + index_payload.jsonl of session `fa272b9b`),
 //! extracts the common field set both tools claim to know, and reports a
 //! field-by-field diff. W0 proves the loader + diff on the package's own
 //! internal consistency; W2 feeds the aicx-derived side into the same
@@ -165,8 +165,8 @@ fn load_fixture(name: &str) -> String {
 /// every common field — the loader and the diff see the same session.
 #[test]
 fn tb_package_common_fields_agree() {
-    let human = common_fields_from_human(&load_fixture("ae59aa08_human.md"));
-    let payload = common_fields_from_index_payload(&load_fixture("ae59aa08_index-payload.jsonl"));
+    let human = common_fields_from_human(&load_fixture("fa272b9b_human.md"));
+    let payload = common_fields_from_index_payload(&load_fixture("fa272b9b_index-payload.jsonl"));
     let diffs = diff_common_fields(&human, &payload);
     assert!(
         diffs.is_empty(),
@@ -183,7 +183,7 @@ fn tb_package_common_fields_agree() {
 /// diff — the harness cannot go green on detuned data.
 #[test]
 fn perturbed_field_reports_red_diff() {
-    let human = common_fields_from_human(&load_fixture("ae59aa08_human.md"));
+    let human = common_fields_from_human(&load_fixture("fa272b9b_human.md"));
     let mut detuned = human.clone();
     detuned.branch = "feat/some-other-branch".to_owned();
     detuned.segments += 1;
@@ -213,12 +213,12 @@ fn parse_claude_fixture_model() -> aicx_parser::engine::SessionModel {
         AgentKind, RawUnitReader, ReaderPolicy, SourceArtifact, SourceFraming, SourceHandle,
         ValidatedParse, validate_parse,
     };
-    let path = claude_fixture_dir().join("6abdbe22_session.jsonl");
+    let path = claude_fixture_dir().join("fac8e3f5_session.jsonl");
     let body = std::fs::read(&path)
         .unwrap_or_else(|error| panic!("cannot read fixture {}: {error}", path.display()));
     let artifact = SourceArtifact::memory("session.jsonl", body, SourceFraming::JsonLines)
         .expect("memory artifact");
-    let session_id = "6abdbe22-43e0-4544-a5ef-7314ece85078";
+    let session_id = "fac8e3f5-0000-4000-8000-5f4741be83e3";
     let source = SourceHandle::new(
         AgentKind::Claude,
         session_id,
@@ -247,9 +247,9 @@ fn parse_claude_fixture_model() -> aicx_parser::engine::SessionModel {
 /// package.
 #[test]
 fn tb_claude_package_common_fields_agree() {
-    let human = common_fields_from_human(&load_claude_fixture("6abdbe22_human.md"));
+    let human = common_fields_from_human(&load_claude_fixture("fac8e3f5_human.md"));
     let payload =
-        common_fields_from_index_payload(&load_claude_fixture("6abdbe22_index-payload.jsonl"));
+        common_fields_from_index_payload(&load_claude_fixture("fac8e3f5_index-payload.jsonl"));
     let diffs = diff_common_fields(&human, &payload);
     assert!(
         diffs.is_empty(),
@@ -270,7 +270,7 @@ fn tb_claude_package_common_fields_agree() {
 #[test]
 fn aicx_model_agrees_with_tb_claude_package() {
     use aicx_parser::engine::Known;
-    let tb = common_fields_from_index_payload(&load_claude_fixture("6abdbe22_index-payload.jsonl"));
+    let tb = common_fields_from_index_payload(&load_claude_fixture("fac8e3f5_index-payload.jsonl"));
     let model = parse_claude_fixture_model();
     let known = |value: &Known<String>, field: &str| match value {
         Known::Value(value) => value.clone(),
@@ -300,7 +300,7 @@ fn aicx_model_agrees_with_tb_claude_package() {
 // W1-02 — codex lane: aicx-side of the differential oracle.
 //
 // TB package generated with `tbflow tests/fixtures/tb_oracle/codex/
-// rollout-2026-08-04-019fc9dd.jsonl` (TB 0.6.0) from the redacted real
+// rollout-2026-08-04-faf4c017.jsonl` (TB 0.6.0) from the synthetic
 // rollout fixture. This is the first test that feeds the *aicx-parsed* side
 // into `diff_common_fields` (W0 proved the loader on TB-internal consistency).
 // ---------------------------------------------------------------------------
@@ -327,18 +327,18 @@ fn codex_common_fields_from_aicx() -> CommonFields {
     // the runtime allowed-roots policy, which rejects checkouts outside the
     // session-store roots (e.g. /Volumes/...) and would make this test
     // depend on where the repo is cloned.
-    let fixture = codex_fixture_dir().join("rollout-2026-08-04-019fc9dd.jsonl");
+    let fixture = codex_fixture_dir().join("rollout-2026-08-04-faf4c017.jsonl");
     let body = std::fs::read(&fixture)
         .unwrap_or_else(|error| panic!("cannot read fixture {}: {error}", fixture.display()));
     let artifact = SourceArtifact::memory(
-        "rollout-2026-08-04-019fc9dd.jsonl",
+        "rollout-2026-08-04-faf4c017.jsonl",
         body,
         SourceFraming::JsonLines,
     )
     .expect("codex fixture readable");
     let handle = SourceHandle::new(
         AgentKind::Codex,
-        "019fc9dd-codex-fixture",
+        "faf4c017-codex-fixture",
         None,
         vec![artifact],
     )
@@ -380,7 +380,7 @@ fn load_codex_fixture(name: &str) -> String {
 /// integrator (W1-02 report, field marked [?]).
 #[test]
 fn codex_package_common_fields_agree_with_aicx() {
-    let mut tb = common_fields_from_human(&load_codex_fixture("019fc9dd_human.md"));
+    let mut tb = common_fields_from_human(&load_codex_fixture("faf4c017_human.md"));
     tb.map_id = String::new();
     tb.branch = String::new();
     let aicx = codex_common_fields_from_aicx();
@@ -410,8 +410,8 @@ fn codex_package_common_fields_agree_with_aicx() {
 /// `codex_package_common_fields_agree_with_aicx` already pins.
 #[test]
 fn codex_package_index_payload_names_same_session() {
-    let human = common_fields_from_human(&load_codex_fixture("019fc9dd_human.md"));
-    let text = load_codex_fixture("019fc9dd_index-payload.jsonl");
+    let human = common_fields_from_human(&load_codex_fixture("faf4c017_human.md"));
+    let text = load_codex_fixture("faf4c017_index-payload.jsonl");
     let mut segments = BTreeSet::new();
     let mut first: Option<serde_json::Value> = None;
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
@@ -500,7 +500,7 @@ fn grok_tb_package_common_fields_agree() {
     );
 }
 
-/// The grok TB package common fields match the redacted session fixture
+/// The grok TB package common fields match the synthetic session fixture
 /// (summary.json cwd/branch + chat_history sha256 + one segment).
 #[test]
 fn grok_tb_package_matches_session_fixture() {
@@ -523,7 +523,7 @@ fn grok_tb_package_matches_session_fixture() {
     assert_eq!(human.branch, branch);
     assert_eq!(human.source_sha256, sha);
     assert_eq!(human.segments, 1);
-    assert_eq!(human.map_id, "grok__01a04490__2026-08-27__w2t9");
+    assert_eq!(human.map_id, "garden-grok-sample");
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

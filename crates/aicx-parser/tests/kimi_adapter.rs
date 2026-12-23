@@ -37,7 +37,7 @@ fn kimi_is_registered_with_identity_and_version() {
 #[test]
 fn kimi_minimal_fixture_projects_operator_assistant_and_tool_lanes() {
     let body = include_bytes!("../../../tests/fixtures/parser_engine/kimi/minimal.jsonl");
-    let ValidatedParse::Session(session) = parse("afee4590-3e31-42a6-b3d4-f2341ddf0726", body)
+    let ValidatedParse::Session(session) = parse("fae3dd28-0000-4000-8000-387bd59f7abe", body)
     else {
         panic!("session")
     };

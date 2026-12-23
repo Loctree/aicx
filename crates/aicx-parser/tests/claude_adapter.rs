@@ -1212,10 +1212,10 @@ fn claude_queued_text_delivered_before_the_enqueue_is_a_separate_message() {
 #[test]
 fn claude_queue_enqueue_is_sealed_with_the_enqueue_timestamp_on_the_fixture() {
     // Oracle: tests/fixtures/parser_engine/assertions.toml
-    // (claude-67025fed-enqueue-count = 26, user-only-usermsg = 25,
+    // (claude-faf2151e-enqueue-count = 26, user-only-usermsg = 25,
     //  enqueue-seal = 2026-08-25T19:53:58.988Z, content presence).
-    let body = fixture("human_shape_67025fed.jsonl");
-    let model = session_model("67025fed-6f58-4077-8472-f41a099dd498", &body);
+    let body = fixture("human_shape_faf2151e.jsonl");
+    let model = session_model("faf2151e-0000-4000-8000-7f6606945d3f", &body);
 
     let user_turns = user_turn_texts(&model);
     assert_eq!(
@@ -1224,7 +1224,7 @@ fn claude_queue_enqueue_is_sealed_with_the_enqueue_timestamp_on_the_fixture() {
         "26 enqueue records, one empty body: 25 operator utterances"
     );
     assert!(
-        user_turns[0].starts_with("Z mojej rozmowi z codexem"),
+        user_turns[0].starts_with("Na grządce rośnie żółty łubin"),
         "first enqueue body is projected as operator speech"
     );
     assert_eq!(

@@ -915,7 +915,7 @@ mod tests {
     #[test]
     fn cwd_git_identity_wins_over_content_mentions() {
         let root = mk_tmp_dir("cwd-wins");
-        let repo = root.join("Git").join("vista");
+        let repo = root.join("Git").join("olive");
         fs::create_dir_all(&repo).unwrap();
 
         Command::new("git")
@@ -933,7 +933,7 @@ mod tests {
         );
 
         let resolution = resolve_bucket(&e, &ProjectHashRegistry::default());
-        assert_eq!(resolution.bucket, "local/vista");
+        assert_eq!(resolution.bucket, "local/olive");
         assert_eq!(resolution.source, BucketingSource::CwdGitRoot);
 
         let _ = fs::remove_dir_all(&root);
@@ -1327,7 +1327,7 @@ mod tests {
 
     #[test]
     fn infer_repo_identity_from_known_layout_matches_hosted() {
-        let path = Path::new("/Users/x/hosted/MyOrg/my-repo/src/lib.rs");
+        let path = Path::new("/Users/user/hosted/MyOrg/my-repo/src/lib.rs");
         let id = infer_repo_identity_from_known_layout(path).expect("hosted match");
         assert_eq!(id.organization, "MyOrg");
         assert_eq!(id.repository, "my-repo");
@@ -1337,7 +1337,7 @@ mod tests {
     fn infer_repo_identity_from_known_layout_matches_repos() {
         // Previously dead code: `?` inside the loop returned from the function
         // on the first missing marker, so only "hosted" was ever tried.
-        let path = Path::new("/Users/x/repos/MyOrg/my-repo/src/lib.rs");
+        let path = Path::new("/Users/user/repos/MyOrg/my-repo/src/lib.rs");
         let id = infer_repo_identity_from_known_layout(path).expect("repos match");
         assert_eq!(id.organization, "MyOrg");
         assert_eq!(id.repository, "my-repo");
@@ -1345,7 +1345,7 @@ mod tests {
 
     #[test]
     fn infer_repo_identity_from_known_layout_matches_repositories() {
-        let path = Path::new("/Users/x/repositories/MyOrg/my-repo/file.txt");
+        let path = Path::new("/Users/user/repositories/MyOrg/my-repo/file.txt");
         let id = infer_repo_identity_from_known_layout(path).expect("repositories match");
         assert_eq!(id.organization, "MyOrg");
         assert_eq!(id.repository, "my-repo");
@@ -1377,7 +1377,7 @@ mod tests {
     fn infer_repo_identity_from_known_layout_rejects_non_repo_name_segments() {
         // The `is_probably_repo_name` guard still applies after the loop fix.
         // Org/repo segments must be alphanumeric + `.-_` only.
-        let path = Path::new("/Users/x/repos/My Org With Spaces/my-repo");
+        let path = Path::new("/Users/user/repos/My Org With Spaces/my-repo");
         assert!(infer_repo_identity_from_known_layout(path).is_none());
     }
 
@@ -1387,7 +1387,7 @@ mod tests {
 
     #[test]
     fn known_layout_marker_matches_case_insensitive() {
-        // Mac convention `/Users/<u>/Git/...` (capital G) must match the
+        // Mac convention `/Users/user/Git/...` (capital G) must match the
         // lowercase `git` marker. Previously case-sensitive comparison rejected
         // it, sending identity inference into the now-removed text fallback.
         let path = Path::new("/Users/user/Git/Vetcoders/ai-contexters/src/lib.rs");
@@ -1407,8 +1407,8 @@ mod tests {
         // Regression: previously, a text mention containing any absolute path
         // that walked to a real `.git` on disk produced a Primary/Secondary
         // tier via `git remote get-url origin`. That leaked ownership from
-        // local-clone-folder-name → remote-URL repo (e.g. cwd `vista-codex`
-        // with chunk mentioning `/Users/.../ai-collaborators/.git/...` and that
+        // local-clone-folder-name → remote-URL repo (e.g. cwd `olive-codex`
+        // with chunk mentioning `/Users/user/ai-collaborators/.git/...` and that
         // repo's remote pointing to `owner/other-repo.git`).
         //
         // After fix: `infer_tiered_identity_from_text` only reads `https://github.com/X/Y`
@@ -1489,14 +1489,14 @@ mod tests {
 
     #[test]
     fn semantic_segment_does_not_split_on_text_url_mention() {
-        // Round-2 regression: a session whose cwd points at vetcoders/Vista
+        // Round-2 regression: a session whose cwd points at vetcoders/Olive
         // (Primary identity, real .git on disk) and whose middle chunk simply
         // mentions a different repo URL must stay as ONE segment with the
         // owner-correct identity. Pre-fix this split into two segments
-        // (vetcoders/Vista → Loctree/aicx Fallback) and the second chunk
+        // (vetcoders/Olive → Loctree/aicx Fallback) and the second chunk
         // routed away from its real owner.
         let root = mk_tmp_dir("segment-no-split-on-url");
-        let repo = root.join("Git").join("Vetcoders").join("vista");
+        let repo = root.join("Git").join("Vetcoders").join("olive");
         fs::create_dir_all(&repo).unwrap();
         Command::new("git").arg("init").arg(&repo).output().unwrap();
         Command::new("git")
@@ -1506,7 +1506,7 @@ mod tests {
                 "remote",
                 "add",
                 "origin",
-                "git@github.com:vetcoders/vista.git",
+                "git@github.com:vetcoders/olive.git",
             ])
             .output()
             .unwrap();
@@ -1517,7 +1517,7 @@ mod tests {
                 (2026, 5, 19, 10, 0, 0),
                 "sess-no-split",
                 "user",
-                "Start working on Vista.",
+                "Start working on Olive.",
                 Some(&cwd),
             ),
             entry(
@@ -1531,7 +1531,7 @@ mod tests {
                 (2026, 5, 19, 10, 2, 0),
                 "sess-no-split",
                 "user",
-                "Back to Vista.",
+                "Back to Olive.",
                 Some(&cwd),
             ),
         ];
@@ -1542,7 +1542,7 @@ mod tests {
             1,
             "single-owner session must not split on a text URL mention"
         );
-        assert_eq!(segments[0].project_label(), "vetcoders/vista");
+        assert_eq!(segments[0].project_label(), "vetcoders/olive");
         assert!(segments[0].has_assertable_identity());
 
         let _ = fs::remove_dir_all(&root);

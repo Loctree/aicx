@@ -1072,7 +1072,7 @@ fn workspace_cwd(raw: &str) -> Option<String> {
     let rest = raw.trim().strip_prefix("file://")?;
     let rest = rest.strip_prefix("localhost").unwrap_or(rest);
     let decoded = percent_decode(rest);
-    // A Windows workspace is `file:///c%3A/Users/...`; the cwd is `c:/Users/...`,
+    // A Windows workspace is `file:///c%3A/Users/user`; the cwd is `c:/Users/user`,
     // not the rooted `/c:/...` the URI path spells.
     if let Some(drive) = decoded.strip_prefix('/').filter(|path| drive_path(path)) {
         return Some(drive.to_owned());
@@ -1430,20 +1430,20 @@ mod workspace_cwd_tests {
     #[test]
     fn posix_workspace_uris_keep_the_rooted_path() {
         assert_eq!(
-            workspace_cwd("file:///Users/x/work/agy%20pipeline").as_deref(),
-            Some("/Users/x/work/agy pipeline")
+            workspace_cwd("file:///Users/user/work/agy%20pipeline").as_deref(),
+            Some("/Users/user/work/agy pipeline")
         );
     }
 
     #[test]
     fn windows_workspace_uris_name_the_drive_path() {
         assert_eq!(
-            workspace_cwd("file:///c%3A/Users/x/work/agy-pipeline").as_deref(),
-            Some("c:/Users/x/work/agy-pipeline")
+            workspace_cwd("file:///c%3A/Users/user/work/agy-pipeline").as_deref(),
+            Some("c:/Users/user/work/agy-pipeline")
         );
         assert_eq!(
-            workspace_cwd("file:///C:/Users/x/work/agy-pipeline").as_deref(),
-            Some("C:/Users/x/work/agy-pipeline")
+            workspace_cwd("file:///C:/Users/user/work/agy-pipeline").as_deref(),
+            Some("C:/Users/user/work/agy-pipeline")
         );
     }
 

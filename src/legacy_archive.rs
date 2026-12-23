@@ -611,8 +611,8 @@ fn context_files_since_at(
 ) -> Result<Vec<StoredContextFile>> {
     // Strict project filter via `project_filter_matches` (same
     // semantics as `aicx search`, `aicx store -p ...` etc.) so the
-    // `refs`/MCP/since paths don't leak `-p vista` into `vista-portal`,
-    // `vista-datasets`, etc. `StoredContextFile.project` is the
+    // `refs`/MCP/since paths don't leak `-p olive` into `olive-portal`,
+    // `olive-datasets`, etc. `StoredContextFile.project` is the
     // canonical `<org>/<repo>` slug (or the non-repo bucket name for
     // entries without a resolved repo identity); split on '/' to feed
     // the org+repo pair into the matcher.
@@ -1066,9 +1066,9 @@ fn scan_repo_store(
 /// - `-p /repo` → every `*/repo` across all owners (repo wildcard).
 /// - `-p name` → match `name` as organization OR repository (cross-org).
 ///
-/// Substring matching (old behavior) is intentionally removed: `-p vista`
-/// no longer matched `vista-portal`, `VistaBrain`, `vista-datasets`, etc.
-/// Operators get the same effect with `-p vetcoders/Vista -p vetcoders/vista-portal …`
+/// Substring matching (old behavior) is intentionally removed: `-p olive`
+/// no longer matched `olive-portal`, `OliveBrain`, `olive-datasets`, etc.
+/// Operators get the same effect with `-p vetcoders/Olive -p vetcoders/olive-portal …`
 /// when they really mean a list.
 pub fn project_filter_matches(organization: &str, repository: &str, filter: &str) -> bool {
     let filter = filter.trim();
@@ -1511,7 +1511,7 @@ fn resolve_filters_to_index_slugs_at(
 }
 
 /// Directory-name identities under `~/.aicx/indexed/` (no NDJSON reads).
-/// Bucket dirs use underscore form (`vetcoders_vista`); bare names stay bare.
+/// Bucket dirs use underscore form (`vetcoders_olive`); bare names stay bare.
 fn project_identities_from_index_dirs_at(indexed_root: &Path) -> Result<Vec<String>> {
     if !indexed_root.exists() {
         return Ok(Vec::new());

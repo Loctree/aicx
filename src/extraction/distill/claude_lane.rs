@@ -362,7 +362,7 @@ mod tests {
             .unwrap_or_else(|error| panic!("cannot read fixture {}: {error}", path.display()));
         let artifact = SourceArtifact::memory("session.jsonl", body, SourceFraming::JsonLines)
             .expect("memory artifact");
-        let session_id = "6abdbe22-43e0-4544-a5ef-7314ece85078";
+        let session_id = "fac8e3f5-0000-4000-8000-5f4741be83e3";
         let source = SourceHandle::new(
             AgentKind::Claude,
             session_id,
@@ -386,16 +386,16 @@ mod tests {
         }
     }
 
-    /// Golden test over the real-session fixture. Regenerate deliberately with
+    /// Golden test over the synthetic fixture. Regenerate deliberately with
     /// `AICX_BLESS=1 cargo test -p aicx claude_lane_matches_golden` and read
     /// the diff — the golden is a reviewed artifact, not a cache.
     #[test]
     fn claude_lane_matches_golden() {
-        let model = parse_fixture("6abdbe22_session.jsonl");
+        let model = parse_fixture("fac8e3f5_session.jsonl");
         let distillates = ClaudeLane.distill(&model);
         let rendered =
             serde_json::to_string_pretty(&distillates).expect("distillate serializes") + "\n";
-        let golden_path = fixture_dir().join("6abdbe22_golden-distillate.json");
+        let golden_path = fixture_dir().join("fac8e3f5_golden-distillate.json");
         if std::env::var_os("AICX_BLESS").is_some() {
             std::fs::write(&golden_path, &rendered).expect("write golden");
         }
@@ -424,7 +424,7 @@ mod tests {
             "sidechain segments must emit no handoff signals"
         );
 
-        let operator = parse_fixture("6abdbe22_session.jsonl");
+        let operator = parse_fixture("fac8e3f5_session.jsonl");
         assert!(!is_sidechain(&operator));
         let operator_distillates = ClaudeLane.distill(&operator);
         assert!(

@@ -12,7 +12,7 @@ new_repo() {
   chmod +x "$repo"/tools/git-hooks/*
   (
     cd "$repo"
-    git init -q -b feat/one-taxonomy-fusion
+    git init -q -b feat/sample-orchard
     git config user.name selftest
     git config user.email selftest@example.invalid
     printf '%s\n' '[package]' 'name = "embargo-selftest"' 'version = "0.1.0"' 'edition = "2021"' >Cargo.toml
@@ -27,12 +27,12 @@ write_marker() {
   branch=$(git -C "$repo" branch --show-current)
   marker="$repo/.vibecrafted/embargo.toml"
   {
-    printf '%s\n' 'plan_id = "aicx-one-taxonomy-fusion-260827"'
+    printf '%s\n' 'plan_id = "sample-orchard"'
     printf '%s\n' 'phase = "W1"'
     printf '%s\n' 'deferred = ["cargo check", "cargo clippy", "cargo test"]'
     printf '%s\n' 'attestation = "open"'
     printf 'branch = "%s"\n' "$branch"
-    printf '%s\n' 'recovery_ref = "refs/heads/embargo/aicx-one-taxonomy-fusion-260827"'
+    printf '%s\n' 'recovery_ref = "refs/heads/embargo/sample-orchard"'
     printf '%s\n' 'signed_by = ""'
     printf '%s\n' 'commit = ""'
   } >"$marker"
@@ -56,7 +56,7 @@ push_reject="$test_root/push-reject"
 new_repo "$push_reject"
 write_marker "$push_reject"
 head_sha=$(git -C "$push_reject" write-tree)
-if printf 'refs/heads/feat/one-taxonomy-fusion %s refs/heads/main %040d\n' "$head_sha" 0 |
+if printf 'refs/heads/feat/sample-orchard %s refs/heads/main %040d\n' "$head_sha" 0 |
   (cd "$push_reject" && tools/git-hooks/pre-push origin example.invalid >/dev/null 2>&1); then
   echo "FAIL push under marker: trunk destination was accepted" >&2
   exit 1
@@ -67,7 +67,7 @@ push_accept="$test_root/push-accept"
 new_repo "$push_accept"
 write_marker "$push_accept"
 head_sha=$(git -C "$push_accept" write-tree)
-printf 'refs/heads/feat/one-taxonomy-fusion %s refs/heads/embargo/aicx-one-taxonomy-fusion-260827 %040d\n' "$head_sha" 0 |
+printf 'refs/heads/feat/sample-orchard %s refs/heads/embargo/sample-orchard %040d\n' "$head_sha" 0 |
   (cd "$push_accept" && tools/git-hooks/pre-push origin example.invalid >/dev/null)
 echo "ok push with marker to recovery ref: light gate accepted"
 

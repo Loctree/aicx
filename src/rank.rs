@@ -787,7 +787,7 @@ fn fuzzy_search_store_one(
         // Strict canonical project filter: split the stored `<owner>/<repo>`
         // slug and delegate to `legacy_archive::project_filter_matches` so the rank
         // fallback fuzzy path agrees with store / dashboard / steer / mcp.
-        // Substring fallback (`-p vista` matching `vista-portal`, etc.) is
+        // Substring fallback (`-p olive` matching `olive-portal`, etc.) is
         // intentionally removed — Bug #38.
         if let Some(filter) = project_filter {
             let (organization, repository) = stored_file
@@ -1602,7 +1602,7 @@ Some boilerplate text.
         let mut content = String::from("[project: test | agent: claude | date: 2026-03-14]\n\n");
         content.push_str("[14:30:00] user: /vetcoders-init\n");
         content.push_str(
-            "Base directory for this skill: /Users/test/.claude/skills/vetcoders-init\n\n",
+            "Base directory for this skill: /Users/user/.claude/skills/vetcoders-init\n\n",
         );
         content.push_str("# vetcoders-init — Memory + Eyes for AI Agents\n\n");
         content.push_str("## When To Use\n");
@@ -1641,7 +1641,7 @@ Some boilerplate text.
 
     [14:30:00] user: Decision: rewrite auth middleware for compliance
     [14:31:00] user: Outcome: P0=0, P1=0, P2=0, Score: 100/100
-    [14:32:00] user: Deploy to vistacare.ai complete
+    [14:32:00] user: Deploy to olivecare.ai complete
     [14:33:00] user: Release v0.8.16 tagged
 "#;
         let score = score_chunk_content(content);
@@ -1763,31 +1763,31 @@ Some boilerplate text.
         let root = unique_rank_test_store_root("strict-project-filter");
         fs::create_dir_all(&root).expect("fixture root should be created");
 
-        let vista_path = write_canonical_search_fixture(
+        let olive_path = write_canonical_search_fixture(
             &root,
             "vetcoders",
-            "Vista",
-            "sessvista",
-            "[project: vetcoders/Vista | agent: codex | date: 2026-05-24]\n\nDecision: strictneedle belongs to the exact Vista repository.\n",
+            "Olive",
+            "sessolive",
+            "[project: vetcoders/Olive | agent: codex | date: 2026-05-24]\n\nDecision: strictneedle belongs to the exact Olive repository.\n",
         );
         write_canonical_search_fixture(
             &root,
             "vetcoders",
-            "vista-portal",
+            "olive-portal",
             "sessportal",
-            "[project: vetcoders/vista-portal | agent: codex | date: 2026-05-24]\n\nDecision: strictneedle must not leak through a bare vista filter.\n",
+            "[project: vetcoders/olive-portal | agent: codex | date: 2026-05-24]\n\nDecision: strictneedle must not leak through a bare olive filter.\n",
         );
 
         let (results, scanned) =
-            fuzzy_search_store_one(&root, "strictneedle", 10, Some("vista"), None)
+            fuzzy_search_store_one(&root, "strictneedle", 10, Some("olive"), None)
                 .expect("fixture fuzzy search should succeed");
 
-        assert_eq!(scanned, 1, "bare `-p vista` must scan only exact Vista");
-        assert_eq!(results.len(), 1, "vista-portal must not match `-p vista`");
-        assert_eq!(results[0].project, "vetcoders/Vista");
+        assert_eq!(scanned, 1, "bare `-p olive` must scan only exact Olive");
+        assert_eq!(results.len(), 1, "olive-portal must not match `-p olive`");
+        assert_eq!(results[0].project, "vetcoders/Olive");
         assert_eq!(
             results[0].path,
-            fs::canonicalize(&vista_path)
+            fs::canonicalize(&olive_path)
                 .expect("fixture path should canonicalize")
                 .display()
                 .to_string()
@@ -1838,13 +1838,13 @@ Some boilerplate text.
         write_canonical_search_fixture(
             &root,
             "vetcoders",
-            "Vista",
+            "Olive",
             "sessfront",
-            "---\nproject: vetcoders/Vista\nagent: codex\ndate: 2026-05-24\nframe_kind: agent_reply\n---\n\nDecision: frontneedle lives only in the body.\n",
+            "---\nproject: vetcoders/Olive\nagent: codex\ndate: 2026-05-24\nframe_kind: agent_reply\n---\n\nDecision: frontneedle lives only in the body.\n",
         );
 
         let (results, scanned) =
-            fuzzy_search_store_one(&root, "frontneedle", 10, Some("vetcoders/Vista"), None)
+            fuzzy_search_store_one(&root, "frontneedle", 10, Some("vetcoders/Olive"), None)
                 .expect("fixture fuzzy search should succeed");
 
         assert_eq!(scanned, 1);

@@ -853,7 +853,7 @@ pub struct SteerParams {
     /// matching (case-insensitive). Bare names match either an organization
     /// or a repository token; `owner/` matches every repo under that owner;
     /// `/repo` matches that repo across all owners. Substring matching is
-    /// intentionally not supported — `vista` does NOT match `vista-portal`.
+    /// intentionally not supported — `olive` does NOT match `olive-portal`.
     pub project: Option<String>,
     /// Optional project filters for cross-project steering. Each entry uses
     /// the same strict canonical semantics as `project`.
@@ -2736,23 +2736,23 @@ mod tests {
     #[test]
     fn mcp_project_resolution_fails_closed_with_structured_candidates() {
         let root = project_store_root("ambiguous");
-        for slug in ["A/vista", "B/vista", "B/vista-portal"] {
+        for slug in ["A/olive", "B/olive", "B/olive-portal"] {
             fs::create_dir_all(root.join("store").join(slug)).expect("create project bucket");
         }
 
         let error = resolve_mcp_projects(
             &root,
-            &["vista".to_string()],
+            &["olive".to_string()],
             crate::legacy_archive::ProjectMatchMode::Exact,
             false,
         )
         .expect_err("MCP must reject ambiguous bare project");
         let data = error.data.expect("structured invalid_params data");
         assert_eq!(data["error"], "ambiguous_project");
-        assert_eq!(data["filter"], "vista");
+        assert_eq!(data["filter"], "olive");
         assert_eq!(
             data["candidates"],
-            serde_json::json!(["A/vista", "B/vista"])
+            serde_json::json!(["A/olive", "B/olive"])
         );
 
         fs::remove_dir_all(root).expect("remove MCP resolver fixture");
@@ -2761,26 +2761,26 @@ mod tests {
     #[test]
     fn mcp_project_resolution_has_explicit_fuzzy_mode() {
         let root = project_store_root("fuzzy");
-        for slug in ["B/vista", "B/vista-portal"] {
+        for slug in ["B/olive", "B/olive-portal"] {
             fs::create_dir_all(root.join("store").join(slug)).expect("create project bucket");
         }
 
         let exact = resolve_mcp_projects(
             &root,
-            &["vista".to_string()],
+            &["olive".to_string()],
             parse_project_match(None).unwrap(),
             false,
         )
         .expect("default exact mode");
-        assert_eq!(exact.selected, ["B/vista"]);
+        assert_eq!(exact.selected, ["B/olive"]);
         let fuzzy = resolve_mcp_projects(
             &root,
-            &["vista".to_string()],
+            &["olive".to_string()],
             parse_project_match(Some("fuzzy")).unwrap(),
             false,
         )
         .expect("explicit fuzzy mode");
-        assert_eq!(fuzzy.selected, ["B/vista", "B/vista-portal"]);
+        assert_eq!(fuzzy.selected, ["B/olive", "B/olive-portal"]);
 
         fs::remove_dir_all(root).expect("remove MCP resolver fixture");
     }

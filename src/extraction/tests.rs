@@ -530,13 +530,13 @@ fn test_conversation_exact_short_duplicate_key_includes_agent() {
 fn test_conversation_recovers_mid_turn_queued_operator_message() {
     use aicx_parser::engine::{SourceArtifact, SourceFraming, SourceHandle};
 
-    const SESSION: &str = "3faa8508-abfb-4bc7-9a93-8908e2e7c9ee";
+    const SESSION: &str = "fa402f42-0000-4000-8000-35da5a4d8707";
     let body = [
         serde_json::json!({
             "type": "user",
             "message": {"role": "user", "content": "pokaz mi ten hook"},
             "sessionId": SESSION,
-            "cwd": "/Users/tester/Git/aicx",
+            "cwd": "/Users/user/Git/aicx",
             "timestamp": "2026-07-30T10:24:00.000Z",
         }),
         serde_json::json!({

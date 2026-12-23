@@ -834,7 +834,7 @@ fn live_delta_uncached(home: &Path, user_home: &Path, cutoff_unix_ns: u128) -> R
 
     // Reattribution — not the path guess — is what finally decides a
     // session's identity, so the delta has to compare post-reattribution
-    // values on both sides. Comparing a fresh path guess (`vibecrafted-suite/
+    // values on both sides. Comparing a fresh path guess (`garden-suite/
     // vc-slack-agent`, read off the directory layout) against a cataloged
     // origin slug (`vetcoders/vc-slack`) marked ~270 untouched sessions as
     // changed on every single call: the whole catalog was rewritten, the
@@ -1851,7 +1851,7 @@ fn infer_cwd_from_path(agent: AgentKind, path: &Path) -> Option<String> {
         AgentKind::Claude => {
             // Ground truth first: Claude session events carry `cwd` verbatim.
             // The directory slug is lossy — every `-` inside a real path
-            // component ("vc-workspace", "vibecrafted-suite") decodes into a
+            // component ("vc-workspace", "garden-suite") decodes into a
             // bogus `/`, which fabricates identities like `suite/vibecrafted`
             // and a cwd no reattribution can ever `git -C` into.
             sniff_claude_cwd(path).or_else(|| {
@@ -2000,7 +2000,7 @@ fn reattribute_catalog_entries(
 }
 
 /// Resolve canonical `owner/repo` slugs associated with a local checkout
-/// directory basename (`lbrx-services` -> `libraxisai/libraxis-api`) using the
+/// directory basename (`garden-services` -> `libraxisai/garden-api`) using the
 /// persisted remote memo and, when running inside a matching checkout, its
 /// `origin` remote.
 pub fn remote_aliases_for_filter_at(aicx_home: &Path, raw_filter: &str) -> Vec<String> {
@@ -2683,22 +2683,22 @@ mod tests {
     fn claude_cwd_prefers_session_event_truth_over_lossy_slug() {
         let dir = test_root("cwd-sniff");
         // Slug whose dashes are NOT all separators: naive decode fabricates
-        // `/Volumes/vc/workspace/.../suite/vibecrafted`.
-        let project_dir = dir.join("-Volumes-vc-workspace-vetcoders-vibecrafted-suite-vibecrafted");
+        // `/Volumes/demo/workspace/.../suite/vibecrafted`.
+        let project_dir = dir.join("-Volumes-demo-workspace-vetcoders-garden-suite-vibecrafted");
         fs::create_dir_all(&project_dir).unwrap();
         let session = project_dir.join("aaaa.jsonl");
         let mut f = File::create(&session).unwrap();
         writeln!(f, r#"{{"type":"summary","leafUuid":"x"}}"#).unwrap();
         writeln!(
             f,
-            r#"{{"type":"attachment","cwd":"/Volumes/vc-workspace/vetcoders/vibecrafted-suite/vibecrafted"}}"#
+            r#"{{"type":"attachment","cwd":"/Volumes/demo-workspace/vetcoders/garden-suite/vibecrafted"}}"#
         )
         .unwrap();
 
         let cwd = infer_cwd_from_path(AgentKind::Claude, &session).unwrap();
         assert_eq!(
             cwd,
-            "/Volumes/vc-workspace/vetcoders/vibecrafted-suite/vibecrafted"
+            "/Volumes/demo-workspace/vetcoders/garden-suite/vibecrafted"
         );
 
         // Head without cwd → lossy slug decode stays as the last resort.
@@ -2707,7 +2707,7 @@ mod tests {
         let cwd = infer_cwd_from_path(AgentKind::Claude, &bare).unwrap();
         assert_eq!(
             cwd,
-            "/Volumes/vc/workspace/vetcoders/vibecrafted/suite/vibecrafted"
+            "/Volumes/demo/workspace/vetcoders/garden/suite/vibecrafted"
         );
 
         let _ = fs::remove_dir_all(&dir);
@@ -2815,8 +2815,8 @@ mod tests {
     #[test]
     fn grok_catalog_keeps_chat_history_and_decodes_cwd() {
         let path = Path::new(
-            "/Users/test/.grok/sessions/%2FVolumes%2Fvc-workspace%2Fvetcoders%2Fvibecrafted/\
-             019f5407-5b0c-7363-b210-1093f26a41f7/chat_history.jsonl",
+            "/Users/user/.grok/sessions/%2FVolumes%2Fdemo-workspace%2Fvetcoders%2Fvibecrafted/\
+             fa70a70a-0000-7000-8000-85a167584675/chat_history.jsonl",
         );
         assert!(is_primary_catalog_source(AgentKind::Grok, path));
         assert!(!is_primary_catalog_source(
@@ -2825,7 +2825,7 @@ mod tests {
         ));
         assert_eq!(
             infer_cwd_from_path(AgentKind::Grok, path).as_deref(),
-            Some("/Volumes/vc-workspace/vetcoders/vibecrafted")
+            Some("/Volumes/demo-workspace/vetcoders/vibecrafted")
         );
         assert_eq!(
             infer_project_from_path(AgentKind::Grok, path).as_deref(),
@@ -2833,26 +2833,26 @@ mod tests {
         );
         assert_eq!(
             grok_session_id_from_path(path).as_deref(),
-            Some("019f5407-5b0c-7363-b210-1093f26a41f7")
+            Some("fa70a70a-0000-7000-8000-85a167584675")
         );
     }
 
     #[test]
     fn cursor_catalog_requires_uuid_transcript_identity() {
         let legit = Path::new(
-            "/Users/test/.cursor/projects/proj/agent-transcripts/\
-             019f5407-5b0c-7363-b210-1093f26a41f7/019f5407-5b0c-7363-b210-1093f26a41f7.jsonl",
+            "/Users/user/.cursor/projects/proj/agent-transcripts/\
+             fa70a70a-0000-7000-8000-85a167584675/fa70a70a-0000-7000-8000-85a167584675.jsonl",
         );
         assert!(is_primary_catalog_source(AgentKind::Cursor, legit));
         // State files that happen to mirror their parent dir name must not
         // acquire session identity (Copilot review on PR #81).
         let state_file = Path::new(
-            "/Users/test/.cursor/projects/proj/agent-transcripts/metadata/metadata.jsonl",
+            "/Users/user/.cursor/projects/proj/agent-transcripts/metadata/metadata.jsonl",
         );
         assert!(!is_primary_catalog_source(AgentKind::Cursor, state_file));
         let mismatched = Path::new(
-            "/Users/test/.cursor/projects/proj/agent-transcripts/\
-             019f5407-5b0c-7363-b210-1093f26a41f7/other.jsonl",
+            "/Users/user/.cursor/projects/proj/agent-transcripts/\
+             fa70a70a-0000-7000-8000-85a167584675/other.jsonl",
         );
         assert!(!is_primary_catalog_source(AgentKind::Cursor, mismatched));
     }
@@ -3039,8 +3039,8 @@ mod tests {
             Some("vetcoders/vibecrafted".to_string())
         );
         assert_eq!(
-            project_slug_from_remote("git@github.com:vetcoders/pensieve.git"),
-            Some("vetcoders/pensieve".to_string())
+            project_slug_from_remote("git@github.com:vetcoders/seedbook.git"),
+            Some("vetcoders/seedbook".to_string())
         );
     }
 
@@ -3050,7 +3050,7 @@ mod tests {
         let dir = test_root("refresh-reattribute");
         let home = dir.join(".aicx");
         let user = dir.join("user");
-        let repo = dir.join("Git").join("pensieve");
+        let repo = dir.join("Git").join("seedbook");
         fs::create_dir_all(&repo).unwrap();
         fs::create_dir_all(&user).unwrap();
         assert!(
@@ -3070,7 +3070,7 @@ mod tests {
                     "remote",
                     "add",
                     "origin",
-                    "https://github.com/vetcoders/pensieve.git",
+                    "https://github.com/vetcoders/seedbook.git",
                 ])
                 .status()
                 .unwrap()
@@ -3083,7 +3083,7 @@ mod tests {
             schema: CATALOG_SCHEMA.to_string(),
             session_id: "identity-session".into(),
             agent: "codex".into(),
-            project: Some("Git/pensieve".into()),
+            project: Some("Git/seedbook".into()),
             date: Some("2026-07-30".into()),
             cwd: Some(repo.display().to_string()),
             source_path: source.display().to_string(),
@@ -3104,7 +3104,7 @@ mod tests {
         let report = refresh_hot(&home, &user, 0).unwrap();
         assert_eq!(report.reattributed_sessions, 1);
         let refreshed = read_entries_at(&home).unwrap();
-        assert_eq!(refreshed[0].project.as_deref(), Some("vetcoders/pensieve"));
+        assert_eq!(refreshed[0].project.as_deref(), Some("vetcoders/seedbook"));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -3269,15 +3269,15 @@ mod tests {
     fn vibecrafted_worktree_paths_resolve_and_heal_to_owner_repo() {
         assert_eq!(
             project_from_cwd(
-                "/Users/polyversai/.vibecrafted/worktrees/vetcoders/vista-next/2026_1128/claude-work-261128-184613-06357"
+                "/Users/user/.vibecrafted/worktrees/vetcoders/olive-next/2026_1128/claude-work-261128-184613-06357"
             ),
-            Some("vetcoders/vista-next".to_string())
+            Some("vetcoders/olive-next".to_string())
         );
         assert_eq!(
             project_from_cwd(
-                "/Users/polyversai/.vibecrafted/worktrees/LibraxisAI/libraxis-api/2026_1119/grok-work-261119-200408-33502/api-router"
+                "/Users/user/.vibecrafted/worktrees/LibraxisAI/garden-api/2026_1119/grok-work-261119-200408-33502/api-router"
             ),
-            Some("libraxisai/libraxis-api".to_string())
+            Some("libraxisai/garden-api".to_string())
         );
 
         let dir = test_root("worktree-heal");
@@ -3293,7 +3293,7 @@ mod tests {
                 project: Some("2026_1128/claude-work-261128-184613-06357".to_string()),
                 date: Some("2026-11-28".to_string()),
                 cwd: Some(
-                    "/Users/polyversai/.vibecrafted/worktrees/vetcoders/vista-next/2026_1128/claude-work-261128-184613-06357"
+                    "/Users/user/.vibecrafted/worktrees/vetcoders/olive-next/2026_1128/claude-work-261128-184613-06357"
                         .to_string(),
                 ),
                 source_path: "/nonexistent/s1.jsonl".to_string(),
@@ -3313,7 +3313,7 @@ mod tests {
             entries[&("claude".to_string(), "s1".to_string())]
                 .project
                 .as_deref(),
-            Some("vetcoders/vista-next")
+            Some("vetcoders/olive-next")
         );
         fs::remove_dir_all(dir).unwrap();
     }
@@ -3325,26 +3325,26 @@ mod tests {
         fs::create_dir_all(catalog_dir_for(&home)).unwrap();
         let mut memo = RemoteMemo::load(&home);
         memo.entries.insert(
-            "/Users/polyversai/Libraxis/lbrx-services/src".to_string(),
+            "/Users/user/Libraxis/garden-services/src".to_string(),
             RemoteMemoEntry {
-                git_path: "/Users/polyversai/Libraxis/lbrx-services/.git".to_string(),
+                git_path: "/Users/user/Libraxis/garden-services/.git".to_string(),
                 git_mtime_ns: 1,
                 config_mtime_ns: Some(1),
-                project: Some("libraxisai/libraxis-api".to_string()),
+                project: Some("libraxisai/garden-api".to_string()),
             },
         );
         memo.dirty = true;
         memo.persist();
 
         let corpus = vec![
-            "hosted/lbrx-services".to_string(),
-            "libraxisai/libraxis-api".to_string(),
+            "hosted/garden-services".to_string(),
+            "libraxisai/garden-api".to_string(),
             "vetcoders/x9bus".to_string(),
         ];
 
-        // Exact `--project lbrx-services` keeps the already-resolved `hosted/lbrx-services`
-        // bucket without silently mixing in `libraxisai/libraxis-api`.
-        let filters = vec!["lbrx-services".to_string()];
+        // Exact `--project garden-services` keeps the already-resolved `hosted/garden-services`
+        // bucket without silently mixing in `libraxisai/garden-api`.
+        let filters = vec!["garden-services".to_string()];
         let mut exact_lbrx = crate::legacy_archive::resolve_project_identities(
             &filters,
             &corpus,
@@ -3361,11 +3361,11 @@ mod tests {
         .unwrap();
         assert_eq!(
             exact_lbrx.selected,
-            vec!["hosted/lbrx-services".to_string()]
+            vec!["hosted/garden-services".to_string()]
         );
 
-        // Fuzzy `--project lbrx-services` includes `libraxisai/libraxis-api` even when
-        // sessions ran in a `src/` subdirectory and `hosted/lbrx-services` also exists.
+        // Fuzzy `--project garden-services` includes `libraxisai/garden-api` even when
+        // sessions ran in a `src/` subdirectory and `hosted/garden-services` also exists.
         let mut fuzzy = crate::legacy_archive::resolve_project_identities(
             &filters,
             &corpus,
@@ -3383,9 +3383,13 @@ mod tests {
         assert!(
             fuzzy
                 .selected
-                .contains(&"libraxisai/libraxis-api".to_string())
+                .contains(&"libraxisai/garden-api".to_string())
         );
-        assert!(fuzzy.selected.contains(&"hosted/lbrx-services".to_string()));
+        assert!(
+            fuzzy
+                .selected
+                .contains(&"hosted/garden-services".to_string())
+        );
 
         assert!(
             remote_aliases_for_filter_at(&home, "src").is_empty(),

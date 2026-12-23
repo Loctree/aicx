@@ -922,7 +922,7 @@ mod tests {
     #[test]
     fn minimal_oracle_models_core_shapes_and_coverage() {
         let bytes = include_bytes!("../../../../tests/fixtures/parser_engine/kimi/minimal.jsonl");
-        let model = parse(bytes, "afee4590-3e31-42a6-b3d4-f2341ddf0726");
+        let model = parse(bytes, "fae3dd28-0000-4000-8000-387bd59f7abe");
         assert_eq!(model.provenance.agent, AgentKind::Kimi);
         assert_eq!(model.coverage.raw_line_count, 11);
         assert_eq!(model.coverage.consumed_count, 8);

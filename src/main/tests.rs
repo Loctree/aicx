@@ -749,7 +749,7 @@ fn session_id_table_value_preserves_full_id() {
 
 #[test]
 fn sessions_table_project_uses_persisted_session_identity() {
-    let info = session_info("archive/old", "/Users/tester/hosted/archive/new");
+    let info = session_info("archive/old", "/Users/user/hosted/archive/new");
 
     assert_eq!(session_project_label(&info), "archive/old");
 }
@@ -782,12 +782,12 @@ fn sessions_table_time_is_minute_precision_with_explicit_utc_offset() {
 #[test]
 fn current_session_prefers_codex_thread_id_env() {
     let current = current_session_from_env_lookup(|key| match key {
-        "CODEX_THREAD_ID" => Some("019eba52-81db-7d31-bb28-6343f05c4b79".to_string()),
+        "CODEX_THREAD_ID" => Some("fa36d845-0000-7000-8000-28f3edf9bb2c".to_string()),
         _ => None,
     })
     .expect("current session from env");
 
-    assert_eq!(current.session_id, "019eba52-81db-7d31-bb28-6343f05c4b79");
+    assert_eq!(current.session_id, "fa36d845-0000-7000-8000-28f3edf9bb2c");
     assert_eq!(current.source, "env:CODEX_THREAD_ID");
     assert_eq!(current.agent.as_deref(), Some("codex"));
 }
@@ -800,23 +800,23 @@ fn current_session_resolves_agy_env_keys_and_source_metadata() {
         "ANTIGRAVITY_CONVERSATION_ID",
     ] {
         let current = current_session_from_env_lookup(|k| {
-            (k == key).then(|| "79c9a5ab-f30e-4a23-9c03-ff1a1e178b7c".to_string())
+            (k == key).then(|| "fa550df1-0000-4000-8000-9afb167c6094".to_string())
         })
         .expect("agy session from env");
-        assert_eq!(current.session_id, "79c9a5ab-f30e-4a23-9c03-ff1a1e178b7c");
+        assert_eq!(current.session_id, "fa550df1-0000-4000-8000-9afb167c6094");
         assert_eq!(current.source, format!("env:{key}"));
         assert_eq!(current.agent.as_deref(), Some("agy"));
     }
 
     let from_meta = current_session_from_env_lookup(|k| match k {
         "ANTIGRAVITY_SOURCE_METADATA" => Some(
-            r#"{"tool":{"conversationId":"79c9a5ab-f30e-4a23-9c03-ff1a1e178b7c","stepIndex":42}}"#
+            r#"{"tool":{"conversationId":"fa550df1-0000-4000-8000-9afb167c6094","stepIndex":42}}"#
                 .to_string(),
         ),
         _ => None,
     })
     .expect("agy session from ANTIGRAVITY_SOURCE_METADATA");
-    assert_eq!(from_meta.session_id, "79c9a5ab-f30e-4a23-9c03-ff1a1e178b7c");
+    assert_eq!(from_meta.session_id, "fa550df1-0000-4000-8000-9afb167c6094");
     assert_eq!(from_meta.source, "env:ANTIGRAVITY_SOURCE_METADATA");
     assert_eq!(from_meta.agent.as_deref(), Some("agy"));
 }
@@ -1003,11 +1003,11 @@ fn write_store_chunk(root: &Path, slug: &str, date: &str, session: &str) -> Path
 fn intents_project_resolver_fails_closed_on_ambiguous_bare_slug() {
     let root = unique_test_dir("intents-project-ambiguous");
     let _ = fs::remove_dir_all(&root);
-    write_store_chunk(&root, "one/Screenscribe", "2026_0612", "one");
-    write_store_chunk(&root, "two/Screenscribe", "2026_0612", "two");
+    write_store_chunk(&root, "one/Leafview", "2026_0612", "one");
+    write_store_chunk(&root, "two/Leafview", "2026_0612", "two");
 
     let err = resolve_intents_project_filters_at(
-        &["Screenscribe".to_string()],
+        &["Leafview".to_string()],
         &root,
         legacy_archive::ProjectMatchMode::Exact,
     )
@@ -1016,8 +1016,8 @@ fn intents_project_resolver_fails_closed_on_ambiguous_bare_slug() {
     let _ = fs::remove_dir_all(&root);
 
     assert!(msg.contains("ambiguous"));
-    assert!(msg.contains("one/Screenscribe"));
-    assert!(msg.contains("two/Screenscribe"));
+    assert!(msg.contains("one/Leafview"));
+    assert!(msg.contains("two/Leafview"));
 }
 
 #[test]
@@ -1067,16 +1067,16 @@ fn intents_project_resolver_uses_catalog_without_legacy_cards() {
 fn intents_project_resolver_exact_and_fuzzy_modes_are_separate() {
     let root = unique_test_dir("intents-project-match-modes");
     let _ = fs::remove_dir_all(&root);
-    write_store_chunk(&root, "Loctree/ScreenScribe-dev", "2026_0612", "dev");
+    write_store_chunk(&root, "Loctree/Leafview-dev", "2026_0612", "dev");
 
     let exact = resolve_intents_project_filters_at(
-        &["ScreenScribe".to_string()],
+        &["Leafview".to_string()],
         &root,
         legacy_archive::ProjectMatchMode::Exact,
     )
     .expect_err("exact mode must not match a family suffix");
     let fuzzy = resolve_intents_project_filters_at(
-        &["ScreenScribe".to_string()],
+        &["Leafview".to_string()],
         &root,
         legacy_archive::ProjectMatchMode::Fuzzy,
     )
@@ -1084,7 +1084,7 @@ fn intents_project_resolver_exact_and_fuzzy_modes_are_separate() {
     let _ = fs::remove_dir_all(&root);
 
     assert!(exact.to_string().contains("no project matches"));
-    assert_eq!(fuzzy.selected, ["Loctree/ScreenScribe-dev"]);
+    assert_eq!(fuzzy.selected, ["Loctree/Leafview-dev"]);
 
     let stats = intents::IntentExtractionStats {
         scanned_count: 1,
@@ -1119,20 +1119,20 @@ fn intents_project_resolver_exact_and_fuzzy_modes_are_separate() {
 fn intents_json_envelope_reports_cap_warning_and_limit_saturation() {
     let root = unique_test_dir("intents-completeness-envelope");
     let _ = fs::remove_dir_all(&root);
-    write_store_chunk(&root, "one/vista", "2026_0717", "one");
-    let selected_chunk = write_store_chunk(&root, "two/vista", "2026_0717", "two");
-    write_store_chunk(&root, "three/vista", "2026_0717", "three");
+    write_store_chunk(&root, "one/olive", "2026_0717", "one");
+    let selected_chunk = write_store_chunk(&root, "two/olive", "2026_0717", "two");
+    write_store_chunk(&root, "three/olive", "2026_0717", "three");
 
     let resolution = resolve_intents_project_filters_at(
-        &["two/vista".to_string()],
+        &["two/olive".to_string()],
         &root,
         legacy_archive::ProjectMatchMode::Exact,
     )
     .expect("resolve exact fixture");
-    assert_eq!(resolution.selected, ["two/vista"]);
+    assert_eq!(resolution.selected, ["two/olive"]);
 
     let mut body = String::from(
-        "[project: two/vista | agent: claude | date: 2026-07-17 | frame_kind: user_msg]\n\n\
+        "[project: two/olive | agent: claude | date: 2026-07-17 | frame_kind: user_msg]\n\n\
          [signals]\nIntent:\n",
     );
     for index in 0..5_008 {
@@ -1155,7 +1155,7 @@ fn intents_json_envelope_reports_cap_warning_and_limit_saturation() {
         })
         .expect("extract over-cap intents fixture");
     assert!(extraction.stats.dropped_candidates > 0);
-    assert_eq!(extraction.stats.matched_project_buckets, ["two/vista"]);
+    assert_eq!(extraction.stats.matched_project_buckets, ["two/olive"]);
 
     let display = intents::apply_display_filters_with_completeness(
         extraction.records,
@@ -1206,7 +1206,7 @@ fn intents_json_envelope_reports_cap_warning_and_limit_saturation() {
     );
     assert_eq!(
         payload["completeness"]["matched_project_buckets"],
-        serde_json::json!(["two/vista"])
+        serde_json::json!(["two/olive"])
     );
     assert!(
         payload["completeness"]
@@ -1230,11 +1230,11 @@ fn intents_json_envelope_reports_cap_warning_and_limit_saturation() {
     assert_eq!(payload["completeness"]["scope"]["match_mode"], "exact");
     assert_eq!(
         payload["completeness"]["scope"]["selected"],
-        serde_json::json!(["two/vista"])
+        serde_json::json!(["two/olive"])
     );
     assert_eq!(
         payload["completeness"]["scope"]["candidates"],
-        serde_json::json!(["two/vista"])
+        serde_json::json!(["two/olive"])
     );
     assert_eq!(payload["results"], 100);
 
@@ -1264,21 +1264,21 @@ fn intents_json_envelope_reports_cap_warning_and_limit_saturation() {
 #[test]
 fn intents_empty_result_hint_ranks_nearby_recent_buckets() {
     let mut counts = BTreeMap::new();
-    counts.insert("vetcoders/screen_scribe_depr".to_string(), 12);
+    counts.insert("vetcoders/leaf_view_depr".to_string(), 12);
     counts.insert("vetcoders/other".to_string(), 99);
-    counts.insert("local/Screenscribe".to_string(), 3);
+    counts.insert("local/Leafview".to_string(), 3);
 
-    let hints = nearby_bucket_hints(&["Screenscribe".to_string()], &counts);
+    let hints = nearby_bucket_hints(&["Leafview".to_string()], &counts);
 
     assert_eq!(
         hints,
         vec![
             BucketHint {
-                slug: "vetcoders/screen_scribe_depr".to_string(),
+                slug: "vetcoders/leaf_view_depr".to_string(),
                 chunks: 12,
             },
             BucketHint {
-                slug: "local/Screenscribe".to_string(),
+                slug: "local/Leafview".to_string(),
                 chunks: 3,
             },
         ]
@@ -1506,7 +1506,7 @@ fn default_session_extract_path_normal_input_passthrough() {
     // DEFAULT_SESSION_EXTRACT_FILENAME_STEM_MAX_BYTES must round-trip
     // verbatim into the filename — no hash suffix, no sanitization
     // collapse. Regression guard for the `is_already_safe` fast path.
-    let session_id = "019e27c0-e492-7790-9c33-52b3dddd1067";
+    let session_id = "fa430f4f-0000-7000-8000-2bd2f87e8586";
     let file_name = default_session_extract_file_name(session_id);
     assert_eq!(
         file_name,
@@ -1517,7 +1517,7 @@ fn default_session_extract_path_normal_input_passthrough() {
 
 #[test]
 fn conversation_batch_safe_session_filename_passes_through_safe_ids() {
-    let id = "019e27c0-e492-7790-9c33-52b3dddd1067";
+    let id = "fa430f4f-0000-7000-8000-2bd2f87e8586";
     assert_eq!(conversation_batch_safe_session_filename(id), id);
 }
 
@@ -1972,7 +1972,7 @@ fn index_derive_accepts_project_filters() {
         "index",
         "derive",
         "-p",
-        "vista",
+        "olive",
         "-p",
         "vetcoders/aicx",
     ])
@@ -1988,7 +1988,7 @@ fn index_derive_accepts_project_filters() {
                 }),
             ..
         }) => {
-            assert_eq!(project, vec!["vista", "vetcoders/aicx"]);
+            assert_eq!(project, vec!["olive", "vetcoders/aicx"]);
         }
         _ => panic!("expected index derive command"),
     }
@@ -3316,7 +3316,7 @@ fn direct_file_boundary_rejects_directory_without_output() {
 
     write_file(
         &step_output,
-        r#"{"project":"/Users/tester/workspace/RepoDelta","decision":"Group by repo identity."}"#,
+        r#"{"project":"/Users/user/workspace/RepoDelta","decision":"Group by repo identity."}"#,
     );
     set_mtime(&step_output, 1_706_745_900);
 

@@ -2,8 +2,8 @@
 //! `Ok(empty)`: when it cannot produce speech it says why, with the evidence
 //! it examined, the threshold it applied and what it actually found.
 //!
-//! Contract origin (W1-T5, plan aicx-one-taxonomy-fusion-260827):
-//! - grok `019fdeca` (2-line degenerate session) today yields exit 0,
+//! Contract origin (W1-T5, plan sample-orchard):
+//! - grok `fac599d8` (2-line degenerate session) today yields exit 0,
 //!   `Messages=0`, empty body. That is [`RefusalReason::EmptyConversation`].
 //! - the resolver may today substitute a different `source_id` for a unique
 //!   alias without saying so. That is [`SubstitutionError`].
@@ -154,22 +154,22 @@ impl AdapterDetection {
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub enum RefusalReason {
     /// Units were consumed but zero turns were projected. Oracle:
-    /// `grok-019fdeca-typed-refusal` (2-line degenerate session).
+    /// `grok-fac599d8-typed-refusal` (2-line degenerate session).
     EmptyConversation {
         agent: AgentKind,
         session_id: String,
         evidence: RefusalEvidence,
     },
     /// Turns exist but none of them is human speech. Oracle:
-    /// `junie-260528-user-only-usermsg` (no `UserPromptEvent` in the log),
-    /// `gemini-9048328b-user-only-usermsg`.
+    /// `junie-200102-user-only-usermsg` (no `UserPromptEvent` in the log),
+    /// `gemini-fa7bf69c-user-only-usermsg`.
     NoHumanUtterance {
         agent: AgentKind,
         session_id: String,
         evidence: RefusalEvidence,
     },
     /// Raw human records exist in the source but the projection dropped all
-    /// of them. Oracle: `gemini-9048328b-raw-user-records` (1 raw user, 0
+    /// of them. Oracle: `gemini-fa7bf69c-raw-user-records` (1 raw user, 0
     /// projected) — the refusal says so instead of returning 0 quietly.
     HumanRecordsDropped {
         agent: AgentKind,
@@ -180,7 +180,7 @@ pub enum RefusalReason {
     },
     /// Every candidate utterance was a compaction replay or a duplicate body
     /// (A2: identical bodies under rotated `msg_*` ids). Oracle:
-    /// `a2-01a042f9-compacted-no-new-utterances`.
+    /// `a2-fae9a256-compacted-no-new-utterances`.
     OnlyReplayedContent {
         agent: AgentKind,
         session_id: String,
@@ -506,7 +506,7 @@ mod tests {
     #[test]
     fn empty_conversation_carries_threshold_and_found() {
         let refusal =
-            RefusalReason::empty_conversation(AgentKind::Grok, "019fdeca", &empty_coverage(0));
+            RefusalReason::empty_conversation(AgentKind::Grok, "fac599d8", &empty_coverage(0));
         assert_eq!(refusal.tag(), "empty_conversation");
         let evidence = refusal.evidence().expect("evidence");
         assert_eq!(evidence.threshold, MIN_VISIBLE_TURNS);

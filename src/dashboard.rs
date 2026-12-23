@@ -51,7 +51,7 @@ impl DashboardScope {
 /// Splits the canonical project slug into `<organization>/<repository>` (or
 /// `("", bucket)` when the slug is a single segment) and routes the user
 /// filter through the canonical helper. Substring matching is intentionally
-/// gone: `-p vista` no longer matches `vista-portal`. An empty / None filter
+/// gone: `-p olive` no longer matches `olive-portal`. An empty / None filter
 /// keeps the legacy "no filter applied" behavior.
 pub fn project_matches_filter(project: &str, filter: Option<&str>) -> bool {
     let Some(needle) = filter else {

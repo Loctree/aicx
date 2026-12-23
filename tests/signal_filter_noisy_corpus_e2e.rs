@@ -83,7 +83,7 @@ fn seed_noisy_codex(home: &Path) -> PathBuf {
             "payload": {
                 "id": SESSION_ID,
                 "timestamp": "2026-07-23T12:00:00Z",
-                "cwd": "/Volumes/vc-workspace/vetcoders/vibecrafted",
+                "cwd": "/Volumes/demo-workspace/vetcoders/vibecrafted",
                 "model": "gpt-test"
             }
         })

@@ -210,7 +210,7 @@ fn is_temp_allowlist_path(path: &Path) -> bool {
     }
     // Test harnesses put scratch dirs under `<cwd>/target/test-tmp` (see the
     // mk_tmp_dir helpers). On Windows CI the checkout lives on a different drive
-    // (D:\a\...) than the user dirs (C:\Users\...), so target/test-tmp is under no
+    // (D:\a\...) than the user dirs (C:\Users\user\...), so target/test-tmp is under no
     // allowed base — recognise any path containing a `target/test-tmp` segment pair.
     // Still gated by temp_allowlist_enabled() at the call site (test-only by default).
     let mut components = path.components().peekable();
@@ -813,7 +813,7 @@ mod tests {
         // a broken ingest that wrote `~/.aicx/store/...`) is NOT path traversal
         // and must not nuke the entire corpus iteration.
         assert!(!contains_traversal("..."));
-        assert!(!contains_traversal("/Users/foo/.aicx/store/..."));
+        assert!(!contains_traversal("/Users/user/.aicx/store/..."));
         assert!(!contains_traversal("foo/.../bar"));
     }
 
@@ -846,18 +846,18 @@ mod tests {
     fn strip_verbatim_prefix_gives_the_spelling_a_user_recorded() {
         for (verbatim, plain) in [
             (
-                r"\\?\C:\Users\runner\session.jsonl",
-                r"C:\Users\runner\session.jsonl",
+                r"\\?\C:\Users\user\session.jsonl",
+                r"C:\Users\user\session.jsonl",
             ),
             (
                 r"\\?\UNC\server\share\session.jsonl",
                 r"\\server\share\session.jsonl",
             ),
             (
-                r"C:\Users\runner\session.jsonl",
-                r"C:\Users\runner\session.jsonl",
+                r"C:\Users\user\session.jsonl",
+                r"C:\Users\user\session.jsonl",
             ),
-            ("/Users/runner/session.jsonl", "/Users/runner/session.jsonl"),
+            ("/Users/user/session.jsonl", "/Users/user/session.jsonl"),
         ] {
             assert_eq!(
                 strip_verbatim_prefix(Path::new(verbatim)),
@@ -894,14 +894,13 @@ mod tests {
 
     #[test]
     fn test_cargo_test_exe_detection_accepts_custom_target_dir_layout() {
-        let path =
-            Path::new("/Users/runner/work/cache/aicx-macos/debug/deps/aicx-0b1797b9ba8904ee");
+        let path = Path::new("/Users/user/work/cache/aicx-macos/debug/deps/aicx-0b1797b9ba8904ee");
         assert!(is_cargo_test_exe_path(path));
     }
 
     #[test]
     fn test_cargo_test_exe_detection_rejects_normal_binary_paths() {
-        let path = Path::new("/Users/runner/work/aicx/target/debug/aicx");
+        let path = Path::new("/Users/user/work/aicx/target/debug/aicx");
         assert!(!is_cargo_test_exe_path(path));
     }
 
@@ -1130,7 +1129,7 @@ mod tests {
     #[test]
     fn test_safe_project_name_valid() {
         assert!(safe_project_name("my-project").is_ok());
-        assert!(safe_project_name("lbrx-services").is_ok());
+        assert!(safe_project_name("garden-services").is_ok());
         assert!(safe_project_name("Codescribe").is_ok());
     }
 }
@@ -1463,14 +1462,14 @@ mod echo_tests {
     #[test]
     fn test_search_call_is_echo() {
         assert!(is_self_echo(
-            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aicx_search","arguments":{"query":"deploy vistacare"}}}"#
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aicx_search","arguments":{"query":"deploy olivecare"}}}"#
         ));
     }
 
     #[test]
     fn test_api_call_is_echo() {
         assert!(is_self_echo(
-            r#"curl -s "http://127.0.0.1:8033/api/search/fuzzy?q=deploy+vistacare&limit=3""#
+            r#"curl -s "http://127.0.0.1:8033/api/search/fuzzy?q=deploy+olivecare&limit=3""#
         ));
     }
 
@@ -1544,7 +1543,7 @@ mod echo_tests {
         // into chunked extractions as substantive content.
         let msg = "aicx state --info\n\
                    aicx state --reset\n\
-                   aicx state -p vetcoders/Vista";
+                   aicx state -p vetcoders/Olive";
         assert!(
             is_self_echo(msg),
             "`aicx state` invocations should be classified as self-echo"
@@ -1756,7 +1755,7 @@ extra_self_echo_patterns = [
             "aicx refs -H 24",
             "aicx reports --workflow marbles",
             "aicx intents -H 720",
-            "aicx utterances -p vetcoders/vista --since 2026-09-01",
+            "aicx utterances -p vetcoders/olive --since 2026-09-01",
             "aicx conversations --out-dir /tmp",
             "aicx health",
             "aicx list",
@@ -1781,7 +1780,7 @@ mod normalize_tests {
     fn test_normalize_query_strips_diacritics() {
         assert_eq!(normalize_query("wdrożenie"), "wdrozenie");
         assert_eq!(normalize_query("źródło ŁĄCZNOŚCI"), "zrodlo lacznosci");
-        assert_eq!(normalize_query("Deploy Vista"), "deploy vista");
+        assert_eq!(normalize_query("Deploy Olive"), "deploy olive");
         assert_eq!(normalize_query("ąćęłńóśźż"), "acelnoszz");
     }
 

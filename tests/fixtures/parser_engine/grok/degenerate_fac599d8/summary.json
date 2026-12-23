@@ -1,0 +1,19 @@
+{
+  "info": {
+    "id": "faa4ca54-0000-7000-8000-8866d8f98130",
+    "cwd": "/Users/user/garden"
+  },
+  "session_summary": "",
+  "created_at": "2026-08-08T00:34:11.218746Z",
+  "updated_at": "2026-08-08T00:34:11.967608Z",
+  "num_messages": 1,
+  "num_chat_messages": 2,
+  "current_model_id": "sample-model",
+  "next_trace_turn": 0,
+  "chat_format_version": 1,
+  "grok_home": "Próbka 0 z sadu 83c1.",
+  "last_active_at": "2026-08-08T00:34:11.965654Z",
+  "agent_name": "Próbka 0 z sadu 90f1.",
+  "sandbox_profile": "off",
+  "reasoning_effort": "high"
+}

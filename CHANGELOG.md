@@ -550,7 +550,7 @@ reached through a symlink stays hidden. The deny-list fingerprint is therefore
 `v4` — it covers the RESOLVED targets as well as the rule text, so retargeting
 a symlink invalidates caches built under the old target instead of quietly
 republishing a newly denied checkout. A Windows drive rule
-(`C:\Users\Dev\private`) matches in any letter case, as Windows resolves it,
+(`C:\Users\user\private`) matches in any letter case, as Windows resolves it,
 also where no filesystem can reconcile the spelling: a checkout that is gone,
 or a Windows rollout read on another OS. Resolving an incoming cwd is now lazy
 (a literal hit never asks the filesystem) and memoized per distinct cwd, so a
@@ -601,12 +601,12 @@ else reads. `.gitmodules` is resolved from the checkout ROOT, so a submodule
 declared by a repository is still recognised when the session stood in a
 subdirectory. A frame cwd that resolves to a real checkout here and cannot
 prove membership fails closed instead of falling through to the legacy
-path-spelling filter — which would re-admit `…/vista/vendor/fleet-bus` for
-`-p vista` precisely when the session's own baseline is historical. The
+path-spelling filter — which would re-admit `…/olive/vendor/orchard-bus` for
+`-p olive` precisely when the session's own baseline is historical. The
 spelling filter is honest only where nothing resolves: a frame cwd gone from
 this host is matched by spelling only beside a session checkout that is gone
 too. Beside a live checkout, or with no session checkout at all, it is
-dropped, since a removed `vista/vendor/fleet-bus` still spells `vista`. Cached
+dropped, since a removed `olive/vendor/orchard-bus` still spells `olive`. Cached
 extracts are no longer reused across a change of catalog cwd, since the scope
 verdicts they carry were computed against the previous one.
 
@@ -622,8 +622,8 @@ parse — because the reason we could not read it makes no difference to the
 scope.
 
 The evidence readers take their input at its word. A `workdir` literal runs to
-the quote that opened it, so `"/Users/O'Brien/repo"` is no longer cut to
-`/Users/O`; a JavaScript template literal is read like any other string, and
+the quote that opened it, so `"/Users/user/O'Brien/repo"` is no longer cut to
+`/Users/user`; a JavaScript template literal is read like any other string, and
 one that interpolates — or any literal that never closes — is unreadable
 evidence rather than a fabricated path. So is a literal with an escape that can
 spell a dot, a separator or a drive colon (`\x2e`, `\u002f`, `\56`, `\.`,
@@ -664,9 +664,9 @@ allows them: `{cmd, /* selected target */ workdir: targetDir}` is read, where
 the comment used to hide the key and keep a foreign call's window on the
 baseline, and `workdir: /* pinned */ "/repo/a"` reads `/repo/a`. A literal is
 read only when it is the whole value:
-`"/repos/vista" + "-private"` is an expression, so the call is unreadable
-evidence rather than `/repos/vista`. A comment between the operands changes
-nothing: `"/repos/vista" /* note */ + "-private"` is the same expression, and a
+`"/repos/olive" + "-private"` is an expression, so the call is unreadable
+evidence rather than `/repos/olive`. A comment between the operands changes
+nothing: `"/repos/olive" /* note */ + "-private"` is the same expression, and a
 block comment that never closes leaves the value unreadable. Only the whole property name is read, so
 `networkdir` and `fallback_workdir` are other properties. A Windows `workdir` rooted without a
 drive, by either separator (`\repo\pkg` or `/repo/pkg`), now sits on the drive
@@ -674,9 +674,9 @@ of the turn's cwd and matches `C:\repo`, instead of matching nothing. Under a
 Unix cwd `/repo/pkg` stays a Unix path, and a UNC root in either separator is
 left alone. A drive-relative one (`C:fleet`) is
 relative to the current directory of ITS drive, and a rollout records that
-only for the turn's own drive: `D:fleet` under `D:\vista` is
-`D:\vista\fleet`, while `C:fleet` there is unreadable evidence instead of the
-fabricated `D:\vista\C:fleet` the baseline used to absorb.
+only for the turn's own drive: `D:fleet` under `D:\olive` is
+`D:\olive\fleet`, while `C:fleet` there is unreadable evidence instead of the
+fabricated `D:\olive\C:fleet` the baseline used to absorb.
 
 Tool-call arguments that parse as a JSON object are read structurally: only
 their top-level `workdir` is the call's directory. A string there is a path,
@@ -816,8 +816,8 @@ its `payload` object's — a sibling object before the payload, such as
 
 A submodule's descendants are the submodule's repository too: `.gitmodules`
 paths are matched on a path-component boundary, so a vanished
-`vendor/fleet-bus/src` is no longer absorbed into the parent checkout while
-`vendor/fleet-bus-old` correctly is not. `.gitmodules` is read as git reads it,
+`vendor/orchard-bus/src` is no longer absorbed into the parent checkout while
+`vendor/orchard-bus-old` correctly is not. `.gitmodules` is read as git reads it,
 as git-config: case-insensitive section and key names, quoted values
 (`path = "vendor/fleet bus"`), `;`/`#` comments outside quotes, escapes and
 line continuation, and legacy `[submodule.name]` headers; only
@@ -993,7 +993,7 @@ checkpoint files the catalog offered next to them.
 
 ## [0.13.0] - 2026-09-01
 
-### One taxonomy for every agent (mission `aicx-one-taxonomy-fusion-260827`)
+### One taxonomy for every agent (mission `sample-orchard`)
 
 Five adapters (Claude, Codex, Gemini, Grok, Junie) used to decide on their
 own what a record *was*. They now hand every conversational payload to one
@@ -1008,7 +1008,7 @@ fail, 2 not assessable.
 
 - **Your own words are never hidden.** Text typed while the agent was busy
   (Claude `queue-operation`, Codex echo bus) is the operator's speech. On
-  session `67025fed` the default `--user-only` view used to return 0 of the
+  session `faf2151e` the default `--user-only` view used to return 0 of the
   25 messages the operator typed; it returns 25. `--dialog` adds the seal
   and channel, `--kind human` narrows to the direct channel.
 - **Agent-to-agent messages are never the assistant.** Codex
@@ -1053,7 +1053,7 @@ fail, 2 not assessable.
   `engine::frames::TransportFrame` classified by `engine::frames::classify`;
   the adapter's own role→kind decision is removed. Queued text is
   `EchoSeal{channel: Queue}` sealed with the enqueue timestamp; `dequeue` /
-  `remove` verified on fixture `human_shape_67025fed` as consumption
+  `remove` verified on fixture `human_shape_faf2151e` as consumption
   bookkeeping (no lane). `<task-notification>` / `<system-reminder>` at the
   head of an operator-lane payload are `Inject` (system note, fully
   retained) instead of being dropped — rule rows in `frames_rules.rs`
@@ -1062,7 +1062,7 @@ fail, 2 not assessable.
   `W2-T9-grok-on-throne`): chat/event records become `TransportFrame`s;
   speech class comes from `engine::frames::classify`. Grok harness
   `synthetic_reason` tags live in the `# grok` block of `frames_rules.rs`.
-  Degenerate `019fdeca` no longer maps the skills dump to `UserMsg`; the
+  Degenerate `fac599d8` no longer maps the skills dump to `UserMsg`; the
   `extract --file` seam answers it with a typed `refused:` line and exit 1.
 
 - `validate_model` keeps a zero-turn model as a valid (consistent) model;
@@ -1088,7 +1088,7 @@ fail, 2 not assessable.
 - every other shell action emits a `$ cmd` `ToolCall` marker followed by
   the verbatim envelope as `ToolResult` — the substrate keeps the full
   result, projections decide what to show (Decision 6, 2026-08-27)
-- frozen golden `tests/fixtures/parser_engine/codex/human_shape_01a0369f.jsonl`
+- frozen golden `tests/fixtures/parser_engine/codex/human_shape_faa5674f.jsonl`
   (25 human + 9 echo-seal utterances) with a derivation note in the
   fixture README
 
@@ -1215,7 +1215,7 @@ fail, 2 not assessable.
   whole census on every call.** The hot delta marked a session changed when
   its cataloged `project` differed from the freshly scanned one — but those
   two values come from different pipelines: the scan guesses identity from
-  the directory layout (`vibecrafted-suite/vc-slack-agent`), while the
+  the directory layout (`garden-suite/vc-slack-agent`), while the
   catalog holds what `git remote get-url origin` resolved
   (`vetcoders/vc-slack`). Reattribution then rewrote the scanned guess back
   to the origin slug, so the next call found the same difference again. On
@@ -1837,10 +1837,10 @@ oracle, never a runtime dependency.
   Message-text matching is dropped entirely — a transcript that *mentions*
   a project name does not belong to that project.
 - **Canonical store project filter (`aicx index/search -p`) no longer
-  substring-matches.** `-p vista` previously matched `vista-portal`,
-  `VistaBrain`, `vista-datasets`, `nextra-docs-vista` etc., ballooning a
-  single-project request into seven projects (~32k chunks). Now `-p vista`
-  matches the exact repo or organization name `vista` (case-insensitive).
+  substring-matches.** `-p olive` previously matched `olive-portal`,
+  `OliveBrain`, `olive-datasets`, `nextra-docs-olive` etc., ballooning a
+  single-project request into seven projects (~32k chunks). Now `-p olive`
+  matches the exact repo or organization name `olive` (case-insensitive).
   For multi-project intent, repeat the flag or use the explicit wildcards.
 - `aicx extract --conversation` deduplicates exact-equal short user messages
   within the same session (≤ 1000 chars, ≤ 2 s delta). Assistant messages and
@@ -1852,7 +1852,7 @@ oracle, never a runtime dependency.
   assertable ownership.** `infer_tiered_identity_from_text` walked any
   absolute path it found in chunk text into the filesystem and called
   `git remote get-url origin` to resolve identity — so a chunk that
-  merely *mentioned* `/Users/foo/Downloads/ai-collaborators/...` could
+  merely *mentioned* `/Users/user/Downloads/ai-collaborators/...` could
   hijack a session into whatever GitHub repo that local clone's remote
   pointed to (e.g. `owner/other-repo`). Round-1 cut the FS
   walk; round-2 also drops text-mention identity from

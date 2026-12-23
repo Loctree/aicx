@@ -527,9 +527,9 @@ fn dialogue_texts(model: &SessionModel) -> Vec<String> {
 #[test]
 fn codex_shell_action_keeps_command_marker_and_retains_result() {
     let body = br#"{"timestamp":"2026-08-24T10:00:00Z","type":"session_meta","payload":{"id":"shell-envelope","cwd":"/repo"}}
-{"timestamp":"2026-08-24T10:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"sprawdz wersje aicx na dragonie"}]}}
+{"timestamp":"2026-08-24T10:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"policz owoce w skrzynce"}]}}
 {"timestamp":"2026-08-24T10:00:02Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<user_shell_command>\n<command>\npsa loctree\n</command>\n<result>\nExit code: 0\ndevuser 40740 loctree-lsp --root /private/repo --stdio\n</result>\n</user_shell_command>"}]}}
-{"timestamp":"2026-08-24T10:00:03Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"widze wynik, wersja siedzi"}]}}
+{"timestamp":"2026-08-24T10:00:03Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"w skrzynce jest osiem gruszek"}]}}
 "#;
     let model = model("shell-envelope", body);
 
@@ -537,8 +537,8 @@ fn codex_shell_action_keeps_command_marker_and_retains_result() {
     assert_eq!(
         dialogue,
         vec![
-            "sprawdz wersje aicx na dragonie".to_owned(),
-            "widze wynik, wersja siedzi".to_owned(),
+            "policz owoce w skrzynce".to_owned(),
+            "w skrzynce jest osiem gruszek".to_owned(),
         ],
         "conversation frames must carry zero envelope bytes"
     );
@@ -755,11 +755,11 @@ fn codex_unterminated_envelope_fails_closed() {
 #[test]
 fn codex_plain_echo_is_timestamped_human_dialogue() {
     let body = r#"{"timestamp":"2026-08-25T04:37:54Z","type":"session_meta","payload":{"id":"echo-seal","cwd":"/repo"}}
-{"timestamp":"2026-08-25T04:37:55.745Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<user_shell_command>\n<command>\necho 'bo instrument miał być jeden'\n</command>\n<result>\nExit code: 0\nOutput:\nbo instrument miał być jeden\n</result>\n</user_shell_command>"}]}}
+{"timestamp":"2026-08-25T04:37:55.745Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<user_shell_command>\n<command>\necho 'tu rośnie żółty łubin'\n</command>\n<result>\nExit code: 0\nOutput:\ntu rośnie żółty łubin\n</result>\n</user_shell_command>"}]}}
 "#;
     let model = model("echo-seal", body.as_bytes());
 
-    assert_eq!(dialogue_texts(&model), vec!["bo instrument miał być jeden"]);
+    assert_eq!(dialogue_texts(&model), vec!["tu rośnie żółty łubin"]);
     assert_eq!(model.turns[0].role, TurnRole::User);
     assert_eq!(model.turns[0].kind, TurnKind::UserMsg);
     assert_eq!(
@@ -808,8 +808,8 @@ fn codex_echo_with_tee_or_append_stays_shell_action() {
 
 #[test]
 fn codex_frozen_human_shape_has_25_human_plus_9_echo_seals() {
-    let body = fixture("human_shape_01a0369f.jsonl");
-    let model = model("01a0369f-9313-7592-8303-3db46b6f8b47", &body);
+    let body = fixture("human_shape_faa5674f.jsonl");
+    let model = model("faa5674f-0000-7000-8000-72714c4b26ff", &body);
     let users: Vec<_> = model
         .turns
         .iter()
@@ -819,7 +819,7 @@ fn codex_frozen_human_shape_has_25_human_plus_9_echo_seals() {
     assert_eq!(users.len(), 34, "25 human + 9 echo-seal utterances");
     let instrument = users
         .iter()
-        .find(|turn| turn.text == "bo instrument miał być jeden")
+        .find(|turn| turn.text == "tu rośnie żółty łubin")
         .expect("04:37 echo-seal");
     assert_eq!(
         instrument.timestamp,
@@ -827,7 +827,7 @@ fn codex_frozen_human_shape_has_25_human_plus_9_echo_seals() {
     );
     let canary = users
         .iter()
-        .find(|turn| turn.text == "daj mi prompt canary zatem")
+        .find(|turn| turn.text == "zapisz liczbę grządek")
         .expect("04:40 echo-seal");
     assert_eq!(
         canary.timestamp,
@@ -838,7 +838,7 @@ fn codex_frozen_human_shape_has_25_human_plus_9_echo_seals() {
             .turns
             .iter()
             .any(|turn| turn.kind == TurnKind::ToolCall
-                && turn.text == "$ ~/.scripts/rust-target-cleaner.sh ~/vc-workspace"),
+                && turn.text == "$ ~/bin/count-seeds ~/garden"),
         "the command is a timeline marker"
     );
     assert!(
@@ -846,7 +846,7 @@ fn codex_frozen_human_shape_has_25_human_plus_9_echo_seals() {
             .turns
             .iter()
             .any(|turn| turn.kind == TurnKind::ToolResult
-                && turn.text.contains("rust-target-cleaner output sentinel")),
+                && turn.text.contains("seed count sentinel")),
         "the result dump is retained in the substrate (Decision 6)"
     );
     assert!(
@@ -854,7 +854,7 @@ fn codex_frozen_human_shape_has_25_human_plus_9_echo_seals() {
             .turns
             .iter()
             .filter(|turn| turn.kind == TurnKind::UserMsg)
-            .any(|turn| turn.text.contains("rust-target-cleaner output sentinel")),
+            .any(|turn| turn.text.contains("seed count sentinel")),
         "the result dump never enters the dialogue channel"
     );
 }
@@ -862,7 +862,7 @@ fn codex_frozen_human_shape_has_25_human_plus_9_echo_seals() {
 #[test]
 fn codex_multiline_echo_bus_is_one_human_frame() {
     let body = r#"{"timestamp":"2026-08-27T10:00:00Z","type":"session_meta","payload":{"id":"echo-bus","cwd":"/repo"}}
-{"timestamp":"2026-08-27T10:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<user_shell_command>\n<command>\necho 'Monika Szymańska: pierwszy cytat\nMaciej Gad: drugi cytat\nwniosek operatora'\n</command>\n<result>\nquoted transcript\n</result>\n</user_shell_command>"}]}}
+{"timestamp": "2026-08-27T10:00:01Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<user_shell_command>\n<command>\necho 'Iga Polna: Czy już kwitnie?\nJan Rola: Tak, wczoraj.'\n</command>\n<result>\nIga Polna: Czy już kwitnie?\nJan Rola: Tak, wczoraj.\n</result>\n</user_shell_command>"}]}}
 "#;
     let model = model("echo-bus", body.as_bytes());
     let users: Vec<_> = model
@@ -871,8 +871,8 @@ fn codex_multiline_echo_bus_is_one_human_frame() {
         .filter(|turn| turn.kind == TurnKind::UserMsg)
         .collect();
     assert_eq!(users.len(), 1, "one echo envelope is one human frame");
-    assert!(users[0].text.contains("Monika Szymańska:"));
-    assert!(users[0].text.contains("Maciej Gad:"));
+    assert!(users[0].text.contains("Iga Polna:"));
+    assert!(users[0].text.contains("Jan Rola:"));
 }
 
 #[test]

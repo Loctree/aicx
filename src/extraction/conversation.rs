@@ -1663,10 +1663,10 @@ mod harness_noise_tests {
     #[test]
     fn the_refusal_gate_follows_scope_not_branch_drift() {
         let mut first = entry("user", "work on main", 1);
-        first.cwd = Some("/repos/vista".into());
+        first.cwd = Some("/repos/olive".into());
         first.branch = Some("main".into());
         let mut second = entry("user", "work on the feature branch", 2);
-        second.cwd = Some("/repos/vista".into());
+        second.cwd = Some("/repos/olive".into());
         second.branch = Some("agent/feature".into());
         let branch_drift = scope_report_for_entries(&[first, second]);
 
@@ -1703,9 +1703,9 @@ mod harness_noise_tests {
         assert_eq!(report.status, ScopeStatus::MixedCandidate);
         assert_eq!(report.conflicts, 1);
         // A conflict counts even beside otherwise homogeneous evidence.
-        let mut vista = entry("user", "regular vista turn", 2);
-        vista.cwd = Some("/repos/vista".into());
-        let report = scope_report_for_entries(&[conflicted, vista]);
+        let mut olive = entry("user", "regular olive turn", 2);
+        olive.cwd = Some("/repos/olive".into());
+        let report = scope_report_for_entries(&[conflicted, olive]);
         assert_eq!(report.status, ScopeStatus::MixedCandidate);
         assert_eq!(report.conflicts, 1);
     }
@@ -1720,11 +1720,11 @@ mod harness_noise_tests {
         let mut unplaced = entry("user", "ran somewhere this host cannot place", 1);
         unplaced.cwd = None;
         unplaced.scope_unattributed = true;
-        let mut vista = entry("user", "regular vista turn", 2);
-        vista.cwd = Some("/repos/vista".into());
+        let mut olive = entry("user", "regular olive turn", 2);
+        olive.cwd = Some("/repos/olive".into());
         let mut fleet = entry("user", "turn in the other checkout", 3);
-        fleet.cwd = Some("/repos/fleet-bus".into());
-        let report = scope_report_for_entries(&[unplaced.clone(), vista, fleet]);
+        fleet.cwd = Some("/repos/orchard-bus".into());
+        let report = scope_report_for_entries(&[unplaced.clone(), olive, fleet]);
         assert_eq!(report.status, ScopeStatus::MixedCandidate);
         assert!(report.scope_mixed());
 
@@ -1749,7 +1749,7 @@ mod harness_noise_tests {
         ));
         let _ = std::fs::remove_dir_all(&root);
         let repo = root.join("repo");
-        let nested = repo.join("vendor").join("fleet-bus");
+        let nested = repo.join("vendor").join("orchard-bus");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         std::fs::create_dir_all(repo.join("pkg")).unwrap();
         std::fs::create_dir_all(nested.join(".git")).unwrap();
@@ -1820,7 +1820,7 @@ mod harness_noise_tests {
     #[test]
     fn a_hidden_baseline_cannot_make_a_mixed_session_look_homogeneous() {
         let mut foreign = entry("user", "work in the other checkout", 1);
-        foreign.cwd = Some("/repos/fleet-bus".into());
+        foreign.cwd = Some("/repos/orchard-bus".into());
         let mut report = scope_report_for_entries(&[foreign]);
         assert!(
             !report.scope_mixed(),
@@ -1832,7 +1832,7 @@ mod harness_noise_tests {
         assert!(report.scope_mixed());
         assert_eq!(
             report.cwds,
-            vec!["/repos/fleet-bus".to_string()],
+            vec!["/repos/orchard-bus".to_string()],
             "the hidden repository is counted, never named"
         );
     }
@@ -1856,7 +1856,7 @@ mod harness_noise_tests {
 
         report.hidden_scopes = 1;
         assert!(
-            report.scope_foreign_to(Some("/repos/vista")),
+            report.scope_foreign_to(Some("/repos/olive")),
             "a hidden scope is evidence of another checkout, not absence of evidence"
         );
         assert!(
@@ -1872,22 +1872,22 @@ mod harness_noise_tests {
     #[test]
     fn a_session_wholly_inside_a_foreign_checkout_is_still_foreign() {
         let mut frame = entry("user", "all of this ran elsewhere", 1);
-        frame.cwd = Some("/repos/fleet-bus".into());
+        frame.cwd = Some("/repos/orchard-bus".into());
         let report = scope_report_for_entries(&[frame]);
 
         assert!(!report.scope_mixed(), "one cwd, no conflict");
         assert!(
-            report.scope_foreign_to(Some("/repos/vista")),
+            report.scope_foreign_to(Some("/repos/olive")),
             "homogeneous is not the same fact as belonging here"
         );
-        assert!(!report.scope_foreign_to(Some("/repos/fleet-bus")));
+        assert!(!report.scope_foreign_to(Some("/repos/orchard-bus")));
 
         // A frame that ran in a subdirectory of the cataloged checkout is
         // still that checkout — membership runs observed-cwd INTO baseline.
         let mut subdir = entry("user", "ran in a crate dir", 2);
-        subdir.cwd = Some("/repos/vista/crates/api".into());
+        subdir.cwd = Some("/repos/olive/crates/api".into());
         let inside = scope_report_for_entries(&[subdir]);
-        assert!(!inside.scope_foreign_to(Some("/repos/vista")));
+        assert!(!inside.scope_foreign_to(Some("/repos/olive")));
 
         // Without a cataloged checkout there is nothing to prove membership
         // AGAINST — which is not the same as proving membership. A row with a
@@ -2003,7 +2003,7 @@ mod harness_noise_tests {
         let entries = vec![
             entry(
                 "user",
-                "<command-message>vc-init</command-message>\n<command-name>/vc-init</command-name>\n\nBase directory for this skill: /Users/x/.claude/skills/vc-init\n# vc-init — Technical Due Diligence",
+                "<command-message>vc-init</command-message>\n<command-name>/vc-init</command-name>\n\nBase directory for this skill: /Users/user/.claude/skills/vc-init\n# vc-init — Technical Due Diligence",
                 1,
             ),
             entry("assistant", "Sure, here is the plan.", 2),
@@ -2097,10 +2097,10 @@ mod harness_noise_tests {
 
     #[test]
     fn drops_standalone_skill_body_but_keeps_pasted_transcript_quoting_it() {
-        let standalone_skill_body = "Base directory for this skill: /Users/x/.claude/skills/vc-init\n\n# vc-init — Technical Due Diligence\n\nThis is harness-injected skill content.";
+        let standalone_skill_body = "Base directory for this skill: /Users/user/.claude/skills/vc-init\n\n# vc-init — Technical Due Diligence\n\nThis is harness-injected skill content.";
         // A pasted transcript that QUOTES a skill body deeper in the body must
         // survive: it does not start with the skill-body signature.
-        let pasted = "1\t# Conversation Transcript\n2\t\n3\tBase directory for this skill: /Users/x/.claude/skills/vc-init\nPASTED_KEEP";
+        let pasted = "1\t# Conversation Transcript\n2\t\n3\tBase directory for this skill: /Users/user/.claude/skills/vc-init\nPASTED_KEEP";
         let entries = vec![
             entry("user", standalone_skill_body, 1),
             entry("user", pasted, 2),

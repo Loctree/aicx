@@ -50,7 +50,7 @@ indeksu.
 ### 2.2. Instalacja i Cele w Makefile
 * **Standardowa instalacja (z kreatorem):**
   ```bash
-  cd /Volumes/vc-workspace/Loctree/aicx
+  cd ~/projects/Loctree/aicx
   make install
   ```
   *(Uruchamia `install.sh`, instaluje binarki, rejestruje `com.loctree.aicx.mcp` i zapisuje klientom Claude/Codex/Gemini `mcpServers.aicx` jako `{"url":"http://127.0.0.1:8044/mcp"}` — nie stdio `command`. Ten serwer jest czytelnikiem; odświeżanie indeksu zostaje przy osobnym właścicielu maintenance. `AICX_SKIP_MCP_SERVICE=1` zostawia stdio.)*
@@ -97,7 +97,7 @@ loct watch --http --port 5174 &
 ### 3.2. Instalacja i Cele w Makefile
 * **Standardowa instalacja w `loctree-suite`:**
   ```bash
-  cd /Volumes/vc-workspace/Loctree/loctree-suite
+  cd ~/projects/Loctree/loctree-suite
   make install-all
   ```
   *(Kompiluje `loct`, `loctree`, `loctree-mcp`, `loctree-lsp`, podpisuje binarki i rejestruje serwis launchd `com.loctree.loctree.mcp`).*

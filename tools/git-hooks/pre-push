@@ -129,6 +129,17 @@ else
 fi
 
 echo ""
+# Validate the actual outgoing trees, including non-Rust and recovery refs.
+if [ ! -s "$ref_input" ]; then
+  python3 "$HOOK_DIR/check_fixture_privacy.py" HEAD
+else
+  while read -r local_ref local_sha remote_ref remote_sha; do
+    case "$local_sha" in
+      *[!0]*) python3 "$HOOK_DIR/check_fixture_privacy.py" "$local_sha" ;;
+    esac
+  done <"$ref_input"
+fi
+
 echo "[1/5] Manifest portability..."
 python3 - <<'PY'
 try:
