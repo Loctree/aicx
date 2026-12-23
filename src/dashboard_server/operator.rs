@@ -153,10 +153,6 @@ pub(super) async fn get_auth_page(
     if let Some(response) = handoff_page(&state, request).await {
         return response;
     }
-    let page = AUTH_HTML
-        .replace("<!--mark-->", crate::dashboard::AICX_MARK_SVG)
-        .replace("<!--heading-->", "Sign in")
-        .replace("<!--wait-->", "");
     // The token form is a local paste of the bearer token. A non-loopback
     // bind, including 0.0.0.0, must not render it even if the Host header says
     // 127.0.0.1.
@@ -165,11 +161,7 @@ pub(super) async fn get_auth_page(
     } else {
         REMOTE_NOTE_HTML
     };
-    Html(
-        page.replace("<!--login-->", login)
-            .replace("<!--hidden-->", ""),
-    )
-    .into_response()
+    sign_in_page("Sign in", login, false)
 }
 
 /// The six onboarding pillars, read from this machine.
@@ -489,7 +481,21 @@ fn loopback_get_peer(request: &axum::extract::Request) -> Option<std::net::Socke
     peer.ip().is_loopback().then_some(peer)
 }
 
+fn automatic_visit(headers: &HeaderMap) -> bool {
+    let mut sites = headers.get_all("sec-fetch-site").iter();
+    if let Some(site) = sites.next()
+        && (!matches!(site.as_bytes(), b"none" | b"same-origin") || sites.next().is_some())
+    {
+        return false;
+    }
+    true
+}
+
 fn eligible_for_handoff(state: &DashboardServerState, request: &axum::extract::Request) -> bool {
+    automatic_visit(request.headers()) && local_visit(state, request)
+}
+
+fn local_visit(state: &DashboardServerState, request: &axum::extract::Request) -> bool {
     let headers = request.headers();
     if !state.config.host.is_loopback()
         || loopback_get_peer(request).is_none()
@@ -497,12 +503,6 @@ fn eligible_for_handoff(state: &DashboardServerState, request: &axum::extract::R
         || ["forwarded", "x-forwarded-for", "x-real-ip"]
             .iter()
             .any(|name| headers.contains_key(*name))
-    {
-        return false;
-    }
-    let mut sites = headers.get_all("sec-fetch-site").iter();
-    if let Some(site) = sites.next()
-        && (!matches!(site.as_bytes(), b"none" | b"same-origin") || sites.next().is_some())
     {
         return false;
     }
@@ -581,27 +581,38 @@ pub(super) async fn handoff_page(
     state: &DashboardServerState,
     request: axum::extract::Request,
 ) -> Option<Response> {
+    // Serving the dashboard shell here would let its automatic 401 recovery
+    // turn a cross-site navigation into a same-origin launch. Only a new
+    // navigation from the explicit button may request a hand-off.
+    if !automatic_visit(request.headers()) && local_visit(state, &request) {
+        let login = format!("{OPEN_IN_BROWSER}{LOGIN_FORM_HTML}");
+        return Some(sign_in_page("Sign in to AICX", &login, false));
+    }
     let on_auth_page = request.uri().path() == "/auth";
-    let (heading, hidden) = match handoff(state, request).await {
+    let (heading, waiting) = match handoff(state, request).await {
         StatusCode::NO_CONTENT if on_auth_page => {
             return Some(with_cookie(
                 axum::response::Redirect::to("/").into_response(),
                 None,
             ));
         }
-        StatusCode::ACCEPTED => ("Opening AICX in your browser…", "hidden"),
+        StatusCode::ACCEPTED => ("Opening AICX in your browser…", true),
         StatusCode::SERVICE_UNAVAILABLE => (
             "No desktop browser could be opened. Sign in with a token.",
-            "",
+            false,
         ),
         _ => return None,
     };
+    Some(sign_in_page(heading, LOGIN_FORM_HTML, waiting))
+}
+
+fn sign_in_page(heading: &str, login: &str, waiting: bool) -> Response {
     let page = AUTH_HTML
         .replace("<!--mark-->", crate::dashboard::AICX_MARK_SVG)
         .replace("<!--heading-->", heading)
-        .replace("<!--hidden-->", hidden)
-        .replace("<!--login-->", LOGIN_FORM_HTML)
-        .replace("<!--wait-->", WAIT_SCRIPT);
+        .replace("<!--hidden-->", if waiting { "hidden" } else { "" })
+        .replace("<!--login-->", login)
+        .replace("<!--wait-->", if waiting { WAIT_SCRIPT } else { "" });
     let mut response = with_cookie(Html(page).into_response(), None);
     response
         .headers_mut()
@@ -610,7 +621,7 @@ pub(super) async fn handoff_page(
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
-    Some(response)
+    response
 }
 
 pub(super) async fn local_auto_auth(
@@ -753,8 +764,9 @@ code{font-size:.85em}
 #login-form{text-align:left}
 #login-form label{display:block;margin:0 0 .4rem;font-size:.75rem;color:rgba(245,241,231,.64)}
 #login-form input{width:100%;box-sizing:border-box;margin:0 0 .6rem;padding:.45rem .6rem;border:1px solid rgba(255,255,255,.16);border-radius:8px;background:#0e0e0e;color:#f5f1e7;font:inherit}
-#login-go{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;width:100%;margin:0;padding:.45rem .7rem;border:1px solid rgba(255,255,255,.16);border-radius:999px;background:transparent;color:#f5f1e7;font:inherit;font-size:.85rem;cursor:pointer}
-#login-go:hover{border-color:#3d7a72}
+#login-go,#open-browser{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;width:100%;margin:0;padding:.45rem .7rem;border:1px solid rgba(255,255,255,.16);border-radius:999px;background:transparent;color:#f5f1e7;font:inherit;font-size:.85rem;cursor:pointer}
+#open-browser{margin-bottom:1rem}
+#login-go:hover,#open-browser:hover{border-color:#3d7a72}
 #login-err{margin:0 0 .5rem;color:#e0a090;font-size:.75rem}
 #login-err[hidden]{display:none}
 </style></head>
@@ -767,6 +779,10 @@ code{font-size:.85em}
 </section>
 <!--wait-->
 </main></body></html>"#;
+
+const OPEN_IN_BROWSER: &str = r#"<form action="/auth" method="get">
+<button type="submit" id="open-browser">Open AICX in this browser</button>
+</form>"#;
 
 /// The token form. It posts to `/api/auth/login`; the server answers with an
 /// `HttpOnly` session cookie, so the token is never kept in page storage.
