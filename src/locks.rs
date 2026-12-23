@@ -33,13 +33,12 @@ enum LockMode {
 }
 
 #[derive(Debug)]
-pub struct LockHandle {
+struct OsLock {
     file: File,
     holder_sidecar: Option<HolderSidecar>,
-    local_guard: Option<LocalGuard>,
 }
 
-impl Drop for LockHandle {
+impl Drop for OsLock {
     fn drop(&mut self) {
         if let Some(sidecar) = &self.holder_sidecar
             && holder_sidecar_belongs_to_handle(sidecar)
@@ -47,7 +46,6 @@ impl Drop for LockHandle {
             let _ = fs::remove_file(&sidecar.path);
         }
         let _ = os_unlock(&self.file);
-        self.local_guard.take();
     }
 }
 
@@ -132,6 +130,14 @@ fn acquire_with_timeout(path: &Path, mode: LockMode, timeout: Duration) -> Resul
             .with_context(|| format!("failed to create lock dir: {}", parent.display()))?;
     }
 
+    // Closing *any* descriptor for a file releases this process's POSIX
+    // record locks on it. Reserve locally before opening, even for a try-lock.
+    let (handle, already_held) = acquire_local(path.to_path_buf(), mode, deadline)?;
+    if already_held {
+        // Another local reader already owns the shared OS lock.
+        return Ok(handle);
+    }
+
     let mut file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -140,17 +146,16 @@ fn acquire_with_timeout(path: &Path, mode: LockMode, timeout: Duration) -> Resul
         .open(path)
         .with_context(|| format!("failed to open lock file: {}", path.display()))?;
 
-    let local_guard = acquire_local(path.to_path_buf(), mode, deadline)?;
-
     loop {
         match os_try_lock(&file, path, mode) {
             Ok(()) => {
                 let holder_sidecar = write_holder(&mut file, path, mode)?;
-                return Ok(LockHandle {
+                handle.lock.state.lock().expect("local lock poisoned").held = Some(OsLock {
                     file,
                     holder_sidecar,
-                    local_guard: Some(local_guard),
                 });
+                handle.lock.ready.notify_all();
+                return Ok(handle);
             }
             Err(err) if lock_would_block(&err) => {
                 if Instant::now() >= deadline {
@@ -630,20 +635,27 @@ struct LocalLock {
 struct LocalState {
     readers: usize,
     writer: bool,
+    // A single descriptor covers all overlapping readers. None while the
+    // first reader or the writer is still acquiring the OS lock.
+    held: Option<OsLock>,
 }
 
 #[derive(Debug)]
-struct LocalGuard {
+pub struct LockHandle {
     lock: Arc<LocalLock>,
     mode: LockMode,
 }
 
-impl Drop for LocalGuard {
+impl Drop for LockHandle {
     fn drop(&mut self) {
         let mut state = self.lock.state.lock().expect("local lock poisoned");
         match self.mode {
             LockMode::Shared => state.readers = state.readers.saturating_sub(1),
             LockMode::Exclusive => state.writer = false,
+        }
+        // Finish unlocking and closing before admitting another local owner.
+        if state.readers == 0 && !state.writer {
+            state.held = None;
         }
         self.lock.ready.notify_all();
     }
@@ -672,7 +684,7 @@ fn forced_would_block(path: &Path) -> bool {
         .is_some_and(|forced| forced == path)
 }
 
-fn acquire_local(path: PathBuf, mode: LockMode, deadline: Instant) -> Result<LocalGuard> {
+fn acquire_local(path: PathBuf, mode: LockMode, deadline: Instant) -> Result<(LockHandle, bool)> {
     let lock = {
         let mut locks = LOCAL_LOCKS
             .get_or_init(|| Mutex::new(HashMap::new()))
@@ -702,7 +714,7 @@ fn acquire_local(path: PathBuf, mode: LockMode, deadline: Instant) -> Result<Loc
     let mut state = lock.state.lock().expect("local lock poisoned");
     loop {
         let can_acquire = match mode {
-            LockMode::Shared => !state.writer,
+            LockMode::Shared => !state.writer && (state.readers == 0 || state.held.is_some()),
             LockMode::Exclusive => !state.writer && state.readers == 0,
         };
         if can_acquire {
@@ -710,8 +722,9 @@ fn acquire_local(path: PathBuf, mode: LockMode, deadline: Instant) -> Result<Loc
                 LockMode::Shared => state.readers += 1,
                 LockMode::Exclusive => state.writer = true,
             }
+            let already_held = state.held.is_some();
             drop(state);
-            return Ok(LocalGuard { lock, mode });
+            return Ok((LockHandle { lock, mode }, already_held));
         }
 
         let now = Instant::now();
