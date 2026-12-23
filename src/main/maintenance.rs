@@ -35,6 +35,10 @@ struct MaintainReport {
     catalog_sessions: usize,
     index_lexical_docs: Option<usize>,
     index_unchanged: Option<bool>,
+    sources_deferred: Option<usize>,
+    pending_count_known: bool,
+    pending_census_ms: u64,
+    freed_bytes: u64,
     wall_ms: u64,
 }
 
@@ -79,6 +83,10 @@ fn maintain(scheduled: bool, json: bool) -> Result<()> {
                     catalog_sessions: 0,
                     index_lexical_docs: None,
                     index_unchanged: None,
+                    sources_deferred: None,
+                    pending_count_known: false,
+                    pending_census_ms: 0,
+                    freed_bytes: 0,
                     wall_ms: started.elapsed().as_millis() as u64,
                 },
                 "aicx maintain: another index writer holds the lock; skipping this run",
@@ -121,22 +129,35 @@ fn maintain(scheduled: bool, json: bool) -> Result<()> {
         json,
         &MaintainReport {
             status: "ok",
-            reason: None,
+            reason: index.waiting.or(index.notice),
             catalog_rebuilt,
             catalog_sessions,
             index_lexical_docs: Some(index.lexical_docs),
             index_unchanged: Some(index.unchanged),
+            sources_deferred: Some(index.sources_deferred),
+            pending_count_known: index.pending_count_known,
+            pending_census_ms: index.pending_census_ms,
+            freed_bytes: index.freed_bytes,
             wall_ms,
         },
         &format!(
-            "aicx maintain: catalog {catalog_sessions} session(s){} · index {} lexical doc(s){} · {wall_ms} ms",
+            "aicx maintain: catalog {catalog_sessions} session(s){} · index {} lexical doc(s){} · deferred={} freed_bytes={} · {wall_ms} ms {}",
             if catalog_rebuilt { " (rebuilt)" } else { "" },
             index.lexical_docs,
-            if index.unchanged {
+            if index.waiting.is_some() {
+                " (waiting for a stable session)"
+            } else if index.unchanged {
                 " (incremental no-op)"
             } else {
                 ""
             },
+            if index.pending_count_known {
+                index.sources_deferred.to_string()
+            } else {
+                format!("unknown(min={})", index.sources_deferred)
+            },
+            index.freed_bytes,
+            index.notice.unwrap_or_default(),
         ),
     )
 }

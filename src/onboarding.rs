@@ -3542,24 +3542,41 @@ enum DashboardIndexAction {
 
 pub(crate) fn build_dashboard_index(home: &Path) -> Result<()> {
     let user_home = crate::source_path::discovery_home().context("No source home directory")?;
-    refresh_dashboard_catalog(home, &user_home)?;
-    #[cfg(feature = "native-embedder")]
-    let missing = missing_model_notice();
-    #[cfg(not(feature = "native-embedder"))]
-    let missing: Option<String> = None;
+    build_index_for_action(home, &user_home, DashboardIndexAction::BuildIndex)
+}
+
+fn build_initial_index(home: &Path, user_home: &Path) -> Result<()> {
+    build_index_for_action(home, user_home, DashboardIndexAction::Setup)
+}
+
+fn build_index_for_action(
+    home: &Path,
+    user_home: &Path,
+    action: DashboardIndexAction,
+) -> Result<()> {
+    refresh_dashboard_catalog(home, user_home)?;
+    let has_vectors = crate::vector_index::current_has_semantic_index();
+    // Saving a provider in Setup does not authorize sending sessions to it.
+    // Only Build index may start a new semantic index.
+    let semantic = has_vectors || matches!(action, DashboardIndexAction::BuildIndex);
+    let missing = semantic.then(missing_model_notice).flatten();
 
     // A hybrid generation requires a vector for every lexical session. Stop
     // before publication if new sessions cannot meet that contract.
-    let preserve = missing.is_some() && crate::vector_index::current_has_semantic_index();
+    let preserve = has_vectors && missing.is_some();
     if !preserve {
-        crate::source_index::build_with_reporter(
+        let report = crate::source_index::build_with_reporter(
             home,
             &[],
             false,
             false,
-            missing.is_none(),
+            semantic && missing.is_none(),
             crate::progress::select_reporter(true),
         )?;
+        if let Some(reason) = report.waiting.or(report.notice) {
+            let _ = std::fs::remove_file(home.join(INDEX_ERROR_REL));
+            return write_state_line(home, INDEX_PENDING_REL, reason);
+        }
     }
     if let Some(hint) = missing {
         let outcome = if preserve {
@@ -3573,34 +3590,20 @@ pub(crate) fn build_dashboard_index(home: &Path) -> Result<()> {
     Ok(())
 }
 
-fn build_initial_index(home: &Path, user_home: &Path) -> Result<()> {
-    refresh_dashboard_catalog(home, user_home)?;
-    // The publisher acquires lance.lock itself. Holding it here would make
-    // this worker wait for its own non-reentrant lock.
-    crate::source_index::build_with_reporter(
-        home,
-        &[],
-        false,
-        false,
-        false,
-        crate::progress::select_reporter(true),
-    )?;
-    Ok(())
-}
-
-/// The lexical build an onboarding save asks for. It runs after the HTTP
-/// response has gone, so a failure is left where the state endpoint can show it.
+/// Setup has already replied to the browser. Persist failures for the state endpoint.
 pub fn run_onboarding_index_job(home: &Path) {
     track_index_result(home, || {
-        crate::source_path::discovery_home()
-            .context("No source home directory")
-            .and_then(|user_home| build_initial_index(home, &user_home))
+        let user_home = crate::source_path::discovery_home().context("No source home directory")?;
+        build_initial_index(home, &user_home)
     });
 }
 
 pub(crate) fn track_index_result(home: &Path, build: impl FnOnce() -> Result<()>) {
     if let Err(error) = build() {
-        let _ = std::fs::remove_file(home.join(INDEX_NOTICE_REL));
+        let _ = std::fs::remove_file(home.join(INDEX_PENDING_REL));
+        if missing_model_notice().is_none() {
+            let _ = std::fs::remove_file(home.join(INDEX_NOTICE_REL));
+        }
         tracing::error!(%error, "dashboard index build failed");
         let detail = clamp_chars(
             &crate::redact::redact_secrets(&format!("{error:#}")),

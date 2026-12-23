@@ -32,17 +32,57 @@ aicx search --deep 'harvest report'
 it can skip parsing sessions whose content, scope and privacy checks still
 match. Keep the original logs to rebuild the index.
 
-An active session may change during indexing. AICX reports it as `deferred`
+### Publication and reader lifetime
+
+Index and scheduled maintenance publish the source versions they verified.
+An active session may change during a read. AICX reports it as `deferred`
 and retries it on the next run. When a previous extract is still eligible,
 the index can carry that version forward. Otherwise the session is omitted
 from the new generation. Stable sessions can still publish. Check
 `aicx index status` for pending work.
 
-Changes to the catalog, checkout privacy rules, or repository scope layout
-still refuse publication and preserve the previous CURRENT. Repeated late
-source changes may also prevent publication; the error identifies source drift
-separately from policy changes. Switching to `--semantic` does not repair either
-condition.
+Reuse requires a matching checksum, policy and repository scope. A truncated final
+record is excluded and the complete prefix marked partial after one quiet
+minute or a matching observation on the previous run. A later append
+invalidates that evidence. On first use, if every source has an unfinished tail,
+the command reports a wait for a stable session and exits successfully.
+Complete JSON at EOF needs no newline. Malformed records remain visible in
+partial coverage without forcing repeated builds on unchanged input.
+
+A writer that changes the file during every read can delay new lines until
+it pauses. In an optimized build with synthetic tool output, the following
+checks measured whether a complete line was still missing after the next run.
+The timing depends on machine load. An earlier verified extract stays searchable.
+
+| Session size | Append interval | Late checks |
+| --- | --- | --- |
+| 3 MB | 0.2 s | None |
+| 8 or 16 MB | 1 s | None |
+| 30 MB | 1 s | 4 of 6 |
+| 60 MB | 1 s | 4 of 4 |
+| 30, 60 or 63 MB | 3 s | 1 of 12, one line present on the following run |
+| 30, 60 or 63 MB | 6 or 10 s | None |
+| 70, 120 or 400 MB | 1 or 2 s | None |
+
+The parser streams files above 64 MB. A smaller file just below that threshold
+can take longer to read than a larger streamed file.
+
+A change after the read is counted for the next run. If discovery fails during
+the final census, `pending_count_known` is false and `sources_deferred` is a
+lower bound. The census runs before the publication lock. A competing writer,
+an unsupported schema or changed privacy rules still block publication.
+With no usable documents, CURRENT stays in place. A missing target or empty
+pointer can be rebuilt from sources. For a zeroed pointer or truncated
+manifest, run `aicx index --full-rescan`. Use `aicx index --semantic` to
+restore vectors after a keyword repair.
+
+Each search pins the generation before opening its manifest. If cleanup wins
+that race, the reader follows the new CURRENT. The lexical adapter holds a
+shared lock and coverage keeps a separate lease through the last receipt read.
+Dashboard and MCP search handlers return result data. Neither server stores
+the adapter or lease in its session state, so leaving a client connected does
+not retain old generations. Cleanup requires an exclusive lock and retries
+busy generations on subsequent passes.
 
 ## Human utterances
 

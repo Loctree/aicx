@@ -8300,7 +8300,7 @@ impl SemanticFallbackNotice {
 
 /// Time window for the incremental catalog refresh before indexing.
 /// wizard's refresh screen so both entry points admit the same sessions.
-const INDEX_CENSUS_HOURS: u64 = 48;
+const INDEX_CENSUS_HOURS: u64 = aicx::catalog::INDEX_CENSUS_HOURS;
 
 /// `aicx index` is the one rebuild command. Before parsing it refreshes the
 /// session census itself (a missing catalog gets the full first census), so
@@ -8392,6 +8392,9 @@ fn run_index(
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
+        if let Some(notice) = report.notice {
+            eprintln!("  {notice}");
+        }
         let mode = if report.semantic_requested {
             "index --semantic"
         } else {
@@ -8401,7 +8404,9 @@ fn run_index(
             "aicx {mode}: {} lexical session document(s) in {} ms{}",
             report.lexical_docs,
             report.wall_ms,
-            if report.unchanged {
+            if report.waiting.is_some() {
+                " (waiting for a stable session)"
+            } else if report.unchanged {
                 " (incremental no-op)"
             } else if dry_run {
                 " (dry run)"
@@ -8410,13 +8415,18 @@ fn run_index(
             }
         );
         eprintln!(
-            "  sources: total={} parsed={} reused={} skipped={} deferred={} carried_forward={}",
+            "  sources: total={} parsed={} reused={} skipped={} deferred={} carried_forward={} freed_bytes={}",
             report.sources_total,
             report.sources_parsed,
             report.sources_reused,
             report.sources_skipped,
-            report.sources_deferred,
-            report.sources_carried_forward
+            if report.pending_count_known {
+                report.sources_deferred.to_string()
+            } else {
+                format!("unknown(min={})", report.sources_deferred)
+            },
+            report.sources_carried_forward,
+            report.freed_bytes
         );
         eprintln!(
             "  frames: raw={} signal={} filtered={}",
@@ -8433,6 +8443,9 @@ fn run_index(
         );
         if let Some(path) = &report.manifest_path {
             eprintln!("  manifest: {path}");
+        }
+        if dry_run || report.lexical_docs == 0 || report.manifest_path.is_none() {
+            return Ok(());
         }
         if report.semantic_requested && report.dense_docs > 0 {
             eprintln!("  next: aicx search '<query>' combines lexical and semantic results");
