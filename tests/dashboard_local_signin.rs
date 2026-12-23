@@ -770,9 +770,26 @@ fn private(path: &Path, content: &str) {
     }
 }
 
+/// Free at this moment. A server that loses it is started again.
+fn free_port(host: &str) -> u16 {
+    let listener = TcpListener::bind((host, 0)).expect("free port");
+    listener.local_addr().unwrap().port()
+}
+
+/// The server prints this once it owns the port. A successful connection is
+/// weaker evidence: something else may answer there.
+const LISTENING: &str = "aicx HTTP service running";
+
+fn lost_the_port(log: &str) -> bool {
+    ["48", "98", "10048"]
+        .iter()
+        .any(|code| log.contains(&format!("(os error {code})")))
+}
+
 /// The real `aicx-mcp` process, stopped on drop.
 struct Server {
     child: Child,
+    home: PathBuf,
     port: u16,
     log: PathBuf,
 }
@@ -783,17 +800,9 @@ impl Server {
     }
 
     fn spawn(home: &Path) -> Self {
-        // Free at this moment; a lost port shows up as a failed start below.
-        let port = TcpListener::bind("127.0.0.1:0")
-            .and_then(|listener| listener.local_addr())
-            .expect("free port")
-            .port();
-        let log = home.join("server.log");
-        let output = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log)
-            .unwrap();
+        let port = free_port("127.0.0.1");
+        let log = home.join(format!("server-{port}.log"));
+        let output = fs::File::create(&log).unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_aicx-mcp"))
             .args(["--transport", "http", "--port", &port.to_string()])
             .env("AICX_HOME", home)
@@ -805,21 +814,31 @@ impl Server {
             .stderr(output)
             .spawn()
             .expect("start aicx-mcp");
-        Self { child, port, log }
+        Self {
+            child,
+            home: home.to_path_buf(),
+            port,
+            log,
+        }
     }
 
     fn ready(mut self) -> Self {
         let deadline = Instant::now() + Duration::from_secs(60);
-        while TcpStream::connect(("127.0.0.1", self.port)).is_err() {
+        loop {
+            let log = fs::read_to_string(&self.log).unwrap();
+            if log.contains(LISTENING) {
+                return self;
+            }
             let exited = self.child.try_wait().unwrap();
+            if exited.is_some() && lost_the_port(&log) {
+                return Self::start(&self.home);
+            }
             assert!(
                 exited.is_none() && Instant::now() < deadline,
-                "aicx-mcp did not listen ({exited:?}): {}",
-                fs::read_to_string(&self.log).unwrap_or_default()
+                "aicx-mcp did not listen ({exited:?}): {log}"
             );
             std::thread::sleep(Duration::from_millis(25));
         }
-        self
     }
 
     fn login(&self) -> String {
