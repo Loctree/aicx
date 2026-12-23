@@ -5010,15 +5010,15 @@ mod tests {
         let mut result = fuzzy(100, "conversations", "2026-07-22", None);
         result.matched_lines = vec![
             "<recommended_plugins>".to_string(),
-            "- source: `/Users/user/.codex/sessions/leaf-pane.jsonl`".to_string(),
-            "\u{1b}[0m Search times: arrows was cold 2.4 s.".to_string(),
+            "- source: `/Users/user/.codex/sessions/depot-log.jsonl`".to_string(),
+            "\u{1b}[0m Search times: parcels took 1.8 s.".to_string(),
             r#"{"type":"thought","data":"The"}"#.to_string(),
             r#"{"type":"thread.started","thread_id":"abc"}"#.to_string(),
-            "Routing strzałek taby is T3-A-2b in leaf-tools.".to_string(),
+            "Depot ticket D7-S-5c covers routing przesyłek półki.".to_string(),
         ];
         sanitize_lexical_preview_lines(&mut result);
         assert_eq!(result.matched_lines.len(), 1);
-        assert!(result.matched_lines[0].contains("T3-A-2b"));
+        assert!(result.matched_lines[0].contains("D7-S-5c"));
     }
 
     #[test]
@@ -5026,11 +5026,14 @@ mod tests {
         let mut result = fuzzy(100, "conversations", "2026-07-22", None);
         result.matched_lines = vec![
             r#"{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Skill descriptions were shortened"}}"#.to_string(),
-            r#"{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"Routing strzałek is T3-A-2b."}}"#.to_string(),
+            r#"{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"D7-S-5c specifies routing przesyłek."}}"#.to_string(),
         ];
         sanitize_lexical_preview_lines(&mut result);
         assert_eq!(result.matched_lines.len(), 1);
-        assert_eq!(result.matched_lines[0], "Routing strzałek is T3-A-2b.");
+        assert_eq!(
+            result.matched_lines[0],
+            "D7-S-5c specifies routing przesyłek."
+        );
     }
 
     #[test]
@@ -5055,15 +5058,15 @@ mod tests {
     fn sanitize_lexical_preview_drops_aicx_search_echo_but_keeps_answer() {
         let mut result = fuzzy(100, "conversations", "2026-07-24", None);
         result.matched_lines = vec![
-            "Acceptance: `aicx search 'routing strzałek taby'` must return T3-A-2b.".to_string(),
-            "Answer: T3-A-2b landed; new tabs grow directly from the base card.".to_string(),
+            "Acceptance: `aicx search 'routing przesyłek półki'` must return D7-S-5c.".to_string(),
+            "Answer: D7-S-5c sends fragile parcels to the padded shelves.".to_string(),
         ];
 
         sanitize_lexical_preview_lines(&mut result);
 
         assert_eq!(
             result.matched_lines,
-            vec!["Answer: T3-A-2b landed; new tabs grow directly from the base card."]
+            vec!["Answer: D7-S-5c sends fragile parcels to the padded shelves."]
         );
     }
 
@@ -5072,17 +5075,16 @@ mod tests {
         let mut echo = fuzzy(100, "conversations", "2026-07-24", None);
         echo.label = "echo".to_string();
         echo.density = 30.0;
-        echo.matched_lines = vec![
-            "| Warm `-p vetcoders/vibecrafted 'routing strzałek taby'` | 0.27 s |".to_string(),
-        ];
+        echo.matched_lines =
+            vec!["| Warm `-p example/depot 'routing przesyłek taby'` | 0.27 s |".to_string()];
         let mut answer = fuzzy(80, "conversations", "2026-07-22", None);
         answer.label = "answer".to_string();
         answer.density = 20.0;
         answer.matched_lines =
-            vec!["Raport: interactive routing uses górne taby and strzałki.".to_string()];
+            vec!["Raport: routing przypisuje przesyłki do półki według kodu.".to_string()];
 
         let mut results = vec![echo, answer];
-        rank_lexical_candidates("routing strzałek taby", &mut results);
+        rank_lexical_candidates("routing przesyłek półki", &mut results);
 
         assert_eq!(results[0].label, "answer", "{results:?}");
         assert!(
@@ -5100,39 +5102,36 @@ mod tests {
         echo.label = "echo".to_string();
         echo.project = "aicx".to_string();
         echo.density = 40.0;
-        echo.matched_lines =
-            vec!["Właściwa sesja jest na pozycji 275, bo CURRENT ma starszy indeks.".to_string()];
+        echo.matched_lines = vec!["W CURRENT paczka testowa kończy na pozycji 42.".to_string()];
         let mut answer = fuzzy(70, "conversations", "2026-07-22", None);
         answer.label = "answer".to_string();
         answer.density = 20.0;
         answer.matched_lines =
-            vec!["Raport: interactive routing uses górne taby and strzałki.".to_string()];
+            vec!["Raport: routing przypisuje przesyłki do półki według kodu.".to_string()];
 
         let mut results = vec![echo, answer];
-        rank_lexical_candidates("routing strzałek taby", &mut results);
+        rank_lexical_candidates("routing przesyłek półki", &mut results);
 
         assert_eq!(results[0].label, "answer", "{results:?}");
     }
 
     #[test]
-    fn lexical_rank_demotes_current_aicx_w2_prompt_echo() {
+    fn lexical_rank_demotes_current_aicx_prompt_echo() {
         let mut echo = fuzzy(100, "conversations", "2026-07-24", None);
         echo.label = "echo".to_string();
         echo.project = "aicx".to_string();
         echo.density = 40.0;
-        echo.matched_lines = vec![
-            "The current prompt mentions T3-A-2b, arrows, and routing as its acceptance."
-                .to_string(),
-        ];
+        echo.matched_lines =
+            vec!["Current benchmark for D7-S-5c compares parcels by routing distance.".to_string()];
         let mut answer = fuzzy(70, "conversations", "2026-07-22", None);
         answer.label = "answer".to_string();
         answer.project = "vetcoders/vibecrafted".to_string();
         answer.density = 20.0;
         answer.matched_lines =
-            vec!["Decision: T3-A-2b must own arrows routing for top tabs.".to_string()];
+            vec!["Decision: D7-S-5c must handle parcels routing for depot shelves.".to_string()];
 
         let mut results = vec![echo, answer];
-        rank_lexical_candidates("T3-A-2b arrows routing", &mut results);
+        rank_lexical_candidates("D7-S-5c parcels routing", &mut results);
 
         assert_eq!(results[0].label, "answer", "{results:?}");
     }
@@ -5141,11 +5140,11 @@ mod tests {
     fn lexical_public_quality_score_preserves_headroom_below_one_hundred() {
         let mut result = fuzzy(145, "conversations", "2026-07-24", None);
         result.label = "lexical_tantivy:answer".to_string();
-        result.project = "sampleorg/leaf-pane".to_string();
+        result.project = "sampleorg/depot-log".to_string();
         result.matched_lines =
-            vec!["Decision: T3-A-2b must own leaf-pane tabs from the base.".to_string()];
+            vec!["Decision: D7-S-5c must reserve depot shelves for glass.".to_string()];
 
-        let score = semantic_quality_score("T3-A-2b tabs grow from base", &result);
+        let score = semantic_quality_score("D7-S-5c shelves hold glass", &result);
 
         assert!(score < 100, "lexical evidence must not saturate: {score}");
         assert!(score >= 85, "marked invariant scored too low: {score}");
@@ -5535,20 +5534,20 @@ mod tests {
         narration.label = "narration".to_string();
         narration.density = 42.0;
         narration.matched_lines =
-            vec!["I am checking T3-A-2b arrow routing in the current index.".to_string()];
+            vec!["I am checking parcel routing for depot D7-S-5c.".to_string()];
 
         let mut decision = fuzzy(40, "conversations", "2026-07-22", None);
         decision.label = "decision".to_string();
         decision.density = 12.0;
         decision.matched_lines =
-            vec!["Decision: T3-A-2b must own arrow routing for top tabs.".to_string()];
+            vec!["Decision: D7-S-5c must handle parcel routing for depot shelves.".to_string()];
 
         let mut results = vec![narration, decision];
-        rank_lexical_candidates("T3-A-2b arrow routing", &mut results);
+        rank_lexical_candidates("D7-S-5c parcel routing", &mut results);
 
         assert_eq!(results[0].label, "decision", "{results:?}");
         assert_eq!(
-            lexical_result_evidence_class("T3-A-2b arrow routing", &results[0]),
+            lexical_result_evidence_class("D7-S-5c parcel routing", &results[0]),
             LexicalEvidenceClass::ExplicitInvariant
         );
     }
@@ -5561,7 +5560,7 @@ mod tests {
             vec!["Decision: validate_artifacts must preserve routing metadata.".to_string()];
 
         assert_eq!(
-            lexical_result_evidence_class("routing strzałek taby", &incidental),
+            lexical_result_evidence_class("routing przesyłek półki", &incidental),
             LexicalEvidenceClass::Substantive,
             "one incidental query term must not inherit the decision band"
         );
@@ -5572,14 +5571,14 @@ mod tests {
         let mut older = fuzzy(50, "conversations", "2026-07-22", None);
         older.label = "older".to_string();
         older.density = 20.0;
-        older.matched_lines = vec!["Arrow routing connects the top tabs.".to_string()];
+        older.matched_lines = vec!["Parcel routing depends on available shelves.".to_string()];
 
         let mut newer = older.clone();
         newer.label = "newer".to_string();
         newer.date = "2026-07-24".to_string();
 
         let mut results = vec![older, newer];
-        rank_lexical_candidates("arrow routing tabs", &mut results);
+        rank_lexical_candidates("parcel routing shelves", &mut results);
 
         assert_eq!(results[0].label, "newer", "{results:?}");
     }
@@ -5588,14 +5587,13 @@ mod tests {
     fn lexical_public_quality_score_matches_polish_inflection_prefixes() {
         let mut inflected = fuzzy(70, "conversations", "2026-07-22", None);
         inflected.label = "lexical_tantivy:inflected".to_string();
-        inflected.matched_lines =
-            vec!["Górne taby obsługują nawigację przez strzałki.".to_string()];
+        inflected.matched_lines = vec!["Półki na rampie mieszczą przesyłki.".to_string()];
         let mut partial = inflected.clone();
         partial.label = "lexical_tantivy:partial".to_string();
-        partial.matched_lines = vec!["Górne taby są widoczne.".to_string()];
+        partial.matched_lines = vec!["Półki stoją przy rampie.".to_string()];
 
-        let inflected_score = semantic_quality_score("routing strzałek taby", &inflected);
-        let partial_score = semantic_quality_score("routing strzałek taby", &partial);
+        let inflected_score = semantic_quality_score("routing przesyłek półki", &inflected);
+        let partial_score = semantic_quality_score("routing przesyłek półki", &partial);
 
         assert!(
             inflected_score > partial_score,
@@ -5619,8 +5617,8 @@ mod tests {
             {
                 let mut clean = fuzzy(80, "conversations", "2026-07-22", None);
                 clean.matched_lines = vec![
-                    "Operator asked about routing strzałek taby.".to_string(),
-                    "Answer: T3-A-2b in leaf-tools.".to_string(),
+                    "Operator asked about routing przesyłek półki.".to_string(),
+                    "Answer: D7-S-5c in depot-tools.".to_string(),
                 ];
                 clean.label = "signal".to_string();
                 clean
@@ -5629,7 +5627,7 @@ mod tests {
         for result in &mut results {
             sanitize_lexical_preview_lines(result);
         }
-        apply_lexical_quality_prior("routing strzałek taby", &mut results);
+        apply_lexical_quality_prior("routing przesyłek półki", &mut results);
         results.sort_by_key(|b| std::cmp::Reverse(b.score));
         assert_eq!(
             results[0].label,
