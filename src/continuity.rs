@@ -3531,7 +3531,7 @@ mod tests {
             summary: summary.to_string(),
             context: None,
             evidence: Vec::new(),
-            project: "div0-space/andrzej-dad".to_string(),
+            project: "example/orchard".to_string(),
             agent: "agy".to_string(),
             date: "2026-11-08".to_string(),
             timestamp: Some(ts.to_string()),
@@ -3561,7 +3561,7 @@ mod tests {
             source_errors: 0,
             dropped_task_events: 0,
             window_end: "2026-11-08T10:00:00Z".to_string(),
-            project_label: "div0-space/andrzej-dad".to_string(),
+            project_label: "example/orchard".to_string(),
             hours: 24,
             live_sessions: 1,
             records: vec![make_record(
@@ -3607,7 +3607,7 @@ mod tests {
         assert!(
             first
                 .content
-                .contains("# CONTINUITY HANDOFF · div0-space/andrzej-dad · 24h")
+                .contains("# CONTINUITY HANDOFF · example/orchard · 24h")
         );
         assert!(
             first
@@ -3656,7 +3656,7 @@ mod tests {
         assert!(
             third
                 .content
-                .contains("# CONTINUITY SUMMARY · div0-space/andrzej-dad · 24h")
+                .contains("# CONTINUITY SUMMARY · example/orchard · 24h")
         );
         assert!(
             third
