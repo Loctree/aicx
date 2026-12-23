@@ -199,16 +199,59 @@ pub(crate) const DASHBOARD_SERVER_SCRIPT: &str = r#"
     if (el) el.style.display = 'flex';
     if (tok) { tok.value = ''; setTimeout(function() { tok.focus(); }, 0); }
   };
+  const waitForBrowser = async () => {
+    const waiting = document.createElement('div');
+    waiting.className = 'aicx-auth-overlay';
+    waiting.textContent = 'Opening AICX in your browser…';
+    waiting.style.display = 'flex';
+    document.body.appendChild(waiting);
+    const timeout = AbortSignal.timeout(10000);
+    try {
+      while (!timeout.aborted) {
+        await new Promise(resolve => setTimeout(resolve, 500));
+        const check = await fetch('/api/auth/session', {
+          credentials: 'same-origin', cache: 'no-store', signal: timeout
+        });
+        if (check.ok) return true;
+      }
+    } catch { /* Fall back to the form. */ }
+    finally { waiting.remove(); }
+    return false;
+  };
+  let localRecovery = null;
   const apiFetch = (url, opts) => {
     opts = Object.assign({}, opts || {}, { credentials: 'same-origin' });
-    return fetch(url, opts).then(function(r) {
-      if (r.status === 401) {
-        showLogin('Session expired or not signed in. Paste a valid token and try again.');
-        const err = new Error('unauthorized');
-        err.status = 401;
-        throw err;
+    return fetch(url, opts).then(async function(r) {
+      if (r.status !== 401) return r;
+      if (!localRecovery) {
+        localRecovery = fetch('/api/auth/local', {
+          mode: 'same-origin', credentials: 'same-origin', cache: 'no-store'
+        }).then(async response => {
+          // A tab left open on localhost cannot see the listener IP's cookie.
+          // Only a local hand-off response may move it to the sign-in page.
+          if ((response.status === 202 || response.status === 503) &&
+              globalThis.location?.hostname === 'localhost') {
+            location.replace('/auth');
+            return;
+          }
+          if (response.status === 202) {
+            return await waitForBrowser() ? null : 'No sign-in reached this browser within 10 seconds. Paste a token.';
+          }
+          if (response.status === 503) return 'No desktop browser could be opened. Sign in with a token.';
+          return response.ok ? null : 'Remote or proxied access or a missing local token requires token sign-in.';
+        }).catch(() => 'Could not reach the local sign-in service. Try again.')
+          .finally(() => { localRecovery = null; });
       }
-      return r;
+      const reason = await localRecovery;
+      if (reason === undefined) return r; // Navigating to the listener.
+      if (!reason) {
+        const retry = await fetch(url, opts);
+        if (retry.status !== 401) return retry;
+      }
+      showLogin(reason || 'The browser did not accept the sign-in cookie. Allow cookies and try again.');
+      const err = new Error('unauthorized');
+      err.status = 401;
+      throw err;
     });
   };
 

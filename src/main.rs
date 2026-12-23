@@ -9311,28 +9311,15 @@ fn run_dashboard_server(args: DashboardServerRunArgs) -> Result<()> {
         allow_no_origin: args.allow_no_origin,
     };
 
-    // Loopback only: `login_url` mints a single-use 30 s `/auth/exchange?code=`
-    // handoff so the master Bearer token never appears in process `argv`,
-    // shell history, or browser storage.
-    if !args.no_open && host.is_loopback() {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        let url = dashboard_server::login_url(host, args.port, &config.auth);
-        #[cfg(target_os = "macos")]
-        {
-            let _ = std::process::Command::new("open").arg(&url).spawn();
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
-        }
-    }
-
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("Failed to create tokio runtime for dashboard server")?;
 
-    runtime.block_on(dashboard_server::run_dashboard_server(config))
+    runtime.block_on(dashboard_server::run_dashboard_server_with_browser(
+        config,
+        !args.no_open,
+    ))
 }
 
 struct DashboardServerBackgroundArgs<'a> {

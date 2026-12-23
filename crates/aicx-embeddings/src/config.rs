@@ -716,8 +716,8 @@ mod tests {
         fs::write(
             bootstrap_home.join("config.toml"),
             format!(
-                "[storage]\nhome = \"{}\"\n\n[embedder]\nbackend = \"cloud\"\n",
-                relocated.display()
+                "[storage]\nhome = {}\n\n[embedder]\nbackend = \"cloud\"\n",
+                toml::Value::String(relocated.display().to_string())
             ),
         )
         .unwrap();
@@ -750,7 +750,10 @@ mod tests {
         fs::create_dir_all(&bootstrap_home).unwrap();
         fs::write(
             bootstrap_home.join("config.toml"),
-            format!("[storage]\nhome = \"{}\"\n", relocated.display()),
+            format!(
+                "[storage]\nhome = {}\n",
+                toml::Value::String(relocated.display().to_string())
+            ),
         )
         .unwrap();
 
