@@ -262,7 +262,7 @@ fn parse_operator_markdown_document(
         .as_deref()
         .and_then(|cwd| normalize_operator_frontmatter_cwd(home, cwd))
         .or_else(|| resolve_operator_cwd_hint(home, &document.path, project_hint.as_deref()));
-    // Date precedence (oś 5): explicit operator frontmatter date > the export's
+    // Date precedence: explicit operator frontmatter date > the export's
     // own "Created" header (real conversation start) > file mtime (download time).
     let base_timestamp = frontmatter
         .date

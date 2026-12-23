@@ -656,7 +656,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
 
-        // T1: interrupted right after metadata, before any payload.
+        // Interrupted right after metadata, before any payload.
         let staging = root.join(format!(
             ".{CANONICAL_PROJECTION_DIRNAME}.stage-{DEAD_PID}-1"
         ));
@@ -667,7 +667,7 @@ mod tests {
         )
         .unwrap();
 
-        // T2: interrupted after payload complete, before promotion.
+        // Interrupted after payload complete, before promotion.
         let complete = root.join(format!(
             ".{CANONICAL_PROJECTION_DIRNAME}.stage-{DEAD_PID}-2"
         ));
@@ -680,7 +680,7 @@ mod tests {
         )
         .unwrap();
 
-        // T0 (legacy / metadata lost): a stage without any lease.
+        // Missing metadata: a stage without any lease.
         let corrupt = root.join(format!(
             ".{CANONICAL_PROJECTION_DIRNAME}.stage-{DEAD_PID}-3"
         ));

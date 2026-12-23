@@ -3,11 +3,11 @@
 #![cfg(feature = "app")]
 
 //! Frozen projection contract between the typed parser model and the stable
-//! `FrameKind` retrieval vocabulary (C7 model-backed output layer).
+//! `FrameKind` retrieval vocabulary (model-backed output layer).
 //!
 //! Conversation/report rendering and the store pipeline consume these
 //! mappings; changing any string or arm here is a breaking contract change
-//! and must be classified through the C0A normative matrix first.
+//! and must be classified through the normative matrix first.
 
 use aicx::output::{
     conversation_messages_from_model, frame_kind_for_turn, role_str_for_turn,

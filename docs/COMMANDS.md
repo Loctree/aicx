@@ -14,33 +14,29 @@ aicx <command> --help
 ## Daily path
 
 ```bash
-# Bounded daily admission; also repairs cwd-guessed identities from git origin.
+# After the initial index, refresh recent catalog entries.
 aicx catalog refresh
 
 # Incrementally parse changed sources and publish CURRENT.
 aicx index
 
-# Search CURRENT. Lexical + recency is the default.
+# Search the published index. Available vectors are used automatically.
 aicx search 'database migration'
 aicx search -p example/orchard 'harvest report'
 
-# Opt into dense mmap re-ranking only when needed.
+# Request semantic search explicitly after building a semantic index.
 aicx search --deep 'harvest report'
 ```
 
-`aicx index --cache-extracts` additionally caches one readable conversation
-file per session under `~/.aicx/extracts/`. Without that flag, source logs and
-the published index remain the content owners.
+`aicx index` saves readable extracts and a reuse ledger. On the next run
+it can skip parsing sessions whose content, scope and privacy checks still
+match. Keep the original logs to rebuild the index.
 
-During indexing, agent logs may continue to grow. Sources that change while
-being read or prepared for publication are reported as `deferred` and omitted
-from that generation; stable sessions can still publish. Deferred sources have
-no successful parse receipt and are retried by the next `aicx index`. A partial
-generation remains stale rather than claiming that the entire live corpus is
-current. Completed dense passage checkpoints remain reusable on retry. If
-another source changes while a generation is being built, admission retries
-with that source deferred, up to three attempts without repeating parsing or
-embedding. If no stable signal sources remain, CURRENT is preserved.
+An active session may change during indexing. AICX reports it as `deferred`
+and retries it on the next run. When a previous extract is still eligible,
+the index can carry that version forward. Otherwise the session is omitted
+from the new generation. Stable sessions can still publish. Check
+`aicx index status` for pending work.
 
 Changes to the catalog, checkout privacy rules, or repository scope layout
 still refuse publication and preserve the previous CURRENT. Repeated late
@@ -155,7 +151,7 @@ selector on retrieval commands retains its single-day semantics.
 | Surface | Purpose |
 |---|---|
 | `~/.aicx/catalog/sessions.jsonl` | Session identity, project, agent, date, cwd, source path, title, machine, source fingerprint, and subagent provenance (`session_kind`) |
-| `~/.aicx/extracts/` | Optional whole-session readable extract cache |
+| `~/.aicx/extracts/` | Whole-session readable extract cache |
 | `~/.aicx/indexed/_all/hybrid/CURRENT` | Pointer to the published global search generation |
 | live agent source roots | Canonical session content |
 
@@ -166,7 +162,7 @@ No command in the current ingestion or indexing path writes per-frame cards.
 ```bash
 aicx wizard
 aicx wizard --view search
-aicx wizard --view search --query 'problemy dziwne' -p /seedbook -a claude
+aicx wizard --view search --query 'harvest report' -p example/orchard -a claude
 ```
 
 Screens: `1` sessions · `2` doctor · `3` intents · `4` refresh · `5` search.
@@ -186,7 +182,7 @@ JSON surfaces for plugins:
 aicx search --json '<query>'
 aicx sessions list --json
 aicx sessions list --cwd --json
-aicx sessions list -p /aicx --json
+aicx sessions list -p /orchard --json
 aicx sessions show --json <session-id>
 # aliases also work: sessions list --format json
 ```
@@ -363,14 +359,14 @@ mutate the substrate: the same session under `--user-only` and under
 `--result full` is one parse, two views.
 
 ```bash
-aicx extract codex --session <id> --conversation                 # razor: human + assistant-final + `$ cmd [N lines, sha256:…]`
+aicx extract codex --session <id> --conversation                  # user and assistant messages with `$ cmd [N lines, sha256:…]`
 aicx extract codex --session <id> --conversation --dialog        # + delayed human speech (echo-bus / queue) with seals
 aicx extract codex --session <id> --conversation --result head=5 # first 5 lines of each retained shell result
 aicx extract codex --session <id> --conversation --result full   # whole retained result bodies
 aicx extract codex --session <id> --lineage                      # walk session_meta.forked_from_id parents (unbounded)
 aicx extract codex --session <id> --lineage=1                    # at most one parent
 aicx extract claude --session <id> --brief                       # distilled handoff brief: outcome → decisions → gates → open questions, per segment
-aicx search "watermark" --kind decision -p Loctree/aicx          # card.v3 axis: only sessions that distilled a decision candidate
+aicx search "irrigation" --kind decision -p example/orchard      # sessions with a decision candidate
 aicx extract codex --session <id> --kind human,echo_seal         # frame kinds only
 aicx extract codex --session <id> --kind inter_agent             # inter-agent lane (never rendered as assistant)
 aicx extract codex --session <id> -H 6 --conversation            # window on the view (0 = unbounded, the default)
@@ -378,7 +374,7 @@ aicx extract codex --session <id> -H 6 --conversation            # window on the
 
 | Flag | View |
 |---|---|
-| (none) | Razor: `human` + `assistant_final` + `shell_action` stubs. Cardinality, seals, `$ cmd [N lines, sha256:…]`. |
+| (none) | `human` + `assistant_final` + `shell_action` stubs. Cardinality, seals, `$ cmd [N lines, sha256:…]`. |
 | `--dialog` | Delayed human speech (`echo_seal`: echo-bus / `queue-operation`) as speech, with its seal timestamp. |
 | `--result none\|head=N\|full` | Retained shell result body. `none` is the stub (default); the hash names the same body `full` prints. |
 | `--lineage[=N]` | Lineage **graph**: parents from the provider's declared pointers (Codex `forked_from_id`, `parent_thread_id`) resolved through the session catalog — meta, never filenames. Emits `lineage[d]: <agent> <thread> <- <parent> via declared_fork\|parent_thread\|shared_prefix` lines plus one line per compaction epoch; parents are parsed once each through the same view and laid under the child **without doubling inherited history** (shared records once, tagged `inherited_from`; the parent's own continuation tagged `parent_only`). Needs `--session`. |
@@ -498,7 +494,7 @@ letter case ignored), a Unix spelling byte for byte; a UNC root is the whole
 Unix root), so `..` never climbs out of the share; a path rooted without a
 drive (`\repo`, or `/repo` when the turn's cwd has a drive) sits on the drive
 of the turn's cwd, and a
-drive-relative one (`D:fleet`) joins the turn's cwd only on that same drive —
+drive-relative one (`D:orchard`) joins the turn's cwd only on that same drive —
 on any other drive it is unreadable evidence. Identity is
 canonical (one checkout reached two ways is one repo) and existence-checked (a
 deleted subdirectory does not inherit its ancestor's `.git`); a relative
@@ -555,8 +551,8 @@ subdirectory the session ran in, and its descendants belong to it: a vanished
 `vendor/orchard-bus/src` is inside the declared `vendor/orchard-bus`. The boundary
 is a path component, so `vendor/orchard-bus-old` is an ordinary directory. Under
 a Windows root a declaration is matched the way containment compares paths,
-ignoring letter case and separator, so a vanished `C:\Repo\vendor\fleet` is
-the declared `Vendor/Fleet`.
+ignoring letter case and separator, so a vanished `C:\Repo\vendor\orchard` is
+the declared `Vendor/Orchard`.
 
 A cataloged row with a project but no cwd gives membership nothing to prove
 itself against, which is not the same as proving it: when its frames name a
@@ -626,9 +622,8 @@ not card-mill files.
 
 ```bash
 aicx index --dry-run
-aicx index                    # lexical CURRENT only (default, every machine)
+aicx index                    # refresh the index, preserving its embedding configuration
 aicx index --semantic         # opt-in dense mmap (owner workstation)
-aicx index --cache-extracts
 aicx index --full-rescan
 aicx index status             # lexical_status + dense_status planes
 ```
@@ -637,7 +632,7 @@ Persistent indexing always owns the global `_all` generation. `-p` on
 `aicx index` limits dry-run inspection only; `aicx search -p` filters the
 global catalog metadata.
 
-**Planes (feature, not bug):**
+### Published index contents
 
 | Command | What it publishes |
 |---|---|
@@ -749,7 +744,8 @@ Search hits render through the same `ProjectionSpec` as extract: `-p`,
 hit collapses to `$ cmd [N lines, sha256:…]` by default). `--lineage[=N]` is
 accepted for grammar parity and reported as not applied — hits are chunks,
 the parent walk lives on `extract`. `--kind` on search stays a document class
-(`conversations` | `plans` | `reports` | `other`); frame kinds go through
+(`conversations`, `plans`, `reports`, `other`) or a decision filter
+(`decision`). Frame kinds go through
 `--frame-kind` (`user_msg`→`human`, `agent_reply`→`assistant_final`,
 `internal_thought`→`inject`, `tool_call`→`shell_action`).
 
@@ -794,11 +790,11 @@ The wizard's Refresh screen runs `catalog refresh` followed by incremental
 
 ## Legacy archive and migration
 
-`aicx store` is removed. The command, card writers, canonical-projection
-writer, and card-mill environment switch do not exist.
+`store` is an alias for `catalog`. For example, `aicx store status` checks
+the session catalog. The alias does not write legacy cards.
 
 Read-only legacy archive and doctor/quarantine surfaces remain so operators can
-inspect or recover old `~/.aicx/store/` corpses. `aicx migrate` and
+inspect or recover files under `~/.aicx/store/`. `aicx migrate` and
 `aicx migrate --cards-v2` are recovery tools for those existing artifacts;
 they are not part of the live catalog/extract/index path.
 
@@ -832,7 +828,7 @@ the exact JSON envelope.
 UTC window `[now - 96h, now]`. The session may have started before that window.
 Unknown utterance time is withheld and counted; touching a source file does not
 supply conversation time. Reproduce a historical window with
-`--until 2026-10-03T04:47:00Z --no-refresh`. `continuity write` accepts the same
+`--until 2025-01-01T12:00:00Z --no-refresh`. `continuity write` accepts the same
 `--until`; MCP `aicx_continuity` accepts the optional RFC3339 `until` parameter.
 `-H 0` selects recorded history through the window end and retains undated
 claims as explicitly unknown-time candidates.
@@ -864,5 +860,5 @@ For a metadata-only developer trace (no conversation payloads):
 
 ```bash
 cargo run --example continuity_trace -- "$HOME/.aicx" /orchard \
-  2026-10-03T04:47:00Z FULL_SESSION_ID
+  2025-01-01T12:00:00Z FULL_SESSION_ID
 ```

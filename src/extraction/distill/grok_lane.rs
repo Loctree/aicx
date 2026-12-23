@@ -4,7 +4,7 @@
 //! Gates are read from tool_calls / tool results, never from reasoning.
 //! `encrypted_content` is opaque and never copied into the distillate.
 //! When `summary.json` was consumed, it is the LaneOutcome *source* and is
-//! marked via a `kind = "summary_json"` decision candidate (W0
+//! marked via a `kind = "summary_json"` decision candidate because
 //! [`LaneOutcome`] has no provenance field.
 
 use super::{
@@ -783,7 +783,7 @@ mod tests {
                 3,
                 TurnRole::Assistant,
                 TurnKind::AgentReply,
-                "Using a second workstream for seedbook; not averaging outcomes.",
+                "The seedbook guide lists beans in the appendix.",
                 "assistant",
                 "chat_history.jsonl",
                 None,

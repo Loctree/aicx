@@ -108,9 +108,8 @@ pub fn semantic_segments(entries: &[TimelineEntry]) -> Vec<SemanticSegment> {
 /// Same as [`semantic_segments`] but emits per-session cumulative
 /// entry-processed counts to `progress`, so callers can pin a
 /// `Heartbeat` floor to real work done (rather than ticking blind).
-/// Pass-4 follow-up: the segment phase moved AHEAD of dedup, so for
-/// large corpora the progress bar needs a real denominator to stay
-/// honest.
+/// Segmentation precedes deduplication, so the progress denominator must
+/// include duplicate entries.
 pub fn semantic_segments_with_progress(
     entries: &[TimelineEntry],
     progress: impl FnMut(usize),
@@ -753,7 +752,7 @@ mod tests {
     fn repo_signal_segmentation_splits_one_session_across_multiple_repositories() {
         // Multi-repo split must come from a source-of-truth signal (cwd
         // switch between two real git repos), NOT from text URL mentions
-        // in chunks. Pre-round-2 a session that merely *mentioned* repo B
+        // in chunks. Previously, a session that merely *mentioned* repo B
         // mid-conversation would split into a second non-assertable
         // segment with B's URL as identity; that smear is gone.
         let root = mk_tmp_dir("multi-repo-cwd-switch");
@@ -980,7 +979,7 @@ mod tests {
 
     #[test]
     fn fallback_routes_invalid_remote_owner_to_local_bucket() {
-        // After round-2, text URLs no longer feed segment identity, so this
+        // Text URLs no longer feed segment identity, so this
         // test exercises the lower-level `resolve_bucket` API instead. The
         // malformed-owner → `local/<repo>` rule still belongs to the parser
         // (anything routing through `infer_repo_identity_from_remote_like`
@@ -1489,7 +1488,7 @@ mod tests {
 
     #[test]
     fn semantic_segment_does_not_split_on_text_url_mention() {
-        // Round-2 regression: a session whose cwd points at vetcoders/Olive
+        // A session whose cwd points at vetcoders/Olive
         // (Primary identity, real .git on disk) and whose middle chunk simply
         // mentions a different repo URL must stay as ONE segment with the
         // owner-correct identity. Pre-fix this split into two segments

@@ -419,7 +419,7 @@ fn source_append_without_catalog_rebuild_still_indexes_token() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// Audit P1-01/02 (PR #86): scope verdicts read the repository layout on this
+/// (PR #86): scope verdicts read the repository layout on this
 /// host, which no source byte, catalog row or privacy rule records. The
 /// generation short-circuit answered `unchanged` without ever reaching the
 /// per-session layout gate, and that gate hashed only the cwds left after
@@ -529,8 +529,7 @@ fn folded_polish_queries_converge_cli() {
         );
         let matches = payload["items"][0]["matches"].clone();
         assert!(
-            matches.to_string().contains("zółte AI")
-                && matches.to_string().contains("masztaluminiowy"),
+            matches.to_string().contains("łuki QR") && matches.to_string().contains("półkanarożna"),
             "{query:?} must preserve the original fixture passage: {payload}"
         );
         if let Some(expected) = &accepted_match {

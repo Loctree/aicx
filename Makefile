@@ -151,14 +151,14 @@ git-hooks:
 
 hooks-test:
 	@bash ./tools/git-hooks/commit-msg-selftest.sh
+	@sh ./tools/git-hooks/selftest.sh
+	@python3 -B tools/git-hooks/test_fixture_privacy.py
 
 precheck:
 	cargo check --locked -p aicx --all-targets
 	cargo check --locked -p aicx-embeddings
 
-# TB differential oracle (distill contract W0/W1): frozen tbflow packages
-# diffed field-by-field against the aicx-parsed model. Part of `make test`
-# via --all-targets; standalone target for the dispatch/CI gate line.
+# Compare the parsed model with reference packages field by field.
 .PHONY: oracle-diff
 oracle-diff:
 	cargo test --locked -p aicx --test tb_oracle_harness
@@ -202,10 +202,8 @@ test-native-live:
 	cargo test --locked -p aicx-embeddings --features gguf
 	AICX_REQUIRE_NATIVE_MODEL=1 cargo test --locked -p aicx --features native-embedder --test native_embedder -- --nocapture
 
-# End-to-end pipeline test against operator's canonical ~/.aicx/config.toml.
-# Fail-fast when preconditions missing (no config, empty corpus, embedder
-# unreachable) per operator doctrine — distinct from a CI test that
-# silently skips on missing infra.
+# Live pipeline tests require a configured corpus and reachable embedder.
+# Missing infrastructure is an error here, even when CI can skip the test.
 test-e2e:
 	cargo test --locked -p aicx --features e2e-aicx --test e2e_pipeline -- --nocapture
 	cargo test --locked -p aicx --features e2e-aicx --test e2e_context_pack_ingest -- --nocapture

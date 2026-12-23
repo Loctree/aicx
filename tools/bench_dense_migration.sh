@@ -159,7 +159,7 @@ def write_legacy_index(path: Path) -> None:
         "model_id": "bench-deterministic",
         "model_profile": "benchmark",
         "dimension": dim,
-        "generated_at": "2026-07-22T00:00:00Z",
+        "generated_at": "2020-01-01T00:00:00Z",
         "entry_count": rows,
     }
     with path.open("w", encoding="utf-8") as fh:

@@ -1,4 +1,4 @@
-//! Grok adapter implementation for the deterministic parser kernel (C2G).
+//! Grok adapter implementation for the deterministic parser kernel.
 //!
 //! Implements Grok session layouts (summary.json + chat_history.jsonl primarily,
 //! plus support for events/hunk variants) as first-class adapter on the frozen
@@ -8,7 +8,7 @@
 //! - Separate from Codex; re-derives Grok-specific shapes from historical
 //!   the historical Grok chat-history shape plus summary and tool extensions.
 //! - Produces deterministic SessionModel with stable evidence ids, coverage,
-//!   ParseStatus per C0A contract.
+//!   ParseStatus per normative contract.
 //!
 //! Receipts: every consumed/skipped decision and metadata extraction is
 //! explicitly classified; tool records, title, cwd, model, timestamps are

@@ -675,16 +675,8 @@ fn store_cli_codex_emits_repo_and_non_repo_canonical_roots() {
         "repo-sess",
         Some(&repo_root),
         &[
-            (
-                "user",
-                now - 120,
-                "Please inspect the repo-centric store seam.",
-            ),
-            (
-                "assistant",
-                now - 110,
-                "Reviewing the runtime store truth now.",
-            ),
+            ("user", now - 120, "Count the boxes on the green shelf."),
+            ("assistant", now - 110, "The shelf holds five boxes."),
         ],
     );
     write_codex_history(
@@ -692,16 +684,8 @@ fn store_cli_codex_emits_repo_and_non_repo_canonical_roots() {
         "nonrepo-sess",
         None,
         &[
-            (
-                "user",
-                now - 100,
-                "Draft a migration plan before we know the repo.",
-            ),
-            (
-                "assistant",
-                now - 90,
-                "Working without repository identity for now.",
-            ),
+            ("user", now - 100, "Draft a plan for a second shelf."),
+            ("assistant", now - 90, "A spare shelf fits beside the door."),
         ],
     );
 
@@ -1297,7 +1281,7 @@ fn session_batch_returns_exit_three_when_every_session_is_quarantined() {
 
 #[test]
 fn conversations_batch_all_skipped_exits_three_like_other_batches() {
-    // O4 (transplant P3-01): three divergent all-skipped paths — the
+    // Three divergent all-skipped paths — the
     // conversations batch used a generic bail (exit 1) while extraction
     // and store batches exit 3. One contract: all-skipped → exit 3.
     let root = unique_test_dir("conversations-all-skipped");

@@ -5,9 +5,8 @@ that keep `PATH` from resolving older `aicx` or `aicx-mcp` binaries.
 
 ## Channel Precedence
 
-Install channels are **not** co-equal. On any external / end-user machine the
-order is **prebuilt-first**; building from source with `cargo` is the last
-resort — never a default, never a silent fallback:
+Use a prebuilt package or a release archive. The source options are for
+contributors with the required development toolchain.
 
 1. **npm** — `npm install -g @loctree/aicx` (prebuilt platform packages)
 2. **Release download (curl)** — `AICX_INSTALL_MODE=release bash install.sh`
@@ -18,20 +17,13 @@ resort — never a default, never a silent fallback:
 4. _developer only_ — **Local source** / `make install-bin` → `cargo install`
 5. _developer only_ — **git** — `AICX_INSTALL_MODE=git`
 
-**Contract:** a stranger's machine must never be required to have a Rust
-toolchain, `protoc`, or spare build disk to run aicx. The two end-user channels
-(1, 2) are prebuilt-only with no automatic source-build fallback. npm platform
-tgz files carry both binaries and define zero lifecycle scripts; source release
-assets are checksum- and signature-verified before `npm pack`. `install.sh`
-release mode exits before reaching any `cargo` branch. Source build is reachable
-only through the explicit developer modes above.
+The npm platform packages contain both binaries. They run no install
+scripts. The release installer verifies the archive checksum before
+extraction. Neither requires Cargo.
 
-**Known sharp edge:** `install.sh` `auto` mode resolves to **local** (source
-build) when a `Cargo.toml` is adjacent — i.e. run from inside a clone. A bare
-standalone `install.sh` with no checkout resolves to `release`, so strangers are
-safe, but a repo cloner running `bash install.sh` gets a compile rather than a
-prebuilt bundle. Pass `AICX_INSTALL_MODE=release` explicitly in any non-dev
-automation to stay on the prebuilt path.
+When `install.sh` runs next to a checkout's `Cargo.toml`, automatic mode can
+select a local build. Use `AICX_INSTALL_MODE=release` in automation that
+requires prebuilt binaries.
 
 ## Install Surface
 
@@ -51,8 +43,8 @@ make install-bin
 npm @loctree/aicx
   -> npm global bin shim for aicx
   -> npm global bin shim for aicx-mcp
-  -> node_modules/@loctree/aicx-<platform>/aicx
-  -> node_modules/@loctree/aicx-<platform>/aicx-mcp
+  -> node_modules/@loctree/aicx-<platform>/bin/aicx
+  -> node_modules/@loctree/aicx-<platform>/bin/aicx-mcp
 ```
 
 ## Background dashboard and MCP
@@ -162,23 +154,17 @@ the daemon (and keep stdio clients) with `AICX_SKIP_MCP_SERVICE=1`.
 
 ## Index Maintenance on non-macOS
 
-The default MCP lifecycle is reader-only on every platform: the long-lived HTTP
-server owns no periodic refresh. `tools/install-reindex-schedule.sh` provisions
-the separate maintenance owner on macOS only and exits successfully elsewhere.
-A systemd unit or hand-written wrapper upgrading from a build whose default
-lifecycle embedded the writer must add its own maintenance step — for example a
-systemd timer or cron job running `aicx catalog rebuild && aicx index` — or
-explicitly opt back in with `--experimental-auto-refresh`; otherwise the catalog
-and index go silently stale. A packaged cross-platform maintenance owner is a
-planned follow-up, not part of this change.
+The default HTTP service reads the index. On macOS,
+`tools/install-reindex-schedule.sh` installs a LaunchAgent that runs
+`aicx maintain --scheduled`. On other platforms, schedule the same
+command with your system's scheduler or run `aicx maintain` manually.
 
 ## MCP Runtime Drift
 
-The CLI and MCP server are shipped as one versioned pair. Any long-running MCP
-service, launchd unit, systemd unit, or hand-written wrapper must point at the
-same installed `aicx-mcp` that the installer verifies on `PATH`. A copied
-service-local binary can keep answering MCP health checks while running older
-search behavior.
+The CLI and MCP server ship as a versioned pair. A service running
+`aicx serve` should use the current CLI. A standalone MCP client should
+point at the matching `aicx-mcp`. An older copy can still pass a health
+check while returning different search results.
 
 `aicx doctor` reports this drift class directly: the `binary_pair` check
 compares the running CLI against the `aicx-mcp` resolved on `PATH`, `aicx_home`
@@ -194,7 +180,7 @@ aicx-mcp --version
 aicx-mcp --help | grep -- "--host"
 aicx doctor --format json   # inspect binary_pair / aicx_home / http_auth_token
 aicx index status --json
-aicx search "operator decision" --json --limit 1
+aicx search "harvest report" --json --limit 1
 ```
 
 For streamable HTTP MCP, also call `aicx_index_status` and `aicx_search` through

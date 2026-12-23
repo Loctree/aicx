@@ -1,4 +1,4 @@
-//! Junie adapter implementation for the deterministic parser kernel (C5).
+//! Junie adapter implementation for the deterministic parser kernel.
 //!
 //! This adapter consumes only the explicit [`SourceHandle`] artifacts supplied by
 //! the caller. Directory/session discovery stays outside the frozen parser

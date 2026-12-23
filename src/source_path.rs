@@ -21,7 +21,7 @@
 //! - `~/.x9bus/agent-bridge/buses` (x9bus bus ledgers)
 //! - `~/.x9bus/transcriptions` (x9bus dictated takes)
 //! - `~/.codescribe/agent-bridge/buses` and `~/.codescribe/transcriptions`
-//!   (the same, recorded before the 2026-11-12 rename to x9bus)
+//!   (the same, recorded before the rename to x9bus)
 //! - the active AICX home (`$AICX_HOME` / `~/.aicx`)
 //!
 //! Unit tests register their tempfile roots explicitly via [`SourceAllowlist::from_roots`]

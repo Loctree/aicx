@@ -150,7 +150,7 @@ fn conversations_dry_run_emits_json_on_stdout() {
 fn conversations_dry_run_preserves_human_summary_on_stderr() {
     // Back-compat: the styled banner must still appear on stderr so
     // operators reading the terminal see the same human surface they
-    // had before D1. The flat `sessions_discovered=N` lines on stderr
+    // previously exposed. The flat `sessions_discovered=N` lines on stderr
     // are intentionally not pinned anymore — that contract has shifted
     // to the JSON channel.
     let bin = ensure_aicx_binary_exists();

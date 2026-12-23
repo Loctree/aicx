@@ -3,9 +3,8 @@
 #![cfg(feature = "app")]
 
 //! Integration test for `doctor --prune-empty-bodies --apply` quarantine
-//! pathway. Closes audit gap H-1 (P2): the production
-//! `apply_empty_body_quarantine` path had no dedicated integration test
-//! verifying the rename-not-delete contract from outside the crate.
+//! pathway. Verify from outside the crate that the command moves files
+//! into quarantine instead of deleting them.
 //!
 //! Contract under test:
 //! - empty-body chunk + sidecar are moved (renamed) into the recoverable
@@ -628,7 +627,7 @@ fn doctor_store_reconciliation_composes_identity_apply_with_stage_quarantine() {
 }
 
 /// dry-run path: `aicx doctor --prune-empty-bodies`
-/// (no `--apply`) renders a reviewable bash script. Before D1 the script
+/// (no `--apply`) renders a reviewable bash script. Previously the script
 /// rendering also crashed on `non-repository-contexts` candidates because
 /// the same prefix check was used. Verify the script renders cleanly and
 /// references the non-repo chunk path.

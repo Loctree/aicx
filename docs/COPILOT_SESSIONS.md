@@ -43,7 +43,7 @@ aicx extract copilot --session <session-id> --brief
 aicx extract all --provider copilot --conversation
 aicx conversations --agent copilot --hours 0 --out-dir ./conversations
 aicx intents --agent copilot --hours 0 --emit json
-aicx index --cache-extracts
+aicx index
 aicx search 'past decision' --agent copilot --hours 0 --json
 ```
 
@@ -58,7 +58,7 @@ passed: an explicit exit verdict or recognized test output is required.
 The lexical index includes conversational signal and filters tool, internal,
 and lifecycle noise. Appending to a session updates that session's content on
 the next incremental index/extract pass, including events with equal
-timestamps. `--cache-extracts` is optional; sources remain the content owner.
+timestamps. Indexing caches extracts and retains the original logs as the source.
 
 ## Event coverage
 

@@ -107,12 +107,7 @@ profile = "base"
 #   Ollama local:     http://localhost:11434/v1/embeddings
 #   Local LM Studio:  http://localhost:1234/v1/embeddings
 #
-# Local provider caveat: Ollama measured ~38s first-call coldstart
-# from idle on 2026-05-06, then warm calls are much faster. Local
-# providers are excellent for batched `aicx index` workflows where
-# startup amortizes over many chunks. For one-shot CLI search, remote
-# cloud providers usually feel faster. Run `aicx warmup` after idle to
-# pre-load local daemons before an interactive search session.
+# Local model startup can delay the first request. Batches share that cost.
 url = "https://api.openai.com/v1/embeddings"
 
 # Model identifier as accepted by the provider:

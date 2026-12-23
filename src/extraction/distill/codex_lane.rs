@@ -1,7 +1,7 @@
 //! Codex lane distiller.
 //!
 //! Projects a parsed Codex rollout ([`SessionModel`]) into per-segment
-//! [`SegmentDistillate`]s under the W0 contract (`docs/DISTILL_CONTRACT.md`).
+//! [`SegmentDistillate`]s under the contract (`docs/DISTILL_CONTRACT.md`).
 //! Lane-specific rules, all read from the substrate, never re-guessed:
 //!
 //! * `<user_shell_command>` envelopes arrive as `ToolCall` turns whose
@@ -87,7 +87,7 @@ impl AgentLaneDistiller for CodexLane {
                     aborted = true;
                 }
                 // InternalThought (reasoning / encrypted_reasoning) is
-                // deliberately not read: never a handoff signal (C0A).
+                // deliberately not read: never a handoff signal.
                 _ => {}
             }
         }

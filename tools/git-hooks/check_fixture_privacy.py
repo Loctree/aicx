@@ -9,30 +9,13 @@ import sys
 import unicodedata
 from urllib.parse import unquote
 
-# Exact author/contact examples and mailbox routing rules, never whole files.
-AUTHOR_LINES = {
-    "CONTRIBUTING.md": {
-        "42c57f887578c6cca74c3b895719897ad133a3b00bf70865b2affda41dcd8132",
-    },
-    "tools/git-hooks/commit-msg": {
-        "d89e140313acea0b8f03f14995969e12ba7d8ac22036cfb5bf34782dcafadbda",
-        "9b06263d4e97f1b82dfa087361dc3db0be66ae6d201f225a6088080b445f7c9e",
-        "e69653e7241f934eaeac9f29e24e5fa637b9ba7bfad4b5ff6e757e38c970c257",
-        "5bb167dfa749c7bb9c92f87a30af24f4fc73f0065b9c3b2cf6b3f9fb8dbe2db4",
-        "69f064b407a96efe07ab0fb4f7da705be994c55b63079143a97115064a19b972",
-        "e5fd203a42dbd94a9cca64174f2a2a58db71761d636296c6e1b6cd4c014628a0",
-    },
-    "tools/git-hooks/prepare-commit-msg": {
-        "e69653e7241f934eaeac9f29e24e5fa637b9ba7bfad4b5ff6e757e38c970c257",
-        "c118f2c381657b80c0f4d2d8386eb7001fd437de9f53eeb1baef5f83998a27d8",
-        "75675eefdc9ec4013a117b460106f13080cff2a4d3688b9bd5462169c9178f36",
-    },
-    "tools/git-hooks/commit-msg-selftest.sh": {
-        "e08edc5006c99444329e2b250c819a6e913cea04701743f61465ee68594207fa",
-        "48ab3f417e0cf31f718a098fbed34de2f3812c21c241a1b7ca5b99113a895a4e",
-        "5ed220ae65d42d784999d4db62cea966ea775f481971056291bdf7efbf0a2710",
-        "f2681ffc02262a64073369b3ac4fffbe28819eca2679743a137af8b1f56ce8b9",
-    },
+# Protocol version values affect parser provenance. Only the exact existing
+# declarations are allowed to contain historical labels.
+PROTOCOL_LINES = {
+    "crates/aicx-parser/src/adapters/gemini.rs":
+        "0a0ff1e1f389ca8181dc4a32794a667ef87f7cf8ab4e2fc5e7bb9af78943fdeb",
+    "crates/aicx-parser/src/adapters/grok.rs":
+        "35086248adadcdde3305d54306bde7142374e45d2a2c053a815003011a74e81c",
 }
 
 # SHA-256 of case-folded names and repository slugs. Keep the vocabulary
@@ -64,10 +47,43 @@ RESTRICTED = {
     "71c3c19a0452f77bc2cc961ae1f494d7a3545384db934f7b79608420b8a28547",
     "50bd8b3ee477858f05f1309c7491cc5593bdb1cb8123e09f99d278ed62bd9a4a",
     "9fe4669f06595c22ae4951fea0e795fc7d8fad8d6272ba709c284e9c66245a7e",
+    "5743b09c3effde11a07b5629f4b326cfc999baf76212a809d4bf614de245283b",
+    "ffdd080824484d50506b407ca0a01c373a36f390e0621c2b715ae55dce73c6ce",
+    "5b09f7003e23d36b1cce61d229d515be9faa6847ff93b3f53b46b6876f096b8a",
+    "5bef68aced474a928545c406b25252d62f7708ad7f52c73ece2d6e8d6360d591",
+    "2096f2aaecd7cf952c31d894a6fc7e724ebae62ff440ade5534c2c41c4ce24e7",
 }
 HOME = re.compile(r"/(?:users|home)/([^/ \t\r\n\"'<>:?#!`,;)]+)")
 UUID = re.compile(r"\b[a-f0-9]{8}-([a-f0-9]{4})-[47][a-f0-9]{3}-[89ab][a-f0-9]{3}-([a-f0-9]{12})\b")
 WORDS = re.compile(r"[^\W_]+(?:-[^\W_]+)*")
+
+
+# Match normalized word triples from known queries, independent of punctuation.
+PHRASES = {
+    "4e85c6f56dde69c5c78246fb1a670807bc86b5ddeae91a2730c727074ac57c37",
+    "3efbad6fe9e33fdd4ef1cd77b7ea5dc3a64e1aede3a36d9d7d5e1dc9d4d16c62",
+    "70f16a441adc95de3753739ac0ad3eceebd78dcd0163b6431d1c4a49009047dd",
+    "37a7f8df906911ff13cfb6d5cee851af6484c2d8ce1486e4a780970297b0a1d1",
+    "450db31922d0dd2f514fb3736fef7f52faa17d32df84b939e6eadd94c6209e47",
+    "48e4da199eaf8f61869d0235c23609f010979f83aeac6ccfc1371ad7c898bb72",
+    "ee6c2f0ae8219c966c8a98fcdc19face4a836e8ca9fe23910c4c99fdbbecf5c0",
+    "91d434852ca6a252a06fdbd9fdcfbca898d21dda2927e861348d1e733642891d",
+    "495e5aacc4f2ccc029a3608fb93b58d1084b78db105815a187bf456d664e84cc",
+    "4f7aadaaf0863f5b3df2e66333bd6be6f4b8af5d2e58d6892da278267483382e",
+    "2f865281f8bca151442cfb8aa0d4eca29d07a68937272cf302c57928f122fa05",
+}
+IP = re.compile(r"(?<![\d.])100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}(?!\d)")
+IP_OCTETS = re.compile(r"\b100(?:u8)?,\s*(6[4-9]|[7-9]\d|1[01]\d|12[0-7]),\s*(\d{1,3}),\s*(\d{1,3})\b")
+RUN = re.compile(r"\b[a-z]{2,12}-\d{6}-(\d{6})-(\d{5})\b")
+INTERNAL = re.compile(
+    r"\b(?:w\d+-[tr]?\d+|[a-z]-p\d+-\d+|round [iv]+ / oś|lanes? [1-5](?:[-–][1-5])?\b|"
+    r"(?:pre-|post-)[a-z]-\d+\b|(?:[dg]-\d+|e\.\d+):\s|area e\.\d+\b|aud-\d+\b|"
+    r"pre-[bc][1-7]\b|c\d+x\s+(?:owns|rewires|convergence)|c\d+h\s+(?:intake|compact-recall)|"
+    r"l\d{2}\s*\([bcd]\)|audit item \d+ / |[abcdf]-?\d+:\s+(?:the|bug|disabled|re-apply)\b|"
+    r"fleet\s+cuts?|embarg[o]\b|live\s+case\b|signed:\s*(?:claude|codex|gemini)\b|"
+    r"(?:operator|founder) decision 20\d\d-|thr[o]ne\b|plan [a-z]+(?:-[a-z]+)+-v\d+\b)"
+    r"|(?:^|/)\.vibecrafted/embarg[o]\.toml|(?:^|/)\.aicx/aicx-problems\.md"
+)
 
 
 @functools.lru_cache(maxsize=16384)
@@ -81,12 +97,26 @@ def flagged(line):
     normalized = re.sub(r"[/\\]+", "/", normalized)
     if any(m[1] != "user" for m in HOME.finditer(normalized)):
         return True
+    if INTERNAL.search(normalized):
+        return True
+    if any(m[0] != "100.64.0.1" for m in IP.finditer(normalized)):
+        return True
+    if any(m.groups() not in {("64", "0", "1"), ("64", "0", "0"), ("127", "255", "255")}
+           for m in IP_OCTETS.finditer(normalized)):
+        return True
+    if any(not (m[1].startswith("0000") and m[2].startswith("0000"))
+           for m in RUN.finditer(normalized)):
+        return True
     # Synthetic UUIDs use a zero second group or a low-entropy fixture tail.
     if any(m[1] != "0000" and len(set(m[2])) > 6 for m in UUID.finditer(normalized)):
         return True
     if re.search(r"__[a-f0-9]{8}__20\d\d-\d\d-\d\d__[a-f0-9]{8}", normalized):
         return True
-    for word in WORDS.findall(normalized):
+    words = WORDS.findall(normalized)
+    if any(digest(" ".join(triple)) in PHRASES
+           for triple in zip(words, words[1:], words[2:])):
+        return True
+    for word in words:
         parts = word.split("-")
         for i in range(len(parts)):
             for n in range(1, min(3, len(parts) - i) + 1):
@@ -96,9 +126,12 @@ def flagged(line):
 
 
 def check(path, data):
+    if flagged(path):
+        print(f"{path}:1")
+        return True
     bad = False
     for number, line in enumerate(data.decode(errors="replace").split("\n"), 1):
-        if flagged(line) and digest(line) not in AUTHOR_LINES.get(path, ()):
+        if flagged(line) and digest(line) != PROTOCOL_LINES.get(path):
             print(f"{path}:{number}")
             bad = True
     return bad

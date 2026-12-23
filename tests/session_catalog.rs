@@ -753,12 +753,7 @@ fn hot_window_scan_probes_only_fresh_candidates() {
 
 #[test]
 fn gemini_catalog_admits_only_conversations_under_chats() {
-    // Real `~/.gemini/tmp/<project>/` layout, measured 2026-09-10: 365 of 397
-    // JSON files were conversations under `chats/` (top-level `session-*.json`
-    // and resumed `chats/<uuid>/<id>.json`); the other 32 were `logs.json`,
-    // checkpoints, extraction state and formatted context living next to
-    // `chats/`. None of those 32 is a session, and every one of them used to
-    // reach the adapter only to be refused as `unknown_payload_type`.
+    // Accept top-level and resumed conversations, excluding sibling metadata.
     let root = TestRoot::new("gemini-chats-only");
     let session = |id: &str| {
         format!(

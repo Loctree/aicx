@@ -1,14 +1,11 @@
 // Vibecrafted with AI Agents by Vetcoders (c)2024-2026 LibraxisAI
 //! Pure-Rust brute-force `DenseIndex` adapter.
 //!
-//! This is the Linux-musl-safe fallback dense leg from research synthesis
-//! §6 and §8: zero C dependencies, cross-platform clean, ~50 LOC of hot
-//! cosine math that we can verify by inspection. It scales well to ~500k
-//! 4096-d vectors on a single host before P95 latency becomes the gate
-//! (see synthesis §C.1 open question).
+//! A portable fallback for targets such as Linux musl. The adapter scores
+//! every matching vector, so query time grows with the filtered corpus.
 //!
 //! Persistence is split from the trait surface. The adapter is in-memory
-//! during `build`/`insert`/`query`; the orchestration layer (track D / H)
+//! during `build`/`insert`/`query`; the orchestration layer
 //! decides when to call [`BruteForceAdapter::persist_ndjson`] and
 //! [`BruteForceAdapter::load_ndjson`]. This keeps trait semantics pure and
 //! lets the brute-force adapter compose into other write protocols later.
@@ -62,7 +59,7 @@ const BRUTE_FORCE_SCHEMA_VERSION: &str = "1.0";
 
 /// Canonical `Manifest::dense_kind` value emitted by this adapter.
 ///
-/// Re-exported at the crate root so manifest orchestration (track D) can
+/// Re-exported at the crate root so manifest orchestration can
 /// reference it without taking a string dependency on the adapter module.
 pub const BRUTE_FORCE_KIND: &str = "brute_force_ndjson";
 
@@ -140,10 +137,7 @@ impl BruteForceAdapter {
     /// Fails fast on dim mismatch between header and stored embeddings,
     /// and propagates the same `corrupt_count` / threshold policy as
     /// `vector_index::scan_index_entries` (corrupt-row count surfaced,
-    /// no silent swallow). For the brute-force adapter we apply the
-    /// policy here directly because there is no upstream orchestrator
-    /// in tests; the production path will route through the manifest
-    /// (track D) and may relax this to warn-only.
+    /// no silent swallow). Apply the threshold here even for direct callers.
     pub fn load_ndjson(&mut self, path: &Path) -> Result<LoadStats> {
         let file = open_validated(path)
             .with_context(|| format!("open brute-force index: {}", path.display()))?;
@@ -307,8 +301,7 @@ impl DenseIndex for BruteForceAdapter {
         }
         // Filter pre-pass: apply `filters` BEFORE scoring so we do not
         // spend cosine math on rows that the orchestrator will discard
-        // anyway. This is the discipline from research §C.5 (filter
-        // pre-pass over post-filter on top-K) baked into the leg.
+        // anyway. Filtering after top-K could also hide eligible results.
         let mut scored: Vec<(f32, &DenseEntry)> = self
             .entries
             .iter()

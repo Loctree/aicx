@@ -1,4 +1,4 @@
-//! Claude adapter differential + contract suite (C3).
+//! Claude adapter differential + contract suite.
 //!
 //! Compile the adapter behind a local copy of the adapter trait to test
 //! its behavior independently of shared dispatch.
@@ -153,7 +153,7 @@ fn status(model: &SessionModel) -> ParseStatus {
 }
 
 // ---------------------------------------------------------------------------
-// Differential oracle envelope (donor golden, frozen by C0)
+// Differential oracle envelope (reference golden)
 // ---------------------------------------------------------------------------
 
 fn envelope_from(parse: &ValidatedParse, agent: &str) -> serde_json::Value {
@@ -348,7 +348,7 @@ fn claude_rich_session_models_blocks_tools_usage_segments() {
 
     // A Bash tool_use surfaces its verbatim `input.command` as the turn
     // body — the shell-action projection renders it as `$ cargo test [...]`.
-    // An empty body here regresses every extract to `$ ` (2026-09-17 hak).
+    // An empty body here regresses every extract to `$ `.
     assert_eq!(model.turns[3].text, "cargo test");
 
     // Tool pair correlated by tool_use id, result resolves the tool name.
@@ -440,7 +440,7 @@ fn claude_rich_session_models_blocks_tools_usage_segments() {
 }
 
 // ---------------------------------------------------------------------------
-// Status truth table on native inputs (C0A §3.3)
+// Status truth table on native inputs (parser contract §3.3)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -1299,7 +1299,7 @@ fn claude_tag_mentioned_inside_prose_stays_operator_speech() {
 }
 
 #[test]
-fn claude_direct_user_text_is_human_direct_through_the_throne() {
+fn claude_direct_user_text_is_human_direct_through_the_classifier() {
     use aicx_parser::engine::{
         AgentKind, FrameClass, HumanChannel, TransportFrame, TransportKind, TransportPayload,
         TransportRole, classify,

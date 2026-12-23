@@ -1323,7 +1323,7 @@ fn build_self_echo_patterns(extra: &[String]) -> Vec<String> {
 
 /// Process-cached lowercase pattern list. Hardcoded patterns plus
 /// `[extraction].extra_self_echo_patterns` from `~/.aicx/config.toml`
-/// are loaded on the first call to [`is_self_echo`].
+///. Initialised on first call to [`is_self_echo`].
 static SELF_ECHO_PATTERNS_CACHE: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
 /// Returns the active self-echo pattern list, lower-cased for
@@ -1462,14 +1462,14 @@ mod echo_tests {
     #[test]
     fn test_search_call_is_echo() {
         assert!(is_self_echo(
-            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aicx_search","arguments":{"query":"deploy olivecare"}}}"#
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aicx_search","arguments":{"query":"deploy depot"}}}"#
         ));
     }
 
     #[test]
     fn test_api_call_is_echo() {
         assert!(is_self_echo(
-            r#"curl -s "http://127.0.0.1:8033/api/search/fuzzy?q=deploy+olivecare&limit=3""#
+            r#"curl -s "http://127.0.0.1:8033/api/search/fuzzy?q=deploy+depot&limit=3""#
         ));
     }
 

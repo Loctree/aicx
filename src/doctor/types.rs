@@ -11,7 +11,7 @@ use crate::oracle::OracleReadiness;
 pub struct DoctorOptions {
     /// Rebuild the steer index from the canonical store if it is corrupted
     /// or schema-incompatible. Wired to CLI flag `--rebuild-steer-index`
-    /// (legacy alias: `--fix`, deprecated 2026-05-25). Does NOT address
+    /// (deprecated alias: `--fix`). Does NOT address
     /// sidecar coverage, index consistency, or empty-body chunks — those
     /// have dedicated flags.
     pub rebuild_steer_index: bool,

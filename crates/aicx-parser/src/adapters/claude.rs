@@ -20,10 +20,10 @@
 //!   kernel keeps full turn text (previews are projection-layer, and literal
 //!   operator content is never dropped by the parser).
 //! - Donor consumes Cowork/desktop `rate_limit_event`/`result` rows; the
-//!   frozen C0A taxonomy does not declare them for the session adapter, so
+//!   frozen normative taxonomy does not declare them for the session adapter, so
 //!   they terminate as skipped(unknown_payload_type) with a typed warning.
 //! - Donor does not model usage; `message.usage` becomes typed `UsageEvent`s
-//!   with delta semantics per the C0A §4 normative extension.
+//!   with delta semantics per the parser contract §4 normative extension.
 //! - Donor drops `queue-operation` bodies; the kernel keeps the record's
 //!   `metadata_record` consumption AND hands `enqueue` text to the frame classifier as a
 //!   `queue_operation` frame (classified `EchoSeal{channel: Queue}`, sealed
@@ -665,15 +665,9 @@ fn walk_content_block(
                         analysis,
                     );
                 }
-                // Signature-only block: since 2026-07 the harness writes
-                // `{"type":"thinking","thinking":"","signature":"..."}` — the
-                // reasoning text never reaches the JSONL, only its signature.
-                // (Live evidence 2026-07-31: 400 of 400 thinking blocks in one
-                // session were empty.) A known block with no body is consumed
-                // silently, exactly like an empty text block in
-                // `emit_text_turn`; treating it as an unknown payload made
-                // `unsupported_visible_event` fire on every reasoning session,
-                // which drained the flag of meaning.
+                // A signature-only block contains no visible reasoning. Consume
+                // it as an empty text block so the unsupported-event flag stays
+                // reserved for payloads the parser cannot interpret.
                 Some(_) => {}
                 None => {
                     analysis.unsupported_visible_event = true;
@@ -706,7 +700,7 @@ fn walk_content_block(
             // shell-action projection render `$ cmd [N lines, sha256:…]`
             // instead of an empty `$ `. Other tools keep an empty body —
             // a synthesized summary would be heuristic, and heuristics
-            // never enter the kernel (C0A §1.1).
+            // never enter the kernel (parser contract §1.1).
             //
             // The same command makes the turn the agent's shell action: a
             // `tool_use` block is the agent's own invocation, so the frame classifier
@@ -1759,7 +1753,7 @@ fn tool_result_text(content: Option<&Value>) -> String {
             let mut text = parts.join("\n\n").trim().to_owned();
             if !non_text_kinds.is_empty() {
                 // Recognized non-text result blocks stay visible via a
-                // descriptive sentinel (donor FIX F2), never silently dropped.
+                // descriptive sentinel, never silently dropped.
                 let note = format!(
                     "[tool_result non-text content: {}]",
                     non_text_kinds.join(", ")

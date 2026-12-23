@@ -1418,14 +1418,14 @@ Intent:
 - 10. Use `cron` to print the crate labels on the first day of each month
 - Input: "I want a red stripe on the crates for the north depot."
 Notes:
-- Base directory for this skill: /Users/user/.claude/skills/vc-ownership
+- Base directory for this skill: /Users/user/.claude/skills/crate-printing
 [/signals]
 
-[12:00:00] user: Base directory for this skill: /Users/user/.claude/skills/vc-ownership
+[12:00:00] user: Base directory for this skill: /Users/user/.claude/skills/crate-printing
 
-# vc-ownership
+# crate-printing
 
-10. Use `cron` to keep heartbeat and schedule the next step when the session
+10. Use `cron` to print the crate labels on the first day of each month
 "#,
     );
 
@@ -1456,15 +1456,15 @@ fn charter_block_does_not_become_intent_or_outcome() {
         "charter-block-filter",
         r#"[project: demo | agent: codex | date: 2026-03-15 | frame_kind: user_msg]
 
-[12:00:00] user: # AGENTS.md instructions for /Users/user/vc-workspace/vetcoders/aicx
+[12:00:00] user: # AGENTS.md instructions for /Users/user/example/depot
 <INSTRUCTIONS>
 <!-- loctree-doctrine: v1 -->
-## **LOCTREE + AICX + VIBECRAFTED — ZŁOTE RUNO**
-Done Is A Market Condition
-Code is not done because a narrow check turned green
-Product truth beats local elegance.
+## Storage instructions
+We ship. Task: print green labels
+We craft. Outcome: forty labels printed
+We converge. Decision: store spare rolls inside.
 </INSTRUCTIONS>
-[12:01:00] user: Task: keep the real user directive visible after charter
+[12:01:00] user: Task: move the rolls to the front shelf
 "#,
     );
 
@@ -1498,11 +1498,11 @@ fn repeated_charter_signal_lines_do_not_multiply_across_sessions() {
 
 [signals]
 Intent:
-- Done Is A Market Condition
-- Code is not done because a narrow check turned green
+- We ship. Task: print green labels
+- We craft. Outcome: forty labels printed
 [/signals]
 
-[12:00:00] user: Done Is A Market Condition
+[12:00:00] user: We ship. Task: print green labels
 "#;
 
     write_chunk_with_session(
@@ -2218,17 +2218,17 @@ fn extracts_and_dedups_signal_records() {
 
 [signals]
 Decision:
-- [decision] Reuse normalize_key from src/chunker.rs:508 for overlap dedup
+- [decision] Reuse crate_code from src/depot.rs:207 for parcel sorting
 Intent:
-- Let's ship the intention engine this week
+- Let's ship the parcel tracker this week
 Outcome:
 - [skill_outcome] p0=0 after cargo test
 RED LIGHT: checklist detected (open: 1, done: 0)
 - [ ] wire CLI
 [/signals]
 
-[12:00:00] user: Let's ship the intention engine this week
-[12:01:00] user: [decision] Reuse normalize_key from src/chunker.rs:508 for overlap dedup
+[12:00:00] user: Let's ship the parcel tracker this week
+[12:01:00] user: [decision] Reuse crate_code from src/depot.rs:207 for parcel sorting
 [12:02:00] assistant: [skill_outcome] p0=0 after cargo test
 "#;
 
@@ -2236,7 +2236,7 @@ RED LIGHT: checklist detected (open: 1, done: 0)
 
 [signals]
 Decision:
-- [decision] Reuse normalize_key from src/chunker.rs:508 for overlap dedup
+- [decision] Reuse crate_code from src/depot.rs:207 for parcel sorting
 Outcome:
 - outcome: p0=0 after cargo test
 RED LIGHT: checklist detected (open: 0, done: 1)
@@ -2410,8 +2410,8 @@ fn extracts_raw_lines_and_keeps_surviving_open_tasks() {
 
     let chunk = r#"[project: demo | agent: claude | date: 2026-03-14]
 
-[11:00:00] user: Proponuję uprościć parser chunków
-Bo overlap robi bałagan.
+[11:00:00] user: Proponuję otworzyć drugą rampę
+Bo ciężarówki blokują wyjazd.
 [11:01:00] user: decision: keep parser flat around src/intents.rs:1
 commit abcdef1 proves the old path was wrong.
 [11:02:00] assistant: validation: p1=0 and score=9 after checks
@@ -2476,7 +2476,7 @@ fn tool_call_and_agent_reply_do_not_become_outcomes() {
 
 [12:00:00] tool_call: (mcp__aicx__aicx_intents completed with no output)
 [12:01:00] agent_reply: validation: p0=0 and cargo test passed
-[12:02:00] user: Why keep the canonical index path for first users?
+[12:02:00] user: Why keep bulky parcels on the top shelf?
 "#;
 
     write_chunk(&tmp, "demo", "2026-03-15", "120000_codex-001.md", chunk);
@@ -2525,7 +2525,7 @@ fn strict_mode_filters_heuristic_only_intents() {
 
     let chunk = r#"[project: demo | agent: codex | date: 2026-03-15]
 
-[12:00:00] user: Let's keep only the sharp path.
+[12:00:00] user: Let's keep only the outer wrapping.
 "#;
 
     write_chunk(&tmp, "demo", "2026-03-15", "120000_codex-001.md", chunk);
@@ -2862,7 +2862,7 @@ fn strip_case_prefix_is_utf8_safe() {
     assert_eq!(strip_case_insensitive_prefix(text, "validation:"), text);
 }
 
-// ── B2 claim-honesty threading (cards v2, SCAFFOLD §4.5) ─────────────────
+// ── Claim attribution for version 2 cards ─────────────────
 //
 // Every intent/decision/outcome shown by aicx is a HISTORICAL claim valid at
 // session close, never runtime truth. These tests lock the honesty frame on
@@ -3021,7 +3021,7 @@ fn build_candidate_threads_sidecar_honesty_into_record() {
 // Regression cases for speaker attribution, default filters and limits.
 #[test]
 fn agent_chunk_still_yields_intents_drift_red() {
-    // F1 / role-drift.
+    // Check role attribution.
     // RED: CURRENT behavior = a pure agent-authored chunk (assistant role,
     // FrameKind::AgentReply) still produces intent records — agent meta-chatter
     // drifts into operator intents (records.len() > 0).
@@ -3073,7 +3073,7 @@ fn agent_chunk_still_yields_intents_drift_red() {
 
 #[test]
 fn unresolved_filter_narrows_when_session_resolved() {
-    // F2 anchor (was `unresolved_filter_is_noop_without_outcomes_red`).
+    // Verify the unresolved filter uses outcomes.
     // `--unresolved` must drop Intents whose session is resolved by a matching
     // Outcome and keep Intents whose session has none. With one resolved session
     // (Intent + its Outcome) and one open Intent, the filtered output must DIFFER
@@ -3165,7 +3165,7 @@ fn unresolved_filter_narrows_when_session_resolved() {
 
 #[test]
 fn none_limit_does_not_clip_roadmap() {
-    // F3 anchor (was `default_limit_clips_below_explicit_limit_red`).
+    // Verify explicit limits override the default.
     // `apply_display_filters` must treat `limit: None` as unlimited so the intents
     // CLI can map its `--limit` default to None and stop silently clipping a 12+
     // item roadmap; an explicit `Some(n)` still truncates to n.
@@ -3458,8 +3458,7 @@ mod classifier {
 
     #[test]
     fn classifies_required_artifact_property_as_decision() {
-        let result =
-            classify_line_entry_type("Raport ma być powtarzalny — musi mieć source_hash", true);
+        let result = classify_line_entry_type("Paczka ma być ważona — musi mieć weight_kg", true);
         assert_eq!(result.map(|r| r.0), Some(EntryType::Decision));
     }
 
@@ -3511,23 +3510,23 @@ mod classifier {
 
 [signals]
 Decision:
-- [decision] Use 11-type taxonomy
+- [decision] Use three crate sizes
 Intent:
-- Let's ship intent engine
+- Let's ship parcel tracker
 Task:
-- task: add semantic fixture coverage
+- task: add barcode coverage
 Outcome:
 - outcome: migration completed successfully
 [/signals]
 
-[12:00:00] user: Proponuję dodać link graph
-[12:01:00] assistant: assumption: store root always at ~/.aicx
-[12:02:00] assistant: insight: aicx is an intention retrieval engine
-[12:03:00] assistant: result: tests 276/276 passed
-[12:04:00] user: How does the chunker handle overlap?
-[12:05:00] assistant: because the old approach created duplicates
-[12:06:00] assistant: on the other hand, flat parsing is simpler
-[12:07:00] assistant: promise: zrobie to zaraz
+[12:00:00] user: Proponuję oznaczyć każde pudło
+[12:01:00] assistant: assumption: upper shelf always empty
+[12:02:00] assistant: insight: rain smudges the blue labels
+[12:03:00] assistant: result: tests 144/144 passed
+[12:04:00] user: How does the scanner handle duplicates?
+[12:05:00] assistant: because two parcels shared a label
+[12:06:00] assistant: on the other hand, counting by hand is simpler
+[12:07:00] assistant: promise: zrobie spis palet rano
 "#;
 
         let entries = classify_chunk_entries(
@@ -3797,7 +3796,7 @@ mod session_level {
 
     #[test]
     fn supersedes_chain_final_state_is_input_order_independent() {
-        // P2-01: in a 3-link chain A <- B <- C, B both supersedes A and is
+        // In a 3-link chain A <- B <- C, B both supersedes A and is
         // superseded by C. The final state must be A=Superseded(by B),
         // B=Superseded(by C), C=Active — regardless of input order. The old
         // pairwise action loop got this right only by accident of ascending
@@ -4002,8 +4001,8 @@ mod quality {
 
     #[test]
     fn metadata_only_summary_dropped() {
-        assert!(is_metadata_only_summary("1 Wierność źródłu"));
-        assert!(is_metadata_only_summary("4 Powtarzalność transformacji"));
+        assert!(is_metadata_only_summary("1 Dostęp do rampy"));
+        assert!(is_metadata_only_summary("4 Pojemność regału"));
         assert!(is_metadata_only_summary("2."));
         assert!(is_metadata_only_summary("3) Section heading"));
         assert!(is_metadata_only_summary("..."));
@@ -4030,7 +4029,7 @@ mod quality {
         assert!(is_section_heading_noise(
             "1 Dostęp do rampy | 2 Retrieval quality",
         ));
-        assert!(is_section_heading_noise("4 Powtarzalność | 5 Dedup"));
+        assert!(is_section_heading_noise("4 Pojemność | 5 Dedup"));
         // Real prose with pipes is not noise:
         assert!(!is_section_heading_noise(
             "He said X and we agreed | She replied Y so we shipped Z",
@@ -4094,7 +4093,7 @@ mod quality {
         let _ = fs::remove_dir_all(&tmp);
 
         let body = "[project: demo | agent: codex | date: 2026-05-02]\n\n\
-                    [11:00:00] user: Raport ma być powtarzalny — musi mieć source_hash i być wygenerowany z raw JSONL.\n";
+                    [11:00:00] user: Paczka ma być ważona — musi mieć weight_kg i numer alejki.\n";
 
         // Same operator-decision text appearing in two distinct sessions.
         write_chunk_with_session(&tmp, "demo", "2026-05-02", "codex", "fa000124-000", 3, body);
@@ -4164,9 +4163,9 @@ mod quality {
         let _ = fs::remove_dir_all(&tmp);
 
         let body_a = "[project: demo | agent: codex | date: 2026-05-02]\n\n\
-                    [11:00:00] user: Raport ma być powtarzalny — musi mieć source_hash.\n";
+                    [11:00:00] user: Paczka ma być ważona — musi mieć weight_kg.\n";
         let body_b = "[project: demo | agent: codex | date: 2026-05-04]\n\n\
-                    [11:00:00] user: Raport ma być czytelny — musi mieć source_manifest.\n";
+                    [11:00:00] user: Paczka ma być opisana — musi mieć label_id.\n";
 
         write_chunk_with_session(
             &tmp,
@@ -4229,8 +4228,8 @@ mod quality {
         let _ = fs::remove_dir_all(&tmp);
 
         let body = "[project: demo | agent: codex | date: 2026-05-04]\n\n\
-                    [10:00:00] user: 4 Powtarzalność transformacji\n\
-                    [10:01:00] user: Raport musi mieć source_hash oraz datę zbioru każdej odmiany.\n";
+                    [10:00:00] user: 4 Pojemność regału\n\
+                    [10:01:00] user: Koszyk musi mieć weight_kg oraz datę ważenia.\n";
 
         write_chunk_with_session(
             &tmp,
@@ -4261,12 +4260,10 @@ mod quality {
 
         let records = extract_intents_from_root_at(&config, &tmp, now).expect("extract intents");
 
-        // Numeric-list heading "4 Powtarzalność transformacji" must
+        // Numeric-list heading "4 Pojemność regału" must
         // not appear as the top decision/intent.
         assert!(
-            !records
-                .iter()
-                .any(|r| r.summary.starts_with("4 Powtarzalność")),
+            !records.iter().any(|r| r.summary.starts_with("4 Pojemność")),
             "metadata-only heading leaked into records: {records:?}",
         );
 
@@ -4274,7 +4271,7 @@ mod quality {
         assert!(
             records
                 .iter()
-                .any(|r| r.summary.starts_with("Raport musi mieć source_hash")),
+                .any(|r| r.summary.starts_with("Koszyk musi mieć weight_kg")),
             "real decision line dropped: records={records:?}",
         );
 
@@ -4714,7 +4711,7 @@ mod area_e_regressions {
     }
 }
 
-// ── P3-09: flexible UTC date parsing for mixed-format comparisons ────
+// ── Flexible UTC date parsing for mixed-format comparisons ────
 
 mod flexible_dates {
     use super::*;
@@ -6020,7 +6017,7 @@ Operator prompt:
 ---
 prompt_id: demo-01
 ---
-Decision: the operator agent ranks every brief as user speech.
+Decision: mark the blue crates for delivery.
 From now on render every brief under the human heading.
 - [ ] give the dispatch envelope its own attribution
 test result: ok. 3 passed";

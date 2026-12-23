@@ -1,28 +1,7 @@
 #!/usr/bin/env bash
-# Vibecrafted commit-msg hook.
-#
-# Enforces the agent/runtime commit standard.
-#
-# After the editor (and on `git commit -m`, where prepare-commit-msg already
-# ran), this hook runs the sibling generator so an interactive commit still
-# receives trailers. Validation then reads only the text above Git's scissors
-# line — the part cleanup keeps. A trailer parked under the verbose diff
-# must not satisfy the check and then disappear from the object.
-#
-#   [codex/interactive] chore: Polish Makefile help output formatting
-#
-#   Refactors the help target to use structured printf output.
-#
-#   Authored-By: codex <agents@vetcoders.io>
-#   session_id: fa000001-0000-7000-8000-000000000001
-#   time: 2026-06-04T14:08:27-06:00
-#   runtime: iterm2
-#   session_pid: 35432        (optional)
-#
-# Humans keep a human address. `[jan/manual]` may use
-# `Authored-By: jan <void@div0.space>`. Agents stay on
-# `agents@vetcoders.io`. The example body below is not a required
-# sentence — do not paste it into a real commit.
+# Validate the part of the message Git keeps. Interactive commits may have
+# an empty subject when prepare-commit-msg runs, so run it again after editing.
+# Local Git configuration selects the author email and optional session fields.
 
 set -euo pipefail
 
@@ -238,21 +217,10 @@ if printf '%s\n' "$kept" | grep -Eiq '(^Co-Authored-By:|noreply@|@anthropic\.com
     failures+=("vendor footers are forbidden; use Authored-By only")
 fi
 
-# Humans are not agents. The user/operator envelope is a real address,
-# not agents@vetcoders.io. Runtime `manual` or a known human subject name
-# selects that lane. Everyone else stays fail-closed on the agent mailbox.
-human_agents='jan|iga'
-human_emails='void@div0\.space|hello@vetcoders\.io'
-runtime_lane=""
-if [[ "$first_line" =~ ^\[([^]/]+)/([^]]+)\] ]]; then
-    runtime_lane="${BASH_REMATCH[2]}"
-fi
-is_human=0
-if [ -n "$agent" ] && [[ "$agent" =~ ^(${human_agents})$ ]]; then
-    is_human=1
-fi
-if [ "$runtime_lane" = "manual" ]; then
-    is_human=1
+source "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)/author.sh"
+session_trailers=""
+if [ -n "$agent" ] && [[ "$first_line" =~ ^\[([^]/]+)/([^]]+)\] ]]; then
+    configure_commit_author "$agent" "${BASH_REMATCH[2]}"
 fi
 
 # Required provenance is the footer, not a citation in the body. The
@@ -278,19 +246,12 @@ footer="$(printf '%s\n' "$kept" | awk -v comment_prefix="$comment_prefix" '
         for (i = bstart; i <= bend; i++) print lines[i]
     }
 ')"
-if [ "$is_human" -eq 1 ]; then
-    author="${agent:-maciej}"
-    if ! printf '%s\n' "$footer" | grep -Eq "^Authored-By: ${author} <(${human_emails})>$"; then
-        failures+=("missing Authored-By: ${author} <void@div0.space> (human lane; not agents@vetcoders.io)")
-    fi
-elif [ -n "$agent" ] && ! printf '%s\n' "$footer" | grep -Eq "^Authored-By: ${agent} <agents@vetcoders\\.io>$"; then
-    failures+=("missing Authored-By: ${agent} <agents@vetcoders.io>")
-elif [ -z "$agent" ] && ! printf '%s\n' "$footer" | grep -Eq '^Authored-By: [a-z][a-z0-9_-]* <agents@vetcoders\.io>$'; then
-    failures+=("missing Authored-By: <agent> <agents@vetcoders.io>")
+if [ -n "$agent" ] && ! printf '%s\n' "$footer" | grep -Fxq "Authored-By: $authored_by"; then
+    failures+=("missing Authored-By trailer for the configured author")
 fi
 
 # UUID everywhere. Junie also keeps the id AICX discovery returns:
-# YYMMDD-HHMMSS-suffix, for example 260408-214715-abcd.
+# YYMMDD-HHMMSS-suffix, for example 200101-120000-demo.
 session_ok=0
 if printf '%s\n' "$footer" | grep -Eq '^session_id: [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'; then
     session_ok=1
@@ -304,7 +265,7 @@ elif [ "$session_agent" = "gemini" ] && printf '%s\n' "$footer" | grep -Eq '^ses
 elif [ "$session_agent" = "kimi" ] && printf '%s\n' "$footer" | grep -Eq '^session_id: [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[A-Za-z0-9._+-]+$'; then
     session_ok=1
 fi
-if [ "$session_ok" -ne 1 ]; then
+if [ "$session_trailers" = true ] && [ "$session_ok" -ne 1 ]; then
     if [ "$session_agent" = "codex" ] || [ "$session_agent" = "claude" ] || [ "$session_agent" = "copilot" ] || [ "$session_agent" = "omp" ]; then
         failures+=("missing session_id: <uuid or native session id>")
     elif [ "$session_agent" = "junie" ]; then
@@ -319,7 +280,7 @@ if [ "$session_ok" -ne 1 ]; then
 fi
 
 if printf '%s\n' "$footer" | grep -Eq '^(timestamp|date): '; then
-    failures+=("timestamp:/date: are legacy; the fleet standard is time: YYYY-MM-DDTHH:MM:SS+HH:MM")
+    failures+=("timestamp:/date: are legacy. Use time: YYYY-MM-DDTHH:MM:SS+HH:MM")
 fi
 if ! printf '%s\n' "$footer" | grep -Eq '^time: [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([+-][0-9]{2}:[0-9]{2}|Z)$'; then
     failures+=("missing time: YYYY-MM-DDTHH:MM:SS+HH:MM")
@@ -333,7 +294,7 @@ if printf '%s\n' "$footer" | grep -Eq '^session_pid:' \
     failures+=("session_pid: must be a decimal process id when present")
 fi
 
-if ! printf '%s\n' "$footer" | grep -Eq '^runtime: .+'; then
+if [ "$session_trailers" = true ] && ! printf '%s\n' "$footer" | grep -Eq '^runtime: .+'; then
     failures+=("missing runtime: <runtime name>")
 fi
 
@@ -362,22 +323,11 @@ if [ "${#failures[@]}" -eq 0 ]; then
     exit 0
 fi
 
-printf 'commit-msg: invalid Vibecrafted commit message\n' >&2
+printf 'commit-msg: invalid commit message\n' >&2
 for failure in "${failures[@]}"; do
     printf '  - %s\n' "$failure" >&2
 done
-printf '\nAgent shape:\n' >&2
-printf '  [codex/interactive] chore: describe the change\n\n' >&2
-printf '  Why this commit exists.\n\n' >&2
-printf '  Authored-By: codex <agents@vetcoders.io>\n' >&2
-printf '  session_id: fa000001-0000-7000-8000-000000000001\n' >&2
-printf '  time: 2026-06-04T14:08:27-06:00\n' >&2
-printf '  runtime: iterm2\n' >&2
-printf '\nHuman shape:\n' >&2
-printf '  [jan/manual] feat: describe the change\n\n' >&2
-printf '  Why this commit exists.\n\n' >&2
-printf '  Authored-By: jan <void@div0.space>\n' >&2
-printf '  session_id: <uuid>\n' >&2
-printf '  time: YYYY-MM-DDTHH:MM:SS+HH:MM\n' >&2
-printf '  runtime: vibecrafted\n' >&2
+printf '\nExample message (the hooks add trailers):\n' >&2
+printf '  [sample/manual] feat: describe the change\n\n' >&2
+printf '  Explain the effect on users.\n' >&2
 exit 1

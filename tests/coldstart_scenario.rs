@@ -26,11 +26,11 @@ const OPERATOR_SESSION: &str = "a2db0000-1021-4052-8000-000000000005";
 /// The previous Scout, cataloged under another project: the bus take
 /// names this session as its recipient.
 const PREVIOUS_OPERATOR_SESSION: &str = "a2db0000-1020-4210-8000-000000000004";
-const ASSIGNED_TAKE: &str = "Andrzej, przydział: zapisz wyniki czterech pomiarów.";
+const ASSIGNED_TAKE: &str = "Scout, przydział: zapisz wyniki czterech pomiarów.";
 const JOHN_TAKE: &str = "John, policz jabłka w koszyku.";
 const EXPIRED_TAKE: &str = "Scout, stary przydział sprzed okna.";
 const HUMAN_TODAY: &str =
-    "Dzień dobry Andrzej. Zanim cokolwiek ruszysz, przelicz sadzonki w szklarni.";
+    "Dzień dobry Scout. Zanim cokolwiek ruszysz, przelicz sadzonki w szklarni.";
 /// Every brief carries a decision-shaped line. A brief prescribes work; this
 /// line must never surface as anyone's decision.
 const BRIEF_DECOY: &str = "BRIEF-DECOY";
@@ -416,7 +416,7 @@ impl Fixture {
         )
     }
 
-    /// Andrzej's own interactive session this morning: Jan typing.
+    /// Scout's own interactive session this morning: Jan typing.
     fn write_operator_session(&self) -> CatalogEntry {
         let repo = self.principal();
         let source = self.write_claude_session(

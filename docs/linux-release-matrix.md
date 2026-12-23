@@ -79,16 +79,14 @@ Only the tag workflow produces the public asset set and outward provenance.
 
 ## Cold-Install Gate
 
-After the GitHub Release is public, download `install.sh` from the immutable
-tag and install into a clean temporary home:
+Verify an installer from a published tag in a temporary directory.
+Replace the example tag with the release being checked.
 
 ```bash
+tag=v0.17.5
 smoke_home="$(mktemp -d)"
-curl -fsSLO https://raw.githubusercontent.com/Loctree/aicx/v0.12.3/install.sh
-HOME="$smoke_home" AICX_INSTALL_MODE=release AICX_RELEASE_TAG=v0.12.3 bash install.sh
+curl -fsSL "https://raw.githubusercontent.com/Loctree/aicx/$tag/install.sh" -o "$smoke_home/install.sh"
+HOME="$smoke_home" AICX_INSTALL_MODE=release AICX_RELEASE_TAG="$tag" bash "$smoke_home/install.sh"
 HOME="$smoke_home" "$smoke_home/.local/bin/aicx" --version
 HOME="$smoke_home" "$smoke_home/.local/bin/aicx-mcp" --version
 ```
-
-The test must run from the published URL, not `target/`, `dist/`, or an
-existing `PATH` binary.

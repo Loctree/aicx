@@ -1,15 +1,9 @@
-//! One-time explicit project-identity migration (O2, problem-log
-//! 2026-07-17 15:18 UTC).
+//! One-time explicit project-identity migration.
 //!
-//! The immutable-identity doctrine is correct: query surfaces read the
-//! persisted identity and never silently re-derive it. That same doctrine
-//! faithfully preserves a wrong historical casing — `index.json` still
-//! carries pre-rename keys like `Vetcoders/CodeScribe` while fresh
-//! derivation (`canonical_repo_label`) emits `vetcoders/codescribe`, and a
-//! case-insensitive filesystem (APFS) masks the store-directory split that
-//! WILL materialize on a case-sensitive one. The remedy class is therefore
-//! an explicit, operator-triggered, one-time migration op — never a silent
-//! re-derivation.
+//! Query commands use the stored identity, including any outdated casing.
+//! A case-insensitive filesystem can hide distinct keys that produce separate
+//! directories on a case-sensitive filesystem. Migrate those keys explicitly
+//! so querying a project never changes its stored identity.
 //!
 //! Scope:
 //! - rename persisted `index.json` project keys to the GitHub
@@ -19,7 +13,7 @@
 //!   through a temporary name for case-only renames on case-insensitive
 //!   filesystems;
 //! - historical canonical-projection cards: ANNOTATE, never rewrite —
-//!   cards are immutable provenance artifacts (doctrine 1b6f5df); the
+//!   cards are immutable provenance artifacts; the
 //!   manifest records an alias map `old -> new` and query matching is
 //!   case-insensitive, so reads keep working;
 //! - typo-twin buckets (edit distance <= 1 within one org, e.g.

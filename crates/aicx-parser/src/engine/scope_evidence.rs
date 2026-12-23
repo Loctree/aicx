@@ -3045,7 +3045,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Finding (P1-06): `.gitmodules` is git-config, not `path = x` lines. A
+    /// Finding: `.gitmodules` is git-config, not `path = x` lines. A
     /// reader that matched only a lowercase unquoted `path` let the parent
     /// absorb every submodule declared as `Path =` or with a quoted value.
     #[test]
@@ -3115,7 +3115,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Finding (P1-01/02): the index cache keyed verdicts on source bytes, so
+    /// The index cache keyed verdicts on source bytes, so
     /// a nested checkout appearing or a `.gitmodules` edit left stale verdicts
     /// servable. The layout evidence of a recorded path must move whenever a
     /// verdict about it can — including when the path is only a subdirectory
@@ -3199,7 +3199,7 @@ mod tests {
         assert!(!declares_submodule(raw, "/repo", "/repo-old/Vendor/Fleet"));
     }
 
-    /// Finding (P2-01): absoluteness was the HOST's question. A Windows
+    /// Finding: absoluteness was the HOST's question. A Windows
     /// rollout replayed on Unix (or the reverse) had its baseline called
     /// relative, so every relative workdir became unresolvable and the whole
     /// window unattributed. The recorded spelling decides now, on every host.

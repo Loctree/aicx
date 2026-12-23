@@ -158,7 +158,7 @@ Decision: naprawiamy najpierw syntax error, potem MIME.
 
     let config = ExtractionConfig {
         project_filter: vec!["leafview".to_string()],
-        // cutoff before the export's Created date (5/27): oś 5 now dates the
+        // cutoff before the export's Created date (5/27): now dates the
         // conversation to Created, not the 6/17 mtime, so a 6/1 cutoff would
         // (correctly) exclude it. This test exercises section parsing, not date
         // filtering.

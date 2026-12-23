@@ -1122,10 +1122,8 @@ pub(crate) enum Commands {
 
     /// Join catalog typed intents to the current Loctree anchor catalog.
     ///
-    /// Emits `loctree.overlay.intent.v1`. Primary feed is extract-era catalog
-    /// sessions → typed intent records (`aicx catalog rebuild`). Residual C6
-    /// `canonical-projection-v1` fixtures are a fallback only — the write mill
-    /// is **retired**. There is no palette command named "canonical ingest".
+    /// Emits `loctree.overlay.intent.v1` from catalog intents. Existing
+    /// `canonical-projection-v1` fixtures are read-only fallbacks.
     /// Recovery: `aicx catalog rebuild` then `aicx intents -p <owner/repo>`,
     /// then re-run overlay. `aicx ingest` is operator-md / loct-context-pack only.
     #[command(hide = true)]
@@ -1664,7 +1662,7 @@ pub(crate) enum Commands {
     #[command(hide = true)]
     Dashboard(#[command(flatten)] DashboardArgs),
 
-    /// Extract Vibecrafted workflow and marbles reports into a standalone HTML explorer.
+    /// Browse workflow reports in a standalone HTML explorer.
     #[command(hide = true)]
     Reports(#[command(flatten)] ReportsArgs),
 
@@ -2048,13 +2046,8 @@ pub(crate) enum Commands {
     /// Build the source-driven lexical index (default) or opt-in dense CURRENT
     /// with `--semantic`. Use `--dry-run` to preview lexical parsing only.
     ///
-    /// Default behaviour is incremental by catalog snapshot: when the catalog
-    /// is unchanged, AICX reuses CURRENT without parsing session bodies. Run
-    /// `aicx catalog rebuild` to admit new or changed source sessions; the next
-    /// index run parses that snapshot, filters tool/internal/system noise, and
-    /// atomically publishes a fresh Tantivy generation. With no `-p`, this is
-    /// the `_all` index used by both global search and project-scoped
-    /// `search -p` queries. Dense vectors require `--semantic` on an owner host.
+    /// Indexing refreshes the session catalog and reuses unchanged entries.
+    /// Global and project-filtered searches share the published index.
     #[command(display_order = 14)]
     Index {
         #[command(subcommand)]

@@ -360,7 +360,7 @@ pub struct UsageEvent {
 /// Claude `session_id` names a saved conversation (a fork copies the prefix
 /// and mints a new id), a Codex `session_id` names the tree root while
 /// `thread.id` names the branch and `parent_thread_id` a sub-agent thread.
-/// Flattening these into one string was the W2 hole this type closes.
+/// Flattening these into one string was the hole this type closes.
 ///
 /// Fields the rollout did not carry are `None` and listed in `unobserved`
 /// — an absent field is bookkept, never defaulted to a guess.

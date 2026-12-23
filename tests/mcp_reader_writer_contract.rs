@@ -69,7 +69,7 @@ fn default_service_installers_start_reader_only() {
         );
         assert!(
             !installer.contains("--no-require-auth"),
-            "{name} installer must enforce mandatory Bearer auth (D2)"
+            "{name} installer must enforce mandatory Bearer auth"
         );
     }
 }

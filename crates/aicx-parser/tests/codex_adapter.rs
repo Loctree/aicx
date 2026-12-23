@@ -1,4 +1,4 @@
-//! Codex adapter differential and adversarial contract suite (C2).
+//! Codex adapter differential and adversarial contract suite.
 //!
 //! The test mirrors the adapter boundary to exercise parsing independently
 //! of shared dispatch.
@@ -918,10 +918,8 @@ fn codex_compaction_replay_is_hash_deduplicated_and_not_speech() {
     );
 }
 
-/// Agent exec / shell tool calls are the agent's shell actions (aicx-problems
-/// 2026-10-13: `--kind shell_action` returned only the operator's
-/// `<user_shell_command>` envelopes, none of the agent's runs). The output
-/// record is joined into the call's class by `call_id`, in any order.
+/// Classify both agent tool calls and user shell commands. Join results
+/// by `call_id` independently of delivery order.
 #[test]
 fn codex_agent_shell_calls_are_agent_shell_actions_with_output_joined() {
     use aicx_parser::engine::{FrameClass, ShellExecutor};

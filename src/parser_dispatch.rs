@@ -118,11 +118,8 @@ pub enum ParseRefusal {
 impl ParseRefusal {
     /// Is this source simply *not a conversation of this provider*?
     ///
-    /// Zero consumption alone does not prove it. Measured on a real gemini
-    /// tree (2026-09-10): a 281 MB `chats/session-*.json` holding 158 genuine
-    /// messages consumes zero units, exactly like a `logs.json` that never was
-    /// a session. Calling both "unsupported" would hide real lost sessions
-    /// behind a clean exit code.
+    /// Both an oversized conversation and an unrelated log file can yield
+    /// zero consumed records. Only the former indicates lost messages.
     ///
     /// The adapter's own ledger does separate them. [`SkippedReason::Malformed`]
     /// and [`SkippedReason::Oversized`] are verdicts on something the adapter

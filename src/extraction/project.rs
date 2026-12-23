@@ -50,10 +50,8 @@ fn canonical_project_parts(value: &str) -> Option<(String, String)> {
 ///    occurrence of `owner`. `/repo` matches any occurrence of `repo`.
 ///    Bare `name` matches any segment equal to `name`.
 ///
-/// The previous last-segment relax (path's last segment equals filter's
-/// repo, even when the owner is absent from the path) is **gone**.
-/// It caused the cross-org leak flagged by `chatgpt-codex-connector` P1
-/// on PR #8 (filter `Loctree/aicx` matched `/.../vetcoders/aicx`). Query
+/// A qualified filter must include the owner to avoid matching unrelated
+/// repositories with the same final path segment. Query
 /// paths do not call this helper: their ground truth is the project identity
 /// persisted when the card was ingested. In particular, this function never
 /// opens `.git/config` or re-derives historical identity from a live checkout.
@@ -125,12 +123,8 @@ pub(crate) fn project_filter_matches_path(cwd: &str, filters: &[String]) -> bool
 /// else is a separator. Returns true iff some resulting token equals
 /// `repo_lower` byte-for-byte.
 ///
-/// This is used by codescribe project-hint inference (sources.rs ~4943):
-/// the prior `lower_body.contains(&repo)` substring match was flagged in
-/// the gemini-code-assist MEDIUM PR #8 review for re-introducing a
-/// suffix-leak (`-p olive` matched bodies mentioning `olive-portal`).
-/// Token-equality is consistent with the rest of pass-4's strict
-/// identity matchers (e.g. `project_filter_matches`).
+/// Match whole project tokens in imported text. A substring match would
+/// also accept `olive-portal` for `-p olive`.
 pub(crate) fn body_mentions_repo_token(body_lower: &str, repo_lower: &str) -> bool {
     if repo_lower.is_empty() {
         return false;
@@ -178,9 +172,7 @@ pub(crate) fn body_mentions_repo_token(body_lower: &str, repo_lower: &str) -> bo
 /// dir_name.eq_ignore_ascii_case(filter)` required the filter to be the
 /// **whole** encoded dir name (e.g. `-p Users-user-Git-aicx`) instead
 /// of just the repo name. That broke every existing `-p reponame`
-/// invocation against absolute-path Claude dirs and was the regression
-/// flagged by gemini-code-assist HIGH + chatgpt-codex-connector P1
-/// comments on PR #8.
+/// invocation against absolute-path Claude dirs.
 pub fn repo_name_from_cwd(cwd: Option<&str>, project_filter: &[String]) -> String {
     if !project_filter.is_empty() {
         if project_filter.len() == 1 {

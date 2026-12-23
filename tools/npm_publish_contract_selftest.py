@@ -154,7 +154,7 @@ if (!exited || exited.code !== 2 || exited.line) process.exit(8);
 
     # release.yml creates the GitHub Release with GITHUB_TOKEN, and GitHub never
     # starts workflows from events made with that token, so `release: published`
-    # alone leaves npm behind (v0.13.0, 2026-09-02). The chain must be explicit.
+    # alone would skip publishing to npm. Call the workflow explicitly.
     if "workflow_call:" not in workflow:
         raise SystemExit("npm publish workflow must be callable from release.yml (workflow_call)")
     release_workflow = RELEASE_WORKFLOW.read_text(encoding="utf-8")

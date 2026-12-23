@@ -3,15 +3,6 @@ set -e
 
 REPO_ROOT=$(git rev-parse --show-toplevel)
 cd "$REPO_ROOT"
-HOOK_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-
-BUILD_HOLD_ACTIVE=0
-if "$HOOK_DIR/build-hold.sh" status; then
-  BUILD_HOLD_ACTIVE=1
-else
-  status=$?
-  [ "$status" -eq 1 ] || exit "$status"
-fi
 
 echo "=== Pre-commit (fast checks) ==="
 
@@ -23,15 +14,11 @@ if [ -n "$STAGED_RS" ]; then
 
   echo "$STAGED_RS" | xargs -I {} git add "{}" 2>/dev/null || true
 
-  if [ "$BUILD_HOLD_ACTIVE" -eq 1 ]; then
-    echo "Compile build-hold active: cargo check deferred; fmt remains enforced."
-  else
-    echo "Running cargo check..."
-    cargo check --quiet || {
-      echo "Compilation errors. Fix before committing."
-      exit 1
-    }
-  fi
+  echo "Running cargo check..."
+  cargo check --quiet || {
+    echo "Compilation errors. Fix before committing."
+    exit 1
+  }
 fi
 
 echo "Pre-commit checks passed."
