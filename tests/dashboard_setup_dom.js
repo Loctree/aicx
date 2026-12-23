@@ -73,13 +73,13 @@ function matches(e, selector) {
 
 function parse(html, root) {
   const scripts = []; let at = root;
-  const token = /<!--[\s\S]*?-->|<!doctype[^>]*>|<(script|style|title)\b([^>]*)>([\s\S]*?)<\/\1>|<\/([\w-]+)\s*>|<([\w-]+)((?:\s+[^\s=>\/]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/?)>|[^<]+/gi;
+  const token = /<!--[\s\S]*?-->|<!doctype[^>]*>|<(script|style|title)\b([^>]*)>([\s\S]*?)<\/\1>|<\/([\w-]+)\s*>|<([\w-]+)((?:\s+[^\s=>\/"']+(?:=(?:"[^"]*"|'[^']*'|[^\s>"']+))?)*)\s*(\/?)>|[^<]+/gi;
   for (let m; (m = token.exec(html));) {
     if (m[1]) { if (m[1].toLowerCase() === 'script' && !/\bsrc=/.test(m[2])) scripts.push(m[3]); }
     else if (m[4]) { let n = at; while (n && n.tag !== m[4].toLowerCase()) n = n.parent; if (n && n.parent) at = n.parent; }
     else if (m[5]) {
       const e = new El(m[5].toLowerCase(), root.doc);
-      for (const a of m[6].matchAll(/([^\s=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) {
+      for (const a of m[6].matchAll(/([^\s="']+)(?:=(?:"([^"]*)"|'([^']*)'|([^\s>"']+)))?/g)) {
         const v = decode(a[2] ?? a[3] ?? a[4] ?? ''); e.attrs[a[1]] = v;
         if (a[1].startsWith('data-')) e.dataset[a[1].slice(5).replace(/-(\w)/g, (_, c) => c.toUpperCase())] = v;
       }
