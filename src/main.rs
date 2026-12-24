@@ -1654,13 +1654,11 @@ fn load_session_claims(
         )
     })?;
 
-    let (aicx_home, ignore) = aicx::legacy_archive::load_active_repo_path_ignore()?;
+    let visibility = aicx::visibility::VisibilityPolicy::load_active()?;
     let (_catalog, resolved, _stats) = resolve_extract_session(extract_agent, &home, session)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
-    if ignore.ignores_cwd(Some(&resolved.source.path.to_string_lossy())) {
-        return Err(aicx::legacy_archive::aicxignore_exclusion_error(
-            &aicx_home, "Session",
-        ));
+    if visibility.is_source_path_hidden(&resolved.source.path) {
+        return Err(visibility.exclusion_error("Session"));
     }
     let canonical_id = resolved.source.source_id.clone();
 
@@ -1675,18 +1673,13 @@ fn load_session_claims(
     let mut parsed = parse_selected_source_with_basis(&handle, &ProjectionSpec::full(), Utc::now())
         .map_err(anyhow::Error::from)?;
     let before_privacy = parsed.entries.len();
-    let privacy_scope = aicx::source_index::filter_ignored_frames_with_session_cwd(
-        &mut parsed.entries,
-        parsed.session_cwd.as_deref(),
-        &ignore,
-    );
+    let privacy_scope =
+        visibility.filter_frames(&mut parsed.entries, parsed.session_cwd.as_deref());
     if parsed.entries.is_empty()
         && (privacy_scope.hidden_scopes > 0
-            || (before_privacy > 0 && ignore.ignores_cwd(parsed.session_cwd.as_deref())))
+            || (before_privacy > 0 && visibility.is_cwd_hidden(parsed.session_cwd.as_deref())))
     {
-        return Err(aicx::legacy_archive::aicxignore_exclusion_error(
-            &aicx_home, "Session",
-        ));
+        return Err(visibility.exclusion_error("Session"));
     }
     let entries = parsed.entries;
     if entries.is_empty() {
@@ -2129,9 +2122,9 @@ fn run_session_report(
 fn run_session_show(session_id: String, format: &str) -> Result<()> {
     let home = aicx::source_path::discovery_home().context("No source home")?;
     let aicx_home = aicx::aicx_home::resolve()?;
-    let ignore = aicx::legacy_archive::load_repo_path_ignore(&aicx_home, &home)?;
+    let visibility = aicx::visibility::VisibilityPolicy::load_at(&aicx_home, &home)?;
     let Some(info) = sessions::find_session_by_id(&home, &session_id)
-        .filter(|info| !sessions::session_is_ignored(&ignore, info))
+        .filter(|info| !visibility.is_session_info_hidden(info))
     else {
         anyhow::bail!("no session found matching id '{session_id}'");
     };
@@ -2535,8 +2528,8 @@ fn run_sessions_list(
     }
 
     let aicx_home = aicx::aicx_home::resolve()?;
-    let ignore = aicx::legacy_archive::load_repo_path_ignore(&aicx_home, &home)?;
-    discovered.retain(|session| !sessions::session_is_ignored(&ignore, session));
+    let visibility = aicx::visibility::VisibilityPolicy::load_at(&aicx_home, &home)?;
+    discovered.retain(|session| !visibility.is_session_info_hidden(session));
 
     let scanned = discovered.len();
     let project_filters = project
@@ -4558,7 +4551,7 @@ fn run_extract_all(args: ExtractAllArgs) -> Result<()> {
         Some(dir) => dir.clone(),
         None => aicx::aicx_home::ensure()?.join("extracts"),
     };
-    let (_, ignore) = aicx::legacy_archive::load_active_repo_path_ignore()?;
+    let visibility = aicx::visibility::VisibilityPolicy::load_active()?;
     let projection_fingerprint = bulk::projection_fingerprint(&projection, args.conversation);
     let mut state = bulk::load_state(&extracts_root);
     let mut rows: Vec<bulk::ManifestEntry> = Vec::new();
@@ -4674,7 +4667,7 @@ fn run_extract_all(args: ExtractAllArgs) -> Result<()> {
                     &options,
                     &extracts_root,
                     &projection_fingerprint,
-                    &ignore,
+                    &visibility,
                     &mut state,
                     args.rebuild,
                     args.dry_run,
@@ -4956,14 +4949,14 @@ fn extract_one_source_for_bulk(
     options: &ExtractFileOptions,
     extracts_root: &Path,
     projection_fingerprint: &str,
-    ignore: &aicx::legacy_archive::RepoPathIgnoreMatcher,
+    visibility: &aicx::visibility::VisibilityPolicy,
     state: &mut aicx::extraction::bulk::BulkState,
     rebuild: bool,
     dry_run: bool,
 ) -> Option<aicx::extraction::bulk::ManifestEntry> {
     use aicx::extraction::bulk::{self, ManifestEntry, SourceOutcome};
 
-    if ignore.ignores_cwd(Some(&source.path.to_string_lossy())) {
+    if visibility.is_source_path_hidden(&source.path) {
         return None;
     }
 
@@ -5014,7 +5007,7 @@ fn extract_one_source_for_bulk(
     // (when rules exist, re-check session frames live so newly hidden checkouts
     // never survive via a stale incremental entry).
     if !rebuild
-        && ignore.is_empty()
+        && visibility.is_repo_empty()
         && let Some(previous) = state.entries.get(&key)
         && previous.source_fingerprint == source_fingerprint
         && previous.parser_version == parser_version
@@ -5100,14 +5093,11 @@ fn extract_one_source_for_bulk(
     };
 
     let before_privacy = parsed.entries.len();
-    let privacy_scope = aicx::source_index::filter_ignored_frames_with_session_cwd(
-        &mut parsed.entries,
-        parsed.session_cwd.as_deref(),
-        ignore,
-    );
+    let privacy_scope =
+        visibility.filter_frames(&mut parsed.entries, parsed.session_cwd.as_deref());
     if parsed.entries.is_empty()
         && (privacy_scope.hidden_scopes > 0
-            || (before_privacy > 0 && ignore.ignores_cwd(parsed.session_cwd.as_deref())))
+            || (before_privacy > 0 && visibility.is_cwd_hidden(parsed.session_cwd.as_deref())))
     {
         return None;
     }
@@ -5657,15 +5647,13 @@ fn run_extract_session(
     explicit_project: Option<String>,
     options: ExtractFileOptions,
 ) -> Result<()> {
-    let (aicx_home, ignore) = aicx::legacy_archive::load_active_repo_path_ignore()?;
+    let visibility = aicx::visibility::VisibilityPolicy::load_active()?;
     let home = aicx::source_path::discovery_home().context("No source home")?;
     let (catalog, resolved, lookup_stats) =
         resolve_extract_session(agent, &home, session_reference)
             .unwrap_or_else(|error| emit_catalog_failure(agent, error));
-    if ignore.ignores_cwd(Some(&resolved.source.path.to_string_lossy())) {
-        return Err(aicx::legacy_archive::aicxignore_exclusion_error(
-            &aicx_home, "Session",
-        ));
+    if visibility.is_source_path_hidden(&resolved.source.path) {
+        return Err(visibility.exclusion_error("Session"));
     }
 
     // Contract discipline: the resolved source must produce a valid direct
@@ -5695,8 +5683,7 @@ fn run_extract_session(
             &handle,
             &output,
             options.redact_secrets,
-            &aicx_home,
-            &ignore,
+            &visibility,
             "Session",
         );
     }
@@ -5704,18 +5691,13 @@ fn run_extract_session(
     let mut parsed = parse_selected_source_with_basis(&handle, &options.projection, options.cutoff)
         .map_err(anyhow::Error::from)?;
     let before_privacy = parsed.entries.len();
-    let privacy_scope = aicx::source_index::filter_ignored_frames_with_session_cwd(
-        &mut parsed.entries,
-        parsed.session_cwd.as_deref(),
-        &ignore,
-    );
+    let privacy_scope =
+        visibility.filter_frames(&mut parsed.entries, parsed.session_cwd.as_deref());
     if parsed.entries.is_empty()
         && (privacy_scope.hidden_scopes > 0
-            || (before_privacy > 0 && ignore.ignores_cwd(parsed.session_cwd.as_deref())))
+            || (before_privacy > 0 && visibility.is_cwd_hidden(parsed.session_cwd.as_deref())))
     {
-        return Err(aicx::legacy_archive::aicxignore_exclusion_error(
-            &aicx_home, "Session",
-        ));
+        return Err(visibility.exclusion_error("Session"));
     }
     if let Some(notice) = &resolved.substitution_notice {
         eprintln!("{notice}");
@@ -5771,7 +5753,7 @@ fn run_extract_session(
             root.own_entries = own_before;
         }
         for hop in &hops {
-            if ignore.ignores_cwd(Some(&hop.source.path.to_string_lossy())) {
+            if visibility.is_source_path_hidden(&hop.source.path) {
                 continue;
             }
             let parent_handle = source_handle_for_file(
@@ -5787,15 +5769,14 @@ fn run_extract_session(
             )
             .map_err(anyhow::Error::from)?;
             let parent_before = parent_parsed.entries.len();
-            let parent_scope = aicx::source_index::filter_ignored_frames_with_session_cwd(
+            let parent_scope = visibility.filter_frames(
                 &mut parent_parsed.entries,
                 parent_parsed.session_cwd.as_deref(),
-                &ignore,
             );
             if parent_parsed.entries.is_empty()
                 && (parent_scope.hidden_scopes > 0
                     || (parent_before > 0
-                        && ignore.ignores_cwd(parent_parsed.session_cwd.as_deref())))
+                        && visibility.is_cwd_hidden(parent_parsed.session_cwd.as_deref())))
             {
                 continue;
             }
@@ -5885,71 +5866,18 @@ fn run_extract_session(
 /// not landed), and write the inverted-pyramid brief. The distillate values
 /// are the same ones the card/index materialization consumes — one
 /// implementation, two consumers (`docs/DISTILL_CONTRACT.md`).
-fn filter_session_model_by_ignore(
-    model: &mut aicx::parser::engine::SessionModel,
-    ignore: &aicx::legacy_archive::RepoPathIgnoreMatcher,
-) -> usize {
-    if ignore.is_empty() {
-        return 0;
-    }
-    let session_cwd = match &model.provenance.cwd {
-        aicx_parser::engine::Known::Value(cwd) => Some(cwd.as_str()),
-        _ => None,
-    };
-    let session_cwd_ignored = ignore.ignores_cwd(session_cwd);
-    let mut hidden_segments = std::collections::HashSet::new();
-    for segment in &model.segments {
-        let seg_cwd = match &segment.cwd {
-            aicx_parser::engine::Known::Value(cwd) => Some(cwd.as_str()),
-            _ => None,
-        };
-        let has_explicit = segment
-            .scope_root
-            .as_deref()
-            .is_some_and(|p| !p.trim().is_empty())
-            || seg_cwd.is_some_and(|p| !p.trim().is_empty())
-            || segment.scope_workdirs.iter().any(|p| !p.trim().is_empty());
-        let denied = segment
-            .scope_root
-            .as_deref()
-            .into_iter()
-            .chain(seg_cwd)
-            .chain(segment.scope_workdirs.iter().map(String::as_str))
-            .any(|path| ignore.ignores_cwd(Some(path)))
-            || (!has_explicit && session_cwd_ignored);
-        if denied {
-            hidden_segments.insert(segment.segment_id);
-        }
-    }
-    let before = model.turns.len();
-    model
-        .turns
-        .retain(|turn| !hidden_segments.contains(&turn.segment_id));
-    model
-        .segments
-        .retain(|segment| !hidden_segments.contains(&segment.segment_id));
-    if session_cwd_ignored {
-        model.provenance.cwd = aicx_parser::engine::Known::unknown();
-    }
-    before.saturating_sub(model.turns.len())
-}
-
 fn run_extract_brief(
     handle: &aicx::parser::engine::SourceHandle,
     output: &Path,
     redact: bool,
-    aicx_home: &Path,
-    ignore: &aicx::legacy_archive::RepoPathIgnoreMatcher,
+    visibility: &aicx::visibility::VisibilityPolicy,
     target_kind: &str,
 ) -> Result<()> {
     let session = aicx::parser_dispatch::parse_handle(handle)?;
     let mut model = session.into_model();
-    let hidden_turns = filter_session_model_by_ignore(&mut model, ignore);
+    let hidden_turns = visibility.filter_session_model(&mut model);
     if hidden_turns > 0 && model.turns.is_empty() {
-        return Err(aicx::legacy_archive::aicxignore_exclusion_error(
-            aicx_home,
-            target_kind,
-        ));
+        return Err(visibility.exclusion_error(target_kind));
     }
     let registry = aicx::extraction::distill::LaneRegistry::with_default_lanes();
     let lane = registry.lane_for(model.provenance.agent);
@@ -5983,11 +5911,9 @@ fn run_extract_direct_file(
     explicit_project: Option<String>,
     options: ExtractFileOptions,
 ) -> Result<()> {
-    let (aicx_home, ignore) = aicx::legacy_archive::load_active_repo_path_ignore()?;
-    if ignore.ignores_cwd(Some(&input.to_string_lossy())) {
-        return Err(aicx::legacy_archive::aicxignore_exclusion_error(
-            &aicx_home, "File",
-        ));
+    let visibility = aicx::visibility::VisibilityPolicy::load_active()?;
+    if visibility.is_source_path_hidden(&input) {
+        return Err(visibility.exclusion_error("File"));
     }
     let file_label = input
         .file_name()
@@ -6015,26 +5941,20 @@ fn run_extract_direct_file(
             &handle,
             &output_path,
             options.redact_secrets,
-            &aicx_home,
-            &ignore,
+            &visibility,
             "File",
         );
     }
     let mut parsed = parse_selected_source_with_basis(&handle, &options.projection, options.cutoff)
         .map_err(anyhow::Error::from)?;
     let before_privacy = parsed.entries.len();
-    let privacy_scope = aicx::source_index::filter_ignored_frames_with_session_cwd(
-        &mut parsed.entries,
-        parsed.session_cwd.as_deref(),
-        &ignore,
-    );
+    let privacy_scope =
+        visibility.filter_frames(&mut parsed.entries, parsed.session_cwd.as_deref());
     if parsed.entries.is_empty()
         && (privacy_scope.hidden_scopes > 0
-            || (before_privacy > 0 && ignore.ignores_cwd(parsed.session_cwd.as_deref())))
+            || (before_privacy > 0 && visibility.is_cwd_hidden(parsed.session_cwd.as_deref())))
     {
-        return Err(aicx::legacy_archive::aicxignore_exclusion_error(
-            &aicx_home, "File",
-        ));
+        return Err(visibility.exclusion_error("File"));
     }
     eprintln!("extract: catalog_files_opened=0 sources_parsed=1");
     if let Some(refusal) = parsed.refusal_if_empty(&options.projection) {
@@ -6808,13 +6728,9 @@ fn run_extraction(params: ExtractionParams<'_>) -> Result<()> {
             ),
             "codescribe" => {
                 aicx::importers::extract_codescribe(agent_config).and_then(|mut entries| {
-                    let (_, ignore) = aicx::legacy_archive::load_active_repo_path_ignore()?;
+                    let visibility = aicx::visibility::VisibilityPolicy::load_active()?;
                     let before = entries.len();
-                    let scope = aicx::source_index::filter_ignored_frames_with_session_cwd(
-                        &mut entries,
-                        None,
-                        &ignore,
-                    );
+                    let scope = visibility.filter_frames(&mut entries, None);
                     let mut batch = sources::SessionExtractionBatch::from_entries(entries);
                     if before > 0 && batch.entries.is_empty() && scope.hidden_scopes > 0 {
                         batch.ignored_sessions = 1;
@@ -6824,13 +6740,9 @@ fn run_extraction(params: ExtractionParams<'_>) -> Result<()> {
             }
             "operator-md" => {
                 aicx::importers::extract_operator_markdown(agent_config).and_then(|mut entries| {
-                    let (_, ignore) = aicx::legacy_archive::load_active_repo_path_ignore()?;
+                    let visibility = aicx::visibility::VisibilityPolicy::load_active()?;
                     let before = entries.len();
-                    let scope = aicx::source_index::filter_ignored_frames_with_session_cwd(
-                        &mut entries,
-                        None,
-                        &ignore,
-                    );
+                    let scope = visibility.filter_frames(&mut entries, None);
                     let mut batch = sources::SessionExtractionBatch::from_entries(entries);
                     if before > 0 && batch.entries.is_empty() && scope.hidden_scopes > 0 {
                         batch.ignored_sessions = 1;

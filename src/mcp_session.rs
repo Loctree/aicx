@@ -217,11 +217,9 @@ pub fn list_sessions_with_cwd(
     let filters = collect_project_filters(req.project, req.projects);
     let since_dt = lower_bound(req.hours, req.since)?;
     let modified_after = since_dt.map(datetime_to_system_time);
-    let ignore =
-        legacy_archive::load_repo_path_ignore(req.aicx_home, req.user_home).map_err(|error| {
-            SessionSurfaceError::Internal {
-                message: format!("load .aicxignore: {error}"),
-            }
+    let visibility = crate::visibility::VisibilityPolicy::load_at(req.aicx_home, req.user_home)
+        .map_err(|error| SessionSurfaceError::Internal {
+            message: format!("load .aicxignore: {error}"),
         })?;
     let mut discovered = sessions::discover_sessions_at(
         req.user_home,
@@ -229,7 +227,7 @@ pub fn list_sessions_with_cwd(
         None,
         agent.map(AgentKind::as_str),
     );
-    discovered.retain(|session| !sessions::session_is_ignored(&ignore, session));
+    discovered.retain(|session| !visibility.is_session_info_hidden(session));
     let scanned = discovered.len();
     let project_lookup = crate::catalog::CanonicalSessionProjectLookup::load(req.aicx_home);
     let filters_to_apply = resolve_session_project_filters_with_cwd(
@@ -299,16 +297,14 @@ pub fn show_session_at(
             json!({ "session": req.session }),
         ));
     }
-    let ignore =
-        legacy_archive::load_repo_path_ignore(aicx_home, req.user_home).map_err(|error| {
-            SessionSurfaceError::Internal {
-                message: format!("load .aicxignore: {error}"),
-            }
+    let visibility = crate::visibility::VisibilityPolicy::load_at(aicx_home, req.user_home)
+        .map_err(|error| SessionSurfaceError::Internal {
+            message: format!("load .aicxignore: {error}"),
         })?;
     let (agent, resolved, stats) =
         resolve_session_across_agents(req.user_home, req.session, req.agent)?;
     let info = session_info_for_resolved(req.user_home, agent, &resolved);
-    if sessions::session_is_ignored(&ignore, &info) {
+    if visibility.is_session_info_hidden(&info) {
         return Err(SessionSurfaceError::invalid(
             "session_not_found",
             format!("no {} session matched `{}`", agent.as_str(), req.session),
@@ -325,7 +321,7 @@ pub fn show_session_at(
             &resolved,
             agent,
             req.user_only,
-            &ignore,
+            visibility.repo_matcher(),
         )?)
     } else {
         None

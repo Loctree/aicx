@@ -140,7 +140,7 @@ pub fn extract_agent_sessions(
     config: &ExtractionConfig,
 ) -> Result<SessionExtractionBatch> {
     let home = crate::source_path::discovery_home().context("No source home")?;
-    let (_, ignore) = crate::legacy_archive::load_active_repo_path_ignore()?;
+    let visibility = crate::visibility::VisibilityPolicy::load_active()?;
     let roots = crate::source_path::provider_roots(agent, &home);
     let parser_agent_kind = parser_agent(agent);
     let mut batch = SessionExtractionBatch::default();
@@ -187,7 +187,7 @@ pub fn extract_agent_sessions(
     }
     order_sources_freshest_first(&mut sources);
     for source in sources {
-        if ignore.ignores_cwd(Some(&source.path.to_string_lossy())) {
+        if visibility.is_source_path_hidden(&source.path) {
             batch.ignored_sessions += 1;
             continue;
         }
@@ -206,14 +206,10 @@ pub fn extract_agent_sessions(
                     _ => None,
                 };
                 let before_privacy = session_entries.len();
-                let privacy_scope = crate::source_index::filter_ignored_frames_with_session_cwd(
-                    &mut session_entries,
-                    session_cwd,
-                    &ignore,
-                );
+                let privacy_scope = visibility.filter_frames(&mut session_entries, session_cwd);
                 if session_entries.is_empty()
                     && (privacy_scope.hidden_scopes > 0
-                        || (before_privacy > 0 && ignore.ignores_cwd(session_cwd)))
+                        || (before_privacy > 0 && visibility.is_cwd_hidden(session_cwd)))
                 {
                     batch.ignored_sessions += 1;
                     continue;

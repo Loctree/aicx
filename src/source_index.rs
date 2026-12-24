@@ -764,7 +764,9 @@ fn published_previews(home: &Path) -> BTreeMap<String, bool> {
 pub(crate) fn preview_availability(home: &Path) -> Result<impl Fn(&CatalogEntry) -> Option<bool>> {
     let user = crate::os_user_home().unwrap_or_else(|| home.to_path_buf());
     let allow = crate::source_path::SourceAllowlist::for_operator(&user, home);
-    let policy = crate::legacy_archive::load_repo_path_ignore(home, &user)?.fingerprint();
+    let policy = crate::visibility::VisibilityPolicy::load_at(home, &user)?
+        .repo_matcher()
+        .fingerprint();
     let previews = published_previews(home);
     Ok(move |entry: &CatalogEntry| {
         let Ok(path) = allow.resolve_file(&entry.source_path) else {
@@ -1004,8 +1006,8 @@ pub(crate) struct ValidatedSourceExtracts {
 impl ValidatedSourceExtract {
     fn verify_policy_and_scope(&self, phase: &str) -> Result<()> {
         let user_home = crate::os_user_home().unwrap_or_else(|| self.aicx_home.clone());
-        let ignore = crate::legacy_archive::load_repo_path_ignore(&self.aicx_home, &user_home)?;
-        if ignore.fingerprint() != self.repo_path_ignore_fingerprint {
+        let visibility = crate::visibility::VisibilityPolicy::load_at(&self.aicx_home, &user_home)?;
+        if visibility.repo_matcher().fingerprint() != self.repo_path_ignore_fingerprint {
             anyhow::bail!("validated intent privacy policy changed {phase} extract read");
         }
         if !conversation_scope_receipt_is_current(&self.scope_entry, &self.scope_receipt) {
@@ -1325,8 +1327,8 @@ pub fn build_with_mode(
         .filter(|entry| project_selected(entry.project.as_deref(), project_filters))
         .collect();
     let user_home = crate::os_user_home().unwrap_or_else(|| aicx_home.to_path_buf());
-    let ignore = crate::legacy_archive::load_repo_path_ignore(aicx_home, &user_home)?;
-    let repo_path_ignore_fingerprint = ignore.fingerprint();
+    let visibility = crate::visibility::VisibilityPolicy::load_at(aicx_home, &user_home)?;
+    let repo_path_ignore_fingerprint = visibility.repo_matcher().fingerprint();
     let mut source_allow = crate::source_path::SourceAllowlist::for_operator(&user_home, aicx_home);
     // Digest includes LIVE size+mtime so appends without catalog rebuild still
     // move the generation fingerprint (source-change incremental).
@@ -1837,7 +1839,7 @@ pub fn build_with_mode(
                 entry,
                 (&source_path, observed.1.clone()),
                 (parsed_source, coverage),
-                &ignore,
+                visibility.repo_matcher(),
                 dry_run,
                 &mut layout,
             )?;
@@ -1978,9 +1980,9 @@ pub fn build_with_mode(
                     == current.as_ref().map(|m| &m.generation_id),
             "CURRENT changed during maintenance; retaining the newer generation; retry index"
         );
-        let live_ignore = crate::legacy_archive::load_repo_path_ignore(aicx_home, &user_home)?;
+        let live_visibility = crate::visibility::VisibilityPolicy::load_at(aicx_home, &user_home)?;
         anyhow::ensure!(
-            live_ignore.fingerprint() == repo_path_ignore_fingerprint
+            live_visibility.repo_matcher().fingerprint() == repo_path_ignore_fingerprint
                 && sync_rules()? == initial_rules,
             "privacy policy changed before generation admission; CURRENT retained; retry index"
         );
@@ -2764,11 +2766,11 @@ fn withheld_sessions<'a>(
         return Ok(HashSet::new());
     }
     let user_home = crate::os_user_home().unwrap_or_else(|| aicx_home.to_path_buf());
-    let ignore = crate::legacy_archive::load_repo_path_ignore(aicx_home, &user_home)?;
-    if ignore.is_empty() {
+    let visibility = crate::visibility::VisibilityPolicy::load_at(aicx_home, &user_home)?;
+    if visibility.is_repo_empty() {
         return Ok(HashSet::new());
     }
-    let ignore_fingerprint = ignore.fingerprint();
+    let ignore_fingerprint = visibility.repo_matcher().fingerprint();
     let ledger = load_parse_state(aicx_home, &ignore_fingerprint);
     let source_allow = crate::source_path::SourceAllowlist::for_operator(&user_home, aicx_home);
     let mut layout = ScopeLayoutProbe::default();
@@ -2947,11 +2949,11 @@ fn read_session_document(
     entry: &CatalogEntry,
 ) -> Result<Option<SessionDocument>> {
     let user_home = crate::os_user_home().unwrap_or_else(|| aicx_home.to_path_buf());
-    let ignore = crate::legacy_archive::load_repo_path_ignore(aicx_home, &user_home)?;
-    if ignore.ignores_session(entry.cwd.as_deref(), Some(entry.source_path.as_str())) {
+    let visibility = crate::visibility::VisibilityPolicy::load_at(aicx_home, &user_home)?;
+    if visibility.is_session_hidden(entry.cwd.as_deref(), Some(entry.source_path.as_str())) {
         return Ok(None);
     }
-    let repo_path_ignore_fingerprint = ignore.fingerprint();
+    let repo_path_ignore_fingerprint = visibility.repo_matcher().fingerprint();
     let cache_path = extract_path_for(aicx_home, &entry.agent, &entry.session_id);
     let source_allow = crate::source_path::SourceAllowlist::for_operator(&user_home, aicx_home);
     let prior_state = load_parse_state(aicx_home, &repo_path_ignore_fingerprint);
@@ -2992,7 +2994,7 @@ fn read_session_document(
         scope,
         details,
         ..
-    } = signal_session(parsed.frames, &ignore);
+    } = signal_session(parsed.frames, visibility.repo_matcher());
     if frames.is_empty() && scope.hidden_scopes > 0 {
         return Ok(None);
     }
@@ -3016,8 +3018,8 @@ pub(crate) fn validated_cached_extracts_at(
     entries: &[CatalogEntry],
 ) -> Result<ValidatedSourceExtracts> {
     let user_home = crate::os_user_home().unwrap_or_else(|| aicx_home.to_path_buf());
-    let ignore = crate::legacy_archive::load_repo_path_ignore(aicx_home, &user_home)?;
-    let repo_path_ignore_fingerprint = ignore.fingerprint();
+    let visibility = crate::visibility::VisibilityPolicy::load_at(aicx_home, &user_home)?;
+    let repo_path_ignore_fingerprint = visibility.repo_matcher().fingerprint();
     let source_allow = crate::source_path::SourceAllowlist::for_operator(&user_home, aicx_home);
     let prior_state = load_parse_state(aicx_home, &repo_path_ignore_fingerprint);
     let mut layout = ScopeLayoutProbe::default();
@@ -3648,14 +3650,14 @@ pub(crate) fn read_conversation_with_budget(
         parse_catalog_source_with_budget(entry, &source_path, &source_allow, full_parse_budget)?;
     let scope_windows_closed = parsed_source.scope_windows_closed;
     let recorded_workdirs = parsed_source.recorded_workdirs.clone();
-    let ignore = crate::legacy_archive::load_repo_path_ignore(aicx_home, &user_home)?;
+    let visibility = crate::visibility::VisibilityPolicy::load_at(aicx_home, &user_home)?;
     let SignalSession {
         mut frames,
         mut scope,
         details,
         ..
-    } = signal_session(parsed_source.frames, &ignore);
-    if ignore.ignores_cwd(Some(entry.source_path.as_str())) {
+    } = signal_session(parsed_source.frames, visibility.repo_matcher());
+    if visibility.is_cwd_hidden(Some(entry.source_path.as_str())) {
         frames.clear();
         scope.hidden_scopes = scope.hidden_scopes.max(1);
     }
@@ -5183,13 +5185,13 @@ pub(crate) fn generation_freshness_observation(
         let user_home = crate::os_user_home().unwrap_or_else(|| home.clone());
         let entries = crate::catalog::read_entries_at(&home)?;
         let allow = crate::source_path::SourceAllowlist::for_operator(&user_home, &home);
-        let ignore = crate::legacy_archive::load_repo_path_ignore(&home, &user_home)?;
+        let visibility = crate::visibility::VisibilityPolicy::load_at(&home, &user_home)?;
         source_fingerprint(
             &home,
             &crate::catalog::sessions_path_for(&home),
             &entries,
             &allow,
-            &ignore.fingerprint(),
+            &visibility.repo_matcher().fingerprint(),
         )
     })();
     match observed {
@@ -5202,8 +5204,8 @@ pub(crate) fn generation_freshness_observation(
 }
 
 pub(crate) fn current_policy_fingerprint(home: &Path) -> Result<String> {
-    let user_home = crate::os_user_home().unwrap_or_else(|| home.to_path_buf());
-    Ok(crate::legacy_archive::load_repo_path_ignore(home, &user_home)?.fingerprint())
+    let visibility = crate::visibility::VisibilityPolicy::load_for_home(home)?;
+    Ok(visibility.repo_matcher().fingerprint())
 }
 
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]

@@ -165,14 +165,13 @@ fn catalog_rows(
 ) -> Result<Vec<(i64, crate::catalog::CatalogEntry)>> {
     let scope = config.scope.normalized();
     let home = &config.aicx_home;
-    let user = crate::os_user_home().unwrap_or_else(|| home.clone());
-    let ignore = crate::legacy_archive::load_repo_path_ignore(home, &user)?;
+    let visibility = crate::visibility::VisibilityPolicy::load_for_home(home)?;
     let mut rows = Vec::new();
     for entry in crate::catalog::read_entries_until(home, cancelled)? {
         anyhow::ensure!(!cancelled(), "browse cancelled");
         let project = entry.project.as_deref().unwrap_or("_unknown");
         if !project_matches_filter(project, scope.project.as_deref())
-            || ignore.ignores_session(entry.cwd.as_deref(), Some(entry.source_path.as_str()))
+            || visibility.is_session_hidden(entry.cwd.as_deref(), Some(entry.source_path.as_str()))
         {
             continue;
         }
@@ -439,14 +438,15 @@ pub(super) async fn get_browse(
                 .into_response();
         }
     };
-    let ignore = match crate::legacy_archive::load_ignore_matcher_at(&state.config.aicx_home) {
-        Ok(matcher) => matcher,
-        Err(error) => {
-            return browse_error(format!(
-                "Cannot load .aicxignore policy for legacy browse: {error}"
-            ));
-        }
-    };
+    let visibility =
+        match crate::visibility::VisibilityPolicy::load_for_home(&state.config.aicx_home) {
+            Ok(policy) => policy,
+            Err(error) => {
+                return browse_error(format!(
+                    "Cannot load .aicxignore policy for legacy browse: {error}"
+                ));
+            }
+        };
     let since_ts = params.since.as_deref().and_then(parse_relative_time);
     let mut visible_projects = std::collections::BTreeSet::new();
     let mut visible_agents = std::collections::BTreeSet::new();
@@ -461,7 +461,9 @@ pub(super) async fn get_browse(
         .payload
         .records
         .iter()
-        .filter(|r| !ignore.is_ignored(&state.config.aicx_home.join(&r.relative_path)))
+        .filter(|r| {
+            !visibility.is_store_path_hidden(&state.config.aicx_home.join(&r.relative_path))
+        })
         .inspect(|r| {
             visible_projects.insert(r.project.clone());
             visible_agents.insert(r.agent.clone());
@@ -604,14 +606,15 @@ pub(super) async fn get_detail(
         };
     }
     let snapshot = state.snapshot.read().await;
-    let ignore = match crate::legacy_archive::load_ignore_matcher_at(&state.config.aicx_home) {
-        Ok(matcher) => matcher,
-        Err(error) => {
-            return browse_error(format!(
-                "Cannot load .aicxignore policy for legacy detail: {error}"
-            ));
-        }
-    };
+    let visibility =
+        match crate::visibility::VisibilityPolicy::load_for_home(&state.config.aicx_home) {
+            Ok(policy) => policy,
+            Err(error) => {
+                return browse_error(format!(
+                    "Cannot load .aicxignore policy for legacy detail: {error}"
+                ));
+            }
+        };
     // Record IDs are 1-based (assigned during the legacy archive scan), so look up by
     // matching the id field rather than using it as a raw array index.
     if let Some(record) = snapshot
@@ -619,7 +622,9 @@ pub(super) async fn get_detail(
         .records
         .iter()
         .find(|r| r.id == params.id)
-        .filter(|r| !ignore.is_ignored(&state.config.aicx_home.join(&r.relative_path)))
+        .filter(|r| {
+            !visibility.is_store_path_hidden(&state.config.aicx_home.join(&r.relative_path))
+        })
     {
         let bounded = record.detail_text.clone();
         // The scan detail stops at 80 turns / 32k chars even when the preview
@@ -740,8 +745,8 @@ pub(super) async fn get_chunk(
             .into_response();
     };
 
-    let ignore = match crate::legacy_archive::load_ignore_matcher_at(aicx_home) {
-        Ok(matcher) => matcher,
+    let visibility = match crate::visibility::VisibilityPolicy::load_for_home(aicx_home) {
+        Ok(policy) => policy,
         Err(error) => {
             return browse_error(format!(
                 "Cannot load .aicxignore policy for legacy chunk: {error}"
@@ -749,7 +754,8 @@ pub(super) async fn get_chunk(
         }
     };
 
-    let Some(record) = record.filter(|r| !ignore.is_ignored(&aicx_home.join(&r.relative_path)))
+    let Some(record) =
+        record.filter(|r| !visibility.is_store_path_hidden(&aicx_home.join(&r.relative_path)))
     else {
         return (
             StatusCode::NOT_FOUND,
