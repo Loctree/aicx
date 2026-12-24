@@ -274,7 +274,7 @@ fn catalog_page(
         .clamp(1, BROWSE_LIMIT_MAX);
     // Offset counts readable sessions, never raw catalog slots. Only render
     // this page. For older indexes and changed files check visibility live.
-    let mut records = Vec::with_capacity(limit);
+    let mut records = Vec::new();
     for (sort_ts, e) in rows {
         anyhow::ensure!(!cancelled(), "browse cancelled");
         let on_page = total >= params.offset && records.len() < limit;

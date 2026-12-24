@@ -1513,15 +1513,19 @@ pub(crate) fn check_http_auth_token_for_home(home: Option<&Path>) -> CheckResult
             finding.problems.join(", ")
         ));
     }
+    let action = if cfg!(target_os = "macos") {
+        "Run `aicx doctor --repair-runtime` to rewrite the service units"
+    } else {
+        "Edit or reinstall the listed service units"
+    };
     CheckResult {
         name: "http_auth_token".to_string(),
         severity: Severity::Warning,
         detail,
-        recommendation: Some(
-            "Run `aicx doctor --repair-runtime` to rewrite the service units (Bearer auth is always \
-             enforced; secrets belong in <AICX_HOME>/secrets.env, never in a plist or systemd unit)."
-                .to_string(),
-        ),
+        recommendation: Some(format!(
+            "{action} (Bearer auth is always enforced; secrets belong in <AICX_HOME>/secrets.env, \
+             never in a plist or systemd unit)."
+        )),
     }
 }
 

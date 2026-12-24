@@ -3,6 +3,7 @@
 import http.server
 import json
 import plistlib
+import sys
 import threading
 import unittest
 
@@ -70,10 +71,13 @@ class Doctor(Sandbox):
                         else:
                             self.assertIn(service.version, pair["detail"])
                             self.assertEqual(pair["severity"], "warning")
+                            # Only macOS can repair the service in place. Other
+                            # systems must not be sent to a command that refuses.
+                            expect = self.assertIn if sys.platform == "darwin" else self.assertNotIn
                             for check in (pair, report["http_auth_token"]):
-                                self.assertIn(
-                                    "aicx doctor --repair-runtime", check["recommendation"]
-                                )
+                                expect("aicx doctor --repair-runtime", check["recommendation"])
+                            if sys.platform.startswith("linux"):
+                                self.assertIn("systemctl --user restart", pair["recommendation"])
                             self.assertIn("node_modules", report["http_auth_token"]["detail"])
             finally:
                 service.shutdown()

@@ -17,7 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Upgrade
 
-- **npm service upgrades:** Background services now run through a managed symlink (`~/.aicx/bin/aicx`) tied to the installing npm prefix, so `npm install -g @loctree/aicx` updates no longer leave the daemon on an old package path. Existing installations or version/prefix mismatches can migrate and restart in one step with `aicx doctor --repair-runtime`.
+- **npm service upgrades:** Background services now run through a managed symlink (`~/.aicx/bin/aicx`) tied to the installing npm prefix, so `npm install -g @loctree/aicx` updates no longer leave the daemon on an old package path. Existing installations or version/prefix mismatches can migrate and restart in one step with `aicx doctor --repair-runtime` on macOS. On Linux, Doctor shows the `systemctl` command to run.
 - **Legacy dashboard browse speed:** If `/api/browse` without `catalog=true` is slow after upgrading an older index, run `aicx index --full-rescan` once so the published coverage receipt records preview eligibility.
 
 ### Changed

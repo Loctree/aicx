@@ -194,7 +194,7 @@ test-mcp-services:
 
 test-acceptance:
 	@if [ -z "$${AICX_BIN:-}" ]; then \
-		cargo build --locked --bin aicx; \
+		cargo build --locked --bin aicx --bin aicx-mcp; \
 	fi
 	AICX_BIN="$${AICX_BIN:-$${CARGO_TARGET_DIR:-target}/debug/aicx}" PYTHONPATH=tools PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m unittest tools/live_reads_selftest.py tools/doctor_coverage_selftest.py tools/npm_service_selftest.py
 
