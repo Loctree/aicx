@@ -6,26 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.17.7] - 2026-12-24
+
+### Security
+
+- **Live privacy rules (`.aicxignore`):** Sessions excluded by checkout path or source file disappear immediately from CLI reads, MCP tools, the dashboard, and exports (`conversations` and `extract`) without restarting the service. Mixed sessions keep public turns while removing hidden ones.
+- **Fail-closed policy loading:** An unreadable, non-UTF-8, or syntactically invalid `.aicxignore` file refuses reads and returns an error instead of falling back to showing everything.
+- **Previously exported files stay on disk:** Adding a rule stops future exports from writing hidden sessions, but does not delete files exported earlier. After hiding a session, export to a fresh directory before sharing output.
+- **Search after policy changes:** Editing `.aicxignore` pauses search and steer against the prior index until you rebuild it with `aicx index` (or `aicx index --semantic` for vector search).
+
 ### Upgrade
 
-- If `/api/browse` without `catalog=true` is slow after upgrading an older index, run `aicx index --full-rescan` once so the published coverage receipt records preview eligibility and avoids live fallback scans on every page.
+- **npm service upgrades:** Background services now run through a managed symlink (`~/.aicx/bin/aicx`) tied to the installing npm prefix, so `npm install -g @loctree/aicx` updates no longer leave the daemon on an old package path. Existing installations or version/prefix mismatches can migrate and restart in one step with `aicx doctor --repair-runtime`.
+- **Legacy dashboard browse speed:** If `/api/browse` without `catalog=true` is slow after upgrading an older index, run `aicx index --full-rescan` once so the published coverage receipt records preview eligibility.
 
 ### Changed
 
-- Offline provider links retain verified sessions on the first run after upgrading. A file blocking a provider directory also leaves its sessions intact.
-- Doctor checks whether the published index can answer a query. An update can replace a damaged index after verifying the replacement. A full rescan can replace a zeroed or linked pointer and rebuild a truncated manifest. Keyword recovery explains how to restore semantic search.
-- Browse counts sessions with readable messages before applying the page offset. Empty sessions no longer leave gaps or change the total between pages.
-- Index and scheduled maintenance can rebuild an empty CURRENT pointer or a missing generation or manifest. The replacement is published only after the normal admission checks.
-- Older dashboard clients get up to 400 previews with working chunk IDs. The total excludes vanished files. Closing the request stops further session reads. Sessions distinguishes an empty catalog from a list hidden by scope or rules.
-- A cataloged session that grew before deletion stays searchable from its verified extract. A returning source replaces the saved text. An unavailable source root keeps its verified sessions. When all roots are away, maintenance leaves the index unchanged.
-- A complete final record needs no newline. Unchanged sessions with malformed records keep partial coverage without forcing another build. First use reports waiting only when every source has an unfinished tail. Setup and the terminal offer search after publication.
-- Before retiring another index, cleanup verifies segment checksums, runs a lookup and reads the stored document. A damaged index keeps a working recovery copy and reports the repair command. It retires abandoned write files and continues past damaged generations.
-- Until you enable semantic search with Build index, Setup builds a keyword index without loading a model or contacting a provider. Both actions refresh existing vectors. If the local model is missing, they keep the existing semantic index and explain why. A keyword refresh keeps that notice until the model returns.
-- Sessions filters the current catalog before paging, opens conversation details on demand and links an empty catalog to Setup.
-- Index builds estimate disk use from the previous generation and source growth. Relocated stores and Finder metadata are supported. Cleanup errors produce warnings. Cleanup reports reclaimed bytes, respects active readers and keeps recovery data when CURRENT is missing or its dense payload is damaged.
-- Dashboard, MCP and CLI readers pin the generation before opening it and retry if publication overtakes them. Idle servers release the lease.
-- A stable truncated session keeps its complete records with partial coverage. The final census reports unknown counts on discovery errors and runs outside the publication lock.
-- Index and scheduled maintenance publish completed session reads while agents keep writing. Later changes are counted for the next pass.
+- `aicx doctor` reports CLI-versus-service version or npm-prefix drift with a ready repair command, and reports counts and reasons for deferred and partially read sources instead of showing green when any exist.
+- Index builds and readers retain verified sessions across chained offline provider links, live writes, and damaged generations, verifying replacement indexes before retiring recovery copies.
+- Dashboard paging counts readable sessions before applying offsets, stops work when a client disconnects, and separates empty catalogs from filtered-out views.
 
 ## [0.17.6] - 2026-12-23
 
