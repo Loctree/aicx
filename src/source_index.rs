@@ -609,8 +609,23 @@ impl SourceCoverageReceipt {
     }
 }
 
+fn partial_reason_label(reason: &str) -> &str {
+    match reason {
+        "malformed" => "malformed record",
+        "oversized_record" => "oversized record",
+        "invalid_utf8" => "invalid UTF-8",
+        "unfinished_source_tail" => "unfinished tail",
+        "incomplete_or_unstable_parse" => "incomplete parse",
+        "line_limit" => "line limit",
+        "extract_limit" => "extract size limit",
+        "binary_or_unbroken_token" => "binary or unbroken token",
+        "legacy_coverage" => "legacy coverage",
+        other => other,
+    }
+}
+
 /// Read the receipt from the directory already selected by the doctor probe.
-/// Report skipped sources separately from retryable source drift.
+/// Report deferred, partially read, and skipped sources with their reasons.
 pub(crate) fn source_coverage_warning(home: &Path, generation: &Path) -> Option<String> {
     let Some(receipt) = read_coverage_receipt(home, generation) else {
         return generation
@@ -630,12 +645,82 @@ pub(crate) fn source_coverage_warning(home: &Path, generation: &Path) -> Option<
         };
         *skipped.entry(category).or_insert(0usize) += 1;
     }
+    let mut partial_sources = 0usize;
+    let mut partial_reasons = BTreeMap::new();
+    for details in receipt.details.values() {
+        let mut source_partial = false;
+        for reason in details.partial_records.keys() {
+            source_partial = true;
+            *partial_reasons
+                .entry(partial_reason_label(reason))
+                .or_insert(0usize) += 1;
+        }
+        for reason in details.truncated.keys() {
+            source_partial = true;
+            *partial_reasons
+                .entry(partial_reason_label(reason))
+                .or_insert(0usize) += 1;
+        }
+        for reason in details.uncertain.keys() {
+            if matches!(reason.as_str(), CARRIED | AFTER_READ) {
+                continue;
+            }
+            source_partial = true;
+            *partial_reasons
+                .entry(partial_reason_label(reason))
+                .or_insert(0usize) += 1;
+        }
+        if source_partial {
+            partial_sources += 1;
+        }
+    }
     let mut findings = Vec::new();
     if !deferred.is_empty() {
-        findings.push(format!(
+        let mut reason_parts = Vec::new();
+        let unfinished_tails = receipt
+            .unfinished_tails
+            .keys()
+            .filter(|key| receipt.omitted.get(*key).map(String::as_str) == Some(CHANGED))
+            .count();
+        let changed_during_read = deferred
+            .get(CHANGED)
+            .copied()
+            .unwrap_or_default()
+            .saturating_sub(unfinished_tails);
+        if changed_during_read > 0 {
+            reason_parts.push(format!("changed during read={changed_during_read}"));
+        }
+        if unfinished_tails > 0 {
+            reason_parts.push(format!("unfinished tail={unfinished_tails}"));
+        }
+        if let Some(&carried) = deferred.get(CARRIED)
+            && carried > 0
+        {
+            reason_parts.push(format!("prior extract carried forward={carried}"));
+        }
+        if let Some(&after_read) = deferred.get(AFTER_READ)
+            && after_read > 0
+        {
+            reason_parts.push(format!("changed after read={after_read}"));
+        }
+        let mut entry = format!(
             "deferred sources: {} (changed during indexing, {} using prior extracts)",
             deferred.values().sum::<usize>(),
             deferred.get(CARRIED).copied().unwrap_or_default()
+        );
+        if !reason_parts.is_empty() {
+            entry.push_str(&format!(" [{}]", reason_parts.join(", ")));
+        }
+        findings.push(entry);
+    }
+    if partial_sources > 0 {
+        let reasons = partial_reasons
+            .into_iter()
+            .map(|(reason, count)| format!("{reason}={count}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        findings.push(format!(
+            "partially read sources: {partial_sources} ({reasons})"
         ));
     }
     for (reason, count) in skipped {

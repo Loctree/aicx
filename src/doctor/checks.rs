@@ -2424,7 +2424,10 @@ pub(crate) async fn check_steer_lance(base: &Path) -> CheckResult {
         result.detail.push_str(&format!("; {warning}"));
         if result.severity == Severity::Green {
             result.severity = Severity::Warning;
-            result.recommendation = Some("Maintenance retries changed sources. Check skipped sources and run `aicx index` after correcting them.".into());
+            result.recommendation = Some(
+                "Maintenance retries deferred sources. Inspect skipped or partially read sources and run `aicx index` after correcting them."
+                    .into(),
+            );
         }
     }
     result
