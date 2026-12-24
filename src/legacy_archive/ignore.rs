@@ -32,8 +32,14 @@ impl StoreIgnoreMatcher {
 
     fn load(base: &Path) -> Result<Self> {
         let path = base.join(AICX_IGNORE_FILENAME);
-        if !path.exists() {
-            return Ok(Self::empty_at(base));
+        match std::fs::symlink_metadata(&path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::empty_at(base));
+            }
+            Err(err) => {
+                return Err(err).with_context(|| format!("Failed to inspect {}", path.display()));
+            }
+            Ok(_) => {}
         }
 
         let raw = sanitize::read_to_string_validated(&path)
@@ -331,13 +337,19 @@ fn strip_verbatim_cwd(raw: &str) -> String {
 /// checkout denials. `user_home` expands `~`.
 pub fn load_repo_path_ignore(aicx_home: &Path, user_home: &Path) -> Result<RepoPathIgnoreMatcher> {
     let path = aicx_home.join(AICX_IGNORE_FILENAME);
-    if !path.exists() {
-        return Ok(RepoPathIgnoreMatcher {
-            user_home: user_home.to_path_buf(),
-            prefixes: Vec::new(),
-            canonical_prefixes: Vec::new(),
-            canonical_cwds: Arc::default(),
-        });
+    match std::fs::symlink_metadata(&path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(RepoPathIgnoreMatcher {
+                user_home: user_home.to_path_buf(),
+                prefixes: Vec::new(),
+                canonical_prefixes: Vec::new(),
+                canonical_cwds: Arc::default(),
+            });
+        }
+        Err(err) => {
+            return Err(err).with_context(|| format!("Failed to inspect {}", path.display()));
+        }
+        Ok(_) => {}
     }
 
     let raw = sanitize::read_to_string_validated(&path)

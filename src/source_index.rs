@@ -2636,12 +2636,22 @@ pub(crate) fn search_coverage_for_generation(
     if receipt.is_none() {
         coverage.details = CoverageDetails::uncertain("result_generation_receipt_unavailable");
     }
-    let withheld = withheld_sessions(
+    let withheld = match withheld_sessions(
         aicx_home,
         entries
             .iter()
             .filter(|entry| !indexed.contains(&session_state_key(&entry.agent, &entry.session_id))),
-    );
+    ) {
+        Ok(withheld) => withheld,
+        Err(_) => {
+            *coverage
+                .details
+                .uncertain
+                .entry("aicxignore_unreadable".into())
+                .or_default() += 1;
+            HashSet::new()
+        }
+    };
 
     let mut catalog_keys = HashSet::with_capacity(entries.len());
     let mut excluded = HashSet::new();
@@ -2748,23 +2758,21 @@ pub(crate) fn search_coverage_for_generation(
 fn withheld_sessions<'a>(
     aicx_home: &Path,
     entries: impl IntoIterator<Item = &'a CatalogEntry>,
-) -> HashSet<String> {
+) -> Result<HashSet<String>> {
     let mut entries = entries.into_iter().peekable();
     if entries.peek().is_none() {
-        return HashSet::new();
+        return Ok(HashSet::new());
     }
     let user_home = crate::os_user_home().unwrap_or_else(|| aicx_home.to_path_buf());
-    let Ok(ignore) = crate::legacy_archive::load_repo_path_ignore(aicx_home, &user_home) else {
-        return HashSet::new();
-    };
+    let ignore = crate::legacy_archive::load_repo_path_ignore(aicx_home, &user_home)?;
     if ignore.is_empty() {
-        return HashSet::new();
+        return Ok(HashSet::new());
     }
     let ignore_fingerprint = ignore.fingerprint();
     let ledger = load_parse_state(aicx_home, &ignore_fingerprint);
     let source_allow = crate::source_path::SourceAllowlist::for_operator(&user_home, aicx_home);
     let mut layout = ScopeLayoutProbe::default();
-    entries
+    Ok(entries
         .filter_map(|entry| {
             let key = session_state_key(&entry.agent, &entry.session_id);
             reusable_record(
@@ -2778,7 +2786,7 @@ fn withheld_sessions<'a>(
             .is_some_and(|record| record.withheld)
             .then_some(key)
         })
-        .collect()
+        .collect())
 }
 
 fn coverage_agent_key(agent: &str) -> String {
@@ -7774,7 +7782,7 @@ mod aicxignore_index_lane {
         assert!(reused.withheld);
         // Coverage names it withheld, not unindexed.
         assert_eq!(
-            withheld_sessions(&fixture.root, [&fixture.entry]),
+            withheld_sessions(&fixture.root, [&fixture.entry]).unwrap(),
             HashSet::from([fixture.key()])
         );
         // New bytes are not withheld until a build reads them.
@@ -7783,7 +7791,11 @@ mod aicxignore_index_lane {
             "{\"type\":\"user\",\"text\":\"recorded\"}\n{\"type\":\"user\",\"text\":\"more\"}\n",
         )
         .unwrap();
-        assert!(withheld_sessions(&fixture.root, [&fixture.entry]).is_empty());
+        assert!(
+            withheld_sessions(&fixture.root, [&fixture.entry])
+                .unwrap()
+                .is_empty()
+        );
     }
 
     /// A session with no signal at all, and nothing hidden, stays untraced.

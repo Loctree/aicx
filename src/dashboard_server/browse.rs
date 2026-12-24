@@ -439,7 +439,14 @@ pub(super) async fn get_browse(
                 .into_response();
         }
     };
-    let ignore = crate::legacy_archive::load_ignore_matcher_at(&state.config.aicx_home).ok();
+    let ignore = match crate::legacy_archive::load_ignore_matcher_at(&state.config.aicx_home) {
+        Ok(matcher) => matcher,
+        Err(error) => {
+            return browse_error(format!(
+                "Cannot load .aicxignore policy for legacy browse: {error}"
+            ));
+        }
+    };
     let since_ts = params.since.as_deref().and_then(parse_relative_time);
 
     let mut records: Vec<BrowseRecord> = snapshot
@@ -447,9 +454,7 @@ pub(super) async fn get_browse(
         .records
         .iter()
         .filter(|r| {
-            if let Some(ref matcher) = ignore
-                && matcher.is_ignored(&state.config.aicx_home.join(&r.relative_path))
-            {
+            if ignore.is_ignored(&state.config.aicx_home.join(&r.relative_path)) {
                 return false;
             }
             if let Some(ref p) = params.project
@@ -577,7 +582,14 @@ pub(super) async fn get_detail(
         };
     }
     let snapshot = state.snapshot.read().await;
-    let ignore = crate::legacy_archive::load_ignore_matcher_at(&state.config.aicx_home).ok();
+    let ignore = match crate::legacy_archive::load_ignore_matcher_at(&state.config.aicx_home) {
+        Ok(matcher) => matcher,
+        Err(error) => {
+            return browse_error(format!(
+                "Cannot load .aicxignore policy for legacy detail: {error}"
+            ));
+        }
+    };
     // Record IDs are 1-based (assigned during the legacy archive scan), so look up by
     // matching the id field rather than using it as a raw array index.
     if let Some(record) = snapshot
@@ -585,11 +597,7 @@ pub(super) async fn get_detail(
         .records
         .iter()
         .find(|r| r.id == params.id)
-        .filter(|r| {
-            !ignore.as_ref().is_some_and(|matcher| {
-                matcher.is_ignored(&state.config.aicx_home.join(&r.relative_path))
-            })
-        })
+        .filter(|r| !ignore.is_ignored(&state.config.aicx_home.join(&r.relative_path)))
     {
         let bounded = record.detail_text.clone();
         // The scan detail stops at 80 turns / 32k chars even when the preview
@@ -710,11 +718,17 @@ pub(super) async fn get_chunk(
             .into_response();
     };
 
-    let Some(record) = record.filter(|r| {
-        !crate::legacy_archive::load_ignore_matcher_at(aicx_home)
-            .ok()
-            .is_some_and(|matcher| matcher.is_ignored(&aicx_home.join(&r.relative_path)))
-    }) else {
+    let ignore = match crate::legacy_archive::load_ignore_matcher_at(aicx_home) {
+        Ok(matcher) => matcher,
+        Err(error) => {
+            return browse_error(format!(
+                "Cannot load .aicxignore policy for legacy chunk: {error}"
+            ));
+        }
+    };
+
+    let Some(record) = record.filter(|r| !ignore.is_ignored(&aicx_home.join(&r.relative_path)))
+    else {
         return (
             StatusCode::NOT_FOUND,
             redacted_json(ErrorResponse {
