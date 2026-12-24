@@ -3709,7 +3709,7 @@ fn signal_session(
         .rev()
         .find(|frame| is_signal_frame(frame))
         .map(|frame| frame.timestamp);
-    let scope = scope_report_excluding_ignored(&mut frames, ignore);
+    let scope = filter_ignored_frames(&mut frames, ignore);
     let unattributed = frames.iter().any(|frame| frame.scope_unattributed);
     let mut details = CoverageDetails::default();
     frames.retain(|frame| {
@@ -3763,20 +3763,25 @@ pub(crate) fn filter_ignored_frames(
     frames: &mut Vec<TimelineEntry>,
     ignore: &crate::legacy_archive::RepoPathIgnoreMatcher,
 ) -> crate::extraction::conversation::ScopeReport {
-    scope_report_excluding_ignored(frames, ignore)
+    filter_ignored_frames_with_session_cwd(frames, None, ignore)
 }
 
-fn scope_report_excluding_ignored(
+/// Filter frames excluded by `.aicxignore`, judging every frame's `cwd` and
+/// `scope_workdirs` (plus `session_cwd` as a fallback for frames carrying
+/// neither) and returning the scope report with hidden scope count.
+pub fn filter_ignored_frames_with_session_cwd(
     frames: &mut Vec<TimelineEntry>,
+    session_cwd: Option<&str>,
     ignore: &crate::legacy_archive::RepoPathIgnoreMatcher,
 ) -> crate::extraction::conversation::ScopeReport {
     if ignore.is_empty() {
         return crate::extraction::conversation::scope_report_for_entries(frames);
     }
+    let session_cwd_ignored = ignore.ignores_cwd(session_cwd);
     let mut identities: BTreeMap<String, String> = BTreeMap::new();
     let mut hidden = std::collections::BTreeSet::new();
     frames.retain(|frame| {
-        let denied: Vec<&str> = frame
+        let mut denied: Vec<&str> = frame
             .cwd
             .as_deref()
             .into_iter()
@@ -3784,6 +3789,19 @@ fn scope_report_excluding_ignored(
             .map(str::trim)
             .filter(|path| !path.is_empty() && ignore.ignores_cwd(Some(path)))
             .collect();
+        let has_explicit_scope = frame
+            .cwd
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|p| !p.is_empty())
+            || frame.scope_workdirs.iter().any(|p| !p.trim().is_empty());
+        if denied.is_empty()
+            && !has_explicit_scope
+            && session_cwd_ignored
+            && let Some(cwd) = session_cwd.map(str::trim).filter(|p| !p.is_empty())
+        {
+            denied.push(cwd);
+        }
         for path in &denied {
             let identity = identities
                 .entry((*path).to_owned())

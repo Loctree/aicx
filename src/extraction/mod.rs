@@ -89,6 +89,8 @@ pub struct SessionExtractionBatch {
     /// this batch (e.g. an archived copy of the same rollout file). Dropped,
     /// not skipped: they must not hold the watermark or trigger retries.
     pub duplicate_sources: usize,
+    /// Sessions excluded whole by `.aicxignore` (counted only, never named).
+    pub ignored_sessions: usize,
     pub skipped: Vec<SessionSkip>,
 }
 
@@ -102,6 +104,7 @@ impl SessionExtractionBatch {
             selected_sessions: 0,
             filtered_out_sessions: 0,
             duplicate_sources: 0,
+            ignored_sessions: 0,
             skipped: Vec::new(),
         }
     }
@@ -137,6 +140,7 @@ pub fn extract_agent_sessions(
     config: &ExtractionConfig,
 ) -> Result<SessionExtractionBatch> {
     let home = crate::source_path::discovery_home().context("No source home")?;
+    let (_, ignore) = crate::legacy_archive::load_active_repo_path_ignore()?;
     let roots = crate::source_path::provider_roots(agent, &home);
     let parser_agent_kind = parser_agent(agent);
     let mut batch = SessionExtractionBatch::default();
@@ -183,6 +187,10 @@ pub fn extract_agent_sessions(
     }
     order_sources_freshest_first(&mut sources);
     for source in sources {
+        if ignore.ignores_cwd(Some(&source.path.to_string_lossy())) {
+            batch.ignored_sessions += 1;
+            continue;
+        }
         let parsed = crate::parser_dispatch::parse_file(
             parser_agent_kind,
             &source.source_id,
@@ -191,14 +199,44 @@ pub fn extract_agent_sessions(
         );
         match parsed {
             Ok(session) => {
+                let mut session_entries =
+                    crate::output::timeline_entries_from_model(session.model());
+                let session_cwd = match &session.model().provenance.cwd {
+                    aicx_parser::engine::Known::Value(cwd) => Some(cwd.as_str()),
+                    _ => None,
+                };
+                let before_privacy = session_entries.len();
+                let privacy_scope = crate::source_index::filter_ignored_frames_with_session_cwd(
+                    &mut session_entries,
+                    session_cwd,
+                    &ignore,
+                );
+                if session_entries.is_empty()
+                    && (privacy_scope.hidden_scopes > 0
+                        || (before_privacy > 0 && ignore.ignores_cwd(session_cwd)))
+                {
+                    batch.ignored_sessions += 1;
+                    continue;
+                }
                 projection_basis.get_or_insert_with(|| {
                     (
                         session.model().session_id.clone(),
                         session.model().coverage.clone(),
-                        session.model().turns.len() as u64,
+                        session_entries.len() as u64,
                     )
                 });
-                if !session_matches_project_filter(session.model(), &config.project_filter) {
+                let matches_project = if config.project_filter.is_empty() {
+                    true
+                } else if privacy_scope.hidden_scopes > 0 {
+                    session_entries.iter().any(|entry| {
+                        entry.cwd.as_deref().is_some_and(|cwd| {
+                            project_filter_matches_path(cwd, &config.project_filter)
+                        })
+                    })
+                } else {
+                    session_matches_project_filter(session.model(), &config.project_filter)
+                };
+                if !matches_project {
                     batch.filtered_out_sessions += 1;
                     crate::diagnostics::log_describe(&format!(
                         "session_filtered_out agent={} session_id={} path={}",
@@ -222,8 +260,6 @@ pub fn extract_agent_sessions(
                 batch
                     .ingested_session_ids
                     .insert(session.model().session_id.clone());
-                let mut session_entries =
-                    crate::output::timeline_entries_from_model(session.model());
                 // Transports with no in-band wall clock (cursor without a
                 // harness <timestamp> wrapper) project UNIX_EPOCH entries,
                 // which the cutoff/watermark retain below would delete in
