@@ -5625,7 +5625,7 @@ mod tests {
             frame("keep public again", "/repo/public"),
         ];
 
-        let report = scope_report_excluding_ignored(&mut frames, &ignore);
+        let report = filter_ignored_frames(&mut frames, &ignore);
         assert_eq!(frames.len(), 2);
         assert_eq!(frames[0].message, "keep public");
         assert_eq!(frames[1].message, "keep public again");
@@ -5721,7 +5721,7 @@ mod tests {
                     .any(|frame| frame.message.contains("private checkout secret")),
                 "{label}: the fixture must actually produce the conflict frame"
             );
-            let report = scope_report_excluding_ignored(&mut frames, &ignore);
+            let report = filter_ignored_frames(&mut frames, &ignore);
             assert!(
                 frames
                     .iter()
@@ -5863,7 +5863,7 @@ mod tests {
                 "{label}: the window must be a conflict: {conflicted:?}"
             );
 
-            let report = scope_report_excluding_ignored(&mut frames, &ignore);
+            let report = filter_ignored_frames(&mut frames, &ignore);
             for denied_text in ["rescoped secret", "conflict secret"] {
                 assert!(
                     find(&frames, denied_text).is_none(),

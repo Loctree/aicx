@@ -324,9 +324,17 @@ fn mixed_window_refusal(
             entries: withheld,
             conflicts: session.conflicts,
         };
+        // Window-level continuity queries never ask for a specific session ID,
+        // so the refusal must not disclose an unrequested session ID (especially
+        // one withheld by `.aicxignore`).
+        let display_session_id = if session.hidden_scopes > 0 {
+            "<withheld>"
+        } else {
+            "<mixed>"
+        };
         crate::extraction::conversation::refuse_mixed_workstream(
             session.agent_kind(),
-            &session.session_id,
+            display_session_id,
             &report,
             false,
         )

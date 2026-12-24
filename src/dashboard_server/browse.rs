@@ -448,15 +448,34 @@ pub(super) async fn get_browse(
         }
     };
     let since_ts = params.since.as_deref().and_then(parse_relative_time);
+    let mut visible_projects = std::collections::BTreeSet::new();
+    let mut visible_agents = std::collections::BTreeSet::new();
+    let mut visible_kinds = std::collections::BTreeSet::new();
+    let mut visible_days = std::collections::BTreeSet::new();
+    let mut stats = snapshot.stats.clone();
+    stats.total_files = 0;
+    stats.total_bytes = 0;
+    stats.total_entries_estimate = 0;
 
     let mut records: Vec<BrowseRecord> = snapshot
         .payload
         .records
         .iter()
-        .filter(|r| {
-            if ignore.is_ignored(&state.config.aicx_home.join(&r.relative_path)) {
-                return false;
+        .filter(|r| !ignore.is_ignored(&state.config.aicx_home.join(&r.relative_path)))
+        .inspect(|r| {
+            visible_projects.insert(r.project.clone());
+            visible_agents.insert(r.agent.clone());
+            visible_kinds.insert(r.kind.clone());
+            if !r.date.is_empty() {
+                visible_days.insert((r.project.clone(), r.date.clone()));
             }
+            stats.total_files += 1;
+            stats.total_bytes = stats.total_bytes.saturating_add(r.bytes);
+            stats.total_entries_estimate = stats
+                .total_entries_estimate
+                .saturating_add(r.entry_count.unwrap_or(0));
+        })
+        .filter(|r| {
             if let Some(ref p) = params.project
                 && !project_matches_filter(&r.project, Some(p))
             {
@@ -481,6 +500,9 @@ pub(super) async fn get_browse(
         })
         .map(BrowseRecord::from)
         .collect();
+    stats.total_projects = visible_projects.len();
+    stats.total_days = visible_days.len();
+    stats.agents_detected = visible_agents.len();
 
     match params.sort.as_str() {
         "oldest" => records.sort_by_key(|r| r.sort_ts),
@@ -504,11 +526,11 @@ pub(super) async fn get_browse(
             ok: true,
             total,
             generated_at: snapshot.payload.generated_at.clone(),
-            stats: snapshot.stats.clone(),
+            stats,
             assumptions: snapshot.assumptions.clone(),
-            projects: snapshot.payload.projects.clone(),
-            agents: snapshot.payload.agents.clone(),
-            kinds: snapshot.payload.kinds.clone(),
+            projects: visible_projects.into_iter().collect(),
+            agents: visible_agents.into_iter().collect(),
+            kinds: visible_kinds.into_iter().collect(),
             records,
         }),
     )
