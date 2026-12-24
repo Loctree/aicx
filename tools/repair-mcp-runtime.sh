@@ -29,10 +29,26 @@ resolve_symlinks() {
   printf '%s' "$target"
 }
 
+# Canonical npm prefix owner before the first `/node_modules/@loctree/` segment
+# so nested and hoisted layouts under the same npm prefix share one identity.
+npm_prefix_owner_for_binary() {
+  local target="$1" prefix
+  case "$target" in
+    */node_modules/@loctree/*)
+      prefix="${target%%/node_modules/@loctree/*}"
+      if [ -d "$prefix" ]; then
+        (cd "$prefix" 2>/dev/null && pwd -P) || printf '%s' "$prefix"
+      else
+        printf '%s' "$prefix"
+      fi
+      ;;
+  esac
+}
+
 # Atomically point a stable user-owned symlink outside node_modules at the
 # resolved native Mach-O binary so the LaunchAgent entry survives npm upgrades.
 link_managed_npm_native_bin() {
-  local target="$1" link_dir="$HOME/.aicx/bin" link_path tmp_link existing_target
+  local target="$1" link_dir="$HOME/.aicx/bin" link_path tmp_link existing_target owner_prefix tmp_owner
   link_path="$link_dir/aicx"
   if [ -L "$link_path" ]; then
     existing_target="$(readlink "$link_path" 2>/dev/null || true)"
@@ -54,6 +70,12 @@ link_managed_npm_native_bin() {
   rm -f "$tmp_link"
   ln -s "$target" "$tmp_link"
   mv -f "$tmp_link" "$link_path"
+  owner_prefix="$(npm_prefix_owner_for_binary "$target")"
+  if [ -n "$owner_prefix" ]; then
+    tmp_owner="$link_dir/.aicx.owner.$$"
+    printf '%s\n' "$owner_prefix" > "$tmp_owner"
+    mv -f "$tmp_owner" "$link_dir/aicx.owner"
+  fi
   printf '%s' "$link_path"
 }
 

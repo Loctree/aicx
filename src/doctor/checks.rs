@@ -1265,7 +1265,89 @@ pub(crate) fn check_binary_pair_for_home(home: Option<&Path>) -> CheckResult {
         }
     }
 
+    if let Some(home_dir) = home
+        && let Ok(cli_exe) = std::env::current_exe()
+    {
+        let runtime_bin = std::env::var("AICX_RUNTIME_BIN").ok();
+        if let Some((service_owner, cli_owner, switch_cmd)) =
+            managed_npm_prefix_divergence(home_dir, &cli_exe, runtime_bin.as_deref())
+        {
+            result.severity = Severity::Warning;
+            result.detail.push_str(&format!(
+                "; npm prefix drift: service is owned by {service_owner}, CLI runs from {cli_owner}"
+            ));
+            let switch_hint = format!(
+                "To switch the background service to this npm installation, run `{switch_cmd}`."
+            );
+            result.recommendation = Some(match result.recommendation {
+                Some(existing) => format!("{switch_hint} {existing}"),
+                None => switch_hint,
+            });
+        }
+    }
+
     result
+}
+
+/// Extract the canonical npm prefix before the first `/node_modules/@loctree/`
+/// segment so nested and hoisted layouts under the same prefix share one owner.
+fn npm_prefix_owner_for_binary(path: &Path) -> Option<String> {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let marker = "/node_modules/@loctree/";
+    let idx = raw.find(marker)?;
+    let prefix = &raw[..idx];
+    if prefix.is_empty() {
+        return None;
+    }
+    let prefix_path = Path::new(prefix);
+    let canonical =
+        std::fs::canonicalize(prefix_path).unwrap_or_else(|_| prefix_path.to_path_buf());
+    Some(canonical.to_string_lossy().replace('\\', "/"))
+}
+
+/// Detect when the running CLI comes from a different npm prefix than the
+/// installation that owns `~/.aicx/bin/aicx` (recorded in `aicx.owner` or
+/// inferred from the managed symlink).
+fn managed_npm_prefix_divergence(
+    home: &Path,
+    cli_exe: &Path,
+    runtime_bin_hint: Option<&str>,
+) -> Option<(String, String, String)> {
+    let canonical_cli = std::fs::canonicalize(cli_exe).unwrap_or_else(|_| cli_exe.to_path_buf());
+    let cli_owner = npm_prefix_owner_for_binary(&canonical_cli)?;
+
+    let link_dir = home.join(".aicx").join("bin");
+    let owner_file = link_dir.join("aicx.owner");
+    let link_path = link_dir.join("aicx");
+
+    let service_owner = std::fs::read_to_string(&owner_file)
+        .ok()
+        .map(|raw| raw.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            let p = Path::new(&value);
+            std::fs::canonicalize(p)
+                .unwrap_or_else(|_| p.to_path_buf())
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .or_else(|| {
+            std::fs::read_link(&link_path)
+                .ok()
+                .and_then(|target| npm_prefix_owner_for_binary(&target))
+        })?;
+
+    if service_owner == cli_owner {
+        return None;
+    }
+
+    let switch_bin = runtime_bin_hint
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| canonical_cli.display().to_string());
+    let switch_cmd = format!("AICX_BIN=\"{switch_bin}\" aicx doctor --repair-runtime");
+    Some((service_owner, cli_owner, switch_cmd))
 }
 
 fn configured_service_endpoint(home: Option<&Path>) -> Option<(String, u16)> {
@@ -3313,6 +3395,46 @@ mod fast_health_budget_tests {
             !tantivy_dir.exists(),
             "doctor must never create tantivy_lex/ or an empty meta.json when probing a broken generation"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn managed_npm_prefix_divergence_allows_same_prefix_layout_shift_and_warns_across_prefixes() {
+        let root = std::env::temp_dir().join(format!(
+            "aicx-doctor-npm-prefix-drift-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let link_dir = home.join(".aicx/bin");
+        let p1_nested = root.join("prefix-a/lib/node_modules/@loctree/aicx/node_modules/@loctree/aicx-darwin-arm64/bin/aicx");
+        let p1_hoisted = root.join("prefix-a/lib/node_modules/@loctree/aicx-darwin-arm64/bin/aicx");
+        let p2_hoisted = root.join("prefix-b/lib/node_modules/@loctree/aicx-darwin-arm64/bin/aicx");
+        for path in [&p1_nested, &p1_hoisted, &p2_hoisted] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"bin").unwrap();
+        }
+        std::fs::create_dir_all(&link_dir).unwrap();
+        let owner_a = npm_prefix_owner_for_binary(&p1_nested).expect("owner a");
+        std::fs::write(link_dir.join("aicx.owner"), format!("{owner_a}\n")).unwrap();
+
+        // Same prefix across nested -> hoisted layout change: no drift.
+        assert_eq!(
+            managed_npm_prefix_divergence(&home, &p1_hoisted, None),
+            None
+        );
+
+        // Different npm prefix: reports both prefixes and an explicit switch command.
+        let shim_b = root.join("prefix-b/bin/aicx");
+        let (service_owner, cli_owner, switch_cmd) =
+            managed_npm_prefix_divergence(&home, &p2_hoisted, Some(&shim_b.to_string_lossy()))
+                .expect("different npm prefix must report divergence");
+        assert_eq!(service_owner, owner_a);
+        assert_ne!(service_owner, cli_owner);
+        assert!(switch_cmd.contains("AICX_BIN="));
+        assert!(switch_cmd.contains("aicx doctor --repair-runtime"));
+        assert!(switch_cmd.contains("prefix-b/bin/aicx"));
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }
