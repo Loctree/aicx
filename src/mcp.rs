@@ -2209,13 +2209,18 @@ impl AicxMcpServer {
         validate_string_len(params.agent.as_deref(), 64, "agent")?;
         let user_home = crate::source_path::discovery_home()
             .ok_or_else(|| McpError::internal_error("No operator home directory", None))?;
-        let payload = mcp_session::show_session(mcp_session::ShowSessionRequest {
-            user_home: &user_home,
-            session: &params.session,
-            agent: params.agent.as_deref(),
-            conversation: params.conversation,
-            user_only: params.user_only,
-        })
+        let aicx_home = crate::aicx_home::resolve()
+            .map_err(|e| McpError::internal_error(format!("AICX home error: {e}"), None))?;
+        let payload = mcp_session::show_session_at(
+            mcp_session::ShowSessionRequest {
+                user_home: &user_home,
+                session: &params.session,
+                agent: params.agent.as_deref(),
+                conversation: params.conversation,
+                user_only: params.user_only,
+            },
+            &aicx_home,
+        )
         .map_err(mcp_session::SessionSurfaceError::into_mcp)?;
         let json = serde_json::to_string(&payload)
             .map_err(|e| McpError::internal_error(format!("Serialize session JSON: {e}"), None))?;

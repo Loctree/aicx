@@ -172,7 +172,7 @@ fn catalog_rows(
         anyhow::ensure!(!cancelled(), "browse cancelled");
         let project = entry.project.as_deref().unwrap_or("_unknown");
         if !project_matches_filter(project, scope.project.as_deref())
-            || ignore.ignores_cwd(entry.cwd.as_deref())
+            || ignore.ignores_session(entry.cwd.as_deref(), Some(entry.source_path.as_str()))
         {
             continue;
         }
@@ -439,6 +439,7 @@ pub(super) async fn get_browse(
                 .into_response();
         }
     };
+    let ignore = crate::legacy_archive::load_ignore_matcher_at(&state.config.aicx_home).ok();
     let since_ts = params.since.as_deref().and_then(parse_relative_time);
 
     let mut records: Vec<BrowseRecord> = snapshot
@@ -446,6 +447,11 @@ pub(super) async fn get_browse(
         .records
         .iter()
         .filter(|r| {
+            if let Some(ref matcher) = ignore
+                && matcher.is_ignored(&state.config.aicx_home.join(&r.relative_path))
+            {
+                return false;
+            }
             if let Some(ref p) = params.project
                 && !project_matches_filter(&r.project, Some(p))
             {
@@ -571,9 +577,20 @@ pub(super) async fn get_detail(
         };
     }
     let snapshot = state.snapshot.read().await;
+    let ignore = crate::legacy_archive::load_ignore_matcher_at(&state.config.aicx_home).ok();
     // Record IDs are 1-based (assigned during the legacy archive scan), so look up by
     // matching the id field rather than using it as a raw array index.
-    if let Some(record) = snapshot.payload.records.iter().find(|r| r.id == params.id) {
+    if let Some(record) = snapshot
+        .payload
+        .records
+        .iter()
+        .find(|r| r.id == params.id)
+        .filter(|r| {
+            !ignore.as_ref().is_some_and(|matcher| {
+                matcher.is_ignored(&state.config.aicx_home.join(&r.relative_path))
+            })
+        })
+    {
         let bounded = record.detail_text.clone();
         // The scan detail stops at 80 turns / 32k chars even when the preview
         // did not, so Expand always rereads a catalog session in full.
@@ -693,7 +710,11 @@ pub(super) async fn get_chunk(
             .into_response();
     };
 
-    let Some(record) = record else {
+    let Some(record) = record.filter(|r| {
+        !crate::legacy_archive::load_ignore_matcher_at(aicx_home)
+            .ok()
+            .is_some_and(|matcher| matcher.is_ignored(&aicx_home.join(&r.relative_path)))
+    }) else {
         return (
             StatusCode::NOT_FOUND,
             redacted_json(ErrorResponse {

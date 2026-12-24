@@ -2735,7 +2735,9 @@ pub fn search_session_passages(
             "session `{session}` not in durable catalog; run `aicx catalog rebuild` first"
         )
     })?;
-    let document = read_session_document(aicx_home, &entry)?;
+    let Some(document) = read_session_document(aicx_home, &entry)? else {
+        anyhow::bail!("session `{session}` not found");
+    };
     let hit_lines = matching_line_numbers(&document.body, query, literal)?;
     let spans = merge_context_spans(&hit_lines, document.body.lines().count(), context);
     let lines: Vec<&str> = document.body.lines().collect();
@@ -2821,7 +2823,9 @@ pub(crate) fn read_catalog_chunk_reference_at(
         .ok_or_else(|| anyhow::anyhow!("resolved catalog session disappeared"))?;
     // Cache hash, live source fingerprint, repository scope and ignore rules
     // are checked by this shared path; stale cache files cannot override source.
-    let document = read_session_document(aicx_home, entry)?;
+    let Some(document) = read_session_document(aicx_home, entry)? else {
+        return Ok(None);
+    };
     let bytes = document.body.len() as u64;
     let content = crate::redact::redact_secrets(&document.body);
     let (content, truncated) = crate::legacy_archive::truncate_chars(content, max_chars);
@@ -2845,9 +2849,15 @@ pub(crate) fn read_catalog_chunk_reference_at(
     }))
 }
 
-fn read_session_document(aicx_home: &Path, entry: &CatalogEntry) -> Result<SessionDocument> {
+fn read_session_document(
+    aicx_home: &Path,
+    entry: &CatalogEntry,
+) -> Result<Option<SessionDocument>> {
     let user_home = crate::os_user_home().unwrap_or_else(|| aicx_home.to_path_buf());
     let ignore = crate::legacy_archive::load_repo_path_ignore(aicx_home, &user_home)?;
+    if ignore.ignores_session(entry.cwd.as_deref(), Some(entry.source_path.as_str())) {
+        return Ok(None);
+    }
     let repo_path_ignore_fingerprint = ignore.fingerprint();
     let cache_path = extract_path_for(aicx_home, &entry.agent, &entry.session_id);
     let source_allow = crate::source_path::SourceAllowlist::for_operator(&user_home, aicx_home);
@@ -2862,7 +2872,7 @@ fn read_session_document(aicx_home: &Path, entry: &CatalogEntry) -> Result<Sessi
         &repo_path_ignore_fingerprint,
         &mut ScopeLayoutProbe::default(),
     ) {
-        return Ok(SessionDocument {
+        return Ok(Some(SessionDocument {
             body: crate::redact::redact_secrets(&chunk.text),
             source_path: entry.source_path.clone(),
             document_path: cache_path,
@@ -2873,7 +2883,7 @@ fn read_session_document(aicx_home: &Path, entry: &CatalogEntry) -> Result<Sessi
                 .cloned()
                 .and_then(|value| serde_json::from_value(value).ok())
                 .unwrap_or_else(|| CoverageDetails::uncertain("legacy_coverage")),
-        });
+        }));
     }
     let source_path = source_allow
         .resolve_file(entry.source_path.as_str())
@@ -2885,18 +2895,24 @@ fn read_session_document(aicx_home: &Path, entry: &CatalogEntry) -> Result<Sessi
         })?;
     let (parsed, coverage) = parse_catalog_source_checked(entry, &source_path, &source_allow)?;
     let SignalSession {
-        frames, details, ..
+        frames,
+        scope,
+        details,
+        ..
     } = signal_session(parsed.frames, &ignore);
+    if frames.is_empty() && scope.hidden_scopes > 0 {
+        return Ok(None);
+    }
     let rendered = render_extract(entry, &frames);
     let details =
         extract_coverage(coverage.with_details(details), rendered.omitted_frames).details();
-    Ok(SessionDocument {
+    Ok(Some(SessionDocument {
         body: rendered.body,
         source_path: entry.source_path.clone(),
         document_path: source_path,
         cache_hit: false,
         details,
-    })
+    }))
 }
 
 /// Validate published per-session extracts against the same ledger and live
@@ -3541,11 +3557,15 @@ pub(crate) fn read_conversation_with_budget(
     let recorded_workdirs = parsed_source.recorded_workdirs.clone();
     let ignore = crate::legacy_archive::load_repo_path_ignore(aicx_home, &user_home)?;
     let SignalSession {
-        frames,
-        scope,
+        mut frames,
+        mut scope,
         details,
         ..
     } = signal_session(parsed_source.frames, &ignore);
+    if ignore.ignores_cwd(Some(entry.source_path.as_str())) {
+        frames.clear();
+        scope.hidden_scopes = scope.hidden_scopes.max(1);
+    }
     let coverage = coverage.with_details(details);
     let scope_environment =
         ScopeLayoutProbe::default().fingerprint(entry.cwd.as_deref(), &recorded_workdirs);
@@ -3646,6 +3666,13 @@ fn signal_session(
 /// re-publish a path `.aicxignore` exists to hide. Each denied path counts as
 /// the checkout it resolves to here, so one repository reached through its
 /// root and a subdirectory is one hidden scope, not two.
+pub(crate) fn filter_ignored_frames(
+    frames: &mut Vec<TimelineEntry>,
+    ignore: &crate::legacy_archive::RepoPathIgnoreMatcher,
+) -> crate::extraction::conversation::ScopeReport {
+    scope_report_excluding_ignored(frames, ignore)
+}
+
 fn scope_report_excluding_ignored(
     frames: &mut Vec<TimelineEntry>,
     ignore: &crate::legacy_archive::RepoPathIgnoreMatcher,

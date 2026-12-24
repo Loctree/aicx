@@ -270,7 +270,7 @@ fn privacy_policy_recommendation(manifest: &aicx_retrieve::Manifest) -> String {
     }
 }
 
-fn verify_generation_policy(
+pub(crate) fn verify_generation_policy(
     home: &Path,
     manifest_path: &Path,
     manifest: &aicx_retrieve::Manifest,

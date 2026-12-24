@@ -217,12 +217,19 @@ pub fn list_sessions_with_cwd(
     let filters = collect_project_filters(req.project, req.projects);
     let since_dt = lower_bound(req.hours, req.since)?;
     let modified_after = since_dt.map(datetime_to_system_time);
-    let discovered = sessions::discover_sessions_at(
+    let ignore =
+        legacy_archive::load_repo_path_ignore(req.aicx_home, req.user_home).map_err(|error| {
+            SessionSurfaceError::Internal {
+                message: format!("load .aicxignore: {error}"),
+            }
+        })?;
+    let mut discovered = sessions::discover_sessions_at(
         req.user_home,
         modified_after,
         None,
         agent.map(AgentKind::as_str),
     );
+    discovered.retain(|session| !sessions::session_is_ignored(&ignore, session));
     let scanned = discovered.len();
     let project_lookup = crate::catalog::CanonicalSessionProjectLookup::load(req.aicx_home);
     let filters_to_apply = resolve_session_project_filters_with_cwd(
@@ -275,6 +282,16 @@ pub fn list_sessions_with_cwd(
 pub fn show_session(
     req: ShowSessionRequest<'_>,
 ) -> Result<SessionShowPayload, SessionSurfaceError> {
+    let aicx_home =
+        crate::aicx_home::resolve_from(std::env::var_os("AICX_HOME"), Some(req.user_home))
+            .unwrap_or_else(|_| req.user_home.join(".aicx"));
+    show_session_at(req, &aicx_home)
+}
+
+pub fn show_session_at(
+    req: ShowSessionRequest<'_>,
+    aicx_home: &Path,
+) -> Result<SessionShowPayload, SessionSurfaceError> {
     if req.session.trim().is_empty() {
         return Err(SessionSurfaceError::invalid(
             "invalid_session_reference",
@@ -282,13 +299,34 @@ pub fn show_session(
             json!({ "session": req.session }),
         ));
     }
+    let ignore =
+        legacy_archive::load_repo_path_ignore(aicx_home, req.user_home).map_err(|error| {
+            SessionSurfaceError::Internal {
+                message: format!("load .aicxignore: {error}"),
+            }
+        })?;
     let (agent, resolved, stats) =
         resolve_session_across_agents(req.user_home, req.session, req.agent)?;
-    let info = session_info_for_resolved(agent, &resolved);
+    let info = session_info_for_resolved(req.user_home, agent, &resolved);
+    if sessions::session_is_ignored(&ignore, &info) {
+        return Err(SessionSurfaceError::invalid(
+            "session_not_found",
+            format!("no {} session matched `{}`", agent.as_str(), req.session),
+            json!({
+                "session": req.session,
+                "agent": agent.as_str(),
+            }),
+        ));
+    }
     let live_paths = BTreeSet::new();
     let warnings = Vec::new();
     let conversation = if req.conversation {
-        Some(extract_conversation(&resolved, agent, req.user_only)?)
+        Some(extract_conversation(
+            &resolved,
+            agent,
+            req.user_only,
+            &ignore,
+        )?)
     } else {
         None
     };
@@ -1053,7 +1091,11 @@ fn catalog_error(agent: AgentKind, error: CatalogError, scanned: usize) -> Sessi
     }
 }
 
-fn session_info_for_resolved(agent: AgentKind, resolved: &ResolvedSource) -> SessionInfo {
+fn session_info_for_resolved(
+    user_home: &Path,
+    agent: AgentKind,
+    resolved: &ResolvedSource,
+) -> SessionInfo {
     let path = &resolved.source.path;
     let fallback = SessionInfo {
         session_id: resolved
@@ -1075,7 +1117,10 @@ fn session_info_for_resolved(agent: AgentKind, resolved: &ResolvedSource) -> Ses
         temporal_confidence: sessions::TemporalConfidence::None,
         session_kind: None,
     };
-    sessions::find_session_by_id(&guess_user_home(path, agent), &fallback.session_id)
+    sessions::find_session_by_id(user_home, &fallback.session_id)
+        .or_else(|| {
+            sessions::find_session_by_id(&guess_user_home(path, agent), &fallback.session_id)
+        })
         .unwrap_or(fallback)
 }
 
@@ -1110,6 +1155,7 @@ fn extract_conversation(
     resolved: &ResolvedSource,
     agent: AgentKind,
     user_only: bool,
+    ignore: &legacy_archive::RepoPathIgnoreMatcher,
 ) -> Result<ConversationPayload, SessionSurfaceError> {
     let parsed = crate::parser_dispatch::parse_file(
         agent.parser_kind(),
@@ -1119,6 +1165,21 @@ fn extract_conversation(
     )
     .map_err(|error| parser_surface_error(&resolved.source.path, &error))?;
     let mut entries = crate::output::timeline_entries_from_model(parsed.model());
+    let scope = crate::source_index::filter_ignored_frames(&mut entries, ignore);
+    if entries.is_empty() && scope.hidden_scopes > 0 {
+        return Err(SessionSurfaceError::invalid(
+            "session_not_found",
+            format!(
+                "no {} session matched `{}`",
+                agent.as_str(),
+                resolved.source.source_id
+            ),
+            json!({
+                "session": resolved.source.source_id,
+                "agent": agent.as_str(),
+            }),
+        ));
+    }
     let turns_before_filter = entries.len() as u64;
     // One projection decision: the MCP `--user-only` axis is the
     // same `ProjectionSpec` the CLI builds; no string-role reducer here.

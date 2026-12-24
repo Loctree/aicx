@@ -133,6 +133,15 @@ pub struct SessionInfo {
     pub session_kind: Option<String>,
 }
 
+/// True when `.aicxignore` hides this session by its checkout path or source file path.
+pub fn session_is_ignored(
+    ignore: &crate::legacy_archive::RepoPathIgnoreMatcher,
+    info: &SessionInfo,
+) -> bool {
+    let source_path = info.source_path.to_string_lossy();
+    ignore.ignores_session(info.repo_path.as_deref(), Some(source_path.as_ref()))
+}
+
 /// Decode a Claude project directory name back into a cwd path.
 ///
 /// Claude encodes the cwd by replacing `/` with `-`, e.g.

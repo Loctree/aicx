@@ -242,6 +242,12 @@ impl RepoPathIgnoreMatcher {
         }
     }
 
+    /// True when either the session checkout (`cwd`) or its source file path
+    /// is covered by an active `.aicxignore` path rule.
+    pub fn ignores_session(&self, cwd: Option<&str>, source_path: Option<&str>) -> bool {
+        self.ignores_cwd(cwd) || self.ignores_cwd(source_path)
+    }
+
     fn canonical_cwd(&self, expanded: &str) -> Option<String> {
         if let Ok(memo) = self.canonical_cwds.lock()
             && let Some(hit) = memo.get(expanded)

@@ -2106,7 +2106,11 @@ fn run_session_report(
 
 fn run_session_show(session_id: String, format: &str) -> Result<()> {
     let home = aicx::source_path::discovery_home().context("No source home")?;
-    let Some(info) = sessions::find_session_by_id(&home, &session_id) else {
+    let aicx_home = aicx::aicx_home::resolve()?;
+    let ignore = aicx::legacy_archive::load_repo_path_ignore(&aicx_home, &home)?;
+    let Some(info) = sessions::find_session_by_id(&home, &session_id)
+        .filter(|info| !sessions::session_is_ignored(&ignore, info))
+    else {
         anyhow::bail!("no session found matching id '{session_id}'");
     };
     match format {
@@ -2507,6 +2511,10 @@ fn run_sessions_list(
             ));
         }
     }
+
+    let aicx_home = aicx::aicx_home::resolve()?;
+    let ignore = aicx::legacy_archive::load_repo_path_ignore(&aicx_home, &home)?;
+    discovered.retain(|session| !sessions::session_is_ignored(&ignore, session));
 
     let scanned = discovered.len();
     let project_filters = project
