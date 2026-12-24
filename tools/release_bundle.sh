@@ -164,6 +164,53 @@ clean_target() {
   esac
 }
 
+# Both packaging modes build here, including zigbuild and Git Bash. rustc
+# applies the last matching prefix, so put the more specific roots last.
+release_path_maps() {
+  local sysroot source destination mapping flag
+  sysroot="$(rustc --print sysroot)"
+  local roots=(
+    "$HOME=/builder"
+    "${TMPDIR:-/tmp}=/tmp"
+    "$REPO_ROOT=/source"
+    "${CARGO_HOME:-$HOME/.cargo}=/cargo"
+    "$sysroot=/rust"
+    "$CARGO_TARGET_DIR=/build"
+  )
+  for mapping in "${roots[@]}"; do
+    source="${mapping%=*}"
+    destination="${mapping##*=}"
+    if [[ "$TARGET" == *windows-msvc ]]; then
+      # MSVC builds omit llama.cpp. Cover both native and slash paths
+      # emitted by Cargo and build scripts, not the MSYS mount spelling.
+      add_rust_map "$(cygpath -w "$source")" "$destination"
+      add_rust_map "$(cygpath -m "$source")" "$destination"
+    else
+      add_rust_map "$source" "$destination"
+      flag="-ffile-prefix-map=$source=$destination"
+      if [[ "$flag" == *" "* ]]; then
+        export CC_SHELL_ESCAPED_FLAGS=1
+        flag="\"$flag\""
+      fi
+      export CFLAGS="${CFLAGS:+$CFLAGS }$flag"
+      export CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }$flag"
+    fi
+  done
+}
+
+add_rust_map() {
+  local flag="--remap-path-prefix=$1=$2"
+  # Cargo prioritizes encoded flags. Switch to that form for paths with
+  # spaces, preserving the caller's effective flags and argument boundaries.
+  if [[ -n "${CARGO_ENCODED_RUSTFLAGS+x}" || "$flag" == *" "* ]]; then
+    local original="${RUSTFLAGS:-}"
+    local encoded="${CARGO_ENCODED_RUSTFLAGS-${original// /$'\037'}}"
+    export CARGO_ENCODED_RUSTFLAGS="${encoded:+$encoded$'\037'}$flag"
+  else
+    export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$flag"
+  fi
+}
+
 write_release_manifest() {
   local output="$1"
   local version="$2"
@@ -265,6 +312,11 @@ else
   exit 1
 fi
 
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_ROOT/target}"
+if [[ "$CARGO_TARGET_DIR" != /* && "$CARGO_TARGET_DIR" != ?:* ]]; then
+  export CARGO_TARGET_DIR="$REPO_ROOT/$CARGO_TARGET_DIR"
+fi
+
 if [[ "${AICX_RELEASE_BUNDLE_ONLY_BINARIES:-0}" == "1" ]]; then
   echo "=== AICX GPG-signed bundle (binaries-only, no Apple codesign) ==="
   TARGET="${TARGET:-$(host_target)}"
@@ -284,7 +336,7 @@ PY
   )
   mkdir -p "$DIST_DIR"
 
-  RELEASE_DIR="$REPO_ROOT/target/$TARGET/release"
+  RELEASE_DIR="$CARGO_TARGET_DIR/$TARGET/release"
   if [[ -z "$FEATURES_VALUE" && "$NATIVE_VALUE" == "1" ]]; then
     FEATURES_VALUE="native-embedder"
   fi
@@ -347,6 +399,7 @@ EOF
     exit 0
   fi
 
+  release_path_maps
   echo "[1/3] Building release binaries..."
   (
     cd "$REPO_ROOT"
@@ -527,7 +580,7 @@ PY
 )
 mkdir -p "$DIST_DIR"
 
-RELEASE_DIR="$REPO_ROOT/target/$TARGET/release"
+RELEASE_DIR="$CARGO_TARGET_DIR/$TARGET/release"
 if [[ -z "$FEATURES_VALUE" && "$NATIVE_VALUE" == "1" ]]; then
   FEATURES_VALUE="native-embedder"
 fi
@@ -586,6 +639,7 @@ if [[ ! -f "$CERT_P12" ]]; then
   exit 1
 fi
 
+release_path_maps
 echo "[1/6] Building release binaries..."
 (
   cd "$REPO_ROOT"

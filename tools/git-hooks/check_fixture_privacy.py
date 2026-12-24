@@ -91,10 +91,14 @@ def digest(value):
     return hashlib.sha256(value.encode(errors="replace")).hexdigest()
 
 
-def flagged(line):
+def normalize(line):
     normalized = unicodedata.normalize("NFKC", unquote(line)).casefold()
     normalized = re.sub(r"\\u([a-f0-9]{4})", lambda m: chr(int(m[1], 16)), normalized).casefold()
-    normalized = re.sub(r"[/\\]+", "/", normalized)
+    return re.sub(r"[/\\]+", "/", normalized)
+
+
+def flagged(line):
+    normalized = normalize(line)
     if any(m[1] != "user" for m in HOME.finditer(normalized)):
         return True
     if INTERNAL.search(normalized):

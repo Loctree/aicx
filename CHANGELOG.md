@@ -9,49 +9,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - Offline provider links retain verified sessions on the first run after upgrading. A file blocking a provider directory also leaves its sessions intact.
-
 - Doctor checks whether the published index can answer a query. An update can replace a damaged index after verifying the replacement. A full rescan can replace a zeroed or linked pointer and rebuild a truncated manifest. Keyword recovery explains how to restore semantic search.
-
 - Browse counts sessions with readable messages before applying the page offset. Empty sessions no longer leave gaps or change the total between pages.
-
 - Index and scheduled maintenance can rebuild an empty CURRENT pointer or a missing generation or manifest. The replacement is published only after the normal admission checks.
-
 - Older dashboard clients get up to 400 previews with working chunk IDs. The total excludes vanished files. Closing the request stops further session reads. Sessions distinguishes an empty catalog from a list hidden by scope or rules.
-
 - A cataloged session that grew before deletion stays searchable from its verified extract. A returning source replaces the saved text. An unavailable source root keeps its verified sessions. When all roots are away, maintenance leaves the index unchanged.
-
 - A complete final record needs no newline. Unchanged sessions with malformed records keep partial coverage without forcing another build. First use reports waiting only when every source has an unfinished tail. Setup and the terminal offer search after publication.
-
 - Before retiring another index, cleanup verifies segment checksums, runs a lookup and reads the stored document. A damaged index keeps a working recovery copy and reports the repair command. It retires abandoned write files and continues past damaged generations.
-
 - Until you enable semantic search with Build index, Setup builds a keyword index without loading a model or contacting a provider. Both actions refresh existing vectors. If the local model is missing, they keep the existing semantic index and explain why. A keyword refresh keeps that notice until the model returns.
-
 - Sessions filters the current catalog before paging, opens conversation details on demand and links an empty catalog to Setup.
-
 - Index builds estimate disk use from the previous generation and source growth. Relocated stores and Finder metadata are supported. Cleanup errors produce warnings. Cleanup reports reclaimed bytes, respects active readers and keeps recovery data when CURRENT is missing or its dense payload is damaged.
 - Dashboard, MCP and CLI readers pin the generation before opening it and retry if publication overtakes them. Idle servers release the lease.
 - A stable truncated session keeps its complete records with partial coverage. The final census reports unknown counts on discovery errors and runs outside the publication lock.
-
 - Index and scheduled maintenance publish completed session reads while agents keep writing. Later changes are counted for the next pass.
 
-- Dashboard Setup now guides you through five keyboard-accessible tabs with
-  progress badges and direct links. Sources marks capped counts while fetching
-  totals. Setup and Build index share failure details and retry guidance.
-- Direct local dashboard visits open a one-time sign-in link in the server
-  user's default browser. Local `localhost` visits first redirect to the
-  server's numeric loopback address, where the link also opens. Remote
-  and headless clients can sign in with a token.
+## [0.17.6] - 2026-12-23
+
+### Changed
+
+- Dashboard Setup now has five tabs you can navigate with the keyboard. Progress
+  badges show what remains, and Sources tells you when counts are estimates.
+- On the server computer, opening the dashboard starts sign-in in your default
+  browser with a one-time link. You can still use a token from another computer
+  or on a server without a browser.
+- Example data in the packages is synthetic.
 
 ### Fixed
 
-- Search no longer ranks relevant notes lower just because they mention certain names or task IDs.
-- A successful index run clears previous dashboard errors, even when nothing
-  changed. A failed refresh leaves a usable setup configured and shows how to retry.
-- Build index discovers sessions before indexing, including on the first run.
-- With no local model, Build index publishes keyword search and gives download
-  instructions. Existing semantic indexes stay intact until the model is restored.
-- Automatic refresh no longer releases an active index writer’s lock when
-  both operations run in the same process.
+- Search keeps relevant notes near the top even when they mention names or task IDs.
+- Build index finds sessions on the first run. If a local model is missing,
+  you can use keyword search and follow the download instructions. Your existing
+  semantic index stays intact.
+- A successful refresh clears old dashboard errors even when nothing changed.
+  If a refresh fails, the dashboard keeps your setup and shows how to retry.
+- Automatic refresh no longer unlocks an index while it is being written.
 
 ## [0.17.5] - 2026-12-22
 

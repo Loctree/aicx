@@ -66,7 +66,27 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y -qq protobuf-compiler
           elif [[ "$RUNNER_OS" == "macOS" ]]; then
-            brew install protobuf
+            # Prebuilt protoc from the official release; `brew install
+            # protobuf` builds from source on Intel and takes about an hour.
+            protoc_version="37.1"
+            case "$(uname -m)" in
+              arm64)  protoc_arch="osx-aarch_64"
+                      protoc_sha256="54960dc0dd71d714d653ec2050bd3f3b0e8393f4c3f174dffc89445e5cee601f" ;;
+              x86_64) protoc_arch="osx-x86_64"
+                      protoc_sha256="47eb86a5ea0eed207916b81534774ab046036a66c2678cc3c2310c41cda9c2ed" ;;
+              *) echo "::error::Unsupported macOS architecture: $(uname -m)"; exit 1 ;;
+            esac
+            protoc_zip="protoc-${protoc_version}-${protoc_arch}.zip"
+            protoc_dir="${RUNNER_TEMP}/protoc-${protoc_version}"
+            mkdir -p "${protoc_dir}"
+            curl -fsSL --retry 3 -o "${RUNNER_TEMP}/${protoc_zip}" \
+              "https://github.com/protocolbuffers/protobuf/releases/download/v${protoc_version}/${protoc_zip}"
+            echo "${protoc_sha256}  ${RUNNER_TEMP}/${protoc_zip}" | shasum -a 256 -c -
+            unzip -q -o "${RUNNER_TEMP}/${protoc_zip}" -d "${protoc_dir}"
+            # include/google/protobuf sits beside bin/, where protoc finds it.
+            echo "${protoc_dir}/bin" >> "${GITHUB_PATH}"
+            echo "PROTOC_INCLUDE=${protoc_dir}/include" >> "${GITHUB_ENV}"
+            export PATH="${protoc_dir}/bin:${PATH}"
           else
             echo "::error::Unsupported OS for protoc install: $RUNNER_OS"
             exit 1
@@ -236,7 +256,27 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y -qq protobuf-compiler
           elif [[ "$RUNNER_OS" == "macOS" ]]; then
-            brew install protobuf
+            # Prebuilt protoc from the official release; `brew install
+            # protobuf` builds from source on Intel and takes about an hour.
+            protoc_version="37.1"
+            case "$(uname -m)" in
+              arm64)  protoc_arch="osx-aarch_64"
+                      protoc_sha256="54960dc0dd71d714d653ec2050bd3f3b0e8393f4c3f174dffc89445e5cee601f" ;;
+              x86_64) protoc_arch="osx-x86_64"
+                      protoc_sha256="47eb86a5ea0eed207916b81534774ab046036a66c2678cc3c2310c41cda9c2ed" ;;
+              *) echo "::error::Unsupported macOS architecture: $(uname -m)"; exit 1 ;;
+            esac
+            protoc_zip="protoc-${protoc_version}-${protoc_arch}.zip"
+            protoc_dir="${RUNNER_TEMP}/protoc-${protoc_version}"
+            mkdir -p "${protoc_dir}"
+            curl -fsSL --retry 3 -o "${RUNNER_TEMP}/${protoc_zip}" \
+              "https://github.com/protocolbuffers/protobuf/releases/download/v${protoc_version}/${protoc_zip}"
+            echo "${protoc_sha256}  ${RUNNER_TEMP}/${protoc_zip}" | shasum -a 256 -c -
+            unzip -q -o "${RUNNER_TEMP}/${protoc_zip}" -d "${protoc_dir}"
+            # include/google/protobuf sits beside bin/, where protoc finds it.
+            echo "${protoc_dir}/bin" >> "${GITHUB_PATH}"
+            echo "PROTOC_INCLUDE=${protoc_dir}/include" >> "${GITHUB_ENV}"
+            export PATH="${protoc_dir}/bin:${PATH}"
           else
             echo "::error::Unsupported OS for protoc install: $RUNNER_OS"
             exit 1
@@ -528,6 +568,33 @@ jobs:
           fetch-depth: 0
           ref: ${{ needs.verify.outputs.release_tag }}
 
+      # The privacy gate and its tests come from the commit that holds this
+      # workflow, not from the tag being released, so a gate fix can ship an
+      # existing tag. The gate resolves repo files relative to its own path.
+      - name: Checkout privacy gate from the workflow commit
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: release-gate
+          persist-credentials: false
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          path: dist
+          pattern: release-*
+          merge-multiple: true
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+
+      - name: Check privacy of all five bundles and both Debian packages
+        env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          python3 -B release-gate/tools/git-hooks/test_release_privacy.py
+          python3 -B release-gate/tools/git-hooks/check_release_privacy.py --version "$RELEASE_VERSION" dist
+
       - name: Materialize GPG release key from organization secrets
         env:
           GPG_PRIVATE_KEY: ${{ secrets.LOCTREE_GPG_PRIVATE_KEY }}
@@ -547,16 +614,6 @@ jobs:
           chmod 700 "${GNUPGHOME}"
           echo "GNUPGHOME=${GNUPGHOME}" >> "${GITHUB_ENV}"
           printf '%s\n' "${GPG_PRIVATE_KEY}" | gpg --batch --homedir "${GNUPGHOME}" --import
-
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          path: dist
-          pattern: release-*
-          merge-multiple: true
-
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: '3.12'
 
       - name: Generate release notes from CHANGELOG
         env:

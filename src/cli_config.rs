@@ -83,7 +83,7 @@ const DEFAULT_CONFIG_TOML: &str = r#"# aicx — Vibecrafted with AI Agents (c)20
 [sources]
 # Optional absolute path with provider directories such as .codex/sessions
 # and .claude/projects. AICX_SOURCE_ROOT or --source-root overrides it.
-# root = "/Volumes/Archive/FrontierVault"
+# root = "/srv/archive/FrontierVault"
 
 [embedder]
 # Recommended Vetcoders default: cloud HTTP embedder, zero-install,
