@@ -798,6 +798,50 @@ fn a_first_run_waits_only_for_a_session_that_is_being_written() {
     build(&store, Arc::new(NoopReporter)).expect_err("the file stays empty");
 }
 
+/// One unfinished session is worth waiting for. Beside a source that has no
+/// usable text the first run has to say so, not report success without an index.
+#[test]
+fn a_first_run_does_not_wait_when_another_source_has_no_text() {
+    let home = test_home::isolated_home!();
+    type AddSource = fn(&Path);
+    let others: [(&str, AddSource); 4] = [
+        ("empty", |store| {
+            fs::write(session(store, 2, "never kept"), "").unwrap();
+        }),
+        ("silent", |store| {
+            let path = session(store, 2, "never kept");
+            let full = fs::read_to_string(&path).unwrap();
+            let header = full.lines().next().unwrap();
+            fs::write(path, format!("{header}\n")).unwrap();
+        }),
+        ("gone", |store| {
+            fs::remove_file(session(store, 2, "never kept")).unwrap();
+        }),
+        // Rejected before it can get a catalog row of its own.
+        ("rejected", |store| {
+            let day = store.parent().unwrap().join(".codex/sessions/2026/10/01");
+            fs::create_dir_all(&day).unwrap();
+            let name = format!("rollout-2026-10-01T10-00-00-{}.jsonl", session_id(2));
+            fs::write(day.join(name), [0xff; 64]).unwrap();
+        }),
+    ];
+    for (what, add) in others {
+        let store = store(&home.join(what));
+        let path = session(&store, 1, "the first message");
+        append(&path, "{\"type\":\"event_msg\",\"payl");
+        add(&store);
+        let error = build(&store, Arc::new(NoopReporter)).expect_err(what);
+        let error = format!("{error:#}");
+        assert!(error.contains("1 unfinished session"), "{what}: {error}");
+        assert!(!hybrid(&store).join("CURRENT").exists(), "{what}");
+
+        // The other source must not hold up the session once it is complete.
+        fs::write(&path, content(1, "the finished message")).unwrap();
+        index(&store);
+        assert!(text_of(1).contains("the finished message"), "{what}");
+    }
+}
+
 /// CURRENT opens, but no search can read it. A run that finds nothing new
 /// reports success, so it must not delete the copy that still works.
 #[test]
@@ -911,6 +955,29 @@ fn an_index_from_before_the_update_keeps_a_linked_root_that_is_away() {
     session_under(&store, &volume, 2, "a message on the volume");
     fs::create_dir_all(home.join(".codex")).unwrap();
     symlink(&volume, home.join(".codex/sessions")).unwrap();
+    index(&store);
+    assert!(text_of(2).contains("a message on the volume"));
+    let live = hybrid(&store).join("generations").join(current(&store));
+    let mut known = receipt(&store);
+    known.as_object_mut().unwrap().remove("provider_links");
+    fs::write(live.join("source-coverage.v1.json"), known.to_string()).unwrap();
+    fs::rename(&volume, home.join("away")).unwrap();
+    index(&store);
+    assert!(text_of(2).contains("a message on the volume"));
+}
+
+/// The same when one link leads to the next, as with a link to a link that
+/// names the volume.
+#[test]
+fn an_index_from_before_the_update_keeps_a_root_behind_two_links() {
+    let home = test_home::isolated_home!().canonicalize().unwrap();
+    let store = store(&home);
+    session(&store, 1, "a stable message");
+    let volume = home.join("volume");
+    session_under(&store, &volume, 2, "a message on the volume");
+    fs::create_dir_all(home.join(".codex")).unwrap();
+    symlink(&volume, home.join("sessions")).unwrap();
+    symlink(home.join("sessions"), home.join(".codex/sessions")).unwrap();
     index(&store);
     assert!(text_of(2).contains("a message on the volume"));
     let live = hybrid(&store).join("generations").join(current(&store));
