@@ -109,15 +109,18 @@ class Sandbox(unittest.TestCase):
             stderr=subprocess.DEVNULL,
         )
         self.addCleanup(self.stop)
-        for _ in range(150):
+        deadline = time.monotonic() + 30.0
+        last_error = None
+        while time.monotonic() < deadline:
             self.assertIsNone(self.server.poll())
             try:
                 if self.get("health")[0] == 200:
                     break
-            except ConnectionRefusedError:
-                time.sleep(0.05)
+            except (ConnectionRefusedError, OSError, http.client.HTTPException) as exc:
+                last_error = exc
+            time.sleep(0.1)
         else:
-            self.fail("server did not start")
+            self.fail(f"server did not start within 30s (last_error={last_error!r})")
         self.sequence = 0
         self.info = self.rpc(
             "initialize",

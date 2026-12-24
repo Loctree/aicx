@@ -3,9 +3,9 @@
 //! Architectural overview and behavioral guard for the shared `.aicxignore`
 //! visibility gate (`aicx::visibility::VisibilityPolicy`).
 //!
-//! 1. Fails if a new CLI subcommand is added to `src/main/cli.rs` or a new MCP
-//!    tool is added to `src/mcp.rs` without being explicitly audited and
-//!    classified here.
+//! 1. Fails if a new top-level CLI subcommand, nested `#[derive(Subcommand)]`
+//!    variant anywhere under `src/`, or MCP tool in `src/mcp.rs` is added
+//!    without being explicitly audited and classified here.
 //! 2. Fails if any production source file under `src/` converts a policy load
 //!    error into "no rules" via `.ok()`, `.unwrap_or*`, or `let Ok(...)`.
 //! 3. Verifies every read and export surface routes through `VisibilityPolicy`.
@@ -91,6 +91,45 @@ const CONTROL_PLANE_CLI_COMMANDS: &[&str] = &[
     "Warmup",
 ];
 
+const READ_OR_EXPORT_NESTED_SUBCOMMANDS: &[&str] = &[
+    "ClaimsCommand::Extract",
+    "ContinuityAction::Show",
+    "ContinuityAction::Write",
+    "CorpusCommand::Audit",
+    "CorpusCommand::Repair",
+    "CorpusCommand::ValidateCards",
+    "EvalAction::SearchQuality",
+    "ExtractTarget::Agy",
+    "ExtractTarget::All",
+    "ExtractTarget::Claude",
+    "ExtractTarget::Codex",
+    "ExtractTarget::Copilot",
+    "ExtractTarget::Cursor",
+    "ExtractTarget::Gemini",
+    "ExtractTarget::Grok",
+    "ExtractTarget::Junie",
+    "ExtractTarget::Kimi",
+    "ExtractTarget::Omp",
+    "ResultsCommand::Collect",
+    "SessionsCommand::List",
+    "SessionsCommand::Report",
+    "SessionsCommand::Show",
+];
+
+const CONTROL_PLANE_NESTED_SUBCOMMANDS: &[&str] = &[
+    "CatalogAction::Rebuild",
+    "CatalogAction::Refresh",
+    "CatalogAction::Resolve",
+    "CatalogAction::Status",
+    "ConfigAction::Init",
+    "ConfigAction::Inspect",
+    "ConfigAction::Show",
+    "IndexAction::Derive",
+    "IndexAction::Status",
+    "SessionsCommand::Current",
+    "SourcesCommands::Protect",
+];
+
 const VISIBILITY_GATED_MCP_TOOLS: &[&str] = &[
     "aicx_continuity",
     "aicx_intents",
@@ -119,14 +158,10 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-fn parse_commands_enum_variants(cli_rs: &str) -> BTreeSet<String> {
-    let start = cli_rs
-        .find("pub(crate) enum Commands {")
-        .expect("Commands enum must exist in src/main/cli.rs");
-    let body = &cli_rs[start..];
+fn parse_enum_variants_from_lines(lines: &[&str], start_idx: usize) -> BTreeSet<String> {
     let mut depth: i32 = 0;
     let mut variants = BTreeSet::new();
-    for line in body.lines() {
+    for line in &lines[start_idx..] {
         if depth == 0 {
             if line.contains('{') {
                 depth = 1;
@@ -162,6 +197,52 @@ fn parse_commands_enum_variants(cli_rs: &str) -> BTreeSet<String> {
         }
     }
     variants
+}
+
+fn parse_enum_name(line: &str) -> Option<String> {
+    let trimmed = line.trim_start();
+    let after_enum = if let Some(rest) = trimmed.strip_prefix("enum ") {
+        rest
+    } else if let Some(pos) = trimmed.find(" enum ") {
+        &trimmed[pos + " enum ".len()..]
+    } else {
+        return None;
+    };
+    let name: String = after_enum
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    if name.is_empty() { None } else { Some(name) }
+}
+
+/// Discover every `#[derive(... Subcommand ...)]` enum in `source` (excluding
+/// `#[cfg(test)]` blocks) and return `(EnumName, VariantName)` pairs.
+fn parse_subcommand_enums(source: &str) -> BTreeSet<(String, String)> {
+    let prod = production_code_before_cfg_test(source);
+    let lines: Vec<&str> = prod.lines().collect();
+    let mut discovered = BTreeSet::new();
+    for (idx, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with("#[derive(") || !trimmed.contains("Subcommand") {
+            continue;
+        }
+        for (offset, candidate) in lines.iter().skip(idx + 1).take(6).enumerate() {
+            if let Some(enum_name) = parse_enum_name(candidate) {
+                for variant in parse_enum_variants_from_lines(&lines, idx + 1 + offset) {
+                    discovered.insert((enum_name.clone(), variant));
+                }
+                break;
+            }
+        }
+    }
+    discovered
+}
+
+fn parse_commands_enum_variants(cli_rs: &str) -> BTreeSet<String> {
+    parse_subcommand_enums(cli_rs)
+        .into_iter()
+        .filter_map(|(enum_name, variant)| (enum_name == "Commands").then_some(variant))
+        .collect()
 }
 
 fn parse_mcp_tool_names(mcp_rs: &str) -> BTreeSet<String> {
@@ -277,6 +358,74 @@ fn every_cli_command_is_classified_for_visibility_gate() {
         stale.is_empty(),
         "removed CLI command(s) still listed in tests/visibility_gate_audit.rs: {stale:?}"
     );
+}
+
+#[test]
+fn every_nested_cli_subcommand_is_classified_for_visibility_gate() {
+    let root = repo_root();
+    let mut rs_files = Vec::new();
+    collect_rs_files(&root.join("src"), &mut rs_files);
+
+    let mut discovered = BTreeSet::new();
+    for path in rs_files {
+        if path.file_name().and_then(|n| n.to_str()) == Some("tests.rs") {
+            continue;
+        }
+        let content = fs::read_to_string(&path).expect("read rust source");
+        for (enum_name, variant) in parse_subcommand_enums(&content) {
+            if enum_name != "Commands" {
+                discovered.insert(format!("{enum_name}::{variant}"));
+            }
+        }
+    }
+    assert!(
+        !discovered.is_empty(),
+        "failed to discover nested #[derive(Subcommand)] enums under src/"
+    );
+
+    let read_or_export: BTreeSet<String> = READ_OR_EXPORT_NESTED_SUBCOMMANDS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    let control_plane: BTreeSet<String> = CONTROL_PLANE_NESTED_SUBCOMMANDS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+
+    let overlap: Vec<_> = read_or_export.intersection(&control_plane).collect();
+    assert!(
+        overlap.is_empty(),
+        "nested CLI subcommands cannot be in both read/export and control-plane sets: {overlap:?}"
+    );
+
+    let mut classified = read_or_export;
+    classified.extend(control_plane);
+
+    let unclassified: Vec<_> = discovered.difference(&classified).collect();
+    let stale: Vec<_> = classified.difference(&discovered).collect();
+    assert!(
+        unclassified.is_empty(),
+        "new nested CLI subcommand(s) added without visibility-gate audit: {unclassified:?}. \
+         Route corpus reads/exports through `aicx::visibility::VisibilityPolicy` and register \
+         each nested subcommand in tests/visibility_gate_audit.rs."
+    );
+    assert!(
+        stale.is_empty(),
+        "removed nested CLI subcommand(s) still listed in tests/visibility_gate_audit.rs: {stale:?}"
+    );
+
+    // Regression proof: a newly added nested variant (e.g., on SessionsCommand)
+    // is discovered by the parser and would fail the classification check above.
+    let synthetic = r#"
+#[derive(Debug, Subcommand)]
+pub(crate) enum SessionsCommand {
+    List,
+    Dump,
+}
+"#;
+    let parsed = parse_subcommand_enums(synthetic);
+    assert!(parsed.contains(&("SessionsCommand".to_string(), "Dump".to_string())));
+    assert!(!classified.contains("SessionsCommand::Dump"));
 }
 
 #[test]
