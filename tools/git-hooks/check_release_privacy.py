@@ -51,9 +51,11 @@ def check_line(line, *, binary=False, apple=False):
     if binary:
         for version in PROTOCOLS:
             line = line.replace(version, " ")
-        # Rust float formatting source, and two adjacent CLI path fragments.
+        # Rust float formatting source, and adjacent CLI/XDG path fragments.
         line = line.replace("/library/core/src/num/flt2dec/strategy/dragon.rs", " ")
         line = line.replace(".cargo/bin.local/bin", " ")
+        # Linux linkers pool the XDG_DATA_HOME and ".local/share" literals.
+        line = line.replace("XDG_DATA_HOME.local/share", " ")
         line = line.replace("on the router.internal error: entered unreachable code", " ")
     value = guard.normalize(line)
     if "/volumes/" in value or PRIVATE_HOST.search(value) or guard.flagged(line):
