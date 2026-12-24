@@ -50,12 +50,27 @@ resolve_symlinks() {
   printf '%s' "$target"
 }
 
+# Atomically point a stable user-owned symlink outside node_modules at the
+# resolved native Mach-O binary so the LaunchAgent entry survives npm upgrades
+# even when npm changes nested/hoisted or store directory layouts.
+link_managed_npm_native_bin() {
+  local target="$1" link_dir="$HOME/.aicx/bin" link_path tmp_link
+  link_path="$link_dir/aicx"
+  mkdir -p "$link_dir"
+  tmp_link="$link_dir/.aicx.link.$$"
+  rm -f "$tmp_link"
+  ln -s "$target" "$tmp_link"
+  mv -f "$tmp_link" "$link_path"
+  printf '%s' "$link_path"
+}
+
 # macOS TCC (Full Disk Access, Removable Volumes) attributes a launchd job to the
 # executable it runs. The npm install puts a `#!/usr/bin/env node` shim on PATH,
 # so a plist pointing at it would make the grant target `node`, not `aicx`. When
-# AICX_BIN is that shim and the platform package's native Mach-O sits beside it,
-# return the Mach-O. Anything else (a real binary, a custom stub, a missing
-# sibling) is returned untouched.
+# AICX_BIN is that shim (or already points inside npm's node_modules layout) and
+# the platform package's native Mach-O exists, point a stable symlink at the
+# Mach-O and return the symlink. Anything else (a real non-npm binary, a custom
+# stub, a missing sibling) is returned untouched.
 resolve_native_aicx_bin() {
   local bin="$1" real first pkg_dir arch candidate
   if [ "$(uname -s)" != "Darwin" ]; then
@@ -63,6 +78,14 @@ resolve_native_aicx_bin() {
     return 0
   fi
   real="$(resolve_symlinks "$bin")"
+  case "$real" in
+    */node_modules/@loctree/aicx-*/bin/aicx)
+      if [ -x "$real" ] && [ -f "$real" ]; then
+        link_managed_npm_native_bin "$real"
+        return 0
+      fi
+      ;;
+  esac
   first="$(head -n 1 "$real" 2>/dev/null | tr -d '\000' | head -c 64 || true)"
   case "$first" in
     '#!/usr/bin/env node'*) ;;
@@ -87,7 +110,7 @@ resolve_native_aicx_bin() {
       "$pkg_dir/node_modules/@loctree/aicx-$arch/bin/aicx" \
       "$(dirname "$pkg_dir")/aicx-$arch/bin/aicx"; do
       if [ -x "$candidate" ] && [ -f "$candidate" ]; then
-        printf '%s' "$candidate"
+        link_managed_npm_native_bin "$candidate"
         return 0
       fi
     done

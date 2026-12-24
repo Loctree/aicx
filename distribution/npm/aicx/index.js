@@ -1,7 +1,16 @@
 #!/usr/bin/env node
 
 const { execFileSync, spawnSync } = require("child_process");
-const { existsSync, readFileSync, realpathSync } = require("fs");
+const {
+  existsSync,
+  lstatSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  symlinkSync,
+  unlinkSync,
+} = require("fs");
 const { homedir } = require("os");
 const { dirname, isAbsolute, relative, sep } = require("path");
 
@@ -223,8 +232,42 @@ function getBinaryPath(binaryName) {
   return realBinaryPath;
 }
 
+// Keep the macOS LaunchAgent's stable symlink (~/.aicx/bin/aicx) pointing at
+// the currently installed npm platform binary across `npm install -g` upgrades,
+// even if npm shifts nested/hoisted or versioned store paths. Only updates an
+// existing symlink created by the service installer; never creates one on its
+// own and never fails CLI execution on read-only homes.
+function syncManagedLaunchAgentLink(binaryPath) {
+  if (process.platform !== "darwin") {
+    return;
+  }
+  const linkDir = `${homedir()}${sep}.aicx${sep}bin`;
+  const linkPath = `${linkDir}${sep}aicx`;
+  try {
+    if (!lstatSync(linkPath).isSymbolicLink()) {
+      return;
+    }
+    if (readlinkSync(linkPath) === binaryPath) {
+      return;
+    }
+    const tmpPath = `${linkDir}${sep}.aicx.link.${process.pid}`;
+    try {
+      unlinkSync(tmpPath);
+    } catch (error) {
+      // No stale temp link to clean up.
+    }
+    symlinkSync(binaryPath, tmpPath);
+    renameSync(tmpPath, linkPath);
+  } catch (error) {
+    // Missing symlink or unwritable home must never block the CLI.
+  }
+}
+
 function execBinary(binaryName, args = [], options = {}) {
   const binaryPath = getBinaryPath(binaryName);
+  if (binaryName === "aicx") {
+    syncManagedLaunchAgentLink(binaryPath);
+  }
   const execOptions = {
     stdio: "inherit",
     ...options,
@@ -411,6 +454,7 @@ module.exports = {
   runCli,
   maybePrintRuntimeMigrationHint,
   plistMatchesLoopbackContract,
+  syncManagedLaunchAgentLink,
   childFailureExit,
   resolvePlatformBinaryPath,
   resolvePlatformPackageRoot,

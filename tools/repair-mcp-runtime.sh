@@ -15,6 +15,78 @@ LEGACY_PLIST="$HOME/Library/LaunchAgents/$LEGACY_LABEL.plist"
 
 note() { printf '  %s\n' "$*"; }
 
+# Follow symlinks without python or `readlink -f` (portable to old macOS).
+resolve_symlinks() {
+  local target="$1" link hops=0
+  while [ -L "$target" ] && [ "$hops" -lt 40 ]; do
+    link="$(readlink "$target")" || break
+    case "$link" in
+      /*) target="$link" ;;
+      *) target="$(dirname "$target")/$link" ;;
+    esac
+    hops=$((hops + 1))
+  done
+  printf '%s' "$target"
+}
+
+# Atomically point a stable user-owned symlink outside node_modules at the
+# resolved native Mach-O binary so the LaunchAgent entry survives npm upgrades.
+link_managed_npm_native_bin() {
+  local target="$1" link_dir="$HOME/.aicx/bin" link_path tmp_link
+  link_path="$link_dir/aicx"
+  mkdir -p "$link_dir"
+  tmp_link="$link_dir/.aicx.link.$$"
+  rm -f "$tmp_link"
+  ln -s "$target" "$tmp_link"
+  mv -f "$tmp_link" "$link_path"
+  printf '%s' "$link_path"
+}
+
+resolve_native_aicx_bin() {
+  local bin="$1" real first pkg_dir arch candidate
+  if [ "$(uname -s)" != "Darwin" ]; then
+    printf '%s' "$bin"
+    return 0
+  fi
+  real="$(resolve_symlinks "$bin")"
+  case "$real" in
+    */node_modules/@loctree/aicx-*/bin/aicx)
+      if [ -x "$real" ] && [ -f "$real" ]; then
+        link_managed_npm_native_bin "$real"
+        return 0
+      fi
+      ;;
+  esac
+  first="$(head -n 1 "$real" 2>/dev/null | tr -d '\000' | head -c 64 || true)"
+  case "$first" in
+    '#!/usr/bin/env node'*) ;;
+    *)
+      printf '%s' "$bin"
+      return 0
+      ;;
+  esac
+  case "$(uname -m)" in
+    arm64) arch="darwin-arm64" ;;
+    x86_64) arch="darwin-x64" ;;
+    *)
+      printf '%s' "$bin"
+      return 0
+      ;;
+  esac
+  pkg_dir="$(cd "$(dirname "$real")/.." 2>/dev/null && pwd || true)"
+  if [ -n "$pkg_dir" ]; then
+    for candidate in \
+      "$pkg_dir/node_modules/@loctree/aicx-$arch/bin/aicx" \
+      "$(dirname "$pkg_dir")/aicx-$arch/bin/aicx"; do
+      if [ -x "$candidate" ] && [ -f "$candidate" ]; then
+        link_managed_npm_native_bin "$candidate"
+        return 0
+      fi
+    done
+  fi
+  printf '%s' "$bin"
+}
+
 # Secret-named keys are migrated by tools/plist_secret_migrate.py before removal.
 # AICX_PLIST_SECRET_HELPER is the embedded path used by `bash -s` (no $0 sibling).
 plist_secret_helper() {
@@ -200,6 +272,14 @@ print(args[0] if isinstance(args, list) and args and isinstance(args[0], str) el
   if [ "$(basename "$AICX_BIN")" = "aicx-mcp" ]; then
     AICX_BIN="$(dirname "$AICX_BIN")/aicx"
   fi
+  case "$AICX_BIN" in
+    */node_modules/@loctree/aicx-*/bin/aicx)
+      PATH_AICX="$(command -v aicx || true)"
+      if [ -n "$PATH_AICX" ] && [ -x "$PATH_AICX" ]; then
+        AICX_BIN="$PATH_AICX"
+      fi
+      ;;
+  esac
   if [ ! -x "$AICX_BIN" ]; then
     AICX_BIN="$(command -v aicx || true)"
   fi
@@ -210,6 +290,7 @@ if [ -z "$AICX_BIN" ] || [ ! -x "$AICX_BIN" ]; then
   echo "Error: runtime repair could not resolve an executable hybrid aicx launcher" >&2
   exit 1
 fi
+AICX_BIN="$(resolve_native_aicx_bin "$AICX_BIN")"
 CANONICAL_WAS_LOADED=0
 LEGACY_WAS_LOADED=0
 if service_loaded "$LABEL"; then

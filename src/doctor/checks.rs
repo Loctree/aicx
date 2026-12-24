@@ -1174,10 +1174,17 @@ fn source_root_readability() -> SourceRootReadability {
 }
 
 /// Informational: compare the running aicx CLI version against the aicx-mcp
-/// companion resolved on PATH. Surfaces the "fresh CLI, stale MCP" drift class
-/// where a long-running MCP service answers health checks while serving older
-/// search behavior. Diagnostic only — not part of `overall`.
+/// companion resolved on PATH and against the live background service `/health`
+/// endpoint when a service unit (or explicit port env) is configured. Surfaces
+/// the "fresh CLI, stale MCP" drift class where a long-running MCP service
+/// answers health checks while serving older behavior. Diagnostic only — not
+/// part of `overall`.
 pub(crate) fn check_binary_pair() -> CheckResult {
+    let home = crate::os_user_home();
+    check_binary_pair_for_home(home.as_deref())
+}
+
+pub(crate) fn check_binary_pair_for_home(home: Option<&Path>) -> CheckResult {
     let cli_version = crate::BUILD_VERSION;
     let probed = std::process::Command::new("aicx-mcp")
         .arg("--version")
@@ -1185,7 +1192,7 @@ pub(crate) fn check_binary_pair() -> CheckResult {
         .ok()
         .filter(|out| out.status.success())
         .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string());
-    match probed {
+    let mut result = match probed {
         None => CheckResult {
             name: "binary_pair".to_string(),
             severity: Severity::Warning,
@@ -1227,7 +1234,175 @@ pub(crate) fn check_binary_pair() -> CheckResult {
                 }
             }
         }
+    };
+
+    if let Some((host, port)) = configured_service_endpoint(home) {
+        let url = format_health_url(&host, port);
+        if let Some(service_version) = probe_running_service_version(&host, port) {
+            if service_version == cli_version {
+                result.detail.push_str(&format!(
+                    "; running service {service_version} ({url}) matches CLI"
+                ));
+            } else {
+                result.severity = Severity::Warning;
+                result.detail.push_str(&format!(
+                    "; running service version drift: aicx CLI {cli_version} vs running service {service_version} ({url})"
+                ));
+                let repair_hint = if cfg!(target_os = "macos") {
+                    format!(
+                        "Run `aicx doctor --repair-runtime` to restart the background service on {cli_version} (currently serving {service_version})."
+                    )
+                } else {
+                    format!(
+                        "Restart the background `aicx serve` service so it runs {cli_version} instead of {service_version} (for systemd: `systemctl --user restart aicx-mcp.service`)."
+                    )
+                };
+                result.recommendation = Some(match result.recommendation {
+                    Some(existing) => format!("{repair_hint} {existing}"),
+                    None => repair_hint,
+                });
+            }
+        }
     }
+
+    result
+}
+
+fn configured_service_endpoint(home: Option<&Path>) -> Option<(String, u16)> {
+    if let Ok(port_raw) = std::env::var("AICX_MCP_PORT") {
+        let port_raw = port_raw.trim();
+        if let Ok(port) = port_raw.parse::<u16>()
+            && port > 0
+        {
+            let host = std::env::var("AICX_MCP_HOST")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "127.0.0.1".to_string());
+            return Some((normalize_probe_host(&host), port));
+        }
+    }
+    let home = home?;
+    let launch_agents = home.join("Library").join("LaunchAgents");
+    for name in ["com.loctree.aicx.mcp.plist", "io.vetcoders.aicx.mcp.plist"] {
+        if let Ok(text) = std::fs::read_to_string(launch_agents.join(name))
+            && let Some(args) = plist_program_arguments(&text)
+        {
+            let host = arg_value(&args, "--host").unwrap_or("127.0.0.1");
+            let port = arg_value(&args, "--port")
+                .and_then(|value| value.parse::<u16>().ok())
+                .filter(|port| *port > 0)
+                .unwrap_or(8044);
+            return Some((normalize_probe_host(host), port));
+        }
+    }
+    let systemd_unit = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".config"))
+        .join("systemd")
+        .join("user")
+        .join("aicx-mcp.service");
+    if let Ok(text) = std::fs::read_to_string(systemd_unit)
+        && let Some(exec) = text
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("ExecStart="))
+    {
+        let args: Vec<String> = exec
+            .split_whitespace()
+            .map(|token| token.trim_matches('"').to_string())
+            .collect();
+        let host = arg_value(&args, "--host").unwrap_or("127.0.0.1");
+        let port = arg_value(&args, "--port")
+            .and_then(|value| value.parse::<u16>().ok())
+            .filter(|port| *port > 0)
+            .unwrap_or(8044);
+        return Some((normalize_probe_host(host), port));
+    }
+    None
+}
+
+fn normalize_probe_host(host: &str) -> String {
+    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if trimmed.is_empty() || trimmed == "0.0.0.0" || trimmed == "::" {
+        "127.0.0.1".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn format_health_url(host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("http://[{host}]:{port}/health")
+    } else {
+        format!("http://{host}:{port}/health")
+    }
+}
+
+fn plist_program_arguments(text: &str) -> Option<Vec<String>> {
+    let start = text.find("<key>ProgramArguments</key>")?;
+    let after = &text[start..];
+    let array_start = after.find("<array>")? + "<array>".len();
+    let array_end = after[array_start..].find("</array>")?;
+    let body = &after[array_start..array_start + array_end];
+    let mut args = Vec::new();
+    let mut cursor = 0usize;
+    while let Some(open) = body[cursor..].find("<string>") {
+        let value_start = cursor + open + "<string>".len();
+        let Some(close) = body[value_start..].find("</string>") else {
+            break;
+        };
+        args.push(body[value_start..value_start + close].trim().to_string());
+        cursor = value_start + close + "</string>".len();
+    }
+    (!args.is_empty()).then_some(args)
+}
+
+fn arg_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    let idx = args.iter().position(|arg| arg == flag)?;
+    args.get(idx + 1).map(String::as_str)
+}
+
+fn probe_running_service_version(host: &str, port: u16) -> Option<String> {
+    use std::io::{Read, Write};
+    use std::net::{TcpStream, ToSocketAddrs};
+
+    let addr = (host, port).to_socket_addrs().ok()?.next()?;
+    let timeout = Duration::from_millis(400);
+    let mut stream = TcpStream::connect_timeout(&addr, timeout).ok()?;
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    let host_header = if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    let request = format!(
+        "GET /health HTTP/1.1\r\nHost: {host_header}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).ok()?;
+    let mut response = Vec::with_capacity(1024);
+    let _ = stream.take(16 * 1024).read_to_end(&mut response);
+    let text = String::from_utf8_lossy(&response);
+    let (headers, body) = text.split_once("\r\n\r\n")?;
+    let status_line = headers.lines().next()?;
+    if !status_line.contains(" 200") {
+        return None;
+    }
+    let body = body.trim();
+    let json_body = body
+        .find('{')
+        .and_then(|start| body.rfind('}').map(|end| &body[start..=end]))?;
+    let parsed: serde_json::Value = serde_json::from_str(json_body).ok()?;
+    if parsed.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        return None;
+    }
+    parsed
+        .get("version")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
 }
 
 /// Informational: report where the HTTP auth token resolves from, without
@@ -1308,10 +1483,17 @@ pub(crate) fn service_hygiene_findings(user_home: &Path) -> Vec<ServiceHygieneFi
             if !secret_keys.is_empty() {
                 problems.push(format!("secret env key(s) {}", secret_keys.join("/")));
             }
-            if let Some(program) = service_first_program(&text)
-                && !is_aicx_program(&program)
-            {
-                problems.push(format!("first program argument is not aicx ({program})"));
+            if let Some(program) = service_first_program(&text) {
+                if !is_aicx_program(&program) {
+                    problems.push(format!("first program argument is not aicx ({program})"));
+                } else if program.contains("/node_modules/@loctree/aicx")
+                    || program.contains("\\node_modules\\@loctree\\aicx")
+                {
+                    problems.push(
+                        "points directly into npm node_modules layout (breaks or drifts on npm update)"
+                            .to_string(),
+                    );
+                }
             }
             if text.contains("--no-require-auth") {
                 problems.push("retired --no-require-auth present".to_string());
