@@ -32,8 +32,14 @@ impl StoreIgnoreMatcher {
 
     fn load(base: &Path) -> Result<Self> {
         let path = base.join(AICX_IGNORE_FILENAME);
-        if !path.exists() {
-            return Ok(Self::empty_at(base));
+        match std::fs::symlink_metadata(&path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::empty_at(base));
+            }
+            Err(err) => {
+                return Err(err).with_context(|| format!("Failed to inspect {}", path.display()));
+            }
+            Ok(_) => {}
         }
 
         let raw = sanitize::read_to_string_validated(&path)
@@ -242,6 +248,12 @@ impl RepoPathIgnoreMatcher {
         }
     }
 
+    /// True when either the session checkout (`cwd`) or its source file path
+    /// is covered by an active `.aicxignore` path rule.
+    pub fn ignores_session(&self, cwd: Option<&str>, source_path: Option<&str>) -> bool {
+        self.ignores_cwd(cwd) || self.ignores_cwd(source_path)
+    }
+
     fn canonical_cwd(&self, expanded: &str) -> Option<String> {
         if let Ok(memo) = self.canonical_cwds.lock()
             && let Some(hit) = memo.get(expanded)
@@ -325,13 +337,19 @@ fn strip_verbatim_cwd(raw: &str) -> String {
 /// checkout denials. `user_home` expands `~`.
 pub fn load_repo_path_ignore(aicx_home: &Path, user_home: &Path) -> Result<RepoPathIgnoreMatcher> {
     let path = aicx_home.join(AICX_IGNORE_FILENAME);
-    if !path.exists() {
-        return Ok(RepoPathIgnoreMatcher {
-            user_home: user_home.to_path_buf(),
-            prefixes: Vec::new(),
-            canonical_prefixes: Vec::new(),
-            canonical_cwds: Arc::default(),
-        });
+    match std::fs::symlink_metadata(&path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(RepoPathIgnoreMatcher {
+                user_home: user_home.to_path_buf(),
+                prefixes: Vec::new(),
+                canonical_prefixes: Vec::new(),
+                canonical_cwds: Arc::default(),
+            });
+        }
+        Err(err) => {
+            return Err(err).with_context(|| format!("Failed to inspect {}", path.display()));
+        }
+        Ok(_) => {}
     }
 
     let raw = sanitize::read_to_string_validated(&path)
@@ -378,6 +396,24 @@ pub fn load_repo_path_ignore(aicx_home: &Path, user_home: &Path) -> Result<RepoP
         canonical_prefixes,
         canonical_cwds: Arc::default(),
     })
+}
+
+/// Resolve the active `$AICX_HOME` without creating it on disk and load its
+/// checkout/source `.aicxignore` matcher, failing closed on read or syntax errors.
+pub fn load_active_repo_path_ignore() -> Result<(PathBuf, RepoPathIgnoreMatcher)> {
+    let aicx_home = crate::aicx_home::resolve()?;
+    let user_home = crate::os_user_home().unwrap_or_else(|| aicx_home.clone());
+    let ignore = load_repo_path_ignore(&aicx_home, &user_home)?;
+    Ok((aicx_home, ignore))
+}
+
+/// Clear refusal for an explicitly targeted session or file excluded by
+/// `.aicxignore`, without disclosing unrequested paths or session metadata.
+pub fn aicxignore_exclusion_error(aicx_home: &Path, target_kind: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "{target_kind} is excluded by .aicxignore ({}); remove or adjust the matching path rule in .aicxignore to export it",
+        aicx_home.join(AICX_IGNORE_FILENAME).display()
+    )
 }
 
 /// Canonical spelling of an existing path, in the same display normalization

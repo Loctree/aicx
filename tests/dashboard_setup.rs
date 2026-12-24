@@ -16,7 +16,10 @@ use std::{
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -84,15 +87,23 @@ impl Home {
     }
 
     fn session(&self, id: u32, text: &str) {
+        self.session_in(id, &[(&self.0, text)]);
+    }
+
+    /// One session whose turns name the directory each was written in.
+    fn session_in(&self, id: u32, turns: &[(&Path, &str)]) {
         fs::create_dir_all(self.claude()).unwrap();
         let session = format!("{id:08x}-1111-4111-8111-111111111111");
-        let turn = json!({
-            "type": "user", "sessionId": session, "cwd": self.0, "uuid": "u1",
-            "timestamp": chrono::Utc::now().to_rfc3339(),
-            "message": { "role": "user", "content": text },
+        let turns = turns.iter().enumerate().map(|(n, (cwd, text))| {
+            let turn = json!({
+                "type": "user", "sessionId": session, "cwd": cwd, "uuid": format!("u{n}"),
+                "timestamp": chrono::Utc::now().to_rfc3339(),
+                "message": { "role": "user", "content": text },
+            });
+            format!("{turn}\n")
         });
         let path = self.claude().join(format!("{session}.jsonl"));
-        fs::write(path, format!("{turn}\n")).unwrap();
+        fs::write(path, turns.collect::<String>()).unwrap();
     }
 
     /// What a dashboard build that failed at `when` leaves for the state.
@@ -328,15 +339,19 @@ impl Server {
     }
 
     fn finds(&self, word: &str) -> bool {
+        let reply = self.read(&format!("/api/search/semantic?q={word}"));
+        reply["results"].to_string().contains(word)
+    }
+
+    fn read(&self, path: &str) -> Value {
         loop {
-            let (status, body) = self.get(&format!("/api/search/semantic?q={word}"));
+            let (status, body) = self.get(path);
             if status == 429 {
                 thread::sleep(Duration::from_secs(1));
                 continue;
             }
-            assert_eq!(status, 200, "{body}");
-            let reply: Value = serde_json::from_str(&body).unwrap();
-            return reply["results"].to_string().contains(word);
+            assert_eq!(status, 200, "{path}: {body}");
+            return serde_json::from_str(&body).unwrap();
         }
     }
 }
@@ -350,14 +365,22 @@ impl Drop for Server {
 
 /// Answers every embedding request with the same direction, until the test ends.
 fn local_embedder() -> SocketAddr {
+    counted_embedder().0
+}
+
+/// The embedder with the number of connections it was asked to serve.
+fn counted_embedder() -> (SocketAddr, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
+            count.fetch_add(1, Ordering::SeqCst);
             thread::spawn(move || answer_embeddings(stream));
         }
     });
-    address
+    (address, asked)
 }
 
 fn answer_embeddings(stream: TcpStream) -> Option<()> {
@@ -655,6 +678,169 @@ fn build_index_without_the_local_model_says_what_it_did() {
     home.embedder(local_embedder());
     assert_eq!(build(5, "an embedder answers again"), Value::Null);
     assert!(server.finds("kilimanjaro"));
+}
+
+/// Saving a provider in Setup is not a request to send sessions to it. Build
+/// index is, and from then on both buttons keep the vectors up to date.
+#[test]
+fn setup_asks_no_provider_until_build_index_adds_vectors() {
+    let home = Home::new();
+    home.sessions(0..3);
+    let (address, asked) = counted_embedder();
+    home.embedder(address);
+    let server = Server::start(&home);
+    for (id, word) in [(3, "kilimanjaro"), (4, "zanzibar")] {
+        home.session(id, &format!("Please keep the {word} in the plan"));
+        assert_eq!(server.complete_setup().1["index_started"], true);
+        server.assert_indexed(u64::from(id) + 1, "Setup without vectors");
+        assert!(server.finds(word));
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "Setup asked the provider");
+    }
+
+    assert_eq!(server.build_index().0, 202);
+    server.assert_indexed(5, "Build index");
+    let built = asked.load(Ordering::SeqCst);
+    assert!(built > 0, "Build index adds the vectors");
+
+    home.session(5, "Please keep the serengeti in the plan");
+    assert_eq!(server.complete_setup().1["index_started"], true);
+    server.assert_indexed(6, "Setup with vectors");
+    assert!(asked.load(Ordering::SeqCst) > built);
+    assert!(server.finds("serengeti"));
+}
+
+/// The page reads the live catalog: a new rule hides a session at once, in
+/// the list and behind an address the browser already has.
+#[test]
+fn sessions_pages_filters_and_details_follow_the_rules() {
+    let home = Home::new();
+    let [open, hidden] = ["open", "hidden"].map(|name| home.0.join(name));
+    for dir in [&open, &hidden] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let server = Server::start(&home);
+    let empty = server.read("/api/browse?catalog=true");
+    assert_eq!(
+        (&empty["total"], &empty["records"]),
+        (&json!(0), &json!([]))
+    );
+
+    home.session_in(0, &[(&open, "first open turn")]);
+    home.session_in(1, &[(&hidden, "marigold turn")]);
+    home.session_in(
+        2,
+        &[(&open, "second open turn"), (&hidden, "marigold later")],
+    );
+    assert!(home.cli(&["index"]).status.success());
+    let ids = |query: &str| {
+        let page = server.read(&format!("/api/browse?catalog=true{query}"));
+        let rows = page["records"].as_array().unwrap().iter();
+        let ids: BTreeMap<_, _> = rows
+            .map(|row| {
+                let session = row["session_id"].as_str().unwrap();
+                (session[7..8].to_string(), row["id"].as_u64().unwrap())
+            })
+            .collect();
+        (page["total"].as_u64().unwrap(), ids)
+    };
+    let (total, all) = ids("");
+    assert_eq!((total, all.len()), (3, 3));
+    let pages: Vec<_> = (0..3)
+        .map(|n| ids(&format!("&limit=1&offset={n}")))
+        .collect();
+    assert!(
+        pages
+            .iter()
+            .all(|(total, page)| (*total, page.len()) == (3, 1))
+    );
+    let seen: BTreeMap<_, _> = pages.into_iter().flat_map(|(_, page)| page).collect();
+    assert_eq!(seen, all, "every session is on exactly one page");
+    assert_eq!(
+        ids("&agent=claude&limit=2").0,
+        3,
+        "the total is not the page"
+    );
+    assert_eq!(ids("&agent=codex").0, 0);
+    let detail = |id: u64, full: &str| server.read(&format!("/api/detail?id={id}{full}"));
+    let chunk = |id: u64| server.read(&format!("/api/chunk?id={id}"))["content"].to_string();
+    assert!(chunk(all["2"]).contains("marigold later"));
+    assert!(detail(all["2"], "").to_string().contains("marigold later"));
+
+    fs::write(
+        home.aicx().join(".aicxignore"),
+        format!("{}\n", hidden.display()),
+    )
+    .unwrap();
+    let (total, left) = ids("");
+    assert_eq!(total, 2);
+    assert!(!left.contains_key("1"));
+    assert!(!chunk(all["2"]).contains("marigold"));
+    let gone = server.get(&format!("/api/chunk?id={}", all["1"]));
+    assert_eq!(gone.0, 404, "{}", gone.1);
+    let older = server.read("/api/browse");
+    assert_eq!(older["records"].as_array().unwrap().len(), 2);
+    assert!(!older.to_string().contains("marigold"), "{older}");
+    for full in ["", "&full=1"] {
+        let gone = server.get(&format!("/api/detail?id={}{full}", all["1"]));
+        assert_eq!(gone.0, 404, "{}", gone.1);
+        let mixed = detail(all["2"], full).to_string();
+        assert!(mixed.contains("second open turn"), "{mixed}");
+        assert!(!mixed.contains("marigold"), "{mixed}");
+    }
+}
+
+/// A client that knows no paging asked for every record and gets one page,
+/// without a word that there is more to ask for.
+#[test]
+fn a_client_without_paging_still_gets_every_record() {
+    let home = Home::new();
+    home.sessions(0..60);
+    assert!(home.cli(&["index"]).status.success());
+    let server = Server::start(&home);
+    let reply = server.read("/api/browse");
+    let records = reply["records"].as_array().unwrap();
+    assert_eq!(records.len(), 60);
+}
+
+/// Without paging the answer read 400 sessions at most. Reading every file
+/// of a large store on one request takes minutes and nothing can stop it.
+#[test]
+fn a_client_without_paging_does_not_read_the_whole_store() {
+    let home = Home::new();
+    home.sessions(0..450);
+    assert!(home.cli(&["index"]).status.success());
+    let server = Server::start(&home);
+    let reply = server.read("/api/browse");
+    assert_eq!(reply["records"].as_array().unwrap().len(), 400);
+}
+
+/// A session without a message has no preview, on whichever page it falls.
+#[test]
+fn every_page_reports_the_same_total() {
+    let home = Home::new();
+    home.sessions(0..12);
+    assert!(home.cli(&["index"]).status.success());
+    for id in [2, 3, 9] {
+        let path = home
+            .claude()
+            .join(format!("{id:08x}-1111-4111-8111-111111111111.jsonl"));
+        fs::write(
+            path,
+            "{\"type\":\"summary\",\"summary\":\"nothing said\"}\n",
+        )
+        .unwrap();
+    }
+    let server = Server::start(&home);
+    let pages: Vec<_> = [0, 4, 8]
+        .map(|at| server.read(&format!("/api/browse?limit=4&offset={at}")))
+        .into();
+    let shown: usize = pages
+        .iter()
+        .map(|page| page["records"].as_array().unwrap().len())
+        .sum();
+    assert_eq!(shown, 9);
+    let totals: Vec<_> = pages.iter().map(|page| page["total"].clone()).collect();
+    assert_eq!(totals, [json!(9), json!(9), json!(9)]);
 }
 
 /// Only an absent model is excused. The index stays usable, the reason shows.

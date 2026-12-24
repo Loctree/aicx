@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.17.7] - 2026-12-24
+
+### Security
+
+- **Live privacy rules (`.aicxignore`):** Sessions excluded by checkout path or source file disappear immediately from CLI reads, MCP tools, the dashboard, and exports (`conversations` and `extract`) without restarting the service. Mixed sessions keep public turns while removing hidden ones.
+- **Fail-closed policy loading:** An unreadable, non-UTF-8, or syntactically invalid `.aicxignore` file refuses reads and returns an error instead of falling back to showing everything.
+- **Previously exported files stay on disk:** Adding a rule stops future exports from writing hidden sessions, but does not delete files exported earlier. After hiding a session, export to a fresh directory before sharing output.
+- **Search after policy changes:** Editing `.aicxignore` pauses search and steer against the prior index until you rebuild it with `aicx index` (or `aicx index --semantic` for vector search).
+
+### Upgrade
+
+- **npm service upgrades:** Background services now run through a managed symlink (`~/.aicx/bin/aicx`) tied to the installing npm prefix, so `npm install -g @loctree/aicx` updates no longer leave the daemon on an old package path. Existing installations or version/prefix mismatches can migrate and restart in one step with `aicx doctor --repair-runtime` on macOS. On Linux, Doctor shows the `systemctl` command to run.
+- **Legacy dashboard browse speed:** If `/api/browse` without `catalog=true` is slow after upgrading an older index, run `aicx index --full-rescan` once so the published coverage receipt records preview eligibility.
+
+### Changed
+
+- `aicx doctor` reports CLI-versus-service version or npm-prefix drift with a ready repair command, and reports counts and reasons for deferred and partially read sources instead of showing green when any exist.
+- Index builds and readers retain verified sessions across chained offline provider links, live writes, and damaged generations, verifying replacement indexes before retiring recovery copies.
+- Dashboard paging counts readable sessions before applying offsets, stops work when a client disconnects, and separates empty catalogs from filtered-out views.
+
+### Fixed
+
+- Progress for long index and doctor steps shows only finished work. A slow step no longer moves the bar early or adds a wait of several seconds at the end.
+
 ## [0.17.6] - 2026-12-23
 
 ### Changed

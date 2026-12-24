@@ -75,6 +75,11 @@ jobs:
           command -v pwsh >/dev/null
           make test-mcp-services
 
+      - name: Acceptance selftests (live reads, doctor coverage, npm service)
+        if: runner.os != 'Windows'
+        working-directory: aicx
+        run: make test-acceptance
+
       - name: cargo check
         working-directory: aicx
         run: cargo check --locked

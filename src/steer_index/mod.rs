@@ -19,9 +19,8 @@ pub async fn search_steer_index(
 }
 
 fn open_current_adapter() -> Result<aicx_retrieve::TantivyAdapter> {
-    let hybrid_root =
-        crate::vector_index::hybrid_root_dir(None).context("resolve global hybrid index root")?;
-    open_current_adapter_in(hybrid_root)
+    let aicx_home = crate::aicx_home::ensure().context("resolve global AICX home")?;
+    open_current_adapter_at(&aicx_home)
 }
 
 /// Open the committed CURRENT lexical generation under a specific AICX home.
@@ -34,13 +33,14 @@ pub(crate) fn open_current_adapter_at(
 ) -> Result<aicx_retrieve::TantivyAdapter> {
     let hybrid_root = crate::vector_index::hybrid_root_dir_at(aicx_home, None)
         .context("resolve hybrid index root")?;
-    open_current_adapter_in(hybrid_root)
+    open_current_adapter_in(aicx_home, hybrid_root)
 }
 
 fn open_current_adapter_in(
+    aicx_home: &std::path::Path,
     hybrid_root: std::path::PathBuf,
 ) -> Result<aicx_retrieve::TantivyAdapter> {
-    let generation = crate::vector_index::resolve_hybrid_generation_dir(&hybrid_root);
+    let generation = crate::vector_index::pin_current(&hybrid_root)?;
     let manifest_path = generation.join("manifest.json");
     if !manifest_path.is_file() {
         bail!(
@@ -50,6 +50,8 @@ fn open_current_adapter_in(
     }
     let manifest = aicx_retrieve::Manifest::read_from_path(&manifest_path)
         .with_context(|| format!("read CURRENT manifest {}", manifest_path.display()))?;
+    crate::search_engine::verify_generation_policy(aicx_home, &manifest_path, &manifest)
+        .map_err(|err| anyhow::anyhow!("{}: {}", err.reason(), err.recommendation()))?;
     if !manifest
         .lexical_commit_id
         .starts_with(aicx_retrieve::TANTIVY_SCHEMA_VERSION)
@@ -68,7 +70,7 @@ fn open_current_adapter_in(
             tantivy_meta.display()
         );
     }
-    aicx_retrieve::TantivyAdapter::open_existing(generation)
+    aicx_retrieve::TantivyAdapter::open_existing(generation.to_path_buf())
         .context("open CURRENT Tantivy metadata index")
 }
 

@@ -15,6 +15,10 @@ use std::path::{Path, PathBuf};
 
 mod assets;
 mod scan;
+pub(crate) use scan::{
+    has_readable_turn, human_size, read_catalog_conversation_full,
+    read_catalog_conversation_preview, read_catalog_detail,
+};
 #[cfg(test)]
 mod tests;
 
@@ -501,7 +505,7 @@ pub fn render_server_shell_html_for(title: &str, _local_open: bool, show_survey:
           </article>
           <article class="ob-pillar-card" id="ctx-ob-embedder" role="tabpanel" tabindex="0" hidden>
             <h2 id="ctx-ob-embedder-title">Search &amp; Embedder Configuration</h2>
-            <p>Tantivy BM25 lexical search works immediately after indexing, with zero model downloads. Dense embeddings add semantic search.</p>
+            <p>Setup starts with keyword search (Tantivy BM25). Semantic search is optional. Choose Build index in the sidebar to enable it. Setup refreshes existing embeddings.</p>
             <label for="ctx-ob-backend">Dense embedding mode<select id="ctx-ob-backend">
               <option value="auto">Auto — try local GGUF, fallback to lexical</option>
               <option value="gguf">Local GGUF via llama.cpp — on this machine</option>

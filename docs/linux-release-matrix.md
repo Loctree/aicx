@@ -83,7 +83,7 @@ Verify an installer from a published tag in a temporary directory.
 Replace the example tag with the release being checked.
 
 ```bash
-tag=v0.17.6
+tag=v0.17.7
 smoke_home="$(mktemp -d)"
 curl -fsSL "https://raw.githubusercontent.com/Loctree/aicx/$tag/install.sh" -o "$smoke_home/install.sh"
 HOME="$smoke_home" AICX_INSTALL_MODE=release AICX_RELEASE_TAG="$tag" bash "$smoke_home/install.sh"

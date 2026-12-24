@@ -128,11 +128,15 @@ pub fn configure_source_root(cli: Option<PathBuf>) -> Result<()> {
         "source root must be absolute: {}",
         path.display()
     );
-    let root = path
-        .canonicalize()
-        .with_context(|| format!("source root is unavailable: {}", path.display()))?;
+    // A configured volume can disappear between runs. Keep its absolute
+    // name for the catalog, but register read access only to present roots.
+    let root = match path.canonicalize() {
+        Ok(root) => root,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => path,
+        Err(e) => return Err(e).context("source root is unavailable"),
+    };
     anyhow::ensure!(
-        root.is_dir(),
+        !root.try_exists()? || root.is_dir(),
         "source root is not a directory: {}",
         root.display()
     );
@@ -141,8 +145,10 @@ pub fn configure_source_root(cli: Option<PathBuf>) -> Result<()> {
     let mut missing_relatives = Vec::new();
     for relative in DEFAULT_SOURCE_ROOT_RELATIVE {
         let candidate = root.join(relative);
-        if !candidate.try_exists()? {
-            missing_relatives.push(*relative);
+        if provider_unavailable(&candidate) {
+            if matches!(candidate.try_exists(), Ok(false)) {
+                missing_relatives.push(*relative);
+            }
             continue;
         }
         let canonical = candidate.canonicalize()?;
@@ -185,11 +191,23 @@ pub fn configure_source_root(cli: Option<PathBuf>) -> Result<()> {
             }
         }
     }
-    anyhow::ensure!(
-        !provider_roots.is_empty(),
-        "no recognized provider directories under source root: {}",
-        root.display()
-    );
+    if provider_roots.is_empty() {
+        #[cfg(feature = "app")]
+        let cataloged = crate::catalog::read_entries_at(&crate::aicx_home::resolve()?)?
+            .iter()
+            .any(|entry| {
+                DEFAULT_SOURCE_ROOT_RELATIVE
+                    .iter()
+                    .any(|rel| Path::new(&entry.source_path).starts_with(root.join(rel)))
+            });
+        #[cfg(not(feature = "app"))]
+        let cataloged = false;
+        anyhow::ensure!(
+            cataloged,
+            "no recognized provider directories under source root: {}",
+            root.display()
+        );
+    }
     aicx_parser::sanitize::register_session_read_roots(provider_roots)?;
     SOURCE_ROOT
         .set(ConfiguredSourceRoot {
@@ -459,11 +477,120 @@ pub fn provider_roots(agent: crate::session_catalog::AgentKind, home: &Path) -> 
     }
 }
 
+/// A missing directory and a file blocking its path both hide the subtree.
+/// Permission and other I/O errors are not evidence of an offline volume.
+pub(crate) fn provider_unavailable(root: &Path) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match root.metadata() {
+        Ok(meta) => !meta.is_dir(),
+        Err(error) => matches!(error.kind(), NotFound | NotADirectory),
+    }
+}
+
+/// Maximum number of symlink hops followed while tracing an offline source root.
+#[cfg(feature = "app")]
+const MAX_OFFLINE_LINK_HOPS: usize = 40;
+
+/// Owned path component for iterative symlink-chain resolution.
+#[cfg(feature = "app")]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum OwnedComponent {
+    Prefix(std::ffi::OsString),
+    RootDir,
+    CurDir,
+    ParentDir,
+    Normal(std::ffi::OsString),
+}
+
+#[cfg(feature = "app")]
+impl OwnedComponent {
+    fn from_component(component: Component<'_>) -> Self {
+        match component {
+            Component::Prefix(prefix) => Self::Prefix(prefix.as_os_str().to_os_string()),
+            Component::RootDir => Self::RootDir,
+            Component::CurDir => Self::CurDir,
+            Component::ParentDir => Self::ParentDir,
+            Component::Normal(part) => Self::Normal(part.to_os_string()),
+        }
+    }
+}
+
+/// A pre-upgrade catalog can contain only the canonical path. Recover its
+/// prefix by following symlink chains along the path, even when links are
+/// above the provider, stopping on loops or after `MAX_OFFLINE_LINK_HOPS`.
+#[cfg(feature = "app")]
+pub(crate) fn offline_link_target(root: &Path) -> Option<PathBuf> {
+    use std::collections::{HashSet, VecDeque};
+
+    let mut pending: VecDeque<OwnedComponent> = if root.is_absolute() {
+        root.components()
+            .map(OwnedComponent::from_component)
+            .collect()
+    } else {
+        std::env::current_dir()
+            .ok()?
+            .join(root)
+            .components()
+            .map(OwnedComponent::from_component)
+            .collect()
+    };
+
+    let mut resolved = PathBuf::new();
+    let mut seen: HashSet<(PathBuf, Vec<OwnedComponent>)> = HashSet::new();
+    let mut hops = 0usize;
+
+    while let Some(component) = pending.pop_front() {
+        match component {
+            OwnedComponent::Prefix(prefix) => resolved.push(prefix),
+            OwnedComponent::RootDir => resolved.push(std::path::MAIN_SEPARATOR_STR),
+            OwnedComponent::CurDir => {}
+            OwnedComponent::ParentDir => {
+                resolved.pop();
+            }
+            OwnedComponent::Normal(part) => {
+                resolved.push(&part);
+                if let Ok(target) = resolved.read_link() {
+                    if hops >= MAX_OFFLINE_LINK_HOPS {
+                        return None;
+                    }
+                    let state = (resolved.clone(), pending.iter().cloned().collect());
+                    if !seen.insert(state) {
+                        return None;
+                    }
+                    hops += 1;
+                    if target.is_absolute() {
+                        resolved.clear();
+                    } else {
+                        resolved.pop();
+                    }
+                    let target_components: Vec<OwnedComponent> = target
+                        .components()
+                        .map(OwnedComponent::from_component)
+                        .collect();
+                    for comp in target_components.into_iter().rev() {
+                        pending.push_front(comp);
+                    }
+                }
+            }
+        }
+    }
+
+    if hops == 0 {
+        return None;
+    }
+    resolved.parent()?;
+    Some(resolved)
+}
+
 /// Allowlist of approved roots for readable session/catalog artifacts.
 #[derive(Debug, Clone)]
 pub struct SourceAllowlist {
     /// Existing roots, preferred as already-canonical paths when possible.
     roots: Vec<PathBuf>,
+    // Previous canonical destinations are evidence of absence only. They
+    // must never become read roots for contains() or resolve_file().
+    #[cfg(feature = "app")]
+    unavailable_targets: Vec<PathBuf>,
     active_root: Option<PathBuf>,
     origin: Option<SourceRootOrigin>,
     aicx_home: Option<PathBuf>,
@@ -539,6 +666,8 @@ impl SourceAllowlist {
         }
         Self {
             roots: seen,
+            #[cfg(feature = "app")]
+            unavailable_targets: Vec::new(),
             active_root: None,
             origin: None,
             aicx_home: None,
@@ -548,6 +677,48 @@ impl SourceAllowlist {
     /// Roots currently configured (may not exist yet).
     pub fn roots(&self) -> &[PathBuf] {
         &self.roots
+    }
+
+    #[cfg(feature = "app")]
+    pub(crate) fn remember_unavailable_target(&mut self, target: PathBuf) {
+        self.unavailable_targets.push(target);
+    }
+
+    /// Only an unavailable provider directory (including a dangling mount link)
+    /// makes the status of its descendants unknown. A missing child, denied
+    /// access or a link outside a present root does not authorize reuse.
+    #[cfg(feature = "app")]
+    pub(crate) fn root_unavailable(&self, path: impl AsRef<Path>) -> bool {
+        let path = path.as_ref();
+        reject_traversal(path).is_ok()
+            && (self
+                .roots
+                .iter()
+                .any(|root| path != root && path.starts_with(root) && provider_unavailable(root))
+                || self
+                    .unavailable_targets
+                    .iter()
+                    .any(|target| path.starts_with(target)))
+    }
+
+    /// Distinguish deletion under a source root from denied access, a broken
+    /// link or a path that the operator no longer allows.
+    pub(crate) fn missing_under_root(&self, path: &Path) -> bool {
+        if reject_traversal(path).is_err() {
+            return false;
+        }
+        for ancestor in path.ancestors() {
+            match ancestor.symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Ok(_) if ancestor != path => {
+                    return ancestor.canonicalize().is_ok_and(|parent| {
+                        parent.is_dir() && self.contains(&parent).unwrap_or(false)
+                    });
+                }
+                _ => return false,
+            }
+        }
+        false
     }
 
     /// Canonicalize `candidate`, require a regular file, and prove containment
@@ -741,6 +912,52 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         root
+    }
+
+    #[cfg(all(unix, feature = "app"))]
+    #[test]
+    fn offline_link_target_preserves_suffix_and_stops_at_forty_links() {
+        use std::os::unix::fs::symlink;
+
+        // Canonicalize first so a system temporary directory alias does not
+        // count as one of the links under test.
+        let root = test_dir("offline-depth").canonicalize().unwrap();
+        let missing = root.join("offline");
+        assert_eq!(offline_link_target(&missing), None);
+        symlink("/", root.join("root")).unwrap();
+        assert_eq!(offline_link_target(&root.join("root")), None);
+
+        let mut target = missing.clone();
+        for hop in 1..=41 {
+            let link = root.join(format!("link-{hop}"));
+            if hop % 2 == 0 {
+                symlink(target.file_name().unwrap(), &link).unwrap();
+            } else {
+                symlink(&target, &link).unwrap();
+            }
+            assert_eq!(
+                offline_link_target(&link.join("logs/sessions")),
+                (hop <= 40).then(|| missing.join("logs/sessions")),
+                "hop {hop}"
+            );
+            target = link;
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(all(unix, feature = "app"))]
+    #[test]
+    fn offline_link_target_rejects_cycles() {
+        use std::os::unix::fs::symlink;
+
+        let root = test_dir("offline-cycle");
+        for (link, target) in [("a", "b"), ("b", "a"), ("self", "self")] {
+            symlink(target, root.join(link)).unwrap();
+        }
+        for link in ["a", "b", "self"] {
+            assert_eq!(offline_link_target(&root.join(link)), None);
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

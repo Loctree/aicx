@@ -79,9 +79,9 @@ trusted publishers. A missing platform package blocks the wrapper.
 After staging the current host's signed release asset:
 
 ```bash
-node distribution/npm/sync-version.mjs 0.17.6
-node distribution/npm/stage-platform-package.mjs 0.17.6 darwin-arm64 /path/to/release-input
-node distribution/npm/verify-metadata.mjs 0.17.6 --platform=darwin-arm64
+node distribution/npm/sync-version.mjs 0.17.7
+node distribution/npm/stage-platform-package.mjs 0.17.7 darwin-arm64 /path/to/release-input
+node distribution/npm/verify-metadata.mjs 0.17.7 --platform=darwin-arm64
 ```
 
 Use the matching platform key on Linux or Windows. The verifier requires zero

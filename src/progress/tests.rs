@@ -146,6 +146,68 @@ fn heartbeat_stop_joins_thread_without_panic() {
 }
 
 #[test]
+fn heartbeat_with_known_total_repeats_real_completed_count() {
+    let reporter = Arc::new(TestReporter::default());
+    let phase = Phase::start(reporter.clone(), "index_embed", Some(2));
+    let hb = Heartbeat::spawn(phase.clone(), Duration::from_millis(250));
+    std::thread::sleep(Duration::from_millis(620));
+    phase.tick(1);
+    std::thread::sleep(Duration::from_millis(350));
+    phase.tick(2);
+    hb.stop();
+    phase.finish_ok("done");
+
+    let ticks: Vec<u64> = reporter
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e.strip_prefix("tick:index_embed:"))
+        .map(|n| n.parse::<u64>().unwrap())
+        .collect();
+    assert!(
+        ticks.iter().filter(|&&v| v == 0).count() >= 2,
+        "expected >=2 zero heartbeat ticks before real work landed, got {ticks:?}"
+    );
+    assert!(
+        ticks.windows(2).all(|w| w[0] <= w[1]),
+        "expected monotonically non-decreasing ticks, got {ticks:?}"
+    );
+    assert!(
+        ticks.iter().filter(|&&v| v == 1).count() >= 2,
+        "expected heartbeat after real tick(1) to repeat 1 without jumping to 2, got {ticks:?}"
+    );
+    assert_eq!(
+        ticks.last().copied(),
+        Some(2),
+        "expected final tick to reach real total 2, got {ticks:?}"
+    );
+}
+
+#[test]
+fn heartbeat_without_total_keeps_incrementing_liveness_counter() {
+    let reporter = Arc::new(TestReporter::default());
+    let phase = Phase::start(reporter.clone(), "index_embed_prepare", None);
+    let hb = Heartbeat::spawn(phase.clone(), Duration::from_millis(250));
+    std::thread::sleep(Duration::from_millis(620));
+    hb.stop();
+    phase.finish_ok("done");
+
+    let ticks: Vec<u64> = reporter
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e.strip_prefix("tick:index_embed_prepare:"))
+        .map(|n| n.parse::<u64>().unwrap())
+        .collect();
+    assert!(
+        ticks.len() >= 2 && ticks[0] == 1 && ticks[1] == 2,
+        "expected unbounded heartbeat to keep counting 1, 2, ..., got {ticks:?}"
+    );
+}
+
+#[test]
 fn render_failure_tail_returns_false_when_empty() {
     let log = FailureLog::new();
     assert!(!render_failure_tail(&log));
@@ -186,6 +248,7 @@ fn terminal_status_lines_are_fixed_three_line_surface() {
         name: "render",
         started_at: Instant::now(),
         total: Some(100),
+        completed: Arc::new(Mutex::new(0)),
         reporter: Arc::new(NoopReporter),
     };
 
@@ -205,6 +268,7 @@ fn structured_reporter_throttles_dense_ticks_but_keeps_percent_buckets() {
         name: "render",
         started_at: Instant::now(),
         total: Some(100),
+        completed: Arc::new(Mutex::new(0)),
         reporter: Arc::new(NoopReporter),
     };
 

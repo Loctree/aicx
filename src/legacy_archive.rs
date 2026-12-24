@@ -117,8 +117,9 @@ use dedupe::content_sha256;
 pub use dedupe::content_sha256_exists_in_dir;
 
 pub use ignore::{
-    AICX_IGNORE_FILENAME, RepoPathIgnoreMatcher, StoreIgnoreMatcher, filter_ignored_paths_at,
-    load_ignore_matcher_at, load_repo_path_ignore,
+    AICX_IGNORE_FILENAME, RepoPathIgnoreMatcher, StoreIgnoreMatcher, aicxignore_exclusion_error,
+    filter_ignored_paths_at, load_active_repo_path_ignore, load_ignore_matcher_at,
+    load_repo_path_ignore,
 };
 use paths::aicx_context_corpus_dir_for;
 pub use paths::{
@@ -335,8 +336,8 @@ pub fn scan_context_files_raw() -> Result<Vec<StoredContextFile>> {
 
 pub fn scan_context_files_at(base: &Path) -> Result<Vec<StoredContextFile>> {
     let base = sanitize::validate_dir_path(base)?;
-    let ignore = load_ignore_matcher_at(&base)?;
-    scan_context_files_with_ignore(&base, &ignore)
+    let visibility = crate::visibility::VisibilityPolicy::load_for_home(&base)?;
+    scan_context_files_with_ignore(&base, visibility.store_matcher())
 }
 
 pub fn scan_context_files_project_at(
@@ -352,17 +353,18 @@ pub fn scan_context_files_project_at(
     };
 
     let filter = filter.to_lowercase();
-    let ignore = load_ignore_matcher_at(&base)?;
+    let visibility = crate::visibility::VisibilityPolicy::load_for_home(&base)?;
+    let ignore = visibility.store_matcher();
     let mut files = Vec::new();
 
     let canonical_root = base.join(LEGACY_CARDS_DIRNAME);
     if canonical_root.is_dir() {
-        scan_repo_store_filtered(&canonical_root, &ignore, &filter, &mut files)?;
+        scan_repo_store_filtered(&canonical_root, ignore, &filter, &mut files)?;
     }
 
     let non_repo_root = base.join(NON_REPOSITORY_CONTEXTS);
     if non_repo_root.is_dir() && NON_REPOSITORY_CONTEXTS.contains(&filter) {
-        scan_non_repository_store(&non_repo_root, &ignore, &mut files)?;
+        scan_non_repository_store(&non_repo_root, ignore, &mut files)?;
     }
 
     sort_context_files(&mut files);

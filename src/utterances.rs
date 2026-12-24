@@ -285,6 +285,7 @@ pub fn settle(reads: &[SessionRead], window: Window, projects: &[String]) -> Set
 /// Partial reads retain their frames and make settlement refuse. Turn
 /// timestamps decide what enters the list.
 pub fn settle_catalog(aicx_home: &Path, filters: &[String], window: Window) -> Result<Settlement> {
+    let visibility = crate::visibility::VisibilityPolicy::load_for_home(aicx_home)?;
     let entries = crate::catalog::read_entries_at(aicx_home)
         .with_context(|| format!("read catalog under {}", aicx_home.display()))?;
     let mut reads = Vec::new();
@@ -292,6 +293,11 @@ pub fn settle_catalog(aicx_home: &Path, filters: &[String], window: Window) -> R
     let mut control_plane_excluded = 0usize;
     let mut skipped_before_window = 0usize;
     for original in entries {
+        if visibility
+            .is_session_hidden(original.cwd.as_deref(), Some(original.source_path.as_str()))
+        {
+            continue;
+        }
         if !row_matches(original.project.as_deref(), filters) {
             continue;
         }
@@ -310,6 +316,9 @@ pub fn settle_catalog(aicx_home: &Path, filters: &[String], window: Window) -> R
                 continue;
             }
         };
+        if visibility.is_session_hidden(entry.cwd.as_deref(), Some(entry.source_path.as_str())) {
+            continue;
+        }
         if !row_matches(entry.project.as_deref(), filters) {
             continue;
         }
@@ -334,14 +343,27 @@ pub fn settle_catalog(aicx_home: &Path, filters: &[String], window: Window) -> R
                     .or_default() += 1;
                 reads.push(SessionRead::Hole(hole_from(&entry, HoleReason::Omitted)));
             }
-            Ok((path, frames, _scope, source_coverage, _)) => {
+            Ok((path, frames, scope, source_coverage, _)) => {
+                if frames.is_empty() && scope.hidden_scopes > 0 {
+                    coverage.total_sessions = coverage.total_sessions.saturating_sub(1);
+                    continue;
+                }
                 coverage.scanned_sessions += 1;
                 let details = source_coverage.details();
                 if details != Default::default() {
                     reads.push(SessionRead::Hole(hole_from(&entry, HoleReason::Partial)));
                     coverage.merge_source_details(&details);
                 }
-                let project = entry.project.clone().unwrap_or_default();
+                let project =
+                    if scope.hidden_scopes > 0 && visibility.is_cwd_hidden(entry.cwd.as_deref()) {
+                        frames
+                            .iter()
+                            .find_map(|frame| frame.cwd.as_deref())
+                            .map(|cwd| crate::extraction::repo_name_from_cwd(Some(cwd), &[]))
+                            .unwrap_or_default()
+                    } else {
+                        entry.project.clone().unwrap_or_default()
+                    };
                 let source_path = path.display().to_string();
                 let spoken = frames
                     .into_iter()

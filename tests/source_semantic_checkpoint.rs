@@ -1068,11 +1068,21 @@ fn maintenance_cannot_overwrite_a_model_switch_during_embedding() {
     aicx::source_index::build(root, &[], false, false, true).unwrap();
     let pointer = root.join("indexed/_all/hybrid/CURRENT");
     let first = std::fs::read_to_string(&pointer).unwrap();
+    // Keep this target live while the fixture switches CURRENT between models.
+    let _first_reader = aicx_retrieve::TantivyAdapter::open_existing(
+        aicx::vector_index::hybrid_index_dir(None).unwrap(),
+    )
+    .unwrap();
     let config = root.join("embedder.toml");
     let model_a = std::fs::read_to_string(&config).unwrap();
     std::fs::write(&config, model_a.replace("test-model", "second-model")).unwrap();
     aicx::source_index::build(root, &[], false, false, true).unwrap();
     let second = std::fs::read_to_string(&pointer).unwrap();
+    // Keep this target live while the fixture switches CURRENT between models.
+    let _second_reader = aicx_retrieve::TantivyAdapter::open_existing(
+        aicx::vector_index::hybrid_index_dir(None).unwrap(),
+    )
+    .unwrap();
     assert_ne!(first, second);
     std::fs::write(config, model_a).unwrap();
     std::fs::write(&pointer, first).unwrap();
@@ -1123,7 +1133,7 @@ fn source_drift_during_embedding_defers_changed_session_and_retries_it() {
     )
     .unwrap();
     assert_eq!(partial.sources_deferred, 1);
-    assert_eq!(partial.sources_carried_forward, 1);
+    assert_eq!(partial.sources_carried_forward, 0);
     assert_eq!((partial.lexical_docs, partial.dense_docs), (3, 3));
     assert_ne!(std::fs::read(pointer).unwrap(), before);
     let partial_chunks = aicx::vector_index::current_lexical_chunks().unwrap();
@@ -1134,7 +1144,7 @@ fn source_drift_during_embedding_defers_changed_session_and_retries_it() {
         .expect("deferred session keeps its last complete extract");
     assert!(carried.text.contains("Query for session 1"));
     assert!(!carried.text.contains("Changed while provider was running"));
-    assert_eq!(carried.metadata.get("carried_forward"), Some(&json!(true)));
+    assert!(carried.metadata.get("carried_forward").is_none());
     let resumed = aicx::source_index::build(root, &[], false, false, true).unwrap();
     assert!(!resumed.unchanged);
     assert_eq!(resumed.sources_deferred, 0);
@@ -1330,6 +1340,53 @@ impl Reporter for AppendBeforeParse {
     fn phase_finish(&self, _: &Phase, _: &PhaseOutcome) {}
 }
 
+/// An omitted session has no text in the publication, but its vectors were paid
+/// for. Compaction must not treat them as obsolete.
+#[test]
+fn a_session_left_out_of_a_publication_keeps_its_cached_passages() {
+    test_home::isolated_home!();
+    let _guard = SERIAL.lock().unwrap();
+    let (fixture, _server) = contract_fixture();
+    let root = &fixture.root;
+    catalog_members(root, &[1, 2]);
+    let path = root.join("00000000-0000-4000-8000-000000000001.jsonl");
+    let message = |text: String| {
+        let row = json!({"timestamp":"2026-10-01T10:10:00Z","type":"event_msg",
+            "payload":{"type":"user_message","message":text}});
+        format!("{row}\n")
+    };
+    let mut rows = std::fs::read_to_string(&path).unwrap();
+    for n in 0..90 {
+        rows.push_str(&message(format!("Point {n}: {}", "the plan ".repeat(18))));
+    }
+    std::fs::write(&path, rows).unwrap();
+    let first = aicx::source_index::build(root, &[], false, false, true).unwrap();
+    assert!(first.dense_docs > 3, "fixture must span multiple passages");
+
+    // Without the ledger there is no earlier extract to stand in.
+    std::fs::remove_file(root.join("indexed/_all/source_parse_state.v1.json")).unwrap();
+    let (moving, late) = (path.clone(), message("one late message".into()));
+    aicx::source_index::set_after_source_read_hook(Some(Arc::new(move |read: &Path| {
+        if read.file_name() == moving.file_name() {
+            let mut file = std::fs::OpenOptions::new().append(true).open(read).unwrap();
+            file.write_all(late.as_bytes()).unwrap();
+        }
+    })));
+    let partial = aicx::source_index::build(root, &[], false, true, true).unwrap();
+    aicx::source_index::set_after_source_read_hook(None);
+    assert_eq!((partial.sources_deferred, partial.lexical_docs), (1, 1));
+
+    let resumed = aicx::source_index::build(root, &[], false, false, true).unwrap();
+    assert_eq!((resumed.sources_deferred, resumed.lexical_docs), (0, 2));
+    assert!(
+        resumed.dense_embedded <= 2 && resumed.dense_reused + 2 >= first.dense_docs,
+        "embedded {} reused {} of {}",
+        resumed.dense_embedded,
+        resumed.dense_reused,
+        first.dense_docs
+    );
+}
+
 #[test]
 fn deferred_session_keeps_cached_passages_across_runs_and_append() {
     test_home::isolated_home!();
@@ -1355,8 +1412,8 @@ fn deferred_session_keeps_cached_passages_across_runs_and_append() {
         Arc::new(AppendBeforeParse(path.clone())),
     )
     .unwrap();
-    assert_eq!(partial.sources_deferred, 1);
-    assert_eq!(partial.sources_carried_forward, 1);
+    assert_eq!(partial.sources_deferred, 0);
+    assert_eq!(partial.sources_carried_forward, 0);
     assert_eq!(partial.lexical_docs, 2);
     let resumed = aicx::source_index::build(root, &[], false, false, true).unwrap();
     assert_eq!(resumed.dense_docs, first.dense_docs);

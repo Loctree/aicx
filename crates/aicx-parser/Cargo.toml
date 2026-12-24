@@ -1,6 +1,6 @@
 [package]
 name = "aicx-parser"
-version = "0.17.6"
+version = "0.17.7"
 edition = "2024"
 rust-version = "1.91.1"
 license = "BUSL-1.1"

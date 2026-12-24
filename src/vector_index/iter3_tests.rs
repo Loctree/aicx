@@ -1737,17 +1737,19 @@ mod publish_downgrade_gate {
     }
 
     #[test]
-    fn publish_prunes_unreferenced_generations_and_keeps_current_plus_one() {
+    fn publish_prunes_unreferenced_generations_and_keeps_current() {
         let root = tempdir_for_test();
         let names = [
-            "g-2026-08-01",
-            "g-2026-08-02",
-            "g-2026-08-03",
-            "g-2026-08-04",
+            "g-2026-08-01T00-00-00Z-deadbeef",
+            "g-2026-08-02T00-00-00Z-deadbeef",
+            "g-2026-08-03T00-00-00Z-deadbeef",
+            "g-2026-08-04T00-00-00Z-deadbeef",
         ];
         let mut last = None;
         for name in names {
             let dir = write_generation(&root, name, &supported_commit_id(name), "0.12.2");
+            #[cfg(not(unix))]
+            std::fs::File::create_new(dir.join(".lease")).unwrap();
             publish_hybrid_generation(&root, &dir).expect("publish");
             last = Some(name);
         }
@@ -1768,7 +1770,7 @@ mod publish_downgrade_gate {
                 .iter()
                 .cloned()
                 .collect::<std::collections::BTreeSet<_>>(),
-            ["g-2026-08-03", "g-2026-08-04"]
+            ["g-2026-08-04T00-00-00Z-deadbeef"]
                 .into_iter()
                 .map(str::to_string)
                 .collect()

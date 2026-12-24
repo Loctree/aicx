@@ -347,11 +347,13 @@ fn check_http_auth_token_is_informational_and_never_leaks_value() {
     assert_eq!(dirty.severity, Severity::Warning);
     assert!(dirty.detail.contains("LIBRAXIS_API_KEY"));
     assert!(!dirty.detail.contains(&secret_canary));
-    assert!(
-        dirty
-            .recommendation
-            .as_deref()
-            .is_some_and(|r| r.contains("--repair-runtime"))
+    // The repair command refuses to run outside macOS, so it is offered only there.
+    let recommendation = dirty
+        .recommendation
+        .expect("a dirty unit needs a next step");
+    assert_eq!(
+        recommendation.contains("--repair-runtime"),
+        cfg!(target_os = "macos")
     );
 
     let _ = std::fs::remove_dir_all(&clean_home);

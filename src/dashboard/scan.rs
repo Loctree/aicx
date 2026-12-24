@@ -24,11 +24,11 @@ const MAX_DETAIL_CHARS: usize = 32_000;
 const DASHBOARD_LIST_CAP: usize = 400;
 const DASHBOARD_READ_BUDGET: usize = 800;
 
-struct NotePreview {
-    entry_count: Option<usize>,
-    preview: String,
-    body_chars_total: usize,
-    body_truncated: bool,
+pub(crate) struct NotePreview {
+    pub(crate) entry_count: Option<usize>,
+    pub(crate) preview: String,
+    pub(crate) body_chars_total: usize,
+    pub(crate) body_truncated: bool,
     search_excerpt: String,
     detail_text: String,
     sort_ts: Option<i64>,
@@ -561,6 +561,11 @@ fn is_dashboard_noise_turn(message: &str) -> bool {
     head.starts_with('{') && (head.contains("\"type\"") || head.contains("\"tool"))
 }
 
+/// Use exactly the preview renderer's noise and redaction rules for counts.
+pub(crate) fn has_readable_turn(frames: &[crate::extraction::TimelineEntry]) -> bool {
+    frames.iter().any(|frame| readable_turn(frame).is_some())
+}
+
 /// One readable `[stamp] role: message` line, or `None` for dashboard noise.
 fn readable_turn(frame: &crate::extraction::TimelineEntry) -> Option<String> {
     let message = redact_secrets(&strip_dashboard_pollution(&frame.message));
@@ -597,7 +602,14 @@ pub(crate) fn read_catalog_conversation_full(
     Some(turns.join("\n\n"))
 }
 
-fn read_catalog_conversation_preview(
+pub(crate) fn read_catalog_detail(
+    home: &Path,
+    entry: &crate::catalog::CatalogEntry,
+) -> Option<String> {
+    read_catalog_conversation_preview(home, entry, 0).map(|note| note.detail_text)
+}
+
+pub(crate) fn read_catalog_conversation_preview(
     aicx_home: &Path,
     entry: &crate::catalog::CatalogEntry,
     preview_chars: usize,
@@ -964,7 +976,7 @@ fn collapse_ws(s: &str) -> String {
     out.trim().to_string()
 }
 
-fn human_size(bytes: u64) -> String {
+pub(crate) fn human_size(bytes: u64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = KB * 1024.0;
     const GB: f64 = MB * 1024.0;

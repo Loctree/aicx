@@ -730,7 +730,7 @@ fn snapshot(home: &Path, repo_id: &str) -> Result<Snapshot> {
 fn source_policy(home: &Path, repo_id: &str) -> Result<String> {
     let user_home = crate::os_user_home().unwrap_or_else(|| home.to_path_buf());
     let allow = SourceAllowlist::for_operator(&user_home, home);
-    let ignore = crate::legacy_archive::load_repo_path_ignore(home, &user_home)?;
+    let visibility = crate::visibility::VisibilityPolicy::load_at(home, &user_home)?;
     let roots = allow
         .roots()
         .iter()
@@ -744,7 +744,7 @@ fn source_policy(home: &Path, repo_id: &str) -> Result<String> {
         home,
         repo_id,
         roots,
-        ignore.fingerprint(),
+        visibility.repo_matcher().fingerprint(),
     ))
 }
 

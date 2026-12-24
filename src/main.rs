@@ -1654,8 +1654,12 @@ fn load_session_claims(
         )
     })?;
 
+    let visibility = aicx::visibility::VisibilityPolicy::load_active()?;
     let (_catalog, resolved, _stats) = resolve_extract_session(extract_agent, &home, session)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
+    if visibility.is_source_path_hidden(&resolved.source.path) {
+        return Err(visibility.exclusion_error("Session"));
+    }
     let canonical_id = resolved.source.source_id.clone();
 
     let handle = source_handle_for_file(
@@ -1666,7 +1670,18 @@ fn load_session_claims(
     )?;
     // Claims / results / clarify lanes read every role and kind: full view,
     // still one `ProjectionSpec`, never a bare `true`.
-    let entries = parse_selected_source_once(&handle, &ProjectionSpec::full(), Utc::now())?;
+    let mut parsed = parse_selected_source_with_basis(&handle, &ProjectionSpec::full(), Utc::now())
+        .map_err(anyhow::Error::from)?;
+    let before_privacy = parsed.entries.len();
+    let privacy_scope =
+        visibility.filter_frames(&mut parsed.entries, parsed.session_cwd.as_deref());
+    if parsed.entries.is_empty()
+        && (privacy_scope.hidden_scopes > 0
+            || (before_privacy > 0 && visibility.is_cwd_hidden(parsed.session_cwd.as_deref())))
+    {
+        return Err(visibility.exclusion_error("Session"));
+    }
+    let entries = parsed.entries;
     if entries.is_empty() {
         anyhow::bail!(
             "no entries for session '{session}' (agent {agent_str}, source {}); the source parsed empty within --hours {hours}",
@@ -2106,7 +2121,11 @@ fn run_session_report(
 
 fn run_session_show(session_id: String, format: &str) -> Result<()> {
     let home = aicx::source_path::discovery_home().context("No source home")?;
-    let Some(info) = sessions::find_session_by_id(&home, &session_id) else {
+    let aicx_home = aicx::aicx_home::resolve()?;
+    let visibility = aicx::visibility::VisibilityPolicy::load_at(&aicx_home, &home)?;
+    let Some(info) = sessions::find_session_by_id(&home, &session_id)
+        .filter(|info| !visibility.is_session_info_hidden(info))
+    else {
         anyhow::bail!("no session found matching id '{session_id}'");
     };
     match format {
@@ -2507,6 +2526,10 @@ fn run_sessions_list(
             ));
         }
     }
+
+    let aicx_home = aicx::aicx_home::resolve()?;
+    let visibility = aicx::visibility::VisibilityPolicy::load_at(&aicx_home, &home)?;
+    discovered.retain(|session| !visibility.is_session_info_hidden(session));
 
     let scanned = discovered.len();
     let project_filters = project
@@ -4098,6 +4121,7 @@ fn run_conversations_batch(mut options: ConversationsBatchOptions) -> Result<()>
         eprintln!("  hint: inspect the per-session recover hints above");
         std::process::exit(3);
     }
+    let ignored_sessions = batch.ignored_sessions;
     let entries = batch.entries;
 
     // Dry runs emit machine-readable JSON separately from the human banner.
@@ -4129,6 +4153,7 @@ fn run_conversations_batch(mut options: ConversationsBatchOptions) -> Result<()>
             "dry_run": true,
             "agent": agent_label,
             "sessions_discovered": summary.sessions_discovered,
+            "ignored_sessions": ignored_sessions,
             "messages_total": summary.messages_total,
             "by_kind": by_kind,
             "by_agent": by_agent,
@@ -4147,6 +4172,9 @@ fn run_conversations_batch(mut options: ConversationsBatchOptions) -> Result<()>
         eprintln!("=== Conversations Dry-Run ===");
         eprintln!("Agent:              {}", agent_label);
         eprintln!("Sessions discovered: {}", summary.sessions_discovered);
+        if ignored_sessions > 0 {
+            eprintln!("Ignored (.aicxignore): {}", ignored_sessions);
+        }
         eprintln!("Messages total:      {}", summary.messages_total);
         eprintln!(
             "Output dir (would write to): {}",
@@ -4164,6 +4192,9 @@ fn run_conversations_batch(mut options: ConversationsBatchOptions) -> Result<()>
     } else {
         eprintln!("sessions_discovered={}", summary.sessions_discovered);
         eprintln!("sessions_written={}", summary.sessions_written);
+        if ignored_sessions > 0 {
+            eprintln!("ignored_sessions={}", ignored_sessions);
+        }
         eprintln!("messages_total={}", summary.messages_total);
         eprintln!("output_dir={}", summary.output_dir.display());
         eprintln!("failed_sessions={}", summary.failed_sessions);
@@ -4520,9 +4551,11 @@ fn run_extract_all(args: ExtractAllArgs) -> Result<()> {
         Some(dir) => dir.clone(),
         None => aicx::aicx_home::ensure()?.join("extracts"),
     };
+    let visibility = aicx::visibility::VisibilityPolicy::load_active()?;
     let projection_fingerprint = bulk::projection_fingerprint(&projection, args.conversation);
     let mut state = bulk::load_state(&extracts_root);
     let mut rows: Vec<bulk::ManifestEntry> = Vec::new();
+    let mut ignored_by_policy = 0usize;
 
     let options = ExtractFileOptions {
         include_assistant: !args.user_only,
@@ -4627,18 +4660,21 @@ fn run_extract_all(args: ExtractAllArgs) -> Result<()> {
             );
 
             for source in sources {
-                let row = extract_one_source_for_bulk(
+                match extract_one_source_for_bulk(
                     extract_agent,
                     *agent,
                     &source,
                     &options,
                     &extracts_root,
                     &projection_fingerprint,
+                    &visibility,
                     &mut state,
                     args.rebuild,
                     args.dry_run,
-                );
-                rows.push(row);
+                ) {
+                    Some(row) => rows.push(row),
+                    None => ignored_by_policy += 1,
+                }
             }
         }
         if !saw_dir && !saw_error {
@@ -4692,6 +4728,12 @@ fn run_extract_all(args: ExtractAllArgs) -> Result<()> {
         eprintln!("extract all: manifest -> {}", manifest_path.display());
     }
 
+    if ignored_by_policy > 0 {
+        eprintln!(
+            "extract all: skipped {} source(s) excluded by .aicxignore",
+            ignored_by_policy
+        );
+    }
     if args.json {
         println!("{}", serde_json::to_string_pretty(&manifest)?);
     } else {
@@ -4907,11 +4949,16 @@ fn extract_one_source_for_bulk(
     options: &ExtractFileOptions,
     extracts_root: &Path,
     projection_fingerprint: &str,
+    visibility: &aicx::visibility::VisibilityPolicy,
     state: &mut aicx::extraction::bulk::BulkState,
     rebuild: bool,
     dry_run: bool,
-) -> aicx::extraction::bulk::ManifestEntry {
+) -> Option<aicx::extraction::bulk::ManifestEntry> {
     use aicx::extraction::bulk::{self, ManifestEntry, SourceOutcome};
+
+    if visibility.is_source_path_hidden(&source.path) {
+        return None;
+    }
 
     let provider = agent.to_string();
     let parser_version = parser_version_for(agent).to_owned();
@@ -4942,9 +4989,9 @@ fn extract_one_source_for_bulk(
         options.projection.window.hours,
         options.cutoff,
     ) {
-        return row(SourceOutcome::EmptyAfterFilter {
+        return Some(row(SourceOutcome::EmptyAfterFilter {
             reason: bulk::EMPTY_BY_WINDOW_PROOF.to_owned(),
-        });
+        }));
     }
 
     let output_path = bulk_output_path(
@@ -4956,16 +5003,19 @@ fn extract_one_source_for_bulk(
     );
     let key = bulk::state_key(&provider, &source.source_id, projection_fingerprint);
 
-    // Incremental skip: same bytes, same parser, same view, output still there.
+    // Incremental skip: only when no `.aicxignore` checkout rules are active
+    // (when rules exist, re-check session frames live so newly hidden checkouts
+    // never survive via a stale incremental entry).
     if !rebuild
+        && visibility.is_repo_empty()
         && let Some(previous) = state.entries.get(&key)
         && previous.source_fingerprint == source_fingerprint
         && previous.parser_version == parser_version
         && Path::new(&previous.output_path).exists()
     {
-        return row(SourceOutcome::Unchanged {
+        return Some(row(SourceOutcome::Unchanged {
             output_path: previous.output_path.clone(),
-        });
+        }));
     }
 
     // Handle construction is the structural support boundary: a shape the
@@ -4978,13 +5028,13 @@ fn extract_one_source_for_bulk(
     ) {
         Ok(handle) => handle,
         Err(error) => {
-            return row(SourceOutcome::Unsupported {
+            return Some(row(SourceOutcome::Unsupported {
                 reason: one_line(&error.to_string()),
-            });
+            }));
         }
     };
 
-    let parsed = match parse_selected_source_with_basis(
+    let mut parsed = match parse_selected_source_with_basis(
         &handle,
         &options.projection,
         options.cutoff,
@@ -4999,12 +5049,12 @@ fn extract_one_source_for_bulk(
             // answer it — see `ParseRefusal::is_structural_non_match`.
             if refusal.is_structural_non_match() {
                 let (raw, _, skipped) = refusal.evidence().unwrap_or((0, 0, String::new()));
-                return row(SourceOutcome::Unsupported {
+                return Some(row(SourceOutcome::Unsupported {
                     reason: format!(
                         "not a {} conversation: 0 of {raw} raw unit(s) claimed by the adapter ({skipped})",
                         extract_agent.label()
                     ),
-                });
+                }));
             }
             let in_flight = aicx::extraction::is_in_flight_failure(
                 source.fingerprint.modified_unix_nanos,
@@ -5031,28 +5081,38 @@ fn extract_one_source_for_bulk(
             } else {
                 format!("{}{progress}", one_line(&text))
             };
-            return row(SourceOutcome::Failed {
+            return Some(row(SourceOutcome::Failed {
                 reason,
                 recover: format!(
                     "aicx extract {} --file '{}' --conversation -o <output>",
                     extract_agent.label(),
                     source.path.display()
                 ),
-            });
+            }));
         }
     };
 
+    let before_privacy = parsed.entries.len();
+    let privacy_scope =
+        visibility.filter_frames(&mut parsed.entries, parsed.session_cwd.as_deref());
+    if parsed.entries.is_empty()
+        && (privacy_scope.hidden_scopes > 0
+            || (before_privacy > 0 && visibility.is_cwd_hidden(parsed.session_cwd.as_deref())))
+    {
+        return None;
+    }
+
     if parsed.entries.is_empty() {
-        return row(SourceOutcome::EmptyAfterFilter {
+        return Some(row(SourceOutcome::EmptyAfterFilter {
             reason: bulk::EMPTY_AFTER_PROJECTION.to_owned(),
-        });
+        }));
     }
 
     if dry_run {
-        return row(SourceOutcome::Extracted {
+        return Some(row(SourceOutcome::Extracted {
             output_path: output_path.display().to_string(),
             entries: parsed.entries.len(),
-        });
+        }));
     }
 
     let entries = parsed.entries.len();
@@ -5068,7 +5128,7 @@ fn extract_one_source_for_bulk(
             ..*options
         },
     };
-    match write_extract_outputs(render) {
+    Some(match write_extract_outputs(render) {
         Ok(()) => {
             state.schema = bulk::BULK_STATE_SCHEMA.to_owned();
             state.entries.insert(
@@ -5093,7 +5153,7 @@ fn extract_one_source_for_bulk(
                 source.path.display()
             ),
         }),
-    }
+    })
 }
 
 /// Where one bulk extract lands.
@@ -5265,18 +5325,6 @@ fn grok_direct_source_id(agent: ExtractAgent, path: &Path) -> Option<String> {
     }
 }
 
-/// Parse one resolved source exactly once. Session, direct-file and report
-/// commands share this path so selecting one session never parses its siblings.
-fn parse_selected_source_once(
-    handle: &aicx::parser::engine::SourceHandle,
-    projection: &ProjectionSpec,
-    cutoff: DateTime<Utc>,
-) -> Result<Vec<timeline::TimelineEntry>> {
-    parse_selected_source_with_basis(handle, projection, cutoff)
-        .map(|parsed| parsed.entries)
-        .map_err(anyhow::Error::from)
-}
-
 /// The projected entries of one source plus the evidence a typed refusal
 /// needs when the projection comes back empty (guardian on the
 /// `extract --file` / `--session` seam: no silent `Wrote 0 entries`).
@@ -5284,6 +5332,7 @@ struct ProjectedSource {
     entries: Vec<timeline::TimelineEntry>,
     agent: aicx::parser::engine::AgentKind,
     session_id: String,
+    session_cwd: Option<String>,
     coverage: aicx::parser::engine::CoverageReport,
     turns_before_filter: u64,
 }
@@ -5338,10 +5387,15 @@ fn parse_selected_source_with_basis(
     // No role-string reducer here.
     let mut entries = conv::fold_shell_results(entries, projection);
     conv::apply_projection_at(&mut entries, projection, cutoff);
+    let session_cwd = match &model.provenance.cwd {
+        aicx_parser::engine::Known::Value(cwd) => Some(cwd.clone()),
+        _ => None,
+    };
     Ok(ProjectedSource {
         entries,
         agent: model.provenance.agent,
         session_id: model.session_id.clone(),
+        session_cwd,
         coverage: model.coverage.clone(),
         turns_before_filter,
     })
@@ -5593,27 +5647,14 @@ fn run_extract_session(
     explicit_project: Option<String>,
     options: ExtractFileOptions,
 ) -> Result<()> {
+    let visibility = aicx::visibility::VisibilityPolicy::load_active()?;
     let home = aicx::source_path::discovery_home().context("No source home")?;
     let (catalog, resolved, lookup_stats) =
         resolve_extract_session(agent, &home, session_reference)
             .unwrap_or_else(|error| emit_catalog_failure(agent, error));
-    if let Some(notice) = &resolved.substitution_notice {
-        eprintln!("{notice}");
+    if visibility.is_source_path_hidden(&resolved.source.path) {
+        return Err(visibility.exclusion_error("Session"));
     }
-    // Locate-before-parse proof surface (instrumented CLI contract): the
-    // catalog inspected bounded headers only, and exactly one source moves on
-    // to the single parse pass below.
-    eprintln!(
-        "extract: resolved `{}` -> `{}` via {:?} ({})",
-        session_reference,
-        resolved.source.source_id,
-        resolved.matched_by,
-        resolved.source.path.display()
-    );
-    eprintln!(
-        "extract: catalog_candidates={} catalog_files_opened={} catalog_body_reads={} sources_parsed=1",
-        lookup_stats.metadata_candidates, lookup_stats.files_opened, lookup_stats.body_reads
-    );
 
     // Contract discipline: the resolved source must produce a valid direct
     // handle (validated path, explicit finite artifact list) before parsing.
@@ -5638,10 +5679,45 @@ fn run_extract_session(
                 default_session_extract_path_for_stem(agent.label(), &stem)?
             }
         };
-        return run_extract_brief(&handle, &output, options.redact_secrets);
+        return run_extract_brief(
+            &handle,
+            &output,
+            options.redact_secrets,
+            &visibility,
+            "Session",
+        );
     }
 
-    let mut entries = parse_selected_source_once(&handle, &options.projection, options.cutoff)?;
+    let mut parsed = parse_selected_source_with_basis(&handle, &options.projection, options.cutoff)
+        .map_err(anyhow::Error::from)?;
+    let before_privacy = parsed.entries.len();
+    let privacy_scope =
+        visibility.filter_frames(&mut parsed.entries, parsed.session_cwd.as_deref());
+    if parsed.entries.is_empty()
+        && (privacy_scope.hidden_scopes > 0
+            || (before_privacy > 0 && visibility.is_cwd_hidden(parsed.session_cwd.as_deref())))
+    {
+        return Err(visibility.exclusion_error("Session"));
+    }
+    if let Some(notice) = &resolved.substitution_notice {
+        eprintln!("{notice}");
+    }
+    // Locate-before-parse proof surface (instrumented CLI contract): the
+    // catalog inspected bounded headers only, and exactly one source moves on
+    // to the single parse pass below.
+    eprintln!(
+        "extract: resolved `{}` -> `{}` via {:?} ({})",
+        session_reference,
+        resolved.source.source_id,
+        resolved.matched_by,
+        resolved.source.path.display()
+    );
+    eprintln!(
+        "extract: catalog_candidates={} catalog_files_opened={} catalog_body_reads={} sources_parsed=1",
+        lookup_stats.metadata_candidates, lookup_stats.files_opened, lookup_stats.body_reads
+    );
+
+    let mut entries = parsed.entries;
     if entries.is_empty() {
         anyhow::bail!(
             "Resolved session `{}` to `{}`, but no entries were extractable from {} for agent `{}`.",
@@ -5677,14 +5753,34 @@ fn run_extract_session(
             root.own_entries = own_before;
         }
         for hop in &hops {
+            if visibility.is_source_path_hidden(&hop.source.path) {
+                continue;
+            }
             let parent_handle = source_handle_for_file(
                 agent,
                 &hop.source.source_id,
                 hop.source.logical_session_id.clone(),
                 &hop.source.path,
             )?;
-            let parent_entries =
-                parse_selected_source_once(&parent_handle, &options.projection, options.cutoff)?;
+            let mut parent_parsed = parse_selected_source_with_basis(
+                &parent_handle,
+                &options.projection,
+                options.cutoff,
+            )
+            .map_err(anyhow::Error::from)?;
+            let parent_before = parent_parsed.entries.len();
+            let parent_scope = visibility.filter_frames(
+                &mut parent_parsed.entries,
+                parent_parsed.session_cwd.as_deref(),
+            );
+            if parent_parsed.entries.is_empty()
+                && (parent_scope.hidden_scopes > 0
+                    || (parent_before > 0
+                        && visibility.is_cwd_hidden(parent_parsed.session_cwd.as_deref())))
+            {
+                continue;
+            }
+            let parent_entries = parent_parsed.entries;
             let parent_ref = graph
                 .node(&hop.node_id)
                 .map(|node| node.conversation.clone())
@@ -5774,9 +5870,15 @@ fn run_extract_brief(
     handle: &aicx::parser::engine::SourceHandle,
     output: &Path,
     redact: bool,
+    visibility: &aicx::visibility::VisibilityPolicy,
+    target_kind: &str,
 ) -> Result<()> {
     let session = aicx::parser_dispatch::parse_handle(handle)?;
-    let model = session.into_model();
+    let mut model = session.into_model();
+    let hidden_turns = visibility.filter_session_model(&mut model);
+    if hidden_turns > 0 && model.turns.is_empty() {
+        return Err(visibility.exclusion_error(target_kind));
+    }
     let registry = aicx::extraction::distill::LaneRegistry::with_default_lanes();
     let lane = registry.lane_for(model.provenance.agent);
     let distillates = lane.distill(&model);
@@ -5809,6 +5911,10 @@ fn run_extract_direct_file(
     explicit_project: Option<String>,
     options: ExtractFileOptions,
 ) -> Result<()> {
+    let visibility = aicx::visibility::VisibilityPolicy::load_active()?;
+    if visibility.is_source_path_hidden(&input) {
+        return Err(visibility.exclusion_error("File"));
+    }
     let file_label = input
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
@@ -5824,7 +5930,6 @@ fn run_extract_direct_file(
     }
     let handle = source_handle_for_file(agent, &source_id, Some(source_id.clone()), &input)?;
     debug_assert!(!handle.artifacts().is_empty());
-    eprintln!("extract: catalog_files_opened=0 sources_parsed=1");
 
     if options.projection.lineage_depth.is_some() {
         eprintln!(
@@ -5832,10 +5937,26 @@ fn run_extract_direct_file(
         );
     }
     if options.brief {
-        return run_extract_brief(&handle, &output_path, options.redact_secrets);
+        return run_extract_brief(
+            &handle,
+            &output_path,
+            options.redact_secrets,
+            &visibility,
+            "File",
+        );
     }
-    let parsed = parse_selected_source_with_basis(&handle, &options.projection, options.cutoff)
+    let mut parsed = parse_selected_source_with_basis(&handle, &options.projection, options.cutoff)
         .map_err(anyhow::Error::from)?;
+    let before_privacy = parsed.entries.len();
+    let privacy_scope =
+        visibility.filter_frames(&mut parsed.entries, parsed.session_cwd.as_deref());
+    if parsed.entries.is_empty()
+        && (privacy_scope.hidden_scopes > 0
+            || (before_privacy > 0 && visibility.is_cwd_hidden(parsed.session_cwd.as_deref())))
+    {
+        return Err(visibility.exclusion_error("File"));
+    }
+    eprintln!("extract: catalog_files_opened=0 sources_parsed=1");
     if let Some(refusal) = parsed.refusal_if_empty(&options.projection) {
         // Typed refusal instead of a silent `Wrote 0 entries` (on the
         // direct-file seam; oracle `grok-fac599d8-typed-refusal`).
@@ -6434,6 +6555,12 @@ fn emit_session_batch_summary(agent: &str, batch: &sources::SessionExtractionBat
         );
         eprintln!("    recover: {}", skip.recover);
     }
+    if batch.ignored_sessions > 0 {
+        eprintln!(
+            "  [{}] skipped {} session(s) excluded by .aicxignore",
+            agent, batch.ignored_sessions
+        );
+    }
     if batch.selected_sessions > 0 || !batch.skipped.is_empty() || batch.filtered_out_sessions > 0 {
         if batch.duplicate_sources > 0 {
             eprintln!(
@@ -6599,10 +6726,30 @@ fn run_extraction(params: ExtractionParams<'_>) -> Result<()> {
                 aicx::session_catalog::AgentKind::Grok,
                 agent_config,
             ),
-            "codescribe" => aicx::importers::extract_codescribe(agent_config)
-                .map(sources::SessionExtractionBatch::from_entries),
-            "operator-md" => aicx::importers::extract_operator_markdown(agent_config)
-                .map(sources::SessionExtractionBatch::from_entries),
+            "codescribe" => {
+                aicx::importers::extract_codescribe(agent_config).and_then(|mut entries| {
+                    let visibility = aicx::visibility::VisibilityPolicy::load_active()?;
+                    let before = entries.len();
+                    let scope = visibility.filter_frames(&mut entries, None);
+                    let mut batch = sources::SessionExtractionBatch::from_entries(entries);
+                    if before > 0 && batch.entries.is_empty() && scope.hidden_scopes > 0 {
+                        batch.ignored_sessions = 1;
+                    }
+                    Ok(batch)
+                })
+            }
+            "operator-md" => {
+                aicx::importers::extract_operator_markdown(agent_config).and_then(|mut entries| {
+                    let visibility = aicx::visibility::VisibilityPolicy::load_active()?;
+                    let before = entries.len();
+                    let scope = visibility.filter_frames(&mut entries, None);
+                    let mut batch = sources::SessionExtractionBatch::from_entries(entries);
+                    if before > 0 && batch.entries.is_empty() && scope.hidden_scopes > 0 {
+                        batch.ignored_sessions = 1;
+                    }
+                    Ok(batch)
+                })
+            }
             _ => Ok(sources::SessionExtractionBatch::default()),
         };
         hb.stop();
@@ -8300,7 +8447,7 @@ impl SemanticFallbackNotice {
 
 /// Time window for the incremental catalog refresh before indexing.
 /// wizard's refresh screen so both entry points admit the same sessions.
-const INDEX_CENSUS_HOURS: u64 = 48;
+const INDEX_CENSUS_HOURS: u64 = aicx::catalog::INDEX_CENSUS_HOURS;
 
 /// `aicx index` is the one rebuild command. Before parsing it refreshes the
 /// session census itself (a missing catalog gets the full first census), so
@@ -8392,6 +8539,9 @@ fn run_index(
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
+        if let Some(notice) = report.notice {
+            eprintln!("  {notice}");
+        }
         let mode = if report.semantic_requested {
             "index --semantic"
         } else {
@@ -8401,7 +8551,9 @@ fn run_index(
             "aicx {mode}: {} lexical session document(s) in {} ms{}",
             report.lexical_docs,
             report.wall_ms,
-            if report.unchanged {
+            if report.waiting.is_some() {
+                " (waiting for a stable session)"
+            } else if report.unchanged {
                 " (incremental no-op)"
             } else if dry_run {
                 " (dry run)"
@@ -8410,13 +8562,18 @@ fn run_index(
             }
         );
         eprintln!(
-            "  sources: total={} parsed={} reused={} skipped={} deferred={} carried_forward={}",
+            "  sources: total={} parsed={} reused={} skipped={} deferred={} carried_forward={} freed_bytes={}",
             report.sources_total,
             report.sources_parsed,
             report.sources_reused,
             report.sources_skipped,
-            report.sources_deferred,
-            report.sources_carried_forward
+            if report.pending_count_known {
+                report.sources_deferred.to_string()
+            } else {
+                format!("unknown(min={})", report.sources_deferred)
+            },
+            report.sources_carried_forward,
+            report.freed_bytes
         );
         eprintln!(
             "  frames: raw={} signal={} filtered={}",
@@ -8433,6 +8590,9 @@ fn run_index(
         );
         if let Some(path) = &report.manifest_path {
             eprintln!("  manifest: {path}");
+        }
+        if dry_run || report.lexical_docs == 0 || report.manifest_path.is_none() {
+            return Ok(());
         }
         if report.semantic_requested && report.dense_docs > 0 {
             eprintln!("  next: aicx search '<query>' combines lexical and semantic results");

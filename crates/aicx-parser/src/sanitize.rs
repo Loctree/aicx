@@ -305,6 +305,24 @@ fn outside_allowed_directories_hint(path: &Path) -> String {
 // Public API: path validation
 // ============================================================================
 
+/// A relocated store is authoritative only for paths explicitly addressed
+/// through that store. Do not grant unrelated callers access to its volume.
+fn under_store_alias(requested: &Path, resolved: &Path) -> bool {
+    let Some(store) = std::env::var_os("AICX_HOME")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|h| h.join(".aicx")))
+    else {
+        return false;
+    };
+    [store.join("indexed"), store].iter().any(|base| {
+        requested.starts_with(base)
+            && base
+                .canonicalize()
+                .is_ok_and(|root| resolved.starts_with(root))
+    })
+}
+
 /// Sanitize and validate a path that must exist (for reading).
 ///
 /// Traversal check → canonicalize → allowlist.
@@ -323,7 +341,10 @@ pub fn validate_read_path(path: &Path) -> Result<PathBuf> {
 
     let canonical = canonicalize_existing(path)?;
 
-    if session_read_base(&canonical).is_none() && !is_under_allowed_base(&canonical)? {
+    if session_read_base(&canonical).is_none()
+        && !is_under_allowed_base(&canonical)?
+        && !under_store_alias(path, &canonical)
+    {
         return Err(anyhow!(
             "Cannot read from path outside allowed directories: {} {}",
             canonical.display(),
@@ -367,7 +388,7 @@ pub fn validate_write_path(path: &Path) -> Result<PathBuf> {
 
     if path.exists() {
         let canonical = canonicalize_existing(path)?;
-        if !is_under_allowed_base(&canonical)? {
+        if !is_under_allowed_base(&canonical)? && !under_store_alias(path, &canonical) {
             return Err(anyhow!(
                 "Cannot write to path outside allowed directories: {} {}",
                 canonical.display(),
@@ -403,7 +424,7 @@ pub fn validate_write_path(path: &Path) -> Result<PathBuf> {
         )
     })?;
 
-    if !is_under_allowed_base(&canonical_base)? {
+    if !is_under_allowed_base(&canonical_base)? && !under_store_alias(path, &canonical_base) {
         return Err(anyhow!(
             "Path '{}' would be created outside allowed directories {}",
             path.display(),

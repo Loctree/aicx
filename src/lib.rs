@@ -142,6 +142,7 @@ pub mod validation;
 mod validation;
 #[cfg(feature = "app")]
 pub mod vector_index;
+pub mod visibility;
 #[cfg(feature = "app")]
 pub mod wizard;
 

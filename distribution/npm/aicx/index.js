@@ -1,7 +1,17 @@
 #!/usr/bin/env node
 
 const { execFileSync, spawnSync } = require("child_process");
-const { existsSync, readFileSync, realpathSync } = require("fs");
+const {
+  existsSync,
+  lstatSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} = require("fs");
 const { homedir } = require("os");
 const { dirname, isAbsolute, relative, sep } = require("path");
 
@@ -223,8 +233,100 @@ function getBinaryPath(binaryName) {
   return realBinaryPath;
 }
 
+function npmPrefixOwnerForBinary(binaryPath) {
+  const normalized = String(binaryPath);
+  const marker = `${sep}node_modules${sep}@loctree${sep}`;
+  const idx = normalized.indexOf(marker);
+  if (idx === -1) {
+    return null;
+  }
+  const rawPrefix = normalized.slice(0, idx);
+  if (!rawPrefix) {
+    return null;
+  }
+  try {
+    return realpathSync(rawPrefix);
+  } catch (error) {
+    return rawPrefix;
+  }
+}
+
+function isManagedNpmBinaryTarget(targetPath) {
+  const normalized = String(targetPath).replace(/\\/g, "/");
+  return (
+    normalized.includes("/node_modules/@loctree/aicx-") &&
+    normalized.endsWith("/bin/aicx")
+  );
+}
+
+// Keep the macOS LaunchAgent's stable symlink (~/.aicx/bin/aicx) pointing at
+// the currently installed npm platform binary across `npm install -g` upgrades
+// within the owning npm prefix, even when npm shifts nested/hoisted layouts.
+// A different npm prefix never hijacks a live symlink; a dangling symlink
+// left behind after the previous owning prefix was removed is repaired cleanly.
+function syncManagedLaunchAgentLink(binaryPath) {
+  if (process.platform !== "darwin") {
+    return;
+  }
+  const linkDir = `${homedir()}${sep}.aicx${sep}bin`;
+  const linkPath = `${linkDir}${sep}aicx`;
+  const ownerPath = `${linkDir}${sep}aicx.owner`;
+  try {
+    if (!lstatSync(linkPath).isSymbolicLink()) {
+      return;
+    }
+    const currentTarget = readlinkSync(linkPath);
+    if (currentTarget === binaryPath) {
+      return;
+    }
+    if (!isManagedNpmBinaryTarget(currentTarget)) {
+      return;
+    }
+    const runningOwner = npmPrefixOwnerForBinary(binaryPath);
+    let recordedOwner = null;
+    try {
+      const rawOwner = readFileSync(ownerPath, "utf8").trim();
+      if (rawOwner) {
+        recordedOwner = rawOwner;
+      }
+    } catch (error) {
+      // Fall back to inferring owner from the existing symlink target.
+    }
+    if (!recordedOwner) {
+      recordedOwner = npmPrefixOwnerForBinary(currentTarget);
+    }
+    const linkIsLive = existsSync(linkPath);
+    if (linkIsLive && recordedOwner && runningOwner && recordedOwner !== runningOwner) {
+      return;
+    }
+    const tmpPath = `${linkDir}${sep}.aicx.link.${process.pid}`;
+    try {
+      unlinkSync(tmpPath);
+    } catch (error) {
+      // No stale temp link to clean up.
+    }
+    symlinkSync(binaryPath, tmpPath);
+    renameSync(tmpPath, linkPath);
+    if (!linkIsLive && runningOwner) {
+      const tmpOwner = `${linkDir}${sep}.aicx.owner.${process.pid}`;
+      try {
+        unlinkSync(tmpOwner);
+      } catch (error) {
+        // No stale temp owner file to clean up.
+      }
+      writeFileSync(tmpOwner, `${runningOwner}\n`, "utf8");
+      renameSync(tmpOwner, ownerPath);
+    }
+  } catch (error) {
+    // Missing symlink or unwritable home must never block the CLI.
+  }
+}
+
 function execBinary(binaryName, args = [], options = {}) {
   const binaryPath = getBinaryPath(binaryName);
+  if (binaryName === "aicx") {
+    syncManagedLaunchAgentLink(binaryPath);
+  }
   const execOptions = {
     stdio: "inherit",
     ...options,
@@ -410,7 +512,9 @@ module.exports = {
   platformKeyFor,
   runCli,
   maybePrintRuntimeMigrationHint,
+  npmPrefixOwnerForBinary,
   plistMatchesLoopbackContract,
+  syncManagedLaunchAgentLink,
   childFailureExit,
   resolvePlatformBinaryPath,
   resolvePlatformPackageRoot,

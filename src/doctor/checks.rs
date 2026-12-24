@@ -1174,10 +1174,17 @@ fn source_root_readability() -> SourceRootReadability {
 }
 
 /// Informational: compare the running aicx CLI version against the aicx-mcp
-/// companion resolved on PATH. Surfaces the "fresh CLI, stale MCP" drift class
-/// where a long-running MCP service answers health checks while serving older
-/// search behavior. Diagnostic only — not part of `overall`.
+/// companion resolved on PATH and against the live background service `/health`
+/// endpoint when a service unit (or explicit port env) is configured. Surfaces
+/// the "fresh CLI, stale MCP" drift class where a long-running MCP service
+/// answers health checks while serving older behavior. Diagnostic only — not
+/// part of `overall`.
 pub(crate) fn check_binary_pair() -> CheckResult {
+    let home = crate::os_user_home();
+    check_binary_pair_for_home(home.as_deref())
+}
+
+pub(crate) fn check_binary_pair_for_home(home: Option<&Path>) -> CheckResult {
     let cli_version = crate::BUILD_VERSION;
     let probed = std::process::Command::new("aicx-mcp")
         .arg("--version")
@@ -1185,7 +1192,7 @@ pub(crate) fn check_binary_pair() -> CheckResult {
         .ok()
         .filter(|out| out.status.success())
         .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string());
-    match probed {
+    let mut result = match probed {
         None => CheckResult {
             name: "binary_pair".to_string(),
             severity: Severity::Warning,
@@ -1227,7 +1234,257 @@ pub(crate) fn check_binary_pair() -> CheckResult {
                 }
             }
         }
+    };
+
+    if let Some((host, port)) = configured_service_endpoint(home) {
+        let url = format_health_url(&host, port);
+        if let Some(service_version) = probe_running_service_version(&host, port) {
+            if service_version == cli_version {
+                result.detail.push_str(&format!(
+                    "; running service {service_version} ({url}) matches CLI"
+                ));
+            } else {
+                result.severity = Severity::Warning;
+                result.detail.push_str(&format!(
+                    "; running service version drift: aicx CLI {cli_version} vs running service {service_version} ({url})"
+                ));
+                let repair_hint = if cfg!(target_os = "macos") {
+                    format!(
+                        "Run `aicx doctor --repair-runtime` to restart the background service on {cli_version} (currently serving {service_version})."
+                    )
+                } else {
+                    format!(
+                        "Restart the background `aicx serve` service so it runs {cli_version} instead of {service_version} (for systemd: `systemctl --user restart aicx-mcp.service`)."
+                    )
+                };
+                result.recommendation = Some(match result.recommendation {
+                    Some(existing) => format!("{repair_hint} {existing}"),
+                    None => repair_hint,
+                });
+            }
+        }
     }
+
+    if let Some(home_dir) = home
+        && let Ok(cli_exe) = std::env::current_exe()
+    {
+        let runtime_bin = std::env::var("AICX_RUNTIME_BIN").ok();
+        if let Some((service_owner, cli_owner, switch_cmd)) =
+            managed_npm_prefix_divergence(home_dir, &cli_exe, runtime_bin.as_deref())
+        {
+            result.severity = Severity::Warning;
+            result.detail.push_str(&format!(
+                "; npm prefix drift: service is owned by {service_owner}, CLI runs from {cli_owner}"
+            ));
+            let switch_hint = format!(
+                "To switch the background service to this npm installation, run `{switch_cmd}`."
+            );
+            result.recommendation = Some(match result.recommendation {
+                Some(existing) => format!("{switch_hint} {existing}"),
+                None => switch_hint,
+            });
+        }
+    }
+
+    result
+}
+
+/// Extract the canonical npm prefix before the first `/node_modules/@loctree/`
+/// segment so nested and hoisted layouts under the same prefix share one owner.
+fn npm_prefix_owner_for_binary(path: &Path) -> Option<String> {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let marker = "/node_modules/@loctree/";
+    let idx = raw.find(marker)?;
+    let prefix = &raw[..idx];
+    if prefix.is_empty() {
+        return None;
+    }
+    let prefix_path = Path::new(prefix);
+    let canonical =
+        std::fs::canonicalize(prefix_path).unwrap_or_else(|_| prefix_path.to_path_buf());
+    Some(canonical.to_string_lossy().replace('\\', "/"))
+}
+
+/// Detect when the running CLI comes from a different npm prefix than the
+/// installation that owns `~/.aicx/bin/aicx` (recorded in `aicx.owner` or
+/// inferred from the managed symlink).
+fn managed_npm_prefix_divergence(
+    home: &Path,
+    cli_exe: &Path,
+    runtime_bin_hint: Option<&str>,
+) -> Option<(String, String, String)> {
+    let canonical_cli = std::fs::canonicalize(cli_exe).unwrap_or_else(|_| cli_exe.to_path_buf());
+    let cli_owner = npm_prefix_owner_for_binary(&canonical_cli)?;
+
+    let link_dir = home.join(".aicx").join("bin");
+    let owner_file = link_dir.join("aicx.owner");
+    let link_path = link_dir.join("aicx");
+
+    let service_owner = std::fs::read_to_string(&owner_file)
+        .ok()
+        .map(|raw| raw.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            let p = Path::new(&value);
+            std::fs::canonicalize(p)
+                .unwrap_or_else(|_| p.to_path_buf())
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .or_else(|| {
+            std::fs::read_link(&link_path)
+                .ok()
+                .and_then(|target| npm_prefix_owner_for_binary(&target))
+        })?;
+
+    if service_owner == cli_owner {
+        return None;
+    }
+
+    let switch_bin = runtime_bin_hint
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| canonical_cli.display().to_string());
+    let switch_cmd = format!("AICX_BIN=\"{switch_bin}\" aicx doctor --repair-runtime");
+    Some((service_owner, cli_owner, switch_cmd))
+}
+
+fn configured_service_endpoint(home: Option<&Path>) -> Option<(String, u16)> {
+    if let Ok(port_raw) = std::env::var("AICX_MCP_PORT") {
+        let port_raw = port_raw.trim();
+        if let Ok(port) = port_raw.parse::<u16>()
+            && port > 0
+        {
+            let host = std::env::var("AICX_MCP_HOST")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "127.0.0.1".to_string());
+            return Some((normalize_probe_host(&host), port));
+        }
+    }
+    let home = home?;
+    let launch_agents = home.join("Library").join("LaunchAgents");
+    for name in ["com.loctree.aicx.mcp.plist", "io.vetcoders.aicx.mcp.plist"] {
+        if let Ok(text) = std::fs::read_to_string(launch_agents.join(name))
+            && let Some(args) = plist_program_arguments(&text)
+        {
+            let host = arg_value(&args, "--host").unwrap_or("127.0.0.1");
+            let port = arg_value(&args, "--port")
+                .and_then(|value| value.parse::<u16>().ok())
+                .filter(|port| *port > 0)
+                .unwrap_or(8044);
+            return Some((normalize_probe_host(host), port));
+        }
+    }
+    let systemd_unit = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".config"))
+        .join("systemd")
+        .join("user")
+        .join("aicx-mcp.service");
+    if let Ok(text) = std::fs::read_to_string(systemd_unit)
+        && let Some(exec) = text
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("ExecStart="))
+    {
+        let args: Vec<String> = exec
+            .split_whitespace()
+            .map(|token| token.trim_matches('"').to_string())
+            .collect();
+        let host = arg_value(&args, "--host").unwrap_or("127.0.0.1");
+        let port = arg_value(&args, "--port")
+            .and_then(|value| value.parse::<u16>().ok())
+            .filter(|port| *port > 0)
+            .unwrap_or(8044);
+        return Some((normalize_probe_host(host), port));
+    }
+    None
+}
+
+fn normalize_probe_host(host: &str) -> String {
+    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if trimmed.is_empty() || trimmed == "0.0.0.0" || trimmed == "::" {
+        "127.0.0.1".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn format_health_url(host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("http://[{host}]:{port}/health")
+    } else {
+        format!("http://{host}:{port}/health")
+    }
+}
+
+fn plist_program_arguments(text: &str) -> Option<Vec<String>> {
+    let start = text.find("<key>ProgramArguments</key>")?;
+    let after = &text[start..];
+    let array_start = after.find("<array>")? + "<array>".len();
+    let array_end = after[array_start..].find("</array>")?;
+    let body = &after[array_start..array_start + array_end];
+    let mut args = Vec::new();
+    let mut cursor = 0usize;
+    while let Some(open) = body[cursor..].find("<string>") {
+        let value_start = cursor + open + "<string>".len();
+        let Some(close) = body[value_start..].find("</string>") else {
+            break;
+        };
+        args.push(body[value_start..value_start + close].trim().to_string());
+        cursor = value_start + close + "</string>".len();
+    }
+    (!args.is_empty()).then_some(args)
+}
+
+fn arg_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    let idx = args.iter().position(|arg| arg == flag)?;
+    args.get(idx + 1).map(String::as_str)
+}
+
+fn probe_running_service_version(host: &str, port: u16) -> Option<String> {
+    use std::io::{Read, Write};
+    use std::net::{TcpStream, ToSocketAddrs};
+
+    let addr = (host, port).to_socket_addrs().ok()?.next()?;
+    let timeout = Duration::from_millis(400);
+    let mut stream = TcpStream::connect_timeout(&addr, timeout).ok()?;
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    let host_header = if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    let request = format!(
+        "GET /health HTTP/1.1\r\nHost: {host_header}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).ok()?;
+    let mut response = Vec::with_capacity(1024);
+    let _ = stream.take(16 * 1024).read_to_end(&mut response);
+    let text = String::from_utf8_lossy(&response);
+    let (headers, body) = text.split_once("\r\n\r\n")?;
+    let status_line = headers.lines().next()?;
+    if !status_line.contains(" 200") {
+        return None;
+    }
+    let body = body.trim();
+    let json_body = body
+        .find('{')
+        .and_then(|start| body.rfind('}').map(|end| &body[start..=end]))?;
+    let parsed: serde_json::Value = serde_json::from_str(json_body).ok()?;
+    if parsed.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        return None;
+    }
+    parsed
+        .get("version")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
 }
 
 /// Informational: report where the HTTP auth token resolves from, without
@@ -1256,15 +1513,19 @@ pub(crate) fn check_http_auth_token_for_home(home: Option<&Path>) -> CheckResult
             finding.problems.join(", ")
         ));
     }
+    let action = if cfg!(target_os = "macos") {
+        "Run `aicx doctor --repair-runtime` to rewrite the service units"
+    } else {
+        "Edit or reinstall the listed service units"
+    };
     CheckResult {
         name: "http_auth_token".to_string(),
         severity: Severity::Warning,
         detail,
-        recommendation: Some(
-            "Run `aicx doctor --repair-runtime` to rewrite the service units (Bearer auth is always \
-             enforced; secrets belong in <AICX_HOME>/secrets.env, never in a plist or systemd unit)."
-                .to_string(),
-        ),
+        recommendation: Some(format!(
+            "{action} (Bearer auth is always enforced; secrets belong in <AICX_HOME>/secrets.env, \
+             never in a plist or systemd unit)."
+        )),
     }
 }
 
@@ -1308,10 +1569,17 @@ pub(crate) fn service_hygiene_findings(user_home: &Path) -> Vec<ServiceHygieneFi
             if !secret_keys.is_empty() {
                 problems.push(format!("secret env key(s) {}", secret_keys.join("/")));
             }
-            if let Some(program) = service_first_program(&text)
-                && !is_aicx_program(&program)
-            {
-                problems.push(format!("first program argument is not aicx ({program})"));
+            if let Some(program) = service_first_program(&text) {
+                if !is_aicx_program(&program) {
+                    problems.push(format!("first program argument is not aicx ({program})"));
+                } else if program.contains("/node_modules/@loctree/aicx")
+                    || program.contains("\\node_modules\\@loctree\\aicx")
+                {
+                    problems.push(
+                        "points directly into npm node_modules layout (breaks or drifts on npm update)"
+                            .to_string(),
+                    );
+                }
             }
             if text.contains("--no-require-auth") {
                 problems.push("retired --no-require-auth present".to_string());
@@ -2186,13 +2454,20 @@ pub(crate) fn check_canonical_store(base: &Path) -> CheckResult {
     }
 }
 
-fn current_hybrid_generation_at(base: &Path) -> PathBuf {
-    let hybrid_root = base.join("indexed").join("_all").join("hybrid");
-    crate::vector_index::resolve_hybrid_generation_dir(&hybrid_root)
-}
-
 pub(crate) async fn check_steer_lance(base: &Path) -> CheckResult {
-    let generation = current_hybrid_generation_at(base);
+    let generation = match crate::vector_index::pin_current(&base.join("indexed/_all/hybrid")) {
+        Ok(generation) => generation,
+        Err(error) => {
+            return CheckResult {
+                name: "steer_current_metadata".into(),
+                severity: Severity::Critical,
+                detail: format!("published CURRENT metadata probe failed: {error:#}"),
+                recommendation: Some(
+                    "Check CURRENT and the generation directory permissions".into(),
+                ),
+            };
+        }
+    };
     let manifest_path = generation.join("manifest.json");
     if !manifest_path.is_file() {
         return CheckResult {
@@ -2207,13 +2482,13 @@ pub(crate) async fn check_steer_lance(base: &Path) -> CheckResult {
     }
 
     let warning = crate::source_index::source_coverage_warning(base, &generation);
-    let mut result = match aicx_retrieve::TantivyAdapter::open_existing(generation) {
-        Ok(count) => CheckResult {
+    let mut result = match crate::vector_index::generations::usable_generation(&generation) {
+        Ok(manifest) => CheckResult {
             name: "steer_current_metadata".to_string(),
             severity: Severity::Green,
             detail: format!(
                 "published CURRENT metadata is queryable ({} documents)",
-                count.doc_count
+                manifest.lexical_doc_count
             ),
             recommendation: None,
         },
@@ -2221,7 +2496,7 @@ pub(crate) async fn check_steer_lance(base: &Path) -> CheckResult {
             let recommendation = if aicx_retrieve::is_access_denied_error(&error) {
                 "Do not rebuild the index — check sandbox or filesystem read permissions on CURRENT"
             } else {
-                "Rebuild CURRENT with `aicx index`"
+                "Repair damaged CURRENT with `aicx index --full-rescan` or rebuild vectors with `aicx index --semantic --full-rescan`"
             };
             CheckResult {
                 name: "steer_current_metadata".to_string(),
@@ -2235,7 +2510,10 @@ pub(crate) async fn check_steer_lance(base: &Path) -> CheckResult {
         result.detail.push_str(&format!("; {warning}"));
         if result.severity == Severity::Green {
             result.severity = Severity::Warning;
-            result.recommendation = Some("Maintenance retries changed sources. Check skipped sources and run `aicx index` after correcting them.".into());
+            result.recommendation = Some(
+                "Maintenance retries deferred sources. Inspect skipped or partially read sources and run `aicx index` after correcting them."
+                    .into(),
+            );
         }
     }
     result
@@ -2716,6 +2994,30 @@ pub(crate) async fn attempt_steer_rebuild(base: &Path) -> Result<String> {
 mod fast_health_budget_tests {
     use super::*;
 
+    #[test]
+    fn no_service_endpoint_without_configuration() {
+        // Isolate process-wide variables and check the decision before any
+        // socket is opened. Never try to bind or probe a default service.
+        const CHILD: &str = "AICX_DOCTOR_ENDPOINT_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let home = std::env::temp_dir().join(format!("empty-home-{}", std::process::id()));
+            assert!(!home.exists());
+            assert_eq!(configured_service_endpoint(Some(&home)), None);
+            return;
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "no_service_endpoint_without_configuration",
+                "--test-threads=1",
+            ])
+            .env(CHILD, "1")
+            .env_remove("AICX_MCP_PORT")
+            .env_remove("XDG_CONFIG_HOME")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
     fn opts() -> DoctorOptions {
         DoctorOptions {
             rebuild_steer_index: false,
@@ -3097,6 +3399,46 @@ mod fast_health_budget_tests {
             !tantivy_dir.exists(),
             "doctor must never create tantivy_lex/ or an empty meta.json when probing a broken generation"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn managed_npm_prefix_divergence_allows_same_prefix_layout_shift_and_warns_across_prefixes() {
+        let root = std::env::temp_dir().join(format!(
+            "aicx-doctor-npm-prefix-drift-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let link_dir = home.join(".aicx/bin");
+        let p1_nested = root.join("prefix-a/lib/node_modules/@loctree/aicx/node_modules/@loctree/aicx-darwin-arm64/bin/aicx");
+        let p1_hoisted = root.join("prefix-a/lib/node_modules/@loctree/aicx-darwin-arm64/bin/aicx");
+        let p2_hoisted = root.join("prefix-b/lib/node_modules/@loctree/aicx-darwin-arm64/bin/aicx");
+        for path in [&p1_nested, &p1_hoisted, &p2_hoisted] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"bin").unwrap();
+        }
+        std::fs::create_dir_all(&link_dir).unwrap();
+        let owner_a = npm_prefix_owner_for_binary(&p1_nested).expect("owner a");
+        std::fs::write(link_dir.join("aicx.owner"), format!("{owner_a}\n")).unwrap();
+
+        // Same prefix across nested -> hoisted layout change: no drift.
+        assert_eq!(
+            managed_npm_prefix_divergence(&home, &p1_hoisted, None),
+            None
+        );
+
+        // Different npm prefix: reports both prefixes and an explicit switch command.
+        let shim_b = root.join("prefix-b/bin/aicx");
+        let (service_owner, cli_owner, switch_cmd) =
+            managed_npm_prefix_divergence(&home, &p2_hoisted, Some(&shim_b.to_string_lossy()))
+                .expect("different npm prefix must report divergence");
+        assert_eq!(service_owner, owner_a);
+        assert_ne!(service_owner, cli_owner);
+        assert!(switch_cmd.contains("AICX_BIN="));
+        assert!(switch_cmd.contains("aicx doctor --repair-runtime"));
+        assert!(switch_cmd.contains("prefix-b/bin/aicx"));
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }
