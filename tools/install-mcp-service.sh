@@ -56,8 +56,23 @@ resolve_symlinks() {
 # resolved native Mach-O binary so the LaunchAgent entry survives npm upgrades
 # even when npm changes nested/hoisted or store directory layouts.
 link_managed_npm_native_bin() {
-  local target="$1" link_dir="$HOME/.aicx/bin" link_path tmp_link
+  local target="$1" link_dir="$HOME/.aicx/bin" link_path tmp_link existing_target
   link_path="$link_dir/aicx"
+  if [ -L "$link_path" ]; then
+    existing_target="$(readlink "$link_path" 2>/dev/null || true)"
+    case "$existing_target" in
+      */node_modules/@loctree/aicx-*/bin/aicx) ;;
+      *)
+        echo "Error: refusing to overwrite foreign symlink at $link_path -> $existing_target" >&2
+        echo "Move or remove $link_path manually, or pass a standalone AICX_BIN, then rerun." >&2
+        return 1
+        ;;
+    esac
+  elif [ -e "$link_path" ]; then
+    echo "Error: refusing to overwrite existing non-symlink file at $link_path" >&2
+    echo "Move or remove $link_path manually, or pass a standalone AICX_BIN, then rerun." >&2
+    return 1
+  fi
   mkdir -p "$link_dir"
   tmp_link="$link_dir/.aicx.link.$$"
   rm -f "$tmp_link"
@@ -83,7 +98,7 @@ resolve_native_aicx_bin() {
   case "$real" in
     */node_modules/@loctree/aicx-*/bin/aicx)
       if [ -x "$real" ] && [ -f "$real" ]; then
-        link_managed_npm_native_bin "$real"
+        link_managed_npm_native_bin "$real" || return $?
         return 0
       fi
       ;;
@@ -112,7 +127,7 @@ resolve_native_aicx_bin() {
       "$pkg_dir/node_modules/@loctree/aicx-$arch/bin/aicx" \
       "$(dirname "$pkg_dir")/aicx-$arch/bin/aicx"; do
       if [ -x "$candidate" ] && [ -f "$candidate" ]; then
-        link_managed_npm_native_bin "$candidate"
+        link_managed_npm_native_bin "$candidate" || return $?
         return 0
       fi
     done
