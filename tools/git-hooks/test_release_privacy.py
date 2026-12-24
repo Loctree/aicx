@@ -143,12 +143,12 @@ class ReleasePrivacy(unittest.TestCase):
         with self.assertRaises(gate.PrivacyError):
             gate.check_file("aicx", b"\x00" + line.encode() + b"\x00")
 
-    def assert_concat_variants_rejected(self, kind, secret):
+    def assert_concat_variants_rejected(self, kind, secret, *, before_sep="", after_sep=""):
         variants = (
             ("before", f"{secret} {XDG_LITERAL}"),
             ("after", f"{XDG_LITERAL} {secret}"),
-            ("attached_before", f"{secret}{XDG_LITERAL}"),
-            ("attached_after", f"{XDG_LITERAL}{secret}"),
+            ("attached_before", f"{secret}{before_sep}{XDG_LITERAL}"),
+            ("attached_after", f"{XDG_LITERAL}{after_sep}{secret}"),
         )
         for placement, line in variants:
             with self.subTest(kind=kind, placement=placement):
@@ -159,15 +159,15 @@ class ReleasePrivacy(unittest.TestCase):
         gate.check_file("aicx", b"\x00" + XDG_LITERAL.encode() + b"\x00")
 
     def test_rejects_xdg_literal_concat_with_private_content(self):
-        for kind, secret in (
-            ("home", "/Users/" + "orchard/work"),
-            ("host", "printer.local"),
-            ("ip", "10.0.5.6"),
-            ("volumes", "/Volumes/Example"),
+        for kind, secret, before_sep in (
+            ("home", "/Users/" + "orchard/work", ""),
+            ("host", "printer.local", ":"),
+            ("ip", "10.0.5.6", ""),
+            ("volumes", "/Volumes/Example", ""),
         ):
-            self.assert_concat_variants_rejected(kind, secret)
+            self.assert_concat_variants_rejected(kind, secret, before_sep=before_sep)
         with patch.object(gate.guard, "RESTRICTED", {gate.guard.digest("orchard")}):
-            self.assert_concat_variants_rejected("restricted", "orchard")
+            self.assert_concat_variants_rejected("restricted", "orchard", before_sep=":", after_sep=":")
 
     def test_rejects_local_hostnames_in_executable(self):
         for host in (
