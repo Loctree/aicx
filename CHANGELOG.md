@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Upgrade
+
+- If `/api/browse` without `catalog=true` is slow after upgrading an older index, run `aicx index --full-rescan` once so the published coverage receipt records preview eligibility and avoids live fallback scans on every page.
+
 ### Changed
 
 - Offline provider links retain verified sessions on the first run after upgrading. A file blocking a provider directory also leaves its sessions intact.
