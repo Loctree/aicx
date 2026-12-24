@@ -487,36 +487,99 @@ pub(crate) fn provider_unavailable(root: &Path) -> bool {
     }
 }
 
+/// Maximum number of symlink hops followed while tracing an offline source root.
+#[cfg(feature = "app")]
+const MAX_OFFLINE_LINK_HOPS: usize = 40;
+
+/// Owned path component for iterative symlink-chain resolution.
+#[cfg(feature = "app")]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum OwnedComponent {
+    Prefix(std::ffi::OsString),
+    RootDir,
+    CurDir,
+    ParentDir,
+    Normal(std::ffi::OsString),
+}
+
+#[cfg(feature = "app")]
+impl OwnedComponent {
+    fn from_component(component: Component<'_>) -> Self {
+        match component {
+            Component::Prefix(prefix) => Self::Prefix(prefix.as_os_str().to_os_string()),
+            Component::RootDir => Self::RootDir,
+            Component::CurDir => Self::CurDir,
+            Component::ParentDir => Self::ParentDir,
+            Component::Normal(part) => Self::Normal(part.to_os_string()),
+        }
+    }
+}
+
 /// A pre-upgrade catalog can contain only the canonical path. Recover its
-/// prefix from the link itself, even when the link is above the provider.
+/// prefix by following symlink chains along the path, even when links are
+/// above the provider, stopping on loops or after `MAX_OFFLINE_LINK_HOPS`.
 #[cfg(feature = "app")]
 pub(crate) fn offline_link_target(root: &Path) -> Option<PathBuf> {
-    let (link, target) = root
-        .ancestors()
-        .find_map(|p| p.read_link().ok().map(|t| (p, t)))?;
-    let path = link
-        .parent()?
-        .canonicalize()
-        .ok()?
-        .join(target)
-        .join(root.strip_prefix(link).ok()?);
-    // Resolve the existing prefix (for example a linked mount parent).
-    let mut result = PathBuf::new();
-    for component in path.components() {
+    use std::collections::{HashSet, VecDeque};
+
+    let mut pending: VecDeque<OwnedComponent> = if root.is_absolute() {
+        root.components()
+            .map(OwnedComponent::from_component)
+            .collect()
+    } else {
+        std::env::current_dir()
+            .ok()?
+            .join(root)
+            .components()
+            .map(OwnedComponent::from_component)
+            .collect()
+    };
+
+    let mut resolved = PathBuf::new();
+    let mut seen: HashSet<(PathBuf, Vec<OwnedComponent>)> = HashSet::new();
+    let mut hops = 0usize;
+
+    while let Some(component) = pending.pop_front() {
         match component {
-            Component::ParentDir => {
-                result.pop();
+            OwnedComponent::Prefix(prefix) => resolved.push(prefix),
+            OwnedComponent::RootDir => resolved.push(std::path::MAIN_SEPARATOR_STR),
+            OwnedComponent::CurDir => {}
+            OwnedComponent::ParentDir => {
+                resolved.pop();
             }
-            _ => {
-                result.push(component);
-                if let Ok(real) = result.canonicalize() {
-                    result = real;
+            OwnedComponent::Normal(part) => {
+                resolved.push(&part);
+                if let Ok(target) = resolved.read_link() {
+                    if hops >= MAX_OFFLINE_LINK_HOPS {
+                        return None;
+                    }
+                    let state = (resolved.clone(), pending.iter().cloned().collect());
+                    if !seen.insert(state) {
+                        return None;
+                    }
+                    hops += 1;
+                    if target.is_absolute() {
+                        resolved.clear();
+                    } else {
+                        resolved.pop();
+                    }
+                    let target_components: Vec<OwnedComponent> = target
+                        .components()
+                        .map(OwnedComponent::from_component)
+                        .collect();
+                    for comp in target_components.into_iter().rev() {
+                        pending.push_front(comp);
+                    }
                 }
             }
         }
     }
-    result.parent()?;
-    Some(result)
+
+    if hops == 0 {
+        return None;
+    }
+    resolved.parent()?;
+    Some(resolved)
 }
 
 /// Allowlist of approved roots for readable session/catalog artifacts.
