@@ -15,6 +15,9 @@ import zipfile
 import check_release_privacy as gate
 
 
+XDG_LITERAL = "overflowedXDG_DATA_HOME.local/shareXDG_CACHE_HOME.cache"
+
+
 def tar(files):
     stream = io.BytesIO()
     with tarfile.open(fileobj=stream, mode="w:gz") as archive:
@@ -133,6 +136,55 @@ class ReleasePrivacy(unittest.TestCase):
         with patch.object(gate.subprocess, "run", side_effect=OSError):
             with self.assertRaises(OSError):
                 gate.check_file("aicx", b"\x00")
+
+    def assert_executable_rejected(self, line):
+        with self.assertRaises(gate.PrivacyError):
+            gate.check_line(line, binary=True)
+        with self.assertRaises(gate.PrivacyError):
+            gate.check_file("aicx", b"\x00" + line.encode() + b"\x00")
+
+    def assert_concat_variants_rejected(self, kind, secret):
+        variants = (
+            ("before", f"{secret} {XDG_LITERAL}"),
+            ("after", f"{XDG_LITERAL} {secret}"),
+            ("attached_before", f"{secret}{XDG_LITERAL}"),
+            ("attached_after", f"{XDG_LITERAL}{secret}"),
+        )
+        for placement, line in variants:
+            with self.subTest(kind=kind, placement=placement):
+                self.assert_executable_rejected(line)
+
+    def test_allows_xdg_literal_concat_in_executable(self):
+        gate.check_line(XDG_LITERAL, binary=True)
+        gate.check_file("aicx", b"\x00" + XDG_LITERAL.encode() + b"\x00")
+
+    def test_rejects_xdg_literal_concat_with_private_content(self):
+        for kind, secret in (
+            ("home", "/Users/" + "orchard/work"),
+            ("host", "printer.local"),
+            ("ip", "10.0.5.6"),
+            ("volumes", "/Volumes/Example"),
+        ):
+            self.assert_concat_variants_rejected(kind, secret)
+        with patch.object(gate.guard, "RESTRICTED", {gate.guard.digest("orchard")}):
+            self.assert_concat_variants_rejected("restricted", "orchard")
+
+    def test_rejects_local_hostnames_in_executable(self):
+        for host in (
+            "printer.local",
+            "xdg-data-home.local",
+            "XDG_DATA_HOME.local",
+            "XDG_DATA_HOME.local/bin",
+            "overflowedXDG_DATA_HOME.local",
+        ):
+            with self.subTest(host=host):
+                self.assert_executable_rejected(host)
+
+    def test_rejects_xdg_literal_concat_in_text_file(self):
+        with self.assertRaises(gate.PrivacyError):
+            gate.check_line(XDG_LITERAL)
+        with self.assertRaises(gate.PrivacyError):
+            gate.check_file("README.md", XDG_LITERAL.encode())
 
 
 if __name__ == "__main__":
