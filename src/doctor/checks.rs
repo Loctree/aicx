@@ -2908,6 +2908,30 @@ pub(crate) async fn attempt_steer_rebuild(base: &Path) -> Result<String> {
 mod fast_health_budget_tests {
     use super::*;
 
+    #[test]
+    fn no_service_endpoint_without_configuration() {
+        // Isolate process-wide variables and check the decision before any
+        // socket is opened. Never try to bind or probe a default service.
+        const CHILD: &str = "AICX_DOCTOR_ENDPOINT_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let home = std::env::temp_dir().join(format!("empty-home-{}", std::process::id()));
+            assert!(!home.exists());
+            assert_eq!(configured_service_endpoint(Some(&home)), None);
+            return;
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "no_service_endpoint_without_configuration",
+                "--test-threads=1",
+            ])
+            .env(CHILD, "1")
+            .env_remove("AICX_MCP_PORT")
+            .env_remove("XDG_CONFIG_HOME")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
     fn opts() -> DoctorOptions {
         DoctorOptions {
             rebuild_steer_index: false,

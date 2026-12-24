@@ -914,6 +914,52 @@ mod tests {
         root
     }
 
+    #[cfg(all(unix, feature = "app"))]
+    #[test]
+    fn offline_link_target_preserves_suffix_and_stops_at_forty_links() {
+        use std::os::unix::fs::symlink;
+
+        // Canonicalize first so a system temporary directory alias does not
+        // count as one of the links under test.
+        let root = test_dir("offline-depth").canonicalize().unwrap();
+        let missing = root.join("offline");
+        assert_eq!(offline_link_target(&missing), None);
+        symlink("/", root.join("root")).unwrap();
+        assert_eq!(offline_link_target(&root.join("root")), None);
+
+        let mut target = missing.clone();
+        for hop in 1..=41 {
+            let link = root.join(format!("link-{hop}"));
+            if hop % 2 == 0 {
+                symlink(target.file_name().unwrap(), &link).unwrap();
+            } else {
+                symlink(&target, &link).unwrap();
+            }
+            assert_eq!(
+                offline_link_target(&link.join("logs/sessions")),
+                (hop <= 40).then(|| missing.join("logs/sessions")),
+                "hop {hop}"
+            );
+            target = link;
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(all(unix, feature = "app"))]
+    #[test]
+    fn offline_link_target_rejects_cycles() {
+        use std::os::unix::fs::symlink;
+
+        let root = test_dir("offline-cycle");
+        for (link, target) in [("a", "b"), ("b", "a"), ("self", "self")] {
+            symlink(target, root.join(link)).unwrap();
+        }
+        for link in ["a", "b", "self"] {
+            assert_eq!(offline_link_target(&root.join(link)), None);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn accepts_file_under_approved_root() {
         let root = test_dir("ok");
