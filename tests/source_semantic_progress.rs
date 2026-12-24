@@ -200,11 +200,16 @@ fn semantic_progress_model_drift_and_failed_rebuild_preserve_current() {
         .iter()
         .filter(|(name, _, _)| name == "index_embed")
         .collect();
+    // A heartbeat may repeat the completed count while a passage is slow,
+    // including zero before the first one. Real progress keeps its order.
+    let mut progress = embed
+        .iter()
+        .map(|(_, event, count)| (event.as_str(), *count))
+        .filter(|step| *step != ("tick", 0))
+        .collect::<Vec<_>>();
+    progress.dedup();
     assert_eq!(
-        embed
-            .iter()
-            .map(|(_, event, count)| (event.as_str(), *count))
-            .collect::<Vec<_>>(),
+        progress,
         vec![("start", 2), ("tick", 1), ("tick", 2), ("ok", 0)]
     );
     assert!(build().unwrap().unchanged);

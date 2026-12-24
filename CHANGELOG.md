@@ -28,7 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- Progress heartbeats for phases with a known total now repeat the real completed count instead of advancing the bar before work finishes.
+- Progress for long index and doctor steps shows only finished work. A slow step no longer moves the bar early or adds a wait of several seconds at the end.
 
 ## [0.17.6] - 2026-12-23
 
