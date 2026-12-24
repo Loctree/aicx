@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use super::failures::FailureRecord;
@@ -41,6 +41,7 @@ pub struct Phase {
     pub name: &'static str,
     pub started_at: Instant,
     pub total: Option<u64>,
+    pub(super) completed: Arc<Mutex<u64>>,
     pub(super) reporter: Arc<dyn Reporter>,
 }
 
@@ -50,6 +51,7 @@ impl Phase {
             name,
             started_at: Instant::now(),
             total,
+            completed: Arc::new(Mutex::new(0)),
             reporter,
         };
         phase.reporter.phase_start(&phase);
@@ -57,7 +59,31 @@ impl Phase {
     }
 
     pub fn tick(&self, current: u64) {
+        let mut completed = self.completed.lock().unwrap_or_else(|e| e.into_inner());
+        if current > *completed {
+            *completed = current;
+        }
         self.reporter.phase_tick(self, current);
+    }
+
+    /// Heartbeat tick for a phase with a known total: repeats only the highest
+    /// real completed count (from [`Phase::tick`] or [`Heartbeat::raise_floor`]),
+    /// serialized with [`Phase::tick`] so ticks never reorder backwards.
+    pub(super) fn emit_heartbeat_for_total(&self, floor: u64) {
+        let mut completed = self.completed.lock().unwrap_or_else(|e| e.into_inner());
+        if floor > *completed {
+            *completed = floor;
+        }
+        let value = *completed;
+        self.reporter.phase_tick(self, value);
+    }
+
+    /// Heartbeat tick for a phase without a known total: keeps the monotonic
+    /// liveness counter floored by any real progress.
+    pub(super) fn emit_heartbeat_unbounded(&self, floor: u64, count: u64) {
+        let completed = self.completed.lock().unwrap_or_else(|e| e.into_inner());
+        let value = count.max(floor).max(*completed);
+        self.reporter.phase_tick(self, value);
     }
 
     pub fn finish_ok(self, summary: impl Into<String>) -> PhaseOutcome {

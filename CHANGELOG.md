@@ -26,6 +26,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Index builds and readers retain verified sessions across chained offline provider links, live writes, and damaged generations, verifying replacement indexes before retiring recovery copies.
 - Dashboard paging counts readable sessions before applying offsets, stops work when a client disconnects, and separates empty catalogs from filtered-out views.
 
+### Fixed
+
+- Progress heartbeats for phases with a known total now repeat the real completed count instead of advancing the bar before work finishes.
+
 ## [0.17.6] - 2026-12-23
 
 ### Changed
