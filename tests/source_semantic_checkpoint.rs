@@ -302,9 +302,16 @@ fn test_dense_checkpoint_resumes_interrupted_run_and_avoids_reembed() {
     // Embedder was only called for the remaining 2 chunks!
     let calls_during_resume = embedder.calls.load(Ordering::SeqCst) - calls_before;
     assert_eq!(
-        calls_during_resume, 2,
+        (report.dense_embedded, report.dense_reused),
+        (2, 1),
         "must only embed the 2 missing chunks, reusing 1 from checkpoint"
     );
+    assert_eq!(
+        (report.utterances, report.utterance_vectors_embedded),
+        (3, 3),
+        "each session holds one distinct operator utterance"
+    );
+    assert_eq!(calls_during_resume, 5, "no other text reaches the embedder");
 
     // Successful publication retains reusable work for the next corpus.
     assert!(
@@ -815,22 +822,22 @@ fn semantic_reuses_after_publish_add_edit_delete_and_model_change() {
         ),
         (2, 2, 0, 2)
     );
-    let cache = std::fs::read_dir(root.join("indexed/_all/hybrid/dense-checkpoints"))
+    let caches: Vec<_> = std::fs::read_dir(root.join("indexed/_all/hybrid/dense-checkpoints"))
         .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let rows = std::fs::read_to_string(cache).unwrap();
-    assert_eq!(
-        rows.lines().count(),
-        3,
-        "pruned cache contains header and current inputs only"
-    );
-    assert!(
-        !rows.contains("000000000002"),
-        "deleted session is absent from the live cache"
-    );
+        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect();
+    assert_eq!(caches.len(), 2, "session passages and operator utterances");
+    for rows in caches {
+        assert_eq!(
+            rows.lines().count(),
+            3,
+            "pruned cache contains header and current inputs only"
+        );
+        assert!(
+            !rows.contains("000000000002"),
+            "deleted session is absent from the live cache"
+        );
+    }
     let config = root.join("embedder.toml");
     let cfg = std::fs::read_to_string(&config)
         .unwrap()
@@ -843,10 +850,10 @@ fn semantic_reuses_after_publish_add_edit_delete_and_model_change() {
         "no-op must not initialize or switch embedders"
     );
     let source = root.join("00000000-0000-4000-8000-000000000001.jsonl");
-    let edited = std::fs::read_to_string(&source)
+    let revised = std::fs::read_to_string(&source)
         .unwrap()
         .replace("Changed text", "New revision");
-    std::fs::write(source, edited).unwrap();
+    std::fs::write(source, revised).unwrap();
     assert!(
         maintain()
             .unwrap_err()
@@ -856,7 +863,18 @@ fn semantic_reuses_after_publish_add_edit_delete_and_model_change() {
     assert_eq!(before, std::fs::read(&pointer).unwrap());
     let model = aicx::source_index::build(root, &[], false, false, true).unwrap();
     assert_eq!((model.dense_embedded, model.dense_reused), (2, 0));
-    assert_eq!(server.calls.load(Ordering::SeqCst), 6);
+    let utterances = [&first, &added, &edited, &removed, &model].map(|build| {
+        (
+            build.utterance_vectors_embedded,
+            build.utterance_vectors_reused,
+        )
+    });
+    assert_eq!(utterances, [(2, 0), (1, 2), (1, 2), (0, 2), (2, 0)]);
+    assert_eq!(
+        server.calls.load(Ordering::SeqCst),
+        12,
+        "six session passages and six operator utterances"
+    );
 }
 
 #[test]
@@ -902,10 +920,12 @@ fn semantic_embeds_tail_after_8192_and_detects_cache_vector_mutation() {
     );
     let cache = std::fs::read_dir(root.join("indexed/_all/hybrid/dense-checkpoints"))
         .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            let rows = std::fs::read_to_string(path).unwrap();
+            !rows.lines().next().unwrap().contains("utterances-v1:")
+        })
+        .expect("cache of session passages");
     let mut lines: Vec<_> = std::fs::read_to_string(&cache)
         .unwrap()
         .lines()

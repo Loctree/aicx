@@ -43,8 +43,6 @@ pub mod dashboard;
 #[cfg(feature = "app")]
 pub mod dashboard_server;
 #[cfg(feature = "app")]
-mod decision_register;
-#[cfg(feature = "app")]
 pub mod diagnostics;
 #[cfg(not(feature = "app"))]
 #[allow(dead_code)]
@@ -136,6 +134,8 @@ mod steer_index_contract;
 #[cfg(test)]
 mod test_home;
 pub mod utterance_classifier;
+#[cfg(feature = "app")]
+mod utterance_register;
 #[cfg(feature = "app")]
 pub mod utterances;
 mod uuid_shape;

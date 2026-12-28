@@ -7915,17 +7915,17 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
         embedder_cached_unavailable: false,
     };
     let mut coverage;
-    let mut decision_source = aicx::search_engine::DecisionSearchSource::default();
+    let mut utterance_source = aicx::search_engine::UtteranceSource::default();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build();
     let (results, scanned, semantic_status, pushdown_diagnostic, semantic_fallback) = match request
         .retrieve(&search_query)
     {
         Ok(mut pass) => {
             telemetry.record_base(&pass);
             if quality.active() {
-                match tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                {
+                match &runtime {
                     Ok(runtime) => {
                         runtime.block_on(telemetry.apply(
                             &quality,
@@ -7938,7 +7938,7 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
                 }
             }
             coverage = pass.search_coverage(&root);
-            decision_source = pass.take_decision_source();
+            utterance_source = pass.take_utterance_source();
             let aicx::search_engine::FilteredSemanticOutcome {
                 outcome,
                 diagnostic,
@@ -8020,10 +8020,17 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
     }
 
     coverage.record_query(pushdown_diagnostic.as_ref(), limit, results.len());
+    let answer = runtime
+        .context("start the runtime that answers questions")?
+        .block_on(aicx::retrieval_quality::answer_question(
+            &request,
+            &quality,
+            &search_query,
+            utterance_source,
+        ));
 
     if evidence {
         let report = telemetry.evidence(&search_query, results, limit);
-        let answer = request.decision_answer(&search_query, &decision_source);
         if !json {
             if let Some(answer) = &answer {
                 print!("{}", answer.render_text(!report.items.is_empty()));
@@ -8104,7 +8111,7 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
             }
             payload = coverage.attach(&payload)?;
             eprintln!("{}", coverage.render_line());
-            let payload = aicx::search_engine::Answerability::attach(answer.as_ref(), payload)?;
+            let payload = aicx::retrieval_quality::Answerability::attach(answer.as_ref(), payload)?;
             println!("{}", telemetry.attach(payload)?);
             return Ok(());
         }
@@ -8178,7 +8185,6 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
     // View over the finalized hits: score floor, frame-kind axis, shell
     // stub / head / full. The index is untouched.
     let results = aicx::search_engine::project_search_results(results, &projection);
-    let answer = request.decision_answer(&search_query, &decision_source);
     if !json {
         if let Some(answer) = &answer {
             print!("{}", answer.render_text(!results.is_empty()));
@@ -8266,7 +8272,7 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
         }
         payload = coverage.attach(&payload)?;
         eprintln!("{}", coverage.render_line());
-        let payload = aicx::search_engine::Answerability::attach(answer.as_ref(), payload)?;
+        let payload = aicx::retrieval_quality::Answerability::attach(answer.as_ref(), payload)?;
         println!("{}", telemetry.attach(payload)?);
         return Ok(());
     }
@@ -8485,6 +8491,13 @@ fn run_index(
         eprintln!(
             "  dense: kind={} passages={} reused={} embedded={}",
             report.dense_kind, report.dense_docs, report.dense_reused, report.dense_embedded
+        );
+        eprintln!(
+            "  utterances: said={} vectors_needed={} reused={} embedded={}",
+            report.utterances,
+            report.utterance_vectors_needed,
+            report.utterance_vectors_reused,
+            report.utterance_vectors_embedded
         );
         if let Some(path) = &report.manifest_path {
             eprintln!("  manifest: {path}");

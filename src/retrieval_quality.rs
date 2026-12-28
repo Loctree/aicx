@@ -1,12 +1,14 @@
 // 𝚅𝚒𝚋𝚎𝚌𝚛𝚊𝚏𝚝𝚎𝚍. with AI Agents by Vetcoders (c)2024-2026 LibraxisAI
 //! Optional read-only stages on the filtered, published search result pool.
 
+mod answer;
 mod config;
 mod decision;
 mod http;
 mod judge;
 mod rerank;
 
+pub use answer::{Answerability, answer_question};
 pub use config::QualityConfig;
 
 use std::time::Instant;
@@ -300,9 +302,9 @@ impl SearchTelemetry {
             q.rerank.skip("serving published Tantivy results");
             &Setting::Disabled
         };
-        if scope.is_explicit_decision_question(query) {
+        if answer::is_question(scope, query) {
             q.decision
-                .skip("decision questions use source-backed answerability");
+                .skip("questions are answered from operator utterances");
             return;
         }
         if !config.decision_requested && q.rerank.status != "applied" {
@@ -399,7 +401,6 @@ impl SearchTelemetry {
             (_, current) => current,
         };
         q.executed_query = refined_query;
-        next.retain_decision_generation_from(base);
         *base = next;
     }
 

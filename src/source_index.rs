@@ -33,6 +33,7 @@ use crate::timeline::{FrameKind, TimelineEntry, UtteranceProvenance};
 use crate::utterance_classifier::{
     ClassificationBasis, ClassifiedSpan, UtteranceClass, classify_spans,
 };
+use crate::utterance_register::{RegisterCoverage, RegisterDraft, UtteranceDocument};
 
 mod bounded;
 mod semantic;
@@ -248,6 +249,17 @@ pub struct SourceIndexReport {
     /// Durable embeddings used without a provider call, including after corpus changes.
     pub dense_reused: usize,
     pub dense_embedded: usize,
+    /// Statements of the human operator that decision questions can quote.
+    #[serde(default)]
+    pub utterances: usize,
+    /// Vectors a first semantic build computes for them. Known without an
+    /// embedder; equal texts share one vector.
+    #[serde(default)]
+    pub utterance_vectors_needed: usize,
+    #[serde(default)]
+    pub utterance_vectors_reused: usize,
+    #[serde(default)]
+    pub utterance_vectors_embedded: usize,
     /// `optional_not_built` | `exact_mmap_v1` | …
     #[serde(default)]
     pub dense_kind: String,
@@ -1100,14 +1112,6 @@ pub(crate) fn conversation_scope_receipt_is_current(
     ConversationScopeValidator::default().is_current(entry, receipt)
 }
 
-pub(crate) fn decision_scope_is_current(
-    cwd: Option<&str>,
-    paths: &[String],
-    fingerprint: &str,
-) -> bool {
-    ScopeLayoutProbe::default().fingerprint(cwd, paths) == fingerprint
-}
-
 /// Memoized repository-layout identity for one index build.
 ///
 /// Scope verdicts read this host's filesystem — which `.git` ancestor a path
@@ -1474,6 +1478,7 @@ pub fn build_with_mode(
     {
         cleanup.require_searchable()?;
     }
+    let mut utterance_counts = (0, 0);
     let current_matches = !cleanup.damaged_current
         && !full_rescan
         && project_filters.is_empty()
@@ -1483,10 +1488,15 @@ pub fn build_with_mode(
         && crate::vector_index::pin_current(&index_root)
             .ok()
             .is_some_and(|generation| {
-                crate::decision_register::DecisionRegister::load(&generation)
+                // Store rules decide which sessions the register may quote. They
+                // are not part of the corpus digest, so compare them here.
+                crate::utterance_register::UtteranceRegister::load(&generation)
                     .ok()
                     .flatten()
-                    .is_some_and(|register| register.visibility_matches(&visibility))
+                    .is_some_and(|register| {
+                        utterance_counts = register.counts();
+                        register.matches_policy(&visibility)
+                    })
             })
         && layout.ledger_is_current(&prior_state)
         && prior_state
@@ -1545,6 +1555,10 @@ pub fn build_with_mode(
             dense_docs,
             dense_reused: dense_docs,
             dense_embedded: 0,
+            utterances: utterance_counts.0,
+            utterance_vectors_needed: utterance_counts.1,
+            utterance_vectors_reused: 0,
+            utterance_vectors_embedded: 0,
             dense_kind,
             semantic_requested: semantic,
             unchanged: true,
@@ -2071,11 +2085,18 @@ pub fn build_with_mode(
     if !dry_run {
         check_contract()?;
     }
+    let register = RegisterDraft::collect(utterance_documents(
+        (&selected, &source_snapshot),
+        &chunks,
+        &next_state,
+        (&source_allow, &visibility),
+    ));
     let semantic_payload = if semantic && !dry_run {
         Some(embed_chunks_for_semantic(
             aicx_home,
             &source_fingerprint,
             &chunks,
+            &register.vector_inputs,
             reporter.clone(),
             #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
             prepared_engine,
@@ -2212,13 +2233,23 @@ pub fn build_with_mode(
                         &generation.join(COVERAGE_RECEIPT),
                         &serde_json::to_vec(&receipt)?,
                     )?;
-                    stage_decisions(
-                        (manifest, generation),
+                    let coverage = utterance_coverage(
                         (&selected, &source_snapshot),
                         &chunks,
                         &next_state,
                         (&receipt, &pending, pending_count_known),
-                        (&source_allow, &visibility),
+                    );
+                    let previous = crate::vector_index::pin_current(&index_root).ok();
+                    register.publish(
+                        manifest,
+                        generation,
+                        previous.as_deref(),
+                        &visibility,
+                        coverage,
+                        semantic_payload
+                            .as_ref()
+                            .map(|payload| payload.utterance_vectors(&register.vector_inputs))
+                            .transpose()?,
                     )?;
                     if cleanup.damaged_current || repairing || full_rescan {
                         crate::vector_index::generations::usable_generation(generation)
@@ -2272,7 +2303,7 @@ pub fn build_with_mode(
         // rows from this verified read. Only actual deferrals do.
         if deferred.is_empty()
             && let Some(payload) = semantic_payload.as_ref()
-            && let Err(error) = payload.compact(&chunks)
+            && let Err(error) = payload.compact(&chunks, &register.vector_inputs)
         {
             crate::diagnostics::log_describe(&format!(
                 "source_index_checkpoint_compaction_failed error={error:#}"
@@ -2327,6 +2358,12 @@ pub fn build_with_mode(
         if dry_run { " (dry run)" } else { "" }
     ));
 
+    let (dense_reused, dense_embedded) = semantic_payload
+        .as_ref()
+        .map_or((0, 0), |payload| payload.passage_counts());
+    let (utterance_vectors_reused, utterance_vectors_embedded) = semantic_payload
+        .as_ref()
+        .map_or((0, 0), |payload| payload.utterance_counts());
     Ok(SourceIndexReport {
         waiting: None,
         notice,
@@ -2347,8 +2384,12 @@ pub fn build_with_mode(
         distill_docs,
         lexical_docs: chunks.len(),
         dense_docs,
-        dense_reused: semantic_payload.as_ref().map_or(0, |p| p.reused),
-        dense_embedded: semantic_payload.as_ref().map_or(0, |p| p.embedded),
+        dense_reused,
+        dense_embedded,
+        utterances: register.len(),
+        utterance_vectors_needed: register.vector_inputs.len(),
+        utterance_vectors_reused,
+        utterance_vectors_embedded,
         dense_kind,
         semantic_requested: semantic,
         unchanged: false,
@@ -2358,95 +2399,95 @@ pub fn build_with_mode(
     })
 }
 
-/// Bind decision coverage to the same admitted catalog and extracts as the
-/// lexical commit. A carried extract can browse while its replacement history
-/// remains incomplete.
-fn stage_decisions(
-    (manifest, generation): (&aicx_retrieve::Manifest, &Path),
-    (selected, observations): (
-        &[CatalogEntry],
-        &[(bool, crate::session_catalog::SourceFingerprint)],
-    ),
-    chunks: &[aicx_retrieve::ChunkRef],
-    state: &SourceParseState,
-    (coverage, pending, pending_known): (&SourceCoverageReceipt, &BTreeSet<String>, bool),
-    (allow, visibility): (
-        &crate::source_path::SourceAllowlist,
-        &crate::visibility::VisibilityPolicy,
-    ),
-) -> Result<()> {
-    use crate::decision_register::{DecisionDocument, DecisionRegister};
+type SourceObservation = (bool, crate::session_catalog::SourceFingerprint);
 
+/// The sessions whose utterances may be quoted. A session that grew after it
+/// was read stays in: what was read is still what was said.
+fn utterance_documents<'a>(
+    (selected, observations): (&'a [CatalogEntry], &'a [SourceObservation]),
+    chunks: &'a [aicx_retrieve::ChunkRef],
+    state: &'a SourceParseState,
+    (allow, visibility): (
+        &'a crate::source_path::SourceAllowlist,
+        &'a crate::visibility::VisibilityPolicy,
+    ),
+) -> impl Iterator<Item = UtteranceDocument<'a>> {
     let by_id: HashMap<_, _> = chunks
         .iter()
         .map(|chunk| (chunk.id.as_str(), chunk))
         .collect();
-    let mut pending_without_scope = pending.clone();
-    let mut gaps = Vec::new();
-    let mut documents = Vec::new();
-    for (catalog, (live, fingerprint)) in selected.iter().zip(observations) {
-        let project = catalog.project.as_deref();
+    selected
+        .iter()
+        .zip(observations)
+        .filter_map(move |(catalog, (_, fingerprint))| {
+            let key = session_state_key(&catalog.agent, &catalog.session_id);
+            let chunk = *by_id.get(key.as_str())?;
+            let record = state.sessions.get(&key)?;
+            // A source on an unplugged volume can still be quoted from its
+            // extract. The answer then says that the file is out of reach.
+            let resolved_source = allow
+                .resolve_file(&catalog.source_path)
+                .unwrap_or_else(|_| PathBuf::from(&catalog.source_path));
+            let hidden = visibility
+                .is_session_hidden(catalog.cwd.as_deref(), Some(&catalog.source_path))
+                || visibility.is_source_path_hidden(&resolved_source)
+                || visibility.is_store_path_hidden(Path::new(&chunk.source_path))
+                || record
+                    .scope_paths
+                    .iter()
+                    .any(|path| visibility.is_cwd_hidden(Some(path)));
+            (!hidden).then_some(UtteranceDocument {
+                chunk,
+                catalog,
+                resolved_source,
+                fingerprint,
+                scope_paths: &record.scope_paths,
+            })
+        })
+}
+
+/// Count what an answer has to admit it did not see.
+fn utterance_coverage(
+    (selected, observations): (&[CatalogEntry], &[SourceObservation]),
+    chunks: &[aicx_retrieve::ChunkRef],
+    state: &SourceParseState,
+    (receipt, pending, pending_known): (&SourceCoverageReceipt, &BTreeSet<String>, bool),
+) -> RegisterCoverage {
+    let indexed: HashSet<_> = chunks.iter().map(|chunk| chunk.id.as_str()).collect();
+    let mut coverage = RegisterCoverage {
+        unread_count_known: pending_known,
+        ..RegisterCoverage::default()
+    };
+    let mut unlisted = pending.clone();
+    for (catalog, (live, _)) in selected.iter().zip(observations) {
         let key = session_state_key(&catalog.agent, &catalog.session_id);
-        if pending.contains(&key) {
-            pending_without_scope.remove(&key);
-            gaps.push(project);
-            continue;
+        let record = state.sessions.get(&key);
+        if record.is_some_and(|record| {
+            record.withheld
+                || record
+                    .scope
+                    .as_ref()
+                    .is_some_and(|scope| scope.hidden_scopes > 0)
+        }) {
+            let project = catalog.project.as_deref().unwrap_or("_unknown");
+            *coverage
+                .hidden_sessions
+                .entry(project.to_ascii_lowercase())
+                .or_default() += 1;
         }
-        if !live || coverage.omitted.contains_key(&key) {
-            gaps.push(project);
-            continue;
-        }
-        if coverage
+        let withheld = record.is_some_and(|record| record.withheld);
+        let partial = receipt
             .details
             .get(&key)
-            .is_some_and(|details| *details != CoverageDetails::default())
+            .is_some_and(|details| *details != CoverageDetails::default());
+        let absent = !indexed.contains(key.as_str()) && !receipt.empty.contains(&key) && !withheld;
+        if unlisted.remove(&key) || !live || partial || absent || receipt.omitted.contains_key(&key)
         {
-            gaps.push(project);
+            coverage.unread(catalog.project.as_deref());
         }
-        let (Some(chunk), Some(record)) = (by_id.get(key.as_str()), state.sessions.get(&key))
-        else {
-            if !coverage.empty.contains(&key)
-                || state
-                    .sessions
-                    .get(&key)
-                    .is_some_and(|record| record.withheld)
-            {
-                gaps.push(project);
-            }
-            continue;
-        };
-        let Ok(resolved_source) = allow.resolve_file(&catalog.source_path) else {
-            gaps.push(project);
-            continue;
-        };
-        if visibility.is_session_hidden(catalog.cwd.as_deref(), Some(&catalog.source_path))
-            || visibility.is_source_path_hidden(&resolved_source)
-            || visibility.is_store_path_hidden(Path::new(&chunk.source_path))
-            || record
-                .scope_paths
-                .iter()
-                .any(|path| visibility.is_cwd_hidden(Some(path)))
-            || record
-                .scope
-                .as_ref()
-                .is_some_and(|scope| scope.hidden_scopes > 0)
-        {
-            gaps.push(project);
-            continue;
-        }
-        documents.push(DecisionDocument {
-            chunk,
-            catalog,
-            resolved_source,
-            fingerprint,
-            scope_paths: &record.scope_paths,
-            scope_environment: &record.scope_environment,
-        });
     }
-    if !pending_known || !pending_without_scope.is_empty() {
-        gaps.push(None);
-    }
-    DecisionRegister::stage(manifest, generation, visibility, gaps, documents)
+    coverage.unread_sessions_unscoped += unlisted.len();
+    coverage
 }
 
 /// What indexing one freshly parsed session produced.
@@ -4970,9 +5011,9 @@ fn clean_signal_text(message: &str, coverage: &mut CoverageDetails) -> (String, 
     }
     // The existing rendering trim can strip indentation from a leading
     // code block. The locator survives, while interpretation stays unknown.
-    classification_safe &= !cleaned
-        .trim_start_matches(['\n', '\r'])
-        .starts_with([' ', '\t']);
+    // A stray leading space marks nothing.
+    classification_safe &= !cleaned.trim_start_matches(['\n', '\r']).starts_with("    ")
+        && !cleaned.trim_start_matches(['\n', '\r']).starts_with('\t');
     (cleaned.trim().to_string(), classification_safe)
 }
 
@@ -5644,7 +5685,7 @@ fn fingerprint_snapshot(
     // pre-filter corpus after signal-body rules change.
     hasher.update(SIGNAL_FILTER_VERSION.as_bytes());
     hasher.update(UTTERANCE_PROJECTION_VERSION.as_bytes());
-    hasher.update(crate::decision_register::VERSION.as_bytes());
+    hasher.update(crate::utterance_register::VERSION.as_bytes());
     hasher.update(semantic::PASSAGE_INPUT_VERSION.as_bytes());
     hasher.update([0]);
     // Privacy rules are part of corpus identity. A rule edit must invalidate

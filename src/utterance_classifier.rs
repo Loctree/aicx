@@ -135,79 +135,6 @@ pub(crate) fn has_explicit_decision(folded: &str, code: &[(usize, usize)]) -> bo
         || contains_outside_code(folded, code, "[decision]")
 }
 
-/// A first-person adoption or explicit decision label. Match at the start of
-/// prose only, after the caller has ruled out reference and control lanes.
-/// Return the original body so subjects and citations retain their spelling.
-pub(crate) fn adoption_body(line: &str) -> Option<&str> {
-    let line = prose_without_voice_tags(line.trim());
-    if line.ends_with('?') {
-        return None;
-    }
-    const HEADS: &[&str] = &[
-        "decision:",
-        "[decision]",
-        "decyzja:",
-        "[decyzja]",
-        "we decided:",
-        "i decided:",
-        "we decided to ",
-        "i decided to ",
-        "we decided that ",
-        "i decided that ",
-        "we agreed to ",
-        "we agreed that ",
-        "i approved ",
-        "we approved ",
-        "we adopted ",
-        "from now on, ",
-        "from now on ",
-        "ustalilismy:",
-        "ustalam:",
-        "zdecydowalismy:",
-        "zdecydowalam:",
-        "zdecydowalem:",
-        "zdecydowalismy, ze ",
-        "zdecydowalam, ze ",
-        "zdecydowalem, ze ",
-        "ustalilismy, ze ",
-        "ustalamy, ze ",
-        "zdecydowalismy sie ",
-        "wybieramy ",
-        "przyjmujemy ",
-        "od teraz ",
-    ];
-    let folded = crate::sanitize::fold_diacritics(line);
-    let prefix = HEADS.iter().find(|prefix| folded.starts_with(**prefix))?;
-    let boundary = if line.is_ascii() {
-        prefix.len()
-    } else {
-        // The folded prefix can have a different byte length. Find its end
-        // in the original rather than slicing the evidence at a folded index.
-        let mut folded_len = 0;
-        let (index, ch) = line.char_indices().find(|&(_, ch)| {
-            let mut utf8 = [0; 4];
-            folded_len += crate::sanitize::fold_diacritics(ch.encode_utf8(&mut utf8)).len();
-            folded_len >= prefix.len()
-        })?;
-        index + ch.len_utf8()
-    };
-    let body = line[boundary..].trim();
-    let folded_body = folded[prefix.len()..].trim();
-    (!body.is_empty()
-        && !body.starts_with(['"', '\'', '“', '„', '>', '`'])
-        && ![
-            "proposal:",
-            "draft:",
-            "whether ",
-            "propozycja:",
-            "projekt:",
-            "czy ",
-        ]
-        .iter()
-        .any(|prefix| folded_body.starts_with(prefix)))
-    .then_some(body)
-}
-
 pub(crate) fn has_policy_phrase(folded: &str, code: &[(usize, usize)]) -> bool {
     crate::parser::intent_phrases::phrases()
         .folded()
@@ -479,9 +406,6 @@ fn classify_prose(line: &str, lane: SpeechLane) -> (UtteranceClass, Classificati
     if lane == SpeechLane::Unknown {
         return (Class::Unknown, Basis::UnknownSpeaker);
     }
-    if adoption_body(line).is_some() {
-        return (Class::DecisionCandidate, Basis::ExplicitDecision);
-    }
     let is_human = lane == SpeechLane::Human;
     if let Some((entry_type, _)) = classify_prose_entry_type(line, is_human) {
         match entry_type {
@@ -574,24 +498,24 @@ fn is_conventional_commit_prefix(s: &str) -> bool {
     CONVENTIONAL_COMMIT_TYPES.contains(&type_word)
 }
 
+/// A leading commit hash or conventional prefix: a record of a commit, where a
+/// capitalized verb alone could just as well be an order.
+pub(crate) fn is_commit_record(line: &str) -> bool {
+    let s = line.trim().trim_start_matches(['-', '*', '+', '>']).trim();
+    s.split_once(char::is_whitespace)
+        .is_some_and(|(first, rest)| !rest.trim().is_empty() && looks_like_commit_hash(first))
+        || is_conventional_commit_prefix(s)
+}
+
 /// `true` when a line reads like a git-log / changelog entry: a leading commit
 /// hash, a conventional-commit prefix, or a capitalized commit-subject verb.
 /// Used only as a per-line signal; a single such line is NOT enough to suppress
 /// it (see [`commit_block_indices`]).
 fn looks_like_commit_log_line(line: &str) -> bool {
+    if is_commit_record(line) {
+        return true;
+    }
     let s = line.trim().trim_start_matches(['-', '*', '+', '>']).trim();
-    if s.is_empty() {
-        return false;
-    }
-    if let Some((first, rest)) = s.split_once(char::is_whitespace)
-        && !rest.trim().is_empty()
-        && looks_like_commit_hash(first)
-    {
-        return true;
-    }
-    if is_conventional_commit_prefix(s) {
-        return true;
-    }
     if let Some((first, rest)) = s.split_once(char::is_whitespace)
         && !rest.trim().is_empty()
         && COMMIT_SUBJECT_VERBS.contains(&first)

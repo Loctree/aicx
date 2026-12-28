@@ -1505,9 +1505,9 @@ impl AicxMcpServer {
             .await
             .map_err(|_| McpError::internal_error("published search worker failed", None))?;
         let attach = |info: &crate::retrieval_quality::SearchTelemetry,
-                      answer: Option<&crate::search_engine::Answerability>,
+                      answer: Option<&crate::retrieval_quality::Answerability>,
                       payload| {
-            crate::search_engine::Answerability::attach(answer, payload)
+            crate::retrieval_quality::Answerability::attach(answer, payload)
                 .and_then(|payload| info.attach(payload))
                 .map_err(|_| McpError::internal_error("serialize retrieval quality", None))
         };
@@ -1521,7 +1521,13 @@ impl AicxMcpServer {
                 }
                 telemetry.skip("published index unavailable; serving the filesystem fallback");
                 let payload = render_mcp_fuzzy_fallback_payload(&fallback_request, &fallback)?;
-                let answer = request.decision_answer(&query, &Default::default());
+                let answer = crate::retrieval_quality::answer_question(
+                    &request,
+                    &quality,
+                    &query,
+                    Default::default(),
+                )
+                .await;
                 return Ok(CallToolResult::success(vec![ContentBlock::text(attach(
                     &telemetry,
                     answer.as_ref(),
@@ -1533,12 +1539,12 @@ impl AicxMcpServer {
             self.mark_embedder_unavailable(Instant::now(), MCP_EMBEDDER_NEGATIVE_TTL);
         }
         telemetry.apply(&quality, &query, &request, &mut pass).await;
-        let (filtered, mut coverage, decision_source) = tokio::task::spawn_blocking({
+        let (filtered, mut coverage, utterance_source) = tokio::task::spawn_blocking({
             let coverage_home = aicx_home.clone();
             move || {
                 let coverage = pass.search_coverage(&coverage_home);
-                let decision_source = pass.take_decision_source();
-                (pass.filtered, coverage, decision_source)
+                let utterance_source = pass.take_utterance_source();
+                (pass.filtered, coverage, utterance_source)
             }
         })
         .await
@@ -1562,16 +1568,11 @@ impl AicxMcpServer {
             })
         };
 
-        let select_answer = || {
-            let request = request.clone();
-            let query = query.clone();
-            tokio::task::spawn_blocking(move || request.decision_answer(&query, &decision_source))
-        };
+        let answer =
+            crate::retrieval_quality::answer_question(&request, &quality, &query, utterance_source)
+                .await;
         if params.evidence {
             let report = telemetry.evidence(&query, results, limit);
-            let answer = select_answer()
-                .await
-                .map_err(|_| McpError::internal_error("decision search worker failed", None))?;
             let source_paths_verified = crate::oracle::verify_paths(
                 crate::evidence::evidence_source_paths(&report).map(std::path::Path::to_path_buf),
             );
@@ -1635,9 +1636,6 @@ impl AicxMcpServer {
             limit,
         );
 
-        let answer = select_answer()
-            .await
-            .map_err(|_| McpError::internal_error("decision search worker failed", None))?;
         let source_paths_verified = crate::oracle::verify_paths(
             results
                 .iter()
