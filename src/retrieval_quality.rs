@@ -4,6 +4,7 @@
 mod config;
 mod decision;
 mod http;
+mod judge;
 mod rerank;
 
 pub use config::QualityConfig;
