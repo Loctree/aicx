@@ -788,6 +788,7 @@ fn parse_model_timestamp(value: &Known<String>) -> Option<DateTime<Utc>> {
 pub fn timeline_entries_from_model(model: &SessionModel) -> Vec<TimelineEntry> {
     let agent = model.provenance.agent.as_str().to_string();
     let session_start = parse_model_timestamp(&model.provenance.started_at);
+    let mut parts = HashMap::new();
     model
         .turns
         .iter()
@@ -810,7 +811,7 @@ pub fn timeline_entries_from_model(model: &SessionModel) -> Vec<TimelineEntry> {
                     Some((low, high)) => Some((low.min(ordinal), high.max(ordinal))),
                     None => Some((ordinal, ordinal)),
                 });
-            TimelineEntry {
+            let mut entry = TimelineEntry {
                 timestamp,
                 agent: agent.clone(),
                 session_id: model.session_id.clone(),
@@ -876,7 +877,27 @@ pub fn timeline_entries_from_model(model: &SessionModel) -> Vec<TimelineEntry> {
                 source_path: None,
                 source_sha256: Some(model.provenance.original_source_hash.clone()),
                 source_line_span: line_span,
+                utterance_provenance: None,
+            };
+            if let Some(unit) = turn.raw_unit_refs.last() {
+                let block = unit
+                    .locator
+                    .split_once(":blk:")
+                    .and_then(|(_, block)| block.parse::<u64>().ok());
+                let next_part = parts.entry((line_span, block)).or_insert(0u32);
+                entry.attach_native_provenance(
+                    turn_timestamp,
+                    block,
+                    *next_part,
+                    model
+                        .provider_event_ids
+                        .get(&unit.physical_ordinal)
+                        .cloned(),
+                );
+                *next_part += 1;
             }
+            crate::importers::codescribe_bus::mark_unlinked_delivery(&mut entry);
+            entry
         })
         .collect()
 }

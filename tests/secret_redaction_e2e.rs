@@ -130,6 +130,7 @@ fn extract_outputs_do_not_leak_modern_secret_families() {
             branch: Some("feat/test-branch".to_string()),
             message_kind: Default::default(),
             collapse_stub_kind: None,
+            utterance_provenance: None,
         })
         .collect::<Vec<_>>();
 

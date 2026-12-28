@@ -3364,6 +3364,7 @@ fn parse_catalog_source_with_budget(
                     source_path: Some(entry.source_path.clone()),
                     source_sha256: None,
                     source_line_span: None,
+                    utterance_provenance: None,
                 }],
             },
             coverage.with_details(details),
@@ -3949,6 +3950,7 @@ fn parse_large_codex_signal_checked(
         source_path: Some(entry.source_path.clone()),
         source_sha256: None,
         source_line_span: Some((line_no, line_no)),
+        utterance_provenance: None,
     };
     let call_frame = |call: Option<(chrono::DateTime<chrono::Utc>, u64)>, cwd: Option<String>| {
         call.map(|(timestamp, line)| {
@@ -5620,6 +5622,7 @@ mod tests {
             source_path: None,
             source_sha256: None,
             source_line_span: None,
+            utterance_provenance: None,
         };
         let mut frames = vec![
             frame("keep public", "/repo/public"),
@@ -6455,6 +6458,7 @@ mod tests {
             source_path: Some(entry.source_path.clone()),
             source_sha256: None,
             source_line_span: None,
+            utterance_provenance: None,
         };
         let rendered = render_extract(&entry, &[frame(0), frame(1), frame(2)]);
         assert!(rendered.omitted_frames > 0);
@@ -7680,6 +7684,7 @@ mod aicxignore_index_lane {
                 source_path: None,
                 source_sha256: None,
                 source_line_span: None,
+                utterance_provenance: None,
             }
         }
 

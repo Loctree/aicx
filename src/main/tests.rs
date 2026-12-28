@@ -3146,6 +3146,7 @@ fn conversations_batch_writes_synthetic_sessions_without_store_path() {
             source_path: None,
             source_sha256: None,
             source_line_span: None,
+            utterance_provenance: None,
         },
         timeline::TimelineEntry {
             timestamp: ts + chrono::Duration::seconds(1),
@@ -3166,6 +3167,7 @@ fn conversations_batch_writes_synthetic_sessions_without_store_path() {
             source_path: None,
             source_sha256: None,
             source_line_span: None,
+            utterance_provenance: None,
         },
     ];
 
@@ -3396,6 +3398,7 @@ fn mk_entry(
         source_path: None,
         source_sha256: None,
         source_line_span: None,
+        utterance_provenance: None,
     }
 }
 

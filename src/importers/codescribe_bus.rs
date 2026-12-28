@@ -26,12 +26,19 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 
 use crate::extraction::{MAX_LINE_BYTES, TimelineEntryMeta, build_timeline_entry};
 use crate::sanitize;
-use crate::timeline::{FrameKind, TimelineEntry};
+use crate::timeline::{
+    AuthorBasis, EventTimeBasis, FrameKind, TimelineEntry, UtteranceAuthor, UtteranceProvenance,
+    UtteranceScopeBasis, UtteranceTransport,
+};
 
 use super::codescribe::CODESCRIBE_AGENT;
+
+mod delivery;
+pub(crate) use delivery::{BusDeliveryLookup, mark_unlinked_delivery};
 
 /// Bus roots under the operator home, the current product first; each is also
 /// an approved source root. The app has written under `~/.x9bus` since the
@@ -46,6 +53,7 @@ const CHANNEL_SESSION_SCHEMA: &str = "codescribe.channel-session.v1";
 const AGENT_USER_MESSAGE_SCHEMA: &str = "codescribe.agent-user-message.v1";
 const AGENT_REPLY_SCHEMA: &str = "codescribe.agent-reply.v1";
 const BUS_CHUNK_SCHEMA: &str = "codescribe.bus-chunk.v1";
+const PUBLICATION_SCHEMA: &str = "codescribe.transcript-publication.v1";
 const TERMINAL_SEAL: &str = "record_ledger_terminal_seal";
 const SESSION_ENDED: &str = "session_ended";
 const CHANNEL_SESSION_PREFIX: &str = "agent-channel-";
@@ -63,6 +71,7 @@ pub struct BusParty {
     pub provider: String,
     pub session: String,
     pub name: Option<String>,
+    lease_id: Option<String>,
 }
 
 impl BusParty {
@@ -96,6 +105,9 @@ impl BusParty {
                 .map(str::trim)
                 .filter(|name| !name.is_empty())
                 .map(str::to_owned),
+            lease_id: str_field(object, "lease_id")
+                .filter(|id| valid_id(id))
+                .map(str::to_owned),
         })
     }
 
@@ -128,7 +140,7 @@ pub struct BusMessage {
     pub at: DateTime<Utc>,
     pub text: String,
     /// Stable bus take identity, independent of the ledger storing its copy.
-    /// Typed messages and legacy rows without a take id use time/text fallback.
+    /// Old readers also use the channel session ID as a legacy fallback.
     pub take_id: Option<String>,
     /// Sessions the message was addressed to.
     pub recipients: Vec<BusParty>,
@@ -136,6 +148,19 @@ pub struct BusMessage {
     pub audience: Option<String>,
     /// Author of an agent reply.
     pub sender: Option<BusParty>,
+    source: BusSourceReceipt,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct BusSourceReceipt {
+    /// Native take or typed/reply message ID, within the producer namespace.
+    stable_id: Option<String>,
+    payload_line: u64,
+    delivery_at: Option<DateTime<Utc>>,
+    first_observed: bool,
+    /// Original route phase and message IDs for verifying native copies.
+    phase: Option<String>,
+    wire_message: Option<String>,
 }
 
 /// Everything one ledger delivered, with the records it could not account
@@ -168,6 +193,8 @@ struct TakeSnapshot {
     recipients: Vec<BusParty>,
     audience: Option<String>,
     terminal: bool,
+    source: BusSourceReceipt,
+    closing_publish: bool,
 }
 
 #[derive(Default)]
@@ -176,6 +203,8 @@ struct Replayer {
     takes: HashMap<String, TakeSnapshot>,
     settled: HashSet<String>,
     open_by_channel: HashMap<String, (String, DateTime<Utc>)>,
+    controller_sessions: HashSet<String>,
+    line: u64,
 }
 
 impl Replayer {
@@ -189,6 +218,7 @@ impl Replayer {
         audience: Option<String>,
         sender: Option<BusParty>,
         take_id: Option<&str>,
+        source: BusSourceReceipt,
     ) {
         let text = text.trim();
         if text.is_empty() {
@@ -208,14 +238,19 @@ impl Replayer {
             recipients,
             audience,
             sender,
+            source,
         });
     }
 
-    fn close_take(&mut self, session: &str) {
+    fn close_take(&mut self, session: &str, at: Option<DateTime<Utc>>) {
         if !self.settled.insert(session.to_owned()) {
             return;
         }
+        let controller = self.controller_sessions.remove(session);
         if let Some(take) = self.takes.remove(session) {
+            if controller && !take.closing_publish {
+                return;
+            }
             self.push(
                 BusMessageKind::Spoken {
                     certified: take.terminal,
@@ -226,6 +261,10 @@ impl Replayer {
                 take.audience,
                 None,
                 take.take_id.as_deref().or(Some(session)),
+                BusSourceReceipt {
+                    delivery_at: at.into_iter().chain(take.source.delivery_at).max(),
+                    ..take.source
+                },
             );
         }
     }
@@ -234,16 +273,12 @@ impl Replayer {
         let session = str_field(row, "session_id").unwrap_or_default().to_owned();
         let action = str_field(row, "reducer_action");
         if action == Some(SESSION_ENDED) {
-            self.close_take(&session);
+            self.close_take(&session, timestamp_field(row, "emitted_at"));
             return;
         }
         let Some(text) = str_field(row, "rendered_text") else {
             return;
         };
-        let take_id = str_field(row, "take_id")
-            .filter(|id| !id.trim().is_empty())
-            .or_else(|| (!session.is_empty()).then_some(session.as_str()))
-            .map(str::to_owned);
         let addressed = str_field(row, "audience").is_some_and(|audience| !audience.is_empty());
         if channel_of_session(&session).is_some() && addressed {
             if self.settled.contains(&session) {
@@ -257,26 +292,50 @@ impl Replayer {
             let recipients = parties(row.get("recipients"));
             let audience = str_field(row, "audience").map(str::to_owned);
             let terminal = action == Some(TERMINAL_SEAL);
-            let take = self.takes.entry(session).or_insert_with(|| TakeSnapshot {
-                take_id: str_field(row, "take_id").map(str::to_owned),
-                revision: i64::MIN,
-                text: String::new(),
-                started_at: None,
-                recipients: Vec::new(),
-                audience: None,
-                terminal: false,
+            let stable_id = stable_channel_id(&session).map(str::to_owned).or_else(|| {
+                str_field(row, "take_id")
+                    .filter(|id| valid_id(id) && !session.is_empty())
+                    .map(|id| provenance_key(&["channel-take", &session, id]))
             });
+            let take = self
+                .takes
+                .entry(session.clone())
+                .or_insert_with(|| TakeSnapshot {
+                    take_id: str_field(row, "take_id").map(str::to_owned),
+                    revision: i64::MIN,
+                    text: String::new(),
+                    started_at: None,
+                    recipients: Vec::new(),
+                    audience: None,
+                    terminal: false,
+                    source: BusSourceReceipt::default(),
+                    closing_publish: false,
+                });
             take.started_at = match (take.started_at, emitted) {
                 (Some(known), Some(seen)) => Some(known.min(seen)),
                 (known, seen) => known.or(seen),
             };
-            if revision >= take.revision {
+            let closing_publish = str_field(row, "closing_decision") == Some("publish")
+                && str_field(row, "status") == Some("transcript_sealed");
+            if closing_publish || (!take.closing_publish && revision >= take.revision) {
                 if let Some(id) = str_field(row, "take_id").filter(|id| !id.trim().is_empty()) {
                     take.take_id = Some(id.to_owned());
                 }
                 take.revision = revision;
                 take.text = text.to_owned();
-                take.terminal = terminal;
+                take.terminal = match str_field(row, "coverage") {
+                    Some("refused" | "direct") => false,
+                    _ => terminal || take.terminal,
+                };
+                take.closing_publish = closing_publish;
+                take.source.payload_line = self.line;
+                take.source.delivery_at = timestamp_field(row, "hold_until").or(emitted);
+                take.source.first_observed = true;
+                if let Some(stable_id) = stable_id {
+                    take.source.stable_id = Some(stable_id);
+                }
+                take.source.phase = Some(bridge_id(&["channel-message-seal", &session]));
+                take.source.wire_message = Some(bridge_id(&["channel-message", &session]));
                 if audience.is_some() {
                     take.audience = audience;
                 }
@@ -284,13 +343,33 @@ impl Replayer {
                     take.recipients = recipients;
                 }
             }
-        } else if action == Some(TERMINAL_SEAL)
-            && take_id
-                .as_ref()
-                .is_none_or(|id| self.settled.insert(id.clone()))
-        {
+        } else if action == Some(TERMINAL_SEAL) {
             // A named (non-channel) utterance: its terminal row is the delivery.
-            // Idless legacy takes must not all settle under the empty-string id.
+            // A session can contain several named utterances.
+            let phase = bridge_id(&[
+                "terminal-seal",
+                &session,
+                &revision_part(row),
+                TERMINAL_SEAL,
+            ]);
+            let take_id = str_field(row, "take_id")
+                .filter(|id| valid_id(id))
+                .filter(|_| !session.is_empty())
+                .map(|id| provenance_key(&["named-take", &session, id]))
+                .or_else(|| {
+                    (!session.is_empty()
+                        && row
+                            .get("reducer_revision")
+                            .and_then(Value::as_i64)
+                            .is_some())
+                    .then(|| phase.clone())
+                });
+            if take_id
+                .as_ref()
+                .is_some_and(|id| !self.settled.insert(format!("named:{id}")))
+            {
+                return;
+            }
             self.push(
                 BusMessageKind::Spoken { certified: true },
                 timestamp_field(row, "emitted_at"),
@@ -298,7 +377,16 @@ impl Replayer {
                 parties(row.get("recipients")),
                 str_field(row, "audience").map(str::to_owned),
                 None,
-                take_id.as_deref(),
+                str_field(row, "take_id").or(take_id.as_deref()),
+                BusSourceReceipt {
+                    stable_id: take_id.clone(),
+                    payload_line: self.line,
+                    delivery_at: timestamp_field(row, "hold_until")
+                        .or_else(|| timestamp_field(row, "emitted_at")),
+                    first_observed: false,
+                    phase: take_id.as_ref().map(|_| phase),
+                    wire_message: None,
+                },
             );
         }
     }
@@ -309,9 +397,12 @@ impl Replayer {
         if session.is_empty() || channel_of_session(session) != Some(channel) {
             return;
         }
+        if str_field(row, "publication") == Some("controller") {
+            self.controller_sessions.insert(session.to_owned());
+        }
         if str_field(row, "state") != Some("open") {
             let session = session.to_owned();
-            self.close_take(&session);
+            self.close_take(&session, timestamp_field(row, "emitted_at"));
             return;
         }
         let Some(opened) = timestamp_field(row, "opened_at") else {
@@ -324,7 +415,7 @@ impl Replayer {
             && previous != session
             && previous_opened < opened
         {
-            self.close_take(&previous);
+            self.close_take(&previous, Some(opened));
         }
     }
 
@@ -350,6 +441,7 @@ impl Replayer {
             }
             EVIDENCE_SCHEMA
             | CHANNEL_SESSION_SCHEMA
+            | PUBLICATION_SCHEMA
             | AGENT_USER_MESSAGE_SCHEMA
             | AGENT_REPLY_SCHEMA => {}
             _ => return,
@@ -361,6 +453,15 @@ impl Replayer {
         match probe.schema.as_str() {
             EVIDENCE_SCHEMA => self.evidence(&row),
             CHANNEL_SESSION_SCHEMA => self.channel_session(&row),
+            PUBLICATION_SCHEMA
+                if str_field(&row, "status") == Some("channel_publication_refused") =>
+            {
+                if let Some(session) = str_field(&row, "session_id") {
+                    self.takes.remove(session);
+                    self.controller_sessions.remove(session);
+                    self.settled.insert(session.to_owned());
+                }
+            }
             AGENT_USER_MESSAGE_SCHEMA => {
                 let mut recipients = parties(row.get("recipients"));
                 if recipients.is_empty() {
@@ -374,6 +475,7 @@ impl Replayer {
                     str_field(&row, "audience").map(str::to_owned),
                     None,
                     None,
+                    record_source(&row, "message_id", self.line),
                 );
             }
             AGENT_REPLY_SCHEMA => {
@@ -390,6 +492,7 @@ impl Replayer {
                     str_field(&row, "audience").map(str::to_owned),
                     sender,
                     None,
+                    record_source(&row, "reply_id", self.line),
                 );
             }
             _ => {}
@@ -400,7 +503,8 @@ impl Replayer {
 /// Replay one bus ledger body (a generation file or a live channel file).
 pub fn replay_bus_ledger(body: &str) -> BusReplay {
     let mut replayer = Replayer::default();
-    for line in body.lines() {
+    for (offset, line) in body.lines().enumerate() {
+        replayer.line = offset as u64 + 1;
         replayer.replay_line(line);
     }
     replayer.finish()
@@ -417,6 +521,7 @@ pub fn replay_bus_reader(reader: impl Read) -> anyhow::Result<BusReplay> {
     let mut reader = BufReader::new(reader);
     let mut replayer = Replayer::default();
     loop {
+        replayer.line += 1;
         match sanitize::read_line_capped(&mut reader, MAX_LINE_BYTES) {
             Ok(None) => break,
             Ok(Some(capped)) => {
@@ -625,40 +730,27 @@ pub fn bus_session_frames(
     session_id: &str,
     cwd: Option<&str>,
 ) -> Option<Vec<TimelineEntry>> {
-    let stem = ledger_stem(ledger)?;
-    let prefix = bus_ledger_prefix(ledger);
-    let recipient = replay
-        .messages
-        .iter()
-        .flat_map(|message| &message.recipients)
-        .find(|party| {
-            bus_session_id_with_prefix(prefix, stem, party).as_deref() == Some(session_id)
-        })?
-        .clone();
+    let recipient = bus_session_recipient(ledger, replay, session_id)?;
     let source_path = ledger.display().to_string();
     let frames = replay
         .messages
         .iter()
         .filter_map(|message| {
             let (role, frame_kind) = if message.kind.is_human() {
-                if !message
-                    .recipients
-                    .iter()
-                    .any(|party| party.same_session(&recipient))
-                {
+                if message_recipient(message, recipient).is_none() {
                     return None;
                 }
                 ("user", FrameKind::UserMsg)
             } else if message
                 .sender
                 .as_ref()
-                .is_some_and(|sender| sender.same_session(&recipient))
+                .is_some_and(|sender| sender.same_session(recipient))
             {
                 ("assistant", FrameKind::AgentReply)
             } else {
                 return None;
             };
-            Some(build_timeline_entry(
+            let mut frame = build_timeline_entry(
                 message.at,
                 CODESCRIBE_AGENT,
                 session_id,
@@ -669,12 +761,41 @@ pub fn bus_session_frames(
                     frame_kind: Some(frame_kind),
                     timestamp_source: Some(TIMESTAMP_SOURCE.to_owned()),
                     source_path: Some(source_path.clone()),
+                    source_line_span: Some((
+                        message.source.payload_line,
+                        message.source.payload_line,
+                    )),
                     ..TimelineEntryMeta::default()
                 },
-            ))
+            );
+            frame.utterance_provenance = Some(Box::new(message_provenance(message, ledger, cwd)));
+            Some(frame)
         })
         .collect();
     Some(frames)
+}
+
+fn bus_session_recipient<'a>(
+    ledger: &Path,
+    replay: &'a BusReplay,
+    session_id: &str,
+) -> Option<&'a BusParty> {
+    let stem = ledger_stem(ledger)?;
+    let prefix = bus_ledger_prefix(ledger);
+    replay
+        .messages
+        .iter()
+        .flat_map(|message| &message.recipients)
+        .find(|party| {
+            bus_session_id_with_prefix(prefix, stem, party).as_deref() == Some(session_id)
+        })
+}
+
+fn message_recipient<'a>(message: &'a BusMessage, recipient: &BusParty) -> Option<&'a BusParty> {
+    message
+        .recipients
+        .iter()
+        .find(|party| party.same_session(recipient))
 }
 
 /// Frame body in the shapes the intents classifier already reads.
@@ -695,6 +816,138 @@ fn channel_of_session(session: &str) -> Option<&str> {
     let rest = session.strip_prefix(CHANNEL_SESSION_PREFIX)?;
     let (digits, _) = rest.split_once('-')?;
     (!digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())).then_some(digits)
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+fn stable_channel_id(session: &str) -> Option<&str> {
+    let channel = channel_of_session(session)?;
+    let uuid = session.get(CHANNEL_SESSION_PREFIX.len() + channel.len() + 1..)?;
+    (uuid.len() == 36
+        && uuid.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        }))
+    .then_some(session)
+}
+
+fn transport_id(id: &str) -> bool {
+    id.len() == 24
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+}
+
+fn record_source(row: &Map<String, Value>, field: &str, payload_line: u64) -> BusSourceReceipt {
+    let stable_id = str_field(row, field)
+        .filter(|id| transport_id(id) && str_field(row, "source_event_id") == Some(*id))
+        .map(str::to_owned);
+    BusSourceReceipt {
+        phase: stable_id.clone(),
+        wire_message: stable_id.clone(),
+        stable_id,
+        payload_line,
+        delivery_at: timestamp_field(row, "hold_until")
+            .or_else(|| timestamp_field(row, "emitted_at")),
+        first_observed: false,
+    }
+}
+
+fn message_provenance(
+    message: &BusMessage,
+    ledger: &Path,
+    cwd: Option<&str>,
+) -> UtteranceProvenance {
+    let (author, transport, time_basis, acoustically_certified, namespace) = match message.kind {
+        BusMessageKind::Spoken { certified } => (
+            UtteranceAuthor::HumanOperator,
+            UtteranceTransport::BusVoice,
+            if message.source.first_observed {
+                EventTimeBasis::LedgerFirstObserved
+            } else {
+                EventTimeBasis::LedgerRecorded
+            },
+            Some(certified),
+            "voice",
+        ),
+        BusMessageKind::Typed => (
+            UtteranceAuthor::HumanOperator,
+            UtteranceTransport::BusText,
+            EventTimeBasis::LedgerRecorded,
+            None,
+            "typed",
+        ),
+        BusMessageKind::AgentReply => (
+            UtteranceAuthor::Assistant,
+            UtteranceTransport::BusText,
+            EventTimeBasis::LedgerRecorded,
+            None,
+            "reply",
+        ),
+    };
+    let source = &message.source;
+    let key = if let Some(id) = &source.stable_id {
+        provenance_key(&["codescribe-bus", namespace, id])
+    } else {
+        let line = source.payload_line.to_string();
+        provenance_key(&[
+            "codescribe-bus",
+            namespace,
+            "row",
+            &ledger.to_string_lossy(),
+            &line,
+        ])
+    };
+    UtteranceProvenance {
+        event_key: key,
+        author,
+        author_basis: AuthorBasis::LedgerDelivery,
+        verified_person: None,
+        transport,
+        event_time: Some(message.at),
+        time_basis,
+        scope_basis: if cwd.is_some() {
+            UtteranceScopeBasis::RecipientRoute
+        } else {
+            UtteranceScopeBasis::Unknown
+        },
+        source_span: (source.payload_line, source.payload_line),
+        source_block: None,
+        source_part: 0,
+        provider_event_id: None,
+        delivery_time: source.delivery_at,
+        acoustically_certified,
+        classification_safe: true,
+    }
+}
+
+fn provenance_key(parts: &[&str]) -> String {
+    let mut hasher = Sha256::new();
+    for part in parts {
+        hasher.update((part.len() as u64).to_le_bytes());
+        hasher.update(part.as_bytes());
+    }
+    format!("bus:{:x}", hasher.finalize())
+}
+
+fn bridge_id(parts: &[&str]) -> String {
+    format!("{:x}", Sha256::digest(parts.join("\0")))[..24].to_owned()
+}
+
+fn revision_part(row: &Map<String, Value>) -> String {
+    row.get("reducer_revision")
+        .and_then(Value::as_i64)
+        .map(|revision| revision.to_string())
+        .unwrap_or_default()
 }
 
 fn str_field<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
@@ -927,6 +1180,7 @@ mod tests {
             recipients: Vec::new(),
             audience: None,
             sender: None,
+            source: BusSourceReceipt::default(),
         };
         assert_eq!(frame_text(&typed), typed.text);
         let spoken = BusMessage {

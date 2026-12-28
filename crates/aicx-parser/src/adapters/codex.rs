@@ -458,6 +458,7 @@ struct Assembly<'a> {
     /// Compaction boundaries, in order, with the physical ordinal of the
     /// record that carried each boundary (to locate the first turn after).
     context_epochs: Vec<(ContextEpochRef, u64)>,
+    provider_event_ids: BTreeMap<u64, String>,
 }
 
 #[derive(Clone)]
@@ -519,6 +520,7 @@ impl<'a> Assembly<'a> {
             seen_replay_hashes: BTreeSet::new(),
             conversation: None,
             context_epochs: Vec::new(),
+            provider_event_ids: BTreeMap::new(),
         }
     }
 
@@ -877,6 +879,10 @@ impl<'a> Assembly<'a> {
         let payload = &event["payload"];
         match string_at(payload, &["type"]).unwrap_or("") {
             "message" => {
+                if let Some(id) = rollout_message_id(payload) {
+                    self.provider_event_ids
+                        .insert(evidence.physical_ordinal, id);
+                }
                 let role = match string_at(payload, &["role"]).unwrap_or("system") {
                     "user" => TransportRole::User,
                     "assistant" => TransportRole::Assistant,
@@ -1586,6 +1592,7 @@ impl<'a> Assembly<'a> {
             context_epochs.push(epoch);
         }
         model.context_epochs = context_epochs;
+        model.provider_event_ids = self.provider_event_ids;
         model.turns = self.turns;
         model.tool_events = self.tools;
         model.usage_events = self.usage;
@@ -2105,6 +2112,42 @@ fn normalize_user_envelopes(
         ));
     }
     saw_envelope.then_some(output)
+}
+
+pub fn rollout_message_id(payload: &Value) -> Option<String> {
+    string_at(payload, &["id"])
+        .filter(|id| !id.is_empty())
+        .map(|id| sha256_hex(id.as_bytes()))
+}
+
+/// Classify a chat record retained by the bounded rollout reader. Selection,
+/// scope tracking and resource limits belong to that reader.
+pub fn classify_rollout_chat(
+    payload: &Value,
+    role: TransportRole,
+    fallback: bool,
+    evidence: RawUnitRef,
+) -> Vec<frames::ClassifiedFrame> {
+    let text = if fallback {
+        text_at(payload, &["message"])
+    } else {
+        content_text(&payload["content"])
+    };
+    let timestamp = Known::unknown();
+    if !fallback
+        && role == TransportRole::User
+        && let Some(frames) = normalize_user_envelopes(&text, &timestamp, &evidence)
+    {
+        return frames.iter().map(frames::classify).collect();
+    }
+    let kind = if role == TransportRole::Assistant {
+        TransportKind::AssistantMessage
+    } else {
+        TransportKind::DirectMessage
+    };
+    vec![frames::classify(&text_frame(
+        kind, role, text, timestamp, evidence,
+    ))]
 }
 
 fn content_text(content: &Value) -> String {

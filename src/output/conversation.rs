@@ -261,6 +261,7 @@ pub fn conversation_messages_from_model(
                 branch: entry.branch,
                 message_kind: Default::default(),
                 collapse_stub_kind: None,
+                utterance_provenance: entry.utterance_provenance,
             }
         })
         .collect()

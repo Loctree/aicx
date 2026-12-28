@@ -773,6 +773,7 @@ pub fn lineage_entries(
             source_path: None,
             source_sha256: None,
             source_line_span: None,
+            utterance_provenance: None,
         })
         .collect()
 }
@@ -1235,6 +1236,7 @@ pub fn project_conversation(
             branch: entry.branch.clone(),
             message_kind,
             collapse_stub_kind,
+            utterance_provenance: entry.utterance_provenance.clone(),
         });
     }
 
@@ -1267,6 +1269,7 @@ fn exact_short_dup_key(agent: &str, session_id: &str, trimmed: &str) -> u64 {
 
 fn drop_exact_short_user_duplicates(messages: Vec<ConversationMessage>) -> ConversationProjection {
     let mut deduped: Vec<ConversationMessage> = Vec::with_capacity(messages.len());
+    let mut seen_events = std::collections::HashSet::new();
     let mut last_seen_user: HashMap<u64, DateTime<Utc>> = HashMap::new();
     let mut exact_short_duplicates_dropped = 0;
 
@@ -1274,7 +1277,9 @@ fn drop_exact_short_user_duplicates(messages: Vec<ConversationMessage>) -> Conve
         let trimmed = msg.message.trim();
         let is_short_user = projection_role_for_role(&msg.role) == Some(ProjectionRole::Human)
             && trimmed.len() <= EXACT_SHORT_DUP_MAX_CHARS;
-        let is_exact_short_duplicate = if is_short_user {
+        let is_exact_short_duplicate = if let Some(provenance) = &msg.utterance_provenance {
+            !seen_events.insert(provenance.event_key.clone())
+        } else if is_short_user {
             let key = exact_short_dup_key(&msg.agent, &msg.session_id, trimmed);
             let is_duplicate = last_seen_user.get(&key).is_some_and(|previous_timestamp| {
                 msg.timestamp
@@ -1369,6 +1374,7 @@ mod harness_noise_tests {
             source_path: None,
             source_sha256: None,
             source_line_span: None,
+            utterance_provenance: None,
         }
     }
 

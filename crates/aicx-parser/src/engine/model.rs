@@ -691,6 +691,10 @@ pub struct SessionModel {
     /// Compaction boundaries inside this conversation, in order.
     #[serde(default)]
     pub context_epochs: Vec<ContextEpochRef>,
+    /// Opaque provider event IDs, keyed by physical source ordinal.
+    /// They are annotations, separate from the canonical content fingerprint.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub provider_event_ids: std::collections::BTreeMap<u64, String>,
     pub provenance: Provenance,
     pub segments: Vec<Segment>,
     pub skill_invocations: Vec<SkillInvocation>,
@@ -740,6 +744,7 @@ impl SessionModel {
             conversation,
             snapshot,
             context_epochs: Vec::new(),
+            provider_event_ids: Default::default(),
             provenance,
             segments: Vec::new(),
             skill_invocations: Vec::new(),
