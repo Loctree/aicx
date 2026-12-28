@@ -2987,7 +2987,7 @@ fn is_boilerplate_utterance_line(line: &str) -> bool {
 
 /// The lines of a message that read as something a person typed.
 fn utterance_lines(message: &str) -> Vec<&str> {
-    use crate::extraction::conversation::{IntentLineModality, intent_line_modality};
+    use crate::utterance_classifier::head_reference;
 
     if message.len() > UTTERANCE_MESSAGE_BYTE_CAP {
         return Vec::new();
@@ -3004,7 +3004,7 @@ fn utterance_lines(message: &str) -> Vec<&str> {
         .into_iter()
         .filter(|line| {
             line.chars().count() <= UTTERANCE_LINE_CHAR_CAP
-                && intent_line_modality("user", line) != IntentLineModality::PastedReference
+                && head_reference(line).is_none()
                 && !is_boilerplate_utterance_line(line)
         })
         .collect()

@@ -16,7 +16,8 @@ use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 
 use crate::intents::is_user_role;
 use crate::source_index::{SearchCoverage, source_failure_reason};
-use crate::timeline::FrameKind;
+use crate::timeline::{FrameKind, UtteranceAuthor};
+use crate::utterance_classifier::{SpeechLane, UtteranceClass, classify_spans};
 use serde::Serialize;
 
 /// Process status for a settlement that must not be treated as complete.
@@ -292,6 +293,7 @@ pub fn settle_catalog(aicx_home: &Path, filters: &[String], window: Window) -> R
     let mut coverage = SearchCoverage::default();
     let mut control_plane_excluded = 0usize;
     let mut skipped_before_window = 0usize;
+    let mut ledger_events = std::collections::HashSet::new();
     for original in entries {
         if visibility
             .is_session_hidden(original.cwd.as_deref(), Some(original.source_path.as_str()))
@@ -367,13 +369,39 @@ pub fn settle_catalog(aicx_home: &Path, filters: &[String], window: Window) -> R
                 let source_path = path.display().to_string();
                 let spoken = frames
                     .into_iter()
+                    .filter(|frame| {
+                        if frame.timestamp < window.start
+                            || frame.timestamp > window.end
+                            || frame.agent != crate::importers::codescribe::CODESCRIBE_AGENT
+                        {
+                            return true;
+                        }
+                        frame.utterance_provenance.as_ref().is_none_or(|proof| {
+                            proof.author_basis != crate::timeline::AuthorBasis::LedgerDelivery
+                                || ledger_events.insert(proof.event_key.clone())
+                        })
+                    })
                     .map(|frame| SpokenFrame {
                         timestamp: frame.timestamp,
                         session_id: entry.session_id.clone(),
                         source_path: source_path.clone(),
                         project: project.clone(),
                         role: frame.role,
-                        frame_kind: frame.frame_kind,
+                        frame_kind: frame.utterance_provenance.as_deref().map_or(
+                            frame.frame_kind,
+                            |source| {
+                                if !source.classification_safe {
+                                    return Some(FrameKind::SystemNote);
+                                }
+                                Some(match source.author {
+                                    UtteranceAuthor::HumanOperator => FrameKind::UserMsg,
+                                    UtteranceAuthor::Assistant => FrameKind::AgentReply,
+                                    UtteranceAuthor::SystemOrTool | UtteranceAuthor::Unknown => {
+                                        FrameKind::SystemNote
+                                    }
+                                })
+                            },
+                        ),
                         text: frame.message,
                     })
                     .collect();
@@ -450,60 +478,20 @@ fn split_frame(frame: &SpokenFrame) -> (Option<String>, Option<String>) {
     if !frame_is_human(&frame.role, frame.frame_kind) {
         return (None, Some(text.to_string()));
     }
-    let (prose, machine) = partition_human_text(text);
-    (nonempty_owned(prose), nonempty_owned(machine))
-}
-
-fn partition_human_text(text: &str) -> (String, String) {
-    // A launcher turn under the user role is the operator agent's brief.
-    if crate::intents::is_dispatch_brief(text) {
-        return (String::new(), text.to_string());
-    }
     let mut prose = Vec::new();
     let mut machine = Vec::new();
-    let mut in_fence = false;
-    let mut in_block = false;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("```") {
-            machine.push(line);
-            in_fence = !in_fence;
-            continue;
-        }
-        if in_fence || in_block {
-            machine.push(line);
-            if in_block && trimmed.contains("*/") {
-                in_block = false;
-            }
-            continue;
-        }
-        if trimmed.starts_with("/*") {
-            machine.push(line);
-            if !trimmed.contains("*/") {
-                in_block = true;
-            }
-            continue;
-        }
-        if is_code_comment_line(trimmed) || is_diff_line(trimmed) {
-            machine.push(line);
-            continue;
-        }
-        if !trimmed.is_empty() {
-            prose.push(line);
+    for span in classify_spans(text, SpeechLane::Human) {
+        let body = &text[span.range];
+        match span.class {
+            UtteranceClass::Reference | UtteranceClass::Unknown => machine.push(body),
+            _ if !body.trim().is_empty() => prose.push(body),
+            _ => {}
         }
     }
-    (prose.join("\n"), machine.join("\n"))
-}
-
-fn is_code_comment_line(trimmed: &str) -> bool {
-    trimmed.starts_with("//") || trimmed.starts_with("*/") || trimmed.starts_with("<!--")
-}
-
-fn is_diff_line(trimmed: &str) -> bool {
-    trimmed.starts_with("diff --git ")
-        || trimmed.starts_with("@@")
-        || trimmed.starts_with("+++ ")
-        || trimmed.starts_with("--- ")
+    (
+        nonempty_owned(prose.join("\n")),
+        nonempty_owned(machine.join("\n")),
+    )
 }
 
 fn nonempty_owned(text: String) -> Option<String> {

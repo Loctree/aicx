@@ -40,6 +40,7 @@ pub mod projection;
 pub use conversation::{
     ConversationProjection, is_harness_injected_noise, to_conversation, to_conversation_with_stats,
 };
+#[cfg(test)]
 pub(crate) use conversation::{IntentLineModality, intent_line_modality};
 pub(crate) use files::{MAX_LINE_BYTES, walk_jsonl_files};
 pub(crate) use importer_support::{

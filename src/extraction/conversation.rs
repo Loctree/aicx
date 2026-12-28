@@ -1074,47 +1074,24 @@ const HARNESS_HEAD_MARKERS: [&str; 8] = [
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) enum IntentLineModality {
     TypedDirective,
     PastedReference,
     Other,
 }
 
-const PASTED_REFERENCE_HEAD_MARKERS: [&str; 2] = [
-    ">",              // Markdown blockquote pasted as reference material
-    "[Pasted text #", // Claude clipboard placeholder for pasted content
-];
-
-const TYPED_DIRECTIVE_HEAD_MARKERS: [&str; 4] = [
-    "zadanie:", // Polish "Task:" directive head
-    "task:", "intent:", "[intent]",
-];
-
-/// Classify whether a user-authored line is a typed directive or pasted
-/// reference material.
-///
-/// Like [`is_harness_injected_noise`], detection is role-disciplined and
-/// head-anchored on the raw left-trimmed line. Markers that appear deeper in a
-/// line are ordinary quoted content and do not change the modality.
+/// Compatibility adapter for the earlier modality assertions.
+#[cfg(test)]
 pub(crate) fn intent_line_modality(role: &str, line: &str) -> IntentLineModality {
     if projection_role_for_role(role) != Some(ProjectionRole::Human) {
         return IntentLineModality::Other;
     }
 
-    let head = line.trim_start();
-    if PASTED_REFERENCE_HEAD_MARKERS
-        .iter()
-        .any(|marker| head.starts_with(marker))
-    {
+    if crate::utterance_classifier::head_reference(line).is_some() {
         return IntentLineModality::PastedReference;
     }
-
-    // Allocation-free case-insensitive prefix check: this runs for every
-    // transcript line, and the markers are ASCII.
-    if TYPED_DIRECTIVE_HEAD_MARKERS.iter().any(|marker| {
-        head.get(..marker.len())
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(marker))
-    }) {
+    if crate::utterance_classifier::is_typed_directive(line) {
         return IntentLineModality::TypedDirective;
     }
 
