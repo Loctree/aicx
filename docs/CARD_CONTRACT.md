@@ -11,3 +11,9 @@ data and treat a missing field as unavailable.
 
 See [distillation](DISTILLATION.md) for the relationship between the source
 and the derived signals.
+
+The `decision-register.v1` sidecar is published with each source generation.
+It derives its quotes from the generation's redacted source utterance spans
+and carries event identity, attribution, scope, coverage, and explicit
+replacement edges. `card.v3` remains a browsing and candidate-filter surface.
+See [decision search](DECISION_SEARCH.md) for the public output and migration.

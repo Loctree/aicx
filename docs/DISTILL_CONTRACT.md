@@ -23,6 +23,10 @@ The distillation tests compare the extracted signals with separate golden files.
 | — | `SegmentDistillate::scope_status` | Inherits the segment's scope classification. |
 | `schema` | `SegmentDistillate::schema` | `aicx.distill.segment_distillate.v1` |
 
+The ordinary decision answer uses a generation's source-utterance register.
+Distillation signals remain useful for browsing and finding candidate sessions.
+See [decision search](DECISION_SEARCH.md).
+
 ## Append-only rule
 
 To support a new provider, add its module and register its distiller.
