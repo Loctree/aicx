@@ -32,6 +32,7 @@ const MAX_FINALISTS: usize = 4;
 const MAX_LATER: usize = 10;
 const MAX_PAIRS: usize = 48;
 const MAX_SAID: usize = 5;
+const MAX_REPEATED_QUESTION: usize = 300;
 
 /// The one place that holds judge thresholds. `$AICX_HOME/decision-gate.json`
 /// replaces it, and raw probabilities stay in the JSON output so that they can
@@ -627,7 +628,7 @@ impl Case {
         let mut questions = Questions::new();
         for seat in 0..bench.seats.len() {
             let name = seat_name(seat);
-            questions.insert(settles_key(seat), format!("Does the text of {name}, read together with its before field, by itself answer the question with a definite choice? Answer no when it only mentions the subject, asks, weighs options, proposes or reports."));
+            questions.insert(settles_key(seat), settles_question(&name, question));
             questions.insert(decision_key(seat), decision_question(&name));
         }
         let mut judgement = Judgement {
@@ -774,7 +775,9 @@ impl Case {
         }
         let pairs = &pairs[..pairs.len().min(MAX_PAIRS)];
         let mut questions = Questions::new();
-        for &seat in &finalists {
+        let mut shown = finalists.clone();
+        shown.extend(later.iter().filter(|seat| !finalists.contains(seat)));
+        for &seat in &shown {
             questions.insert(instruction_key(seat), format!("Is the text of {} an order for somebody to do something, rather than a statement of what was chosen?", seat_name(seat)));
         }
         for &seat in &later {
@@ -786,8 +789,6 @@ impl Case {
             let (new_name, old_name) = (seat_name(new), seat_name(old));
             questions.insert(replaces_key(new, old), format!("{new_name} was said after {old_name}. Does {new_name} change, reverse or cancel the choice made in {old_name}? Answer no when it repeats, confirms or only mentions it, or is about something else."));
         }
-        let mut shown = finalists.clone();
-        shown.extend(later.iter().filter(|seat| !finalists.contains(seat)));
         let asked = Instant::now();
         judgement.calls = 2;
         let second = judge::ask(
@@ -1072,7 +1073,9 @@ fn successors(
 }
 
 fn seat_name(seat: usize) -> String {
-    format!("u{}", seat + 1)
+    // Padded, so that sorted questions keep the order of the utterances. Chat
+    // models mixed up neighboring ids otherwise.
+    format!("u{:02}", seat + 1)
 }
 
 fn settles_key(seat: usize) -> String {
@@ -1089,6 +1092,19 @@ fn instruction_key(seat: usize) -> String {
 
 fn replaces_key(new: usize, old: usize) -> String {
     format!("{}_replaces_{}", seat_name(new), seat_name(old))
+}
+
+/// The subject comes first and the question is repeated next to every id. A
+/// judge otherwise accepts any firm statement, whatever it is about.
+fn settles_question(name: &str, question: &str) -> String {
+    let asked = if question.len() <= MAX_REPEATED_QUESTION {
+        format!("the question {question:?}")
+    } else {
+        "the question in state".into()
+    };
+    format!(
+        "Is {name} about the same subject as {asked}, and does it say what was chosen there? Read its text together with its before field. Answer no when it is about any other subject, however firm it sounds. Answer no when it only mentions the subject, asks, weighs options, proposes or reports."
+    )
 }
 
 fn decision_question(name: &str) -> String {
@@ -1265,10 +1281,59 @@ fn rendered(name: &str, utterance: &Utterance) -> Value {
         "text": crate::redact::redact_secrets(&utterance.text),
     });
     if let Some(context) = &utterance.context {
+        // The judge never reads quoted or pasted text. It could take a rule in
+        // there for the choice of the person who only reacted to it.
         value["before"] = json!({
             "speaker": context.speaker,
-            "text": crate::redact::redact_secrets(&context.text),
+            "text": match context.speaker {
+                ContextSpeaker::Quoted => "(quoted text left out)".into(),
+                _ => crate::redact::redact_secrets(&context.text),
+            },
         });
     }
     value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reply_after(speaker: ContextSpeaker) -> Utterance {
+        Utterance {
+            id: "utterance:1".into(),
+            text: "interesting, what do you think?".into(),
+            said_at: None,
+            projects: Vec::new(),
+            spoken: false,
+            author_basis: AuthorBasis::ProviderFrame,
+            verified_person: None,
+            transport: UtteranceTransport::NativeMessage,
+            source_span: (1, 1),
+            extract_range: 0..31,
+            source: 0,
+            context: Some(Context {
+                speaker,
+                text: "Every service must talk gRPC.".into(),
+                extract_range: 0..29,
+            }),
+            phrase_hint: false,
+            copies: 1,
+            vector_row: 0,
+        }
+    }
+
+    #[test]
+    fn the_judge_reads_what_an_assistant_said_and_never_a_paste() {
+        let after = |speaker| rendered("u01", &reply_after(speaker)).to_string();
+        assert!(after(ContextSpeaker::Assistant).contains("gRPC"));
+        let pasted = after(ContextSpeaker::Quoted);
+        assert!(!pasted.contains("gRPC"), "{pasted}");
+        assert!(pasted.contains("quoted text left out"), "{pasted}");
+    }
+
+    #[test]
+    fn sorted_questions_keep_the_order_of_the_utterances() {
+        let names: Vec<_> = (0..MAX_CANDIDATES + MAX_LATER).map(settles_key).collect();
+        assert!(names.is_sorted());
+    }
 }

@@ -33,8 +33,9 @@ These are left out:
 
 A reply such as "D2 -> yes" is stored with a short excerpt of the text directly
 before it. The judge reads the excerpt, and the output shows it as "not part of
-the quote". Copies of one event, such as a bus message and its delivery into a
-session, count once.
+the quote". When that text is quoted or pasted, the judge learns only that it
+was there, so a short reply to pasted text settles nothing. Copies of one event,
+such as a bus message and its delivery into a session, count once.
 
 An unknown project is shown as unknown. It lowers the rank of the utterance for
 a question scoped with `-p` and does not hide it. Speaker names are printed
@@ -54,14 +55,15 @@ only when a source verifies them.
 
 That makes at most two model calls. The judge sees temporary ids and returns
 scores. AICX prints the stored quote, time and speaker, so a model cannot
-invent any of them. A reply with unknown ids is rejected as a whole.
+invent any of them. An answer about an unknown id is never used.
 
 The endpoint, protocol, timeout and redaction are those of the existing decision
 stage. `systemone`, `responses` and `chat_completions` share one contract: named
-yes/no questions in, one probability per name out. The input budget is
-`max_candidates * max_doc_bytes`. When it cannot hold all candidates, the answer
-says how many were judged. Raise `timeout_secs` if a slow endpoint cannot score
-about 60 short questions in one request.
+yes/no questions in, one probability per name out. `systemone` fits best, since
+a chat model may answer only 0 or 1, which leaves nothing to calibrate. The
+input budget is `max_candidates * max_doc_bytes`. When it cannot hold all
+candidates, the answer says how many were judged. Raise `timeout_secs` if a slow
+endpoint cannot score about 60 short questions in one request.
 
 ## When the answer is "I do not know"
 
