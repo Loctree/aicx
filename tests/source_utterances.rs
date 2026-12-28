@@ -799,6 +799,88 @@ fn delivery_and_acoustic_certification_are_independent() {
 }
 
 // ---------------------------------------------------------------------------
+// Text queued while Claude is busy
+// ---------------------------------------------------------------------------
+
+const QUEUED: &str = "Please trim the synthetic wick";
+
+fn queue(operation: &str, seconds: i64) -> Value {
+    let mut row = json!({"type": "queue-operation", "operation": operation,
+                         "timestamp": stamp(seconds)});
+    // A dequeue names no text in recorded sessions.
+    if operation != "dequeue" {
+        row["content"] = json!(QUEUED);
+    }
+    row
+}
+
+/// How often a reader meets the queued text: in settled utterances, and in the
+/// published extract.
+fn queued_text_is_read(rows: &[Value]) -> (usize, usize) {
+    let world = World::new(PathBuf::from(std::env::var_os("AICX_HOME").unwrap()));
+    world.claude(ALPHA, rows);
+    world.scan();
+    world.index();
+    let settled = world.settle();
+    let utterances = settled
+        .human
+        .iter()
+        .filter(|utterance| utterance.text == QUEUED);
+    let published = chunks();
+    assert_eq!(published.len(), 1);
+    (
+        utterances.count(),
+        published[0].text.matches(QUEUED).count(),
+    )
+}
+
+/// EXPECTED RED until the Claude queue reader joins a queued text to its
+/// delivery. The assertion is the promise. Do not weaken it to pass.
+#[test]
+fn expected_red_a_queued_text_and_its_delivery_read_as_one_message() {
+    test_home::isolated_home!();
+    let read = queued_text_is_read(&[
+        queue("enqueue", 1),
+        queue("dequeue", 9),
+        user_row(QUEUED, 10),
+    ]);
+    assert_eq!(read, (1, 1), "EXPECTED RED: one submission, delivered once");
+}
+
+/// EXPECTED RED until the Claude queue reader joins a queued text to its
+/// delivery. Equal words must not merge the two submissions either.
+#[test]
+fn expected_red_two_delivered_submissions_of_one_text_read_as_two_messages() {
+    test_home::isolated_home!();
+    let read = queued_text_is_read(&[
+        queue("enqueue", 1),
+        queue("dequeue", 9),
+        user_row(QUEUED, 10),
+        queue("enqueue", 60),
+        queue("dequeue", 69),
+        user_row(QUEUED, 70),
+    ]);
+    assert_eq!(
+        read,
+        (2, 2),
+        "EXPECTED RED: two submissions, each delivered"
+    );
+}
+
+/// The other half of the same promise: withdrawing a text and submitting it
+/// again is two submissions.
+#[test]
+fn a_text_submitted_twice_reads_as_two_messages() {
+    test_home::isolated_home!();
+    let read = queued_text_is_read(&[
+        queue("enqueue", 1),
+        queue("remove", 30),
+        queue("enqueue", 60),
+    ]);
+    assert_eq!(read, (2, 2));
+}
+
+// ---------------------------------------------------------------------------
 // The whole-file reader and the batched one
 // ---------------------------------------------------------------------------
 
