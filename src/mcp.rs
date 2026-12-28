@@ -629,7 +629,7 @@ pub struct SearchParams {
     pub sort: Option<String>,
     /// Frame filters are currently refused: the search index stores conversation-level documents.
     pub frame_kind: Option<FrameKind>,
-    /// Optional canonical corpus kind filter: conversations, plans, reports, other
+    /// Optional corpus kind filter: conversations, plans, reports, other, or decision
     pub kind: Option<String>,
     /// Return an evidence packet re-ranked by answer/support signals.
     #[serde(default)]
@@ -1405,9 +1405,10 @@ impl AicxMcpServer {
             embedder_wants_semantic: (params.deep == Some(true))
                 || crate::search_engine::configured_embedder_wants_semantic(),
         };
-        let filter_build = build_mcp_semantic_filters(&params, score, chrono::Utc::now());
+        let mut filter_build = build_mcp_semantic_filters(&params, score, chrono::Utc::now());
         let frame_kind = params.frame_kind;
-        let kind_filter = match params.kind.as_deref() {
+        let distill_kind = matches!(params.kind.as_deref(), Some("decision" | "decisions"));
+        let kind_filter = match params.kind.as_deref().filter(|_| !distill_kind) {
             Some(kind) => match Kind::parse(kind) {
                 Some(kind) => Some(kind),
                 None => {
@@ -1415,11 +1416,11 @@ impl AicxMcpServer {
                         "ok": false,
                         "error": "invalid_kind_filter",
                         "kind": kind,
-                        "expected": ["conversations", "plans", "reports", "other"],
+                        "expected": ["conversations", "plans", "reports", "other", "decision"],
                     });
                     return Err(McpError::invalid_params(
                         format!(
-                            "invalid kind filter `{kind}`; expected conversations, plans, reports, or other"
+                            "invalid kind filter `{kind}`; expected conversations, plans, reports, other, or decision"
                         ),
                         Some(payload),
                     ));
@@ -1428,7 +1429,24 @@ impl AicxMcpServer {
             None => None,
         };
         let kind_filter_dir = kind_filter.map(|kind| kind.dir_name());
-        let query = params.query;
+        let query = if params.date.is_none() {
+            let (query, inline_date) = crate::search_engine::extract_date_from_query(&params.query);
+            if let Some(date) = inline_date {
+                let (lo, hi) = parse_date_filter_mcp(&date);
+                filter_build.post_filters.date_lo = lo;
+                filter_build.post_filters.date_hi = hi;
+                filter_build.post_filters.hours_cutoff = None;
+                if query.is_empty() {
+                    "*".to_owned()
+                } else {
+                    query
+                }
+            } else {
+                params.query
+            }
+        } else {
+            params.query
+        };
         let limit = params.limit.min(50);
         let strict_semantic = params.strict_semantic;
         let project_match = parse_project_match(params.project_match.as_deref())?;
@@ -1470,7 +1488,11 @@ impl AicxMcpServer {
             projects: project_scopes_owned.clone(),
             limit,
             frame: frame_kind,
-            kind: kind_filter_dir,
+            kind: if distill_kind {
+                Some("distill:decision")
+            } else {
+                kind_filter_dir
+            },
             filters: post_filters.clone(),
             embedder_cached_unavailable: post_filters.deep
                 && self
@@ -1482,8 +1504,11 @@ impl AicxMcpServer {
         let retrieval = tokio::task::spawn_blocking(move || first_request.retrieve(&first_query))
             .await
             .map_err(|_| McpError::internal_error("published search worker failed", None))?;
-        let attach = |info: &crate::retrieval_quality::SearchTelemetry, payload| {
-            info.attach(payload)
+        let attach = |info: &crate::retrieval_quality::SearchTelemetry,
+                      answer: Option<&crate::search_engine::Answerability>,
+                      payload| {
+            crate::search_engine::Answerability::attach(answer, payload)
+                .and_then(|payload| info.attach(payload))
                 .map_err(|_| McpError::internal_error("serialize retrieval quality", None))
         };
         let mut pass = match retrieval {
@@ -1496,8 +1521,11 @@ impl AicxMcpServer {
                 }
                 telemetry.skip("published index unavailable; serving the filesystem fallback");
                 let payload = render_mcp_fuzzy_fallback_payload(&fallback_request, &fallback)?;
+                let answer = request.decision_answer(&query, &Default::default());
                 return Ok(CallToolResult::success(vec![ContentBlock::text(attach(
-                    &telemetry, payload,
+                    &telemetry,
+                    answer.as_ref(),
+                    payload,
                 )?)]));
             }
         };
@@ -1505,11 +1533,12 @@ impl AicxMcpServer {
             self.mark_embedder_unavailable(Instant::now(), MCP_EMBEDDER_NEGATIVE_TTL);
         }
         telemetry.apply(&quality, &query, &request, &mut pass).await;
-        let (filtered, mut coverage) = tokio::task::spawn_blocking({
+        let (filtered, mut coverage, decision_source) = tokio::task::spawn_blocking({
             let coverage_home = aicx_home.clone();
             move || {
                 let coverage = pass.search_coverage(&coverage_home);
-                (pass.filtered, coverage)
+                let decision_source = pass.take_decision_source();
+                (pass.filtered, coverage, decision_source)
             }
         })
         .await
@@ -1533,8 +1562,16 @@ impl AicxMcpServer {
             })
         };
 
+        let select_answer = || {
+            let request = request.clone();
+            let query = query.clone();
+            tokio::task::spawn_blocking(move || request.decision_answer(&query, &decision_source))
+        };
         if params.evidence {
             let report = telemetry.evidence(&query, results, limit);
+            let answer = select_answer()
+                .await
+                .map_err(|_| McpError::internal_error("decision search worker failed", None))?;
             let source_paths_verified = crate::oracle::verify_paths(
                 crate::evidence::evidence_source_paths(&report).map(std::path::Path::to_path_buf),
             );
@@ -1581,6 +1618,7 @@ impl AicxMcpServer {
                 })?;
             return Ok(CallToolResult::success(vec![ContentBlock::text(attach(
                 &telemetry,
+                answer.as_ref(),
                 attach_coverage(&payload)?,
             )?)]));
         }
@@ -1597,6 +1635,9 @@ impl AicxMcpServer {
             limit,
         );
 
+        let answer = select_answer()
+            .await
+            .map_err(|_| McpError::internal_error("decision search worker failed", None))?;
         let source_paths_verified = crate::oracle::verify_paths(
             results
                 .iter()
@@ -1645,6 +1686,7 @@ impl AicxMcpServer {
 
         Ok(CallToolResult::success(vec![ContentBlock::text(attach(
             &telemetry,
+            answer.as_ref(),
             attach_coverage(&payload)?,
         )?)]))
     }

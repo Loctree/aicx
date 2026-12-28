@@ -299,6 +299,11 @@ impl SearchTelemetry {
             q.rerank.skip("serving published Tantivy results");
             &Setting::Disabled
         };
+        if scope.is_explicit_decision_question(query) {
+            q.decision
+                .skip("decision questions use source-backed answerability");
+            return;
+        }
         if !config.decision_requested && q.rerank.status != "applied" {
             q.decision.skip("reranking did not complete");
             return;
@@ -393,6 +398,7 @@ impl SearchTelemetry {
             (_, current) => current,
         };
         q.executed_query = refined_query;
+        next.retain_decision_generation_from(base);
         *base = next;
     }
 

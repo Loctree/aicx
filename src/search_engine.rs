@@ -41,6 +41,11 @@ use crate::source_index::{
 };
 use crate::timeline::FrameKind;
 
+mod decision_answers;
+mod query_dates;
+pub use decision_answers::{Answerability, DecisionSearchSource};
+pub use query_dates::extract_date_from_query;
+
 /// Search options that control rendering. Limits, sorting and retrieval
 /// filters select hits before this projection is applied.
 #[derive(Debug, Clone)]
@@ -569,6 +574,13 @@ enum FreshnessAdmission {
 /// [`FRESHNESS_PROBES_MAX_IN_FLIGHT`]. A panic releases that slot and the
 /// in-flight marker.
 fn bounded_generation_freshness(manifest: &aicx_retrieve::Manifest) -> FreshnessObservation {
+    observe_generation_freshness(manifest, true)
+}
+
+fn observe_generation_freshness(
+    manifest: &aicx_retrieve::Manifest,
+    use_cached: bool,
+) -> FreshnessObservation {
     if manifest.source_policy_fingerprint.is_none() {
         return ("unknown", "missing_policy_fingerprint");
     }
@@ -577,7 +589,7 @@ fn bounded_generation_freshness(manifest: &aicx_retrieve::Manifest) -> Freshness
     let ttl = freshness_cache_ttl();
     let admission = {
         let mut registry = lock_freshness_registry();
-        if let Some(observation) = registry.cached(&key, ttl) {
+        if use_cached && let Some(observation) = registry.cached(&key, ttl) {
             FreshnessAdmission::Done(observation)
         } else if let Some(flight) = registry.inflight.get(&key).cloned() {
             FreshnessAdmission::Join(flight)
@@ -3710,6 +3722,25 @@ pub struct PublishedHits {
 }
 
 impl PublishedHits {
+    /// Transfer the exact served generation to the final answer selection.
+    pub fn take_decision_source(&mut self) -> DecisionSearchSource {
+        DecisionSearchSource {
+            generation: self.coverage_generation.take(),
+            current: self
+                .filtered
+                .outcome
+                .retrieval_status
+                .as_ref()
+                .is_some_and(|status| status.corpus_freshness == "current"),
+        }
+    }
+
+    pub(crate) fn retain_decision_generation_from(&mut self, previous: &Self) {
+        if self.coverage_generation != previous.coverage_generation {
+            self.coverage_generation = None;
+        }
+    }
+
     pub fn search_coverage(&self, aicx_home: &Path) -> SearchCoverage {
         #[cfg(test)]
         {
