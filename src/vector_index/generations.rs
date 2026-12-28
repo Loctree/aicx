@@ -107,7 +107,8 @@ fn atomic_temporary(name: &str) -> bool {
     if !matches!(
         target,
         "..lease" | ".manifest.json" | ".source-coverage.v1.json" | ".dense.exact_mmap_v1.bin"
-    ) {
+    ) && target.strip_prefix('.') != Some(crate::decision_register::FILE)
+    {
         return false;
     }
     let mut fields = suffix.split('.');
@@ -156,6 +157,7 @@ fn inspect(dir: &Path, lexical: bool) -> Result<u64> {
                     | "manifest.json.tmp"
                     | "source-coverage.v1.json"
                     | "source-coverage.v1.md.tmp"
+                    | crate::decision_register::FILE
                     | ".lease"
                     | aicx_retrieve::MMAP_DENSE_PAYLOAD_FILE_NAME
             ) || name.strip_suffix(".tmp") == Some(aicx_retrieve::MMAP_DENSE_PAYLOAD_FILE_NAME)

@@ -20,7 +20,7 @@ use crate::utterance_classifier::{ClassificationBasis, UtteranceClass, adoption_
 use crate::visibility::VisibilityPolicy;
 
 pub(crate) const VERSION: &str = "decision-register.v1";
-const FILE: &str = "decision-register.v1.json";
+pub(crate) const FILE: &str = "decision-register.v1.json";
 const MAX_ENTRIES: usize = 20_000;
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_QUOTE_BYTES: usize = 2048;

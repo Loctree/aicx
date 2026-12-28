@@ -737,9 +737,7 @@ pub fn bus_session_frames(
         .iter()
         .filter_map(|message| {
             let (role, frame_kind) = if message.kind.is_human() {
-                if message_recipient(message, recipient).is_none() {
-                    return None;
-                }
+                message_recipient(message, recipient)?;
                 ("user", FrameKind::UserMsg)
             } else if message
                 .sender
