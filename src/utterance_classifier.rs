@@ -135,6 +135,79 @@ pub(crate) fn has_explicit_decision(folded: &str, code: &[(usize, usize)]) -> bo
         || contains_outside_code(folded, code, "[decision]")
 }
 
+/// A first-person adoption or explicit decision label. Match at the start of
+/// prose only, after the caller has ruled out reference and control lanes.
+/// Return the original body so subjects and citations retain their spelling.
+pub(crate) fn adoption_body(line: &str) -> Option<&str> {
+    let line = prose_without_voice_tags(line.trim());
+    if line.ends_with('?') {
+        return None;
+    }
+    const HEADS: &[&str] = &[
+        "decision:",
+        "[decision]",
+        "decyzja:",
+        "[decyzja]",
+        "we decided:",
+        "i decided:",
+        "we decided to ",
+        "i decided to ",
+        "we decided that ",
+        "i decided that ",
+        "we agreed to ",
+        "we agreed that ",
+        "i approved ",
+        "we approved ",
+        "we adopted ",
+        "from now on, ",
+        "from now on ",
+        "ustalilismy:",
+        "ustalam:",
+        "zdecydowalismy:",
+        "zdecydowalam:",
+        "zdecydowalem:",
+        "zdecydowalismy, ze ",
+        "zdecydowalam, ze ",
+        "zdecydowalem, ze ",
+        "ustalilismy, ze ",
+        "ustalamy, ze ",
+        "zdecydowalismy sie ",
+        "wybieramy ",
+        "przyjmujemy ",
+        "od teraz ",
+    ];
+    let folded = crate::sanitize::fold_diacritics(line);
+    let prefix = HEADS.iter().find(|prefix| folded.starts_with(**prefix))?;
+    let boundary = if line.is_ascii() {
+        prefix.len()
+    } else {
+        // The folded prefix can have a different byte length. Find its end
+        // in the original rather than slicing the evidence at a folded index.
+        let mut folded_len = 0;
+        let (index, ch) = line.char_indices().find(|&(_, ch)| {
+            let mut utf8 = [0; 4];
+            folded_len += crate::sanitize::fold_diacritics(ch.encode_utf8(&mut utf8)).len();
+            folded_len >= prefix.len()
+        })?;
+        index + ch.len_utf8()
+    };
+    let body = line[boundary..].trim();
+    let folded_body = folded[prefix.len()..].trim();
+    (!body.is_empty()
+        && !body.starts_with(['"', '\'', '“', '„', '>', '`'])
+        && ![
+            "proposal:",
+            "draft:",
+            "whether ",
+            "propozycja:",
+            "projekt:",
+            "czy ",
+        ]
+        .iter()
+        .any(|prefix| folded_body.starts_with(prefix)))
+    .then_some(body)
+}
+
 pub(crate) fn has_policy_phrase(folded: &str, code: &[(usize, usize)]) -> bool {
     crate::parser::intent_phrases::phrases()
         .folded()
@@ -250,6 +323,8 @@ pub fn classify_spans(text: &str, lane: SpeechLane) -> Vec<ClassifiedSpan> {
     let head = prose_without_voice_tags(text.trim());
     let envelope = if lane == SpeechLane::Control {
         Some(Basis::ControlLane)
+    } else if matches!(head_reference(head), Some(Basis::PasteMarker)) {
+        Some(Basis::PasteMarker)
     } else if head.starts_with("x9bus · ") || head.starts_with("Codescribe · ") {
         // The text itself cannot verify a delivery. Even a linked wake is a
         // reference to the separately replayed ledger event.
@@ -272,7 +347,7 @@ pub fn classify_spans(text: &str, lane: SpeechLane) -> Vec<ClassifiedSpan> {
     if let Some(basis) = envelope {
         return vec![ClassifiedSpan {
             range: 0..text.len(),
-            class: if basis == Basis::ForwardedEnvelope {
+            class: if matches!(basis, Basis::ForwardedEnvelope | Basis::PasteMarker) {
                 Class::Reference
             } else {
                 Class::Unknown
@@ -285,6 +360,7 @@ pub fn classify_spans(text: &str, lane: SpeechLane) -> Vec<ClassifiedSpan> {
     let mut comment_close = None;
     let mut command_close = None;
     let mut diff = false;
+    let mut pasted = false;
     let mut offset = 0;
     let lines: Vec<_> = text.lines().collect();
     let commit_block = commit_block_indices(&lines);
@@ -297,7 +373,9 @@ pub fn classify_spans(text: &str, lane: SpeechLane) -> Vec<ClassifiedSpan> {
                 .strip_suffix('\n')
                 .map_or(raw, |line| line.strip_suffix('\r').unwrap_or(line));
             let head = prose_without_voice_tags(line.trim());
-            let (class, basis) = if let Some(close) = command_close {
+            let (class, basis) = if pasted {
+                (Class::Reference, Basis::PasteMarker)
+            } else if let Some(close) = command_close {
                 command_close = (!head.contains(close)).then_some(close);
                 (Class::Reference, Basis::HarnessEnvelope)
             } else if let Some(close) = comment_close {
@@ -324,6 +402,7 @@ pub fn classify_spans(text: &str, lane: SpeechLane) -> Vec<ClassifiedSpan> {
             } else {
                 diff = false;
                 if let Some(basis) = head_reference(head) {
+                    pasted = basis == Basis::PasteMarker;
                     (Class::Reference, basis)
                 } else if commit_block.contains(&index) {
                     (Class::Reference, Basis::CommitList)
@@ -348,6 +427,9 @@ fn classify_prose(line: &str, lane: SpeechLane) -> (UtteranceClass, Classificati
 
     if lane == SpeechLane::Unknown {
         return (Class::Unknown, Basis::UnknownSpeaker);
+    }
+    if adoption_body(line).is_some() {
+        return (Class::DecisionCandidate, Basis::ExplicitDecision);
     }
     let is_human = lane == SpeechLane::Human;
     if let Some((entry_type, _)) = classify_prose_entry_type(line, is_human) {

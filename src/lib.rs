@@ -43,6 +43,8 @@ pub mod dashboard;
 #[cfg(feature = "app")]
 pub mod dashboard_server;
 #[cfg(feature = "app")]
+mod decision_register;
+#[cfg(feature = "app")]
 pub mod diagnostics;
 #[cfg(not(feature = "app"))]
 #[allow(dead_code)]

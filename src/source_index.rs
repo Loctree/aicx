@@ -79,10 +79,11 @@ const MAX_JSONL_RECORD_BYTES: usize = 2 * 1024 * 1024;
 ///
 /// v8: secret redaction entered the signal boundary. Extracts written by an
 /// earlier version may hold credentials verbatim, so none of them is reusable.
-pub(crate) const SIGNAL_FILTER_VERSION: &str = "signal-v10-native-chat-parity";
+pub(crate) const SIGNAL_FILTER_VERSION: &str = "signal-v11-native-queue-receipts";
 const LEGACY_REDACTED_FILTER_VERSION: &str = "signal-v9-secret-redaction";
+const LEGACY_NATIVE_FILTER_VERSION: &str = "signal-v10-native-chat-parity";
 
-pub(crate) const UTTERANCE_PROJECTION_VERSION: &str = "aicx.source_utterances.v1";
+pub(crate) const UTTERANCE_PROJECTION_VERSION: &str = "aicx.source_utterances.v2";
 pub(crate) const UTTERANCE_PROJECTION_METADATA: &str = "utterance_projection";
 
 const PARSE_STATE_SCHEMA: &str = "aicx.source_parse_state.v1";
@@ -1099,6 +1100,14 @@ pub(crate) fn conversation_scope_receipt_is_current(
     ConversationScopeValidator::default().is_current(entry, receipt)
 }
 
+pub(crate) fn decision_scope_is_current(
+    cwd: Option<&str>,
+    paths: &[String],
+    fingerprint: &str,
+) -> bool {
+    ScopeLayoutProbe::default().fingerprint(cwd, paths) == fingerprint
+}
+
 /// Memoized repository-layout identity for one index build.
 ///
 /// Scope verdicts read this host's filesystem — which `.git` ancestor a path
@@ -1343,6 +1352,7 @@ pub fn build_with_mode(
     let user_home = crate::os_user_home().unwrap_or_else(|| aicx_home.to_path_buf());
     let visibility = crate::visibility::VisibilityPolicy::load_at(aicx_home, &user_home)?;
     let repo_path_ignore_fingerprint = visibility.repo_matcher().fingerprint();
+    let store_ignore_fingerprint = visibility.store_matcher().fingerprint();
     let mut source_allow = crate::source_path::SourceAllowlist::for_operator(&user_home, aicx_home);
     // Digest includes LIVE size+mtime so appends without catalog rebuild still
     // move the generation fingerprint (source-change incremental).
@@ -1470,6 +1480,14 @@ pub fn build_with_mode(
         && !repairing
         && !links_changed
         && crate::vector_index::source_lexical_generation_matches(&source_fingerprint)?
+        && crate::vector_index::pin_current(&index_root)
+            .ok()
+            .is_some_and(|generation| {
+                crate::decision_register::DecisionRegister::load(&generation)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|register| register.visibility_matches(&visibility))
+            })
         && layout.ledger_is_current(&prior_state)
         && prior_state
             .sessions
@@ -2040,6 +2058,7 @@ pub fn build_with_mode(
         let live_visibility = crate::visibility::VisibilityPolicy::load_at(aicx_home, &user_home)?;
         anyhow::ensure!(
             live_visibility.repo_matcher().fingerprint() == repo_path_ignore_fingerprint
+                && live_visibility.store_matcher().fingerprint() == store_ignore_fingerprint
                 && sync_rules()? == initial_rules,
             "privacy policy changed before generation admission; CURRENT retained; retry index"
         );
@@ -2090,7 +2109,7 @@ pub fn build_with_mode(
             format!("deferred:{}", source_fingerprint)
         };
         let validate_admission =
-            |(_, generation): (&aicx_retrieve::Manifest, &Path)| -> Result<()> {
+            |(manifest, generation): (&aicx_retrieve::Manifest, &Path)| -> Result<()> {
                 // Also exposes this final boundary to progress consumers.
                 let phase = Phase::start(reporter.clone(), "index_admission", None);
                 let checked = (|| -> Result<()> {
@@ -2192,6 +2211,14 @@ pub fn build_with_mode(
                         aicx_home,
                         &generation.join(COVERAGE_RECEIPT),
                         &serde_json::to_vec(&receipt)?,
+                    )?;
+                    stage_decisions(
+                        (manifest, generation),
+                        (&selected, &source_snapshot),
+                        &chunks,
+                        &next_state,
+                        (&receipt, &pending, pending_count_known),
+                        (&source_allow, &visibility),
                     )?;
                     if cleanup.damaged_current || repairing || full_rescan {
                         crate::vector_index::generations::usable_generation(generation)
@@ -2329,6 +2356,97 @@ pub fn build_with_mode(
         manifest_path,
         skipped_by_agent,
     })
+}
+
+/// Bind decision coverage to the same admitted catalog and extracts as the
+/// lexical commit. A carried extract can browse while its replacement history
+/// remains incomplete.
+fn stage_decisions(
+    (manifest, generation): (&aicx_retrieve::Manifest, &Path),
+    (selected, observations): (
+        &[CatalogEntry],
+        &[(bool, crate::session_catalog::SourceFingerprint)],
+    ),
+    chunks: &[aicx_retrieve::ChunkRef],
+    state: &SourceParseState,
+    (coverage, pending, pending_known): (&SourceCoverageReceipt, &BTreeSet<String>, bool),
+    (allow, visibility): (
+        &crate::source_path::SourceAllowlist,
+        &crate::visibility::VisibilityPolicy,
+    ),
+) -> Result<()> {
+    use crate::decision_register::{DecisionDocument, DecisionRegister};
+
+    let by_id: HashMap<_, _> = chunks
+        .iter()
+        .map(|chunk| (chunk.id.as_str(), chunk))
+        .collect();
+    let mut pending_without_scope = pending.clone();
+    let mut gaps = Vec::new();
+    let mut documents = Vec::new();
+    for (catalog, (live, fingerprint)) in selected.iter().zip(observations) {
+        let project = catalog.project.as_deref();
+        let key = session_state_key(&catalog.agent, &catalog.session_id);
+        if pending.contains(&key) {
+            pending_without_scope.remove(&key);
+            gaps.push(project);
+            continue;
+        }
+        if !live || coverage.omitted.contains_key(&key) {
+            gaps.push(project);
+            continue;
+        }
+        if coverage
+            .details
+            .get(&key)
+            .is_some_and(|details| *details != CoverageDetails::default())
+        {
+            gaps.push(project);
+        }
+        let (Some(chunk), Some(record)) = (by_id.get(key.as_str()), state.sessions.get(&key))
+        else {
+            if !coverage.empty.contains(&key)
+                || state
+                    .sessions
+                    .get(&key)
+                    .is_some_and(|record| record.withheld)
+            {
+                gaps.push(project);
+            }
+            continue;
+        };
+        let Ok(resolved_source) = allow.resolve_file(&catalog.source_path) else {
+            gaps.push(project);
+            continue;
+        };
+        if visibility.is_session_hidden(catalog.cwd.as_deref(), Some(&catalog.source_path))
+            || visibility.is_source_path_hidden(&resolved_source)
+            || visibility.is_store_path_hidden(Path::new(&chunk.source_path))
+            || record
+                .scope_paths
+                .iter()
+                .any(|path| visibility.is_cwd_hidden(Some(path)))
+            || record
+                .scope
+                .as_ref()
+                .is_some_and(|scope| scope.hidden_scopes > 0)
+        {
+            gaps.push(project);
+            continue;
+        }
+        documents.push(DecisionDocument {
+            chunk,
+            catalog,
+            resolved_source,
+            fingerprint,
+            scope_paths: &record.scope_paths,
+            scope_environment: &record.scope_environment,
+        });
+    }
+    if !pending_known || !pending_without_scope.is_empty() {
+        gaps.push(None);
+    }
+    DecisionRegister::stage(manifest, generation, visibility, gaps, documents)
 }
 
 /// What indexing one freshly parsed session produced.
@@ -2601,6 +2719,10 @@ impl PartialEq for SearchCoverageGeneration {
 impl Eq for SearchCoverageGeneration {}
 
 impl SearchCoverageGeneration {
+    pub(crate) fn directory(&self) -> &Path {
+        &self.directory
+    }
+
     pub(crate) fn new(directory: &Path, manifest: &aicx_retrieve::Manifest) -> Option<Self> {
         // The pre-CURRENT layout stores its artifacts in a mutable root.
         // Only versioned publication directories bind coverage to retrieval.
@@ -5097,7 +5219,7 @@ fn load_parse_state(aicx_home: &Path, repo_path_ignore_fingerprint: &str) -> Sou
 fn redacted_parse_version(version: &str) -> bool {
     matches!(
         version,
-        SIGNAL_FILTER_VERSION | LEGACY_REDACTED_FILTER_VERSION
+        SIGNAL_FILTER_VERSION | LEGACY_NATIVE_FILTER_VERSION | LEGACY_REDACTED_FILTER_VERSION
     )
 }
 
@@ -5522,6 +5644,7 @@ fn fingerprint_snapshot(
     // pre-filter corpus after signal-body rules change.
     hasher.update(SIGNAL_FILTER_VERSION.as_bytes());
     hasher.update(UTTERANCE_PROJECTION_VERSION.as_bytes());
+    hasher.update(crate::decision_register::VERSION.as_bytes());
     hasher.update(semantic::PASSAGE_INPUT_VERSION.as_bytes());
     hasher.update([0]);
     // Privacy rules are part of corpus identity. A rule edit must invalidate

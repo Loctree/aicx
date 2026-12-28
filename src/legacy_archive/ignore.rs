@@ -23,6 +23,18 @@ pub struct StoreIgnoreMatcher {
 }
 
 impl StoreIgnoreMatcher {
+    #[cfg(feature = "app")]
+    pub(crate) fn fingerprint(&self) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(b"aicx.store_ignore.v1\0");
+        for rule in &self.rules {
+            hasher.update([u8::from(rule.negate)]);
+            hasher.update(rule.matcher.glob().glob().as_bytes());
+            hasher.update([0]);
+        }
+        hex::encode(hasher.finalize())
+    }
+
     pub(crate) fn empty_at(base: &Path) -> Self {
         Self {
             base: base.to_path_buf(),
