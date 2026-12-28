@@ -923,6 +923,59 @@ fn semantic_embeds_tail_after_8192_and_detects_cache_vector_mutation() {
     assert_eq!(repaired.dense_reused, report.dense_docs - 1);
 }
 
+/// Passages carry the address of their lexical parent. The receipt itself
+/// stays there, next to the only text its byte ranges fit.
+#[test]
+fn dense_passages_lead_to_the_one_utterance_receipt_of_their_parent() {
+    use aicx_retrieve::{DenseIndex, FilterSet, Manifest};
+    test_home::isolated_home!();
+    let _guard = SERIAL.lock().unwrap();
+    let (fixture, _server) = contract_fixture();
+    let root = &fixture.root;
+    catalog_members(root, &[1]);
+    let source = root.join("00000000-0000-4000-8000-000000000001.jsonl");
+    let mut rows = std::fs::read_to_string(&source).unwrap();
+    for n in 0..60 {
+        rows.push_str(&format!("{}\n", json!({"timestamp":"2026-10-01T10:10:00Z","type":"event_msg",
+        "payload":{"type":"user_message","message":format!("Synthetic note {n}. {}", "Żółty łubin. ".repeat(12))}})));
+    }
+    std::fs::write(source, rows).unwrap();
+    let report = aicx::source_index::build(root, &[], false, false, true).unwrap();
+    assert!(report.dense_docs > report.lexical_docs);
+
+    let hybrid = root.join("indexed/_all/hybrid");
+    let live = aicx::vector_index::resolve_hybrid_generation_dir(&hybrid);
+    let manifest = Manifest::read_from_path(&live.join("manifest.json")).unwrap();
+    let dense = manifest.open_dense_payload(&live).unwrap();
+    let passages = dense
+        .query(&[0.6, 0.8], report.dense_docs, &FilterSet::default())
+        .unwrap();
+    assert_eq!(passages.len(), report.dense_docs);
+    let parents = aicx::vector_index::current_lexical_chunks().unwrap();
+    for passage in passages {
+        let metadata = &passage.metadata;
+        assert!(
+            metadata.get("utterance_projection").is_none(),
+            "{} copies the receipt",
+            passage.chunk_id
+        );
+        let parent = parents
+            .iter()
+            .find(|parent| metadata["parent_chunk_id"] == parent.id.as_str())
+            .unwrap_or_else(|| panic!("{} has no lexical parent", passage.chunk_id));
+        let receipt = aicx::source_index::SourceUtteranceProjection::from_extract(
+            &parent.metadata,
+            &parent.text,
+        );
+        assert_eq!(
+            receipt.expect("the parent holds the receipt").views.len(),
+            62
+        );
+        let text = metadata["semantic_passage_lines"][0].as_str().unwrap();
+        assert!(parent.text.contains(text), "{}", passage.chunk_id);
+    }
+}
+
 #[test]
 fn privacy_change_refuses_old_evidence_then_publishes_only_visible_sessions() {
     test_home::isolated_home!();
