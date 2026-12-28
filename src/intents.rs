@@ -2591,10 +2591,10 @@ fn parse_extract_document(content: &str) -> Vec<TranscriptEntry> {
 
     let mut entries: Vec<TranscriptEntry> = Vec::new();
     let mut current: Option<TranscriptEntry> = None;
+    let mut fence = CodeFence::default();
     for line in content.lines() {
-        // The renderer escapes message lines shaped like these headings.
-        // Keep every message line for the shared classifier, including the
-        // fences that establish whether the contained words are references.
+        // The renderer escapes message lines shaped like these headings, so a
+        // heading always opens a turn, even after an unclosed fence.
         if let Some(heading) = line.strip_prefix("## ")
             && let Some((timestamp, role)) = heading.rsplit_once(ROLE_SEPARATOR)
             && matches!(role.trim(), "user" | "assistant")
@@ -2602,6 +2602,7 @@ fn parse_extract_document(content: &str) -> Vec<TranscriptEntry> {
             if let Some(entry) = current.take() {
                 entries.push(entry);
             }
+            fence = CodeFence::default();
             current = Some(TranscriptEntry {
                 timestamp: DateTime::parse_from_rfc3339(timestamp.trim())
                     .ok()
@@ -2614,7 +2615,14 @@ fn parse_extract_document(content: &str) -> Vec<TranscriptEntry> {
             continue;
         }
         if let Some(entry) = current.as_mut() {
-            entry.lines.push(line.to_string());
+            // A blank stands in for a fenced line, so the shared classifier
+            // still sees where one paragraph ended and the next began.
+            let fenced = fence.contains_line(line);
+            entry.lines.push(if fenced {
+                String::new()
+            } else {
+                line.to_string()
+            });
         }
     }
 

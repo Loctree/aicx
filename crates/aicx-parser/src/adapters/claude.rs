@@ -934,6 +934,14 @@ fn text_frame(
     if trimmed.is_empty() {
         return None;
     }
+    // A leading indent of four columns opens a code block. Dropping it would
+    // turn quoted code into the speaker's own prose.
+    let first_line = text.trim_start_matches(['\n', '\r']);
+    let content = if first_line.starts_with("    ") || first_line.starts_with('\t') {
+        first_line.trim_end()
+    } else {
+        trimmed
+    };
     let role = transport_role(role);
     let payload = match (role, inject_tag(trimmed)) {
         (TransportRole::User, Some(tag)) => TransportPayload::Inject {
@@ -942,7 +950,7 @@ fn text_frame(
         },
         _ => TransportPayload::Text {
             role,
-            content: trimmed.to_owned(),
+            content: content.to_owned(),
         },
     };
     Some(TransportFrame {

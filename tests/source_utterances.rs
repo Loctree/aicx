@@ -489,8 +489,6 @@ fn every_copy_of_a_take_shares_one_event_and_an_equal_take_has_its_own() {
 }
 
 /// The ledger row is the quotation. A corroborated wake cites it.
-///
-/// Fails today: a linked wake keeps the unsafe mark it got before linking.
 #[test]
 fn a_corroborated_wake_is_a_reference_to_its_event() {
     let world = World::new(test_home::isolated_home!());
@@ -834,23 +832,21 @@ fn queued_text_is_read(rows: &[Value]) -> (usize, usize) {
     )
 }
 
-/// EXPECTED RED until the Claude queue reader joins a queued text to its
-/// delivery. The assertion is the promise. Do not weaken it to pass.
+/// The Claude queue reader joins a queued text to its delivery.
 #[test]
-fn expected_red_a_queued_text_and_its_delivery_read_as_one_message() {
+fn a_queued_text_and_its_delivery_read_as_one_message() {
     test_home::isolated_home!();
     let read = queued_text_is_read(&[
         queue("enqueue", 1),
         queue("dequeue", 9),
         user_row(QUEUED, 10),
     ]);
-    assert_eq!(read, (1, 1), "EXPECTED RED: one submission, delivered once");
+    assert_eq!(read, (1, 1), "one submission, delivered once");
 }
 
-/// EXPECTED RED until the Claude queue reader joins a queued text to its
-/// delivery. Equal words must not merge the two submissions either.
+/// Joining a text to its delivery must not merge two submissions of equal words.
 #[test]
-fn expected_red_two_delivered_submissions_of_one_text_read_as_two_messages() {
+fn two_delivered_submissions_of_one_text_read_as_two_messages() {
     test_home::isolated_home!();
     let read = queued_text_is_read(&[
         queue("enqueue", 1),
@@ -860,11 +856,7 @@ fn expected_red_two_delivered_submissions_of_one_text_read_as_two_messages() {
         queue("dequeue", 69),
         user_row(QUEUED, 70),
     ]);
-    assert_eq!(
-        read,
-        (2, 2),
-        "EXPECTED RED: two submissions, each delivered"
-    );
+    assert_eq!(read, (2, 2), "two submissions, each delivered");
 }
 
 /// The other half of the same promise: withdrawing a text and submitting it
@@ -1229,7 +1221,7 @@ fn the_speaker_and_the_markup_decide_what_a_line_is() {
     );
 }
 
-/// Fails today: only fences and a few line prefixes mark code.
+/// Markdown marks code by indentation as well as by fences.
 #[test]
 fn an_indented_code_block_is_quoted_material() {
     let text = "Ben sent this config:\n\n    Decision: quoted words\n\ntask: answer Ben";
@@ -1364,8 +1356,7 @@ fn a_frame_whose_fence_line_was_dropped_is_left_unread() {
 
 const INDENTED: &str = "    Decision: indented words\n\nBen sent that.";
 
-/// Fails today: the Claude adapter trims the text before the index can see
-/// that it began with an indent. The Codex case below passes.
+/// The index must still see that the text began with an indent.
 #[test]
 fn a_claude_frame_that_lost_its_indent_is_left_unread() {
     let world = World::new(test_home::isolated_home!());
@@ -1382,26 +1373,44 @@ fn a_codex_frame_that_lost_its_indent_is_left_unread() {
     assert_eq!((class, basis), (Class::Unknown, Basis::ProjectionLoss));
 }
 
+const FENCED_TASK: &str = "task: water the synthetic lupin\n```\ntask: quoted from Ben\n```";
+
+fn suggested_samples(world: &World) -> Vec<String> {
+    aicx::onboarding::discover_phrase_suggestions(&world.store)
+        .matched_samples
+        .into_iter()
+        .map(|sample| sample.text)
+        .collect()
+}
+
 /// The setup screen suggests phrases from what Ada typed. The extract of a
 /// session keeps its pasted snippets, and those are not hers.
-///
-/// Fails today: the extract reader returns fenced lines to this caller.
 #[test]
 fn phrase_suggestions_from_extracts_skip_fenced_text() {
     let world = World::new(test_home::isolated_home!());
-    let message = "task: water the synthetic lupin\n```\ntask: quoted from Ben\n```";
-    world.claude(ALPHA, &[user_row(message, 1)]);
+    world.claude(ALPHA, &[user_row(FENCED_TASK, 1)]);
     world.scan();
     world.index();
     // Leave the extract as the only place to read the session from.
     fs::remove_dir_all(world.user.join(".claude")).unwrap();
-    let suggested = aicx::onboarding::discover_phrase_suggestions(&world.store);
-    let samples: Vec<_> = suggested
-        .matched_samples
-        .iter()
-        .map(|sample| sample.text.as_str())
-        .collect();
-    assert_eq!(samples, ["task: water the synthetic lupin"]);
+    assert_eq!(
+        suggested_samples(&world),
+        ["task: water the synthetic lupin"]
+    );
+}
+
+/// Before the first index the same screen reads the sessions themselves.
+#[test]
+fn phrase_suggestions_from_sessions_skip_fenced_text() {
+    let world = World::new(test_home::isolated_home!());
+    let stamp = Utc::now().to_rfc3339();
+    let mut row = user_row(FENCED_TASK, 1);
+    row["timestamp"] = json!(stamp);
+    world.claude(ALPHA, &[row]);
+    assert_eq!(
+        suggested_samples(&world),
+        ["task: water the synthetic lupin"]
+    );
 }
 
 /// A canary shaped like a credential. It opens nothing.

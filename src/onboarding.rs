@@ -2987,24 +2987,27 @@ fn is_boilerplate_utterance_line(line: &str) -> bool {
 
 /// The lines of a message that read as something a person typed.
 fn utterance_lines(message: &str) -> Vec<&str> {
-    use crate::utterance_classifier::head_reference;
+    use crate::utterance_classifier::{SpeechLane, UtteranceClass, classify_spans};
 
     if message.len() > UTTERANCE_MESSAGE_BYTE_CAP {
         return Vec::new();
     }
-    let lines: Vec<&str> = message
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-    if lines.len() > UTTERANCE_MESSAGE_LINE_CAP {
+    let lines = message.lines().filter(|line| !line.trim().is_empty());
+    if lines.count() > UTTERANCE_MESSAGE_LINE_CAP {
         return Vec::new();
     }
-    lines
+    classify_spans(message, SpeechLane::Human)
         .into_iter()
+        .filter(|span| {
+            !matches!(
+                span.class,
+                UtteranceClass::Reference | UtteranceClass::Unknown
+            )
+        })
+        .map(|span| message[span.range].trim())
         .filter(|line| {
-            line.chars().count() <= UTTERANCE_LINE_CHAR_CAP
-                && head_reference(line).is_none()
+            !line.is_empty()
+                && line.chars().count() <= UTTERANCE_LINE_CHAR_CAP
                 && !is_boilerplate_utterance_line(line)
         })
         .collect()

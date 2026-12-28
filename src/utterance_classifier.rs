@@ -284,6 +284,52 @@ impl CodeFence {
     }
 }
 
+/// Markdown's other code block: lines indented by four columns after a blank
+/// line. An indented paragraph under a list item continues that item instead.
+#[derive(Default)]
+struct IndentedBlock {
+    open: bool,
+    in_list: bool,
+    after_text: bool,
+}
+
+impl IndentedBlock {
+    fn contains_line(&mut self, line: &str) -> bool {
+        let head = line.trim_start();
+        if head.is_empty() {
+            self.after_text = false;
+            return false;
+        }
+        let deep = line.starts_with("    ") || line.starts_with('\t');
+        self.open = deep && !self.in_list && (self.open || !self.after_text);
+        if !deep {
+            self.in_list = is_list_item(head);
+        }
+        self.after_text = true;
+        self.open
+    }
+}
+
+fn is_list_item(head: &str) -> bool {
+    head.strip_prefix(['-', '*', '+', '•'])
+        .is_some_and(|rest| rest.starts_with([' ', '\t']))
+        || head
+            .trim_start_matches(|ch: char| ch.is_ascii_digit())
+            .strip_prefix(['.', ')'])
+            .is_some_and(|rest| rest.len() < head.len() - 1 && rest.starts_with(' '))
+}
+
+/// `[Pasted text #1 +40 lines]` usually stands in for text that is absent.
+/// When at least that many lines follow, the paste was expanded in place.
+fn inline_paste_lines(marker: &str, following: usize) -> usize {
+    marker
+        .split_once(" +")
+        .and_then(|(_, rest)| rest.split_once(" lines]"))
+        .and_then(|(count, _)| count.parse().ok())
+        .filter(|&count| count <= following)
+        .unwrap_or(0)
+}
+
 fn is_code_markup(line: &str) -> bool {
     ["//", "*/", "+++ ", "--- "]
         .iter()
@@ -323,8 +369,6 @@ pub fn classify_spans(text: &str, lane: SpeechLane) -> Vec<ClassifiedSpan> {
     let head = prose_without_voice_tags(text.trim());
     let envelope = if lane == SpeechLane::Control {
         Some(Basis::ControlLane)
-    } else if matches!(head_reference(head), Some(Basis::PasteMarker)) {
-        Some(Basis::PasteMarker)
     } else if head.starts_with("x9bus · ") || head.starts_with("Codescribe · ") {
         // The text itself cannot verify a delivery. Even a linked wake is a
         // reference to the separately replayed ledger event.
@@ -347,7 +391,7 @@ pub fn classify_spans(text: &str, lane: SpeechLane) -> Vec<ClassifiedSpan> {
     if let Some(basis) = envelope {
         return vec![ClassifiedSpan {
             range: 0..text.len(),
-            class: if matches!(basis, Basis::ForwardedEnvelope | Basis::PasteMarker) {
+            class: if basis == Basis::ForwardedEnvelope {
                 Class::Reference
             } else {
                 Class::Unknown
@@ -360,7 +404,8 @@ pub fn classify_spans(text: &str, lane: SpeechLane) -> Vec<ClassifiedSpan> {
     let mut comment_close = None;
     let mut command_close = None;
     let mut diff = false;
-    let mut pasted = false;
+    let mut pasted = 0usize;
+    let mut block = IndentedBlock::default();
     let mut offset = 0;
     let lines: Vec<_> = text.lines().collect();
     let commit_block = commit_block_indices(&lines);
@@ -373,7 +418,9 @@ pub fn classify_spans(text: &str, lane: SpeechLane) -> Vec<ClassifiedSpan> {
                 .strip_suffix('\n')
                 .map_or(raw, |line| line.strip_suffix('\r').unwrap_or(line));
             let head = prose_without_voice_tags(line.trim());
-            let (class, basis) = if pasted {
+            let indented = block.contains_line(line);
+            let (class, basis) = if pasted > 0 {
+                pasted -= 1;
                 (Class::Reference, Basis::PasteMarker)
             } else if let Some(close) = command_close {
                 command_close = (!head.contains(close)).then_some(close);
@@ -402,8 +449,12 @@ pub fn classify_spans(text: &str, lane: SpeechLane) -> Vec<ClassifiedSpan> {
             } else {
                 diff = false;
                 if let Some(basis) = head_reference(head) {
-                    pasted = basis == Basis::PasteMarker;
+                    if basis == Basis::PasteMarker {
+                        pasted = inline_paste_lines(head, lines.len() - index - 1);
+                    }
                     (Class::Reference, basis)
+                } else if indented {
+                    (Class::Reference, Basis::CodeMarkup)
                 } else if commit_block.contains(&index) {
                     (Class::Reference, Basis::CommitList)
                 } else if is_code_markup(head) {

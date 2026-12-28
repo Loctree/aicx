@@ -99,6 +99,11 @@ impl BusDeliveryLookup {
             } else {
                 UtteranceScopeBasis::Unknown
             };
+        // An unlinked wake is unsafe only because its author was unknown. The
+        // ledger matched its exact words, so that doubt ends with the link.
+        let classification_safe = linked.classification_safe
+            && (current.classification_safe
+                || current.author_basis == AuthorBasis::UnverifiedDelivery);
         **current = UtteranceProvenance {
             source_span: current.source_span,
             source_block: current.source_block,
@@ -107,7 +112,7 @@ impl BusDeliveryLookup {
             delivery_time: current.delivery_time.or(current.event_time),
             native_delivery: current.native_delivery.clone(),
             scope_basis,
-            classification_safe: current.classification_safe && linked.classification_safe,
+            classification_safe,
             ..linked
         };
     }
