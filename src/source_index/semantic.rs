@@ -288,6 +288,10 @@ impl SemanticPassage<'_> {
         let mut metadata = serde_json::Map::new();
         if let Some(parent) = self.parent.metadata.as_object() {
             for (key, value) in parent {
+                if key == super::UTTERANCE_PROJECTION_METADATA {
+                    // This receipt uses the lexical parent's extract offsets.
+                    continue;
+                }
                 let value = if key == "preview_lines" {
                     let lines: Vec<String> = value
                         .as_array()
