@@ -100,6 +100,14 @@ to its evidence. An empty or failed refinement leaves the original hits in
 the response. Optional stage failures appear alongside the results, and the
 published index supplies the oracle's coverage and freshness evidence.
 
+Questions take another path through the same endpoint. `utterance_register`
+publishes the operator's utterances and their vectors with each generation.
+`search_engine::utterance_search` ranks them by words and meaning, and
+`retrieval_quality::answer` puts yes/no questions about them to the judge. The
+judge returns one probability per question. Code derives the verdict from the
+thresholds and prints the stored quote. CLI and MCP share this path. See
+[decision search](DECISION_SEARCH.md).
+
 ## Source security
 
 Source candidates are resolved against approved roots:

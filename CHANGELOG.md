@@ -8,17 +8,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- Ordinary CLI and MCP search can answer decision questions with the original
-  quote, source, speaker attribution and replacement history. When the evidence
-  is insufficient, search explains why before showing context. Run `aicx index`
-  or `aicx index --semantic` to publish the decision register. See [decision
-  search](docs/DECISION_SEARCH.md) for indexing cost and calibration.
+- Ordinary CLI and MCP search answer questions about decisions with the exact
+  sentence the operator said or typed, in Polish or English and without any
+  special wording. The answer names time and source and tells whether something
+  later replaced it, or says why it does not know. The model in
+  `[retrieval.decision]` judges the quotes. Run `aicx index` or
+  `aicx index --semantic` to publish the utterances. See [decision
+  search](docs/DECISION_SEARCH.md).
+- `aicx index` reports how many operator utterances it holds and how many
+  vectors they need.
 
 ### Fixed
 
 - Claude conversations display a queued message and its matched delivery once,
   retaining both source locations. Separate submissions with the same text
   remain separate messages.
+- Indented code, delivered bus copies and pasted text no longer count as the
+  operator's own words. Prose typed after a paste marker does.
+- Phrase suggestions in the setup screen skip fenced and quoted text.
 
 ## [0.17.7] - 2026-12-24
 

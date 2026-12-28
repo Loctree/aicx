@@ -17,6 +17,6 @@ remain open even when a later message mentions it.
 
 See [signal categories](INTENTS_CORE_ONTOLOGY.md) for examples.
 
-For decisions with original source citations and replacement history, use an
-ordinary search question such as `aicx search 'What did we decide about snapshot retention?'`.
+For an exact quote with its source and any later replacement, use an ordinary
+search question such as `aicx search 'What did we decide about snapshot retention?'`.
 See [decision search](DECISION_SEARCH.md).

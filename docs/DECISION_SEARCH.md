@@ -1,87 +1,127 @@
 # Search for a decision
 
-Ask a decision question in ordinary search. Exact project scopes help when
-several projects use the same terminology.
+Ask in your own words, in Polish or English. Ordinary search answers questions
+from what the operator said or typed.
 
 ```sh
-aicx search -p example/orchard 'What did we decide about snapshot retention?'
-aicx search -p example/orchard 'What was the previous snapshot retention decision?'
-aicx search -p example/orchard 'Co ustaliliśmy w sprawie limitu kompresji?'
+aicx search 'What did we decide about snapshot retention?'
+aicx search -p example/orchard 'Na czym stanęło z limitem kompresji?'
 ```
 
-A verified answer starts with the source quote and reports the decision state,
-time, project, provider, session and source location. If the decision was
-replaced, the answer includes the newer decision and its source. A source may
-establish operator speech while leaving the operator's name unknown. Naming a
-person requires verified identity evidence.
+An answer starts with the exact sentence from the source, followed by the
+speaker, time, medium, project, session and source line. It says whether a later
+utterance replaced it. When nothing settles the question, the answer is **I do
+not know** with the cause. Search context follows below it as before.
 
-When the source or lifecycle cannot be verified, the first line is
-**I do not know** with an explanation. Ordinary search excerpts can still
-appear as context. Agent summaries, pasted quotations, instructions and policy
-files are context for interpreting a decision. A short topic query can surface
-a decision when its wording matches the source quote closely enough. The lookup
-uses normalized topic words and common inflections. Paraphrases with no shared
-terms can require a narrower query or wording closer to the source.
+A query is treated as a question when it ends with a question mark, opens with a
+question word, or mentions a decision. `--kind decision` in the CLI and
+`kind: "decision"` in MCP always ask. Other queries, such as `snapshot
+retention`, browse sessions and return no answer.
+
+## What can be quoted
+
+Every utterance of the human operator with a source receipt can be quoted,
+whether typed or spoken, in a session or on the transcript bus. The wording
+does not matter, so nobody has to phrase a decision in a special way.
+
+These are left out:
+
+- quoted and pasted text, code, diffs and launcher briefs
+- everything an assistant or a tool wrote, including its summaries
+- the prompts of subagent sessions, because an agent wrote them
+- messages that lost their quote boundaries while they were read
+
+A reply such as "D2 -> yes" is stored with a short excerpt of the text directly
+before it. The judge reads the excerpt, and the output shows it as "not part of
+the quote". Copies of one event, such as a bus message and its delivery into a
+session, count once.
+
+An unknown project is shown as unknown. It lowers the rank of the utterance for
+a question scoped with `-p` and does not hide it. Speaker names are printed
+only when a source verifies them.
+
+## How an answer is reached
+
+1. Search picks up to 30 utterances by words and, when the index has vectors, by
+   meaning.
+2. The model configured in `[retrieval.decision]` scores each one: does it
+   settle the question, and does the speaker commit to it.
+3. A second search looks for later utterances on the subject of the best
+   quotes. It ignores date and agent filters, because a decision can be reversed
+   later in another tool.
+4. The judge scores whether each later utterance replaces an earlier one. AICX
+   accepts a replacement only from a strictly later utterance.
+
+That makes at most two model calls. The judge sees temporary ids and returns
+scores. AICX prints the stored quote, time and speaker, so a model cannot
+invent any of them. A reply with unknown ids is rejected as a whole.
+
+The endpoint, protocol, timeout and redaction are those of the existing decision
+stage. `systemone`, `responses` and `chat_completions` share one contract: named
+yes/no questions in, one probability per name out. The input budget is
+`max_candidates * max_doc_bytes`. When it cannot hold all candidates, the answer
+says how many were judged. Raise `timeout_secs` if a slow endpoint cannot score
+about 60 short questions in one request.
+
+## When the answer is "I do not know"
+
+| `cause` | Meaning |
+| --- | --- |
+| `nothing_found` | No utterance matches, or none of the nearest ones is about it. |
+| `found_not_settled` | People talked about it. The closest utterances are shown. |
+| `judge_unavailable` | No judge is configured or it failed. The closest utterances are shown as "said, not judged". |
+| `hidden_by_policy` | `.aicxignore` hides the sources of the requested project. |
+| `thresholds_invalid` | `decision-gate.json` cannot be used. |
+| `register_unavailable` | The index has no operator utterances yet. Run `aicx index`. |
+| `outside_filters` | `--kind` or `--frame-kind` excludes what the operator said. |
+
+Gaps never cancel an answer. Unread sessions, an index behind the live sources,
+a changed or missing source file and a search without vectors appear as notes.
+"In force" always means as far as the searched sources show.
+
+## JSON output
 
 `aicx search --json` and MCP `aicx_search` return the same `answerability`
-object for equivalent requests. It includes a status, reason, display message,
-calibration ID and, when supported, the exact citation chain in `evidence_refs`.
-The ordinary `items` array carries search context. `--kind decision` in the CLI
-and `kind: "decision"` in MCP opt into decision lookup explicitly. This also
-filters context to conversation cards tagged with decision candidates.
+object. `answers` holds the quotes with `state` (`in_force`, `replaced` or
+`currentness_not_checked`). `said` holds utterances that are not claimed to be
+decisions. `searched`, `caveats` and `timings_ms` describe the search.
 
-## Record a decision clearly
+`judgement` keeps the raw probabilities of every candidate and every
+replacement. A probability that a JSON judge left out is `null` and counts as
+zero.
 
-State a durable decision in the operator lane of a session with an established
-project scope. The structured form makes the subject stable when a decision changes.
+## Set the thresholds
 
-```text
-Decision: snapshot retention = keep snapshots for 7 days
-Decision: snapshot retention = keep snapshots for 30 days; replaces previous decision
-Decyzja: limit kompresji = ustawiamy limit na osiem gigabajtów
-```
-
-Examples assume the lines are original operator messages. A later declaration
-can name an exact `decision:…` identifier from a citation or use
-`; replaces "snapshot retention"` for a unique active subject in the same scope.
-The Polish form accepts `; zastępuje poprzednią decyzję`. Replacement needs a
-strictly later source time and authority to replace the earlier decision. For
-unnamed native operator speech, the source must establish the same session
-for both decisions. Multiple plausible targets, competing declarations, unknown
-scope and unresolved replacement links withhold currentness. Bus recipient routing
-alone cannot establish project authority.
-
-## Upgrade and indexing cost
-
-Older indexes remain usable for browsing. Decision questions report that the
-index cannot verify decisions until a source index build publishes the register.
-Run `aicx index` for lexical search or `aicx index --semantic` to retain hybrid
-search. The first run rereads accessible source sessions to recover receipts
-that old Markdown extracts do not contain. Its cost scales with source bytes
-and sessions, and includes a new Tantivy generation plus the register. The
-semantic build can reuse cached vectors for identical passage inputs and the
-same model and input contract. Changed passages, including some affected by
-queue deduplication, must be embedded again. Missing originals and incomplete
-history can still limit verified answers after a rebuild.
-
-## Calibrate the gate locally
-
-Place a `decision-gate.json` file in `AICX_HOME` to override the built-in profile.
-Both transports read the same file. A profile change applies on the next search
-without reindexing. Keep the ID of the calibrated profile with evaluation results.
+Place `decision-gate.json` in `AICX_HOME`. It applies from the next search,
+without a new index.
 
 ```json
 {
   "calibration_id": "example-holdout-v1",
-  "min_matched_anchors": 1,
-  "min_anchor_coverage": 0.6666666666666666,
-  "min_score_gap": 0.2
+  "min_settles": 0.6,
+  "min_decision": 0.6,
+  "min_instruction": 0.5,
+  "min_replaces": 0.6,
+  "min_related": 0.2
 }
 ```
 
-The values above are the built-in thresholds, which have not been calibrated on
-private questions. Coverage is the share of query topic anchors supported by the
-quote. The score gap is the minimum separation from a competing decision outside
-the replacement chain. Both are fractions greater than zero and at most one.
-A profile can tune matching while source, visibility, scope and lifecycle checks
-remain required. An invalid profile makes explicit decision queries abstain.
+These are the built-in values. They have not been calibrated against a real
+judge. All fields are required and lie above 0 and at most 1. Profiles written for
+the earlier word-matching gate are invalid.
+
+## Indexing cost
+
+Run `aicx index` once to publish the utterances, or `aicx index --semantic` to
+add their vectors. Without vectors, only words are compared, and a paraphrase or
+a question in another language can miss its answer.
+
+`aicx index` prints the cost before any vector is computed:
+
+```text
+utterances: said=57 vectors_needed=57 reused=0 embedded=0
+```
+
+Equal texts share one vector. Vectors are cached by content, so later builds
+embed only new texts. Each published index keeps at most 200,000 utterances. The
+oldest ones beyond that are left out and counted in a note.

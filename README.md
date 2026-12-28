@@ -77,9 +77,10 @@ aicx search -p example/orchard 'harvest report'
 ```
 
 For a question such as `aicx search 'What did we decide about snapshot retention?'`,
-search can return the original decision, whether it is still in force, and its
-source. When it cannot verify the answer, it says **I do not know** and can still
-show matching context. See [decision search](docs/DECISION_SEARCH.md).
+search quotes what the operator said, tells whether something later replaced it,
+and names the source. When nothing settles the question, it says **I do not
+know** and why. A configured model judges the quotes. Without one, search shows
+them as said, not judged. See [decision search](docs/DECISION_SEARCH.md).
 
 To index a different source layout, use an absolute directory containing the
 provider folders, such as `.codex/sessions`, `.codex/archived_sessions`, and
