@@ -925,6 +925,7 @@ fn message_provenance(
         source_part: 0,
         provider_event_id: None,
         delivery_time: source.delivery_at,
+        native_delivery: None,
         acoustically_certified,
         classification_safe: true,
     }

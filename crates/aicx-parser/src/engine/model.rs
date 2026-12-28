@@ -695,6 +695,10 @@ pub struct SessionModel {
     /// They are annotations, separate from the canonical content fingerprint.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub provider_event_ids: std::collections::BTreeMap<u64, String>,
+    /// Delivery timestamps keyed by the physical user row. The matched
+    /// turn keeps the enqueue time and references both physical units.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub queue_delivery_times: std::collections::BTreeMap<u64, String>,
     pub provenance: Provenance,
     pub segments: Vec<Segment>,
     pub skill_invocations: Vec<SkillInvocation>,
@@ -745,6 +749,7 @@ impl SessionModel {
             snapshot,
             context_epochs: Vec::new(),
             provider_event_ids: Default::default(),
+            queue_delivery_times: Default::default(),
             provenance,
             segments: Vec::new(),
             skill_invocations: Vec::new(),

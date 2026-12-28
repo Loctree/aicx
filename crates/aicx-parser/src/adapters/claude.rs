@@ -59,10 +59,16 @@ use crate::engine::{
     WarningKind, evidence_event_id_from_hash, ordinal_locator, sha256_hex,
 };
 use crate::skill_collapse::detect_skill_marker;
-use serde_json::Value;
-use std::collections::BTreeMap;
+use chrono::{DateTime, FixedOffset, TimeDelta};
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, VecDeque};
 
-pub const CLAUDE_ADAPTER_VERSION: &str = "claude-adapter-v4";
+pub const CLAUDE_ADAPTER_VERSION: &str = "claude-adapter-v5";
+
+/// A bounded physical delivery window, also respected by the source reader
+/// when cutting large Claude sessions into parser batches.
+pub const QUEUE_WINDOW_ROWS: u64 = 64;
+const QUEUE_DELIVERY_GAP: TimeDelta = TimeDelta::seconds(30);
 
 /// Inject tag for the `isCompactSummary` row (see `emit_compaction_summary`).
 const COMPACTION_SUMMARY_TAG: &str = "compact_summary";
@@ -152,6 +158,7 @@ struct Analysis {
     warnings: Vec<CoverageWarning>,
     turns: Vec<Turn>,
     provider_event_ids: BTreeMap<u64, String>,
+    queue_delivery_times: BTreeMap<u64, String>,
     tool_events: Vec<ToolEvent>,
     usage_events: Vec<UsageEvent>,
     skill_invocations: Vec<SkillInvocation>,
@@ -198,6 +205,16 @@ struct Ctx<'a> {
     /// `tool_use` id -> turn of a command-bearing call still waiting for its
     /// `tool_result`. The two halves are separate rows; see `pair_shell_result`.
     shell_calls: BTreeMap<String, u64>,
+    queue: VecDeque<QueuedTurn>,
+    queue_session: Option<String>,
+    queue_agent: Option<String>,
+}
+
+struct QueuedTurn {
+    turn_idx: u64,
+    ordinal: u64,
+    submitted_at: DateTime<FixedOffset>,
+    drained_at: Option<DateTime<FixedOffset>>,
 }
 
 fn analyze(source: &SourceHandle, read: &SourceRead) -> Result<Analysis, AdapterError> {
@@ -223,6 +240,9 @@ fn analyze(source: &SourceHandle, read: &SourceRead) -> Result<Analysis, Adapter
         next_logical_ordinal: read.units.len() as u64 + 1,
         tool_names: BTreeMap::new(),
         shell_calls: BTreeMap::new(),
+        queue: VecDeque::new(),
+        queue_session: None,
+        queue_agent: None,
     };
     let mut analysis = Analysis {
         classified: Vec::new(),
@@ -231,6 +251,7 @@ fn analyze(source: &SourceHandle, read: &SourceRead) -> Result<Analysis, Adapter
         warnings: Vec::new(),
         turns: Vec::new(),
         provider_event_ids: BTreeMap::new(),
+        queue_delivery_times: BTreeMap::new(),
         tool_events: Vec::new(),
         usage_events: Vec::new(),
         skill_invocations: Vec::new(),
@@ -276,7 +297,15 @@ fn walk_physical_unit(
     analysis: &mut Analysis,
     logical: &mut Vec<ClassifiedUnit>,
 ) -> Result<(), AdapterError> {
+    while ctx
+        .queue
+        .front()
+        .is_some_and(|entry| raw.physical_ordinal - entry.ordinal > QUEUE_WINDOW_ROWS)
+    {
+        ctx.queue.pop_front();
+    }
     if raw.boundary == UnitBoundary::Oversized {
+        ctx.queue.clear();
         // The bounded bytes are a prefix; content is lost for parsing.
         analysis.visible_event_lost = true;
         warn(analysis, WarningKind::OversizedUnit, raw.coverage_ordinal);
@@ -313,6 +342,7 @@ fn walk_physical_unit(
                 analysis,
             );
         }
+        ctx.queue.clear();
         // Malformed JSON is concrete visible loss; at an unterminated tail it
         // is the truncated-write signature.
         if unterminated {
@@ -341,6 +371,7 @@ fn walk_physical_unit(
     }
 
     let Some(object) = value.as_object() else {
+        ctx.queue.clear();
         analysis.unsupported_visible_event = true;
         warn(
             analysis,
@@ -360,15 +391,23 @@ fn walk_physical_unit(
     if let Some(session_id) =
         string_field(object, "sessionId").or_else(|| string_field(object, "session_id"))
     {
+        if ctx.queue_session.as_deref() != Some(session_id) {
+            ctx.queue.clear();
+            ctx.queue_session = Some(session_id.to_owned());
+        }
         analysis.session_id_seen = true;
         if analysis.row_session_id.is_none() {
             analysis.row_session_id = Some(session_id.to_owned());
         }
     }
-    if analysis.row_agent_id.is_none()
-        && let Some(agent_id) = string_field(object, "agentId")
-    {
-        analysis.row_agent_id = Some(agent_id.to_owned());
+    if let Some(agent_id) = string_field(object, "agentId") {
+        if ctx.queue_agent.as_deref() != Some(agent_id) {
+            ctx.queue.clear();
+            ctx.queue_agent = Some(agent_id.to_owned());
+        }
+        analysis
+            .row_agent_id
+            .get_or_insert_with(|| agent_id.to_owned());
     }
     if analysis.cli_version == Known::unknown()
         && let Some(version) = string_field(object, "version")
@@ -404,22 +443,49 @@ fn walk_physical_unit(
     match top_type {
         "user" | "assistant" => {
             consume_physical(raw, top_type, ctx, analysis)?;
+            let segment_count = analysis.segments.len();
             maybe_split_segment(object, analysis);
+            if segment_count != analysis.segments.len()
+                || object.get("isCompactSummary").and_then(Value::as_bool) == Some(true)
+                || (object.get("isSidechain").and_then(Value::as_bool) == Some(true)
+                    && ctx.queue_agent.is_none())
+            {
+                ctx.queue.clear();
+            } else if top_type == "user"
+                && !ctx.queue.is_empty()
+                && join_queue_delivery(raw, object, &timestamp, ctx, analysis)?
+            {
+                return Ok(());
+            }
+            let first_turn = analysis.turns.len();
             walk_conversational_row(raw, object, top_type, &timestamp, ctx, analysis, logical)?;
+            if top_type == "user"
+                && analysis.turns[first_turn..]
+                    .iter()
+                    .any(is_direct_human_turn)
+            {
+                // A new human turn closes the old delivery window. Tool
+                // results and harness injections do not open human turns.
+                ctx.queue.clear();
+            }
         }
         "system" => {
             // Consumed as session context metadata, never a chat turn.
             consume_physical(raw, "system", ctx, analysis)?;
             backfill_segment(object, analysis);
+            if string_field(object, "subtype") == Some("compact_boundary") {
+                ctx.queue.clear();
+            }
         }
         kind if METADATA_TYPES.contains(&kind) => {
             consume_physical(raw, "metadata_record", ctx, analysis)?;
             backfill_segment(object, analysis);
             if kind == QUEUE_OPERATION_TYPE {
-                emit_queued_user_turn(raw, object, &timestamp, ctx, analysis)?;
+                walk_queue_operation(raw, object, &timestamp, ctx, analysis)?;
             }
         }
         _ => {
+            ctx.queue.clear();
             analysis.unsupported_visible_event = true;
             warn(
                 analysis,
@@ -981,35 +1047,55 @@ fn emit_compaction_summary(
     emit_frame(&frame, refs, analysis);
 }
 
-/// Hand the operator text carried by a `queue-operation` enqueue to the
-/// frame classifier as a `queue_operation` frame.
+/// Project the enqueue immediately. Drain records narrow the scope for a
+/// later user row; they are neither independent speech nor cancellations.
 ///
 /// The record itself stays consumed as `metadata_record` (frozen taxonomy);
 /// this only recovers its body. A message submitted while a turn is running
 /// lives in the JSONL nowhere else — the harness writes a `type:"user"` row
 /// only for what it delivers between turns — so without this frame the
 /// literal operator input is lost for every downstream consumer.
-///
-/// Fixture `human_shape_faf2151e` (26 enqueue / 6 dequeue / 20 remove):
-/// `dequeue` carries no text and follows its enqueue by milliseconds
-/// (immediate delivery on an idle harness); `remove` repeats the text and
-/// arrives in batches sharing one timestamp seconds later (batch delivery at
-/// turn end). Both are consumption bookkeeping over text already enqueued —
-/// neither is a cancellation, neither is a new utterance. Only `enqueue`
-/// becomes a frame; the frame classifier seals it with the enqueue timestamp.
-fn emit_queued_user_turn(
+fn walk_queue_operation(
     raw: &RawUnit,
-    object: &serde_json::Map<String, Value>,
+    object: &Map<String, Value>,
     timestamp: &Known<String>,
-    ctx: &Ctx<'_>,
+    ctx: &mut Ctx<'_>,
     analysis: &mut Analysis,
 ) -> Result<(), AdapterError> {
-    if string_field(object, "operation") != Some(QUEUE_ENQUEUE_OPERATION) {
+    let operation = string_field(object, "operation");
+    // `.content` is the current shape; `.prompt` is the older field name.
+    let text = string_field(object, "content").or_else(|| string_field(object, "prompt"));
+    if operation != Some(QUEUE_ENQUEUE_OPERATION) {
+        let Some(drained_at) = queue_timestamp(timestamp) else {
+            return Ok(());
+        };
+        match operation {
+            Some("dequeue" | "remove") => {
+                if let Some(entry) = ctx.queue.iter_mut().find(|entry| {
+                    entry.drained_at.is_none()
+                        && entry.submitted_at <= drained_at
+                        && match text {
+                            Some(text) => {
+                                analysis.turns[entry.turn_idx as usize].text == text.trim()
+                            }
+                            None => operation == Some("dequeue"),
+                        }
+                }) {
+                    entry.drained_at = Some(drained_at);
+                }
+            }
+            Some("popAll") => {
+                for entry in &mut ctx.queue {
+                    if entry.submitted_at <= drained_at {
+                        entry.drained_at.get_or_insert(drained_at);
+                    }
+                }
+            }
+            _ => ctx.queue.clear(),
+        }
         return Ok(());
     }
-    // `.content` is the live shape; `.prompt` is the older build's field name.
-    let Some(text) = string_field(object, "content").or_else(|| string_field(object, "prompt"))
-    else {
+    let Some(text) = text else {
         return Ok(());
     };
     // Same locator + kind + content hash as the record's own consumption, so
@@ -1024,8 +1110,129 @@ fn emit_queued_user_turn(
     ) else {
         return Ok(());
     };
-    emit_frame(&frame, vec![evidence], analysis);
+    if let Some(turn_idx) = emit_frame(&frame, vec![evidence], analysis)
+        && analysis.turns[turn_idx as usize].kind == TurnKind::UserMsg
+        && let Some(submitted_at) = queue_timestamp(timestamp)
+    {
+        ctx.queue.push_back(QueuedTurn {
+            turn_idx,
+            ordinal: raw.physical_ordinal,
+            submitted_at,
+            drained_at: None,
+        });
+    }
     Ok(())
+}
+
+fn queue_timestamp(timestamp: &Known<String>) -> Option<DateTime<FixedOffset>> {
+    match timestamp {
+        Known::Value(timestamp) => DateTime::parse_from_rfc3339(timestamp).ok(),
+        Known::Unknown(_) => None,
+    }
+}
+
+fn is_direct_human_turn(turn: &Turn) -> bool {
+    matches!(
+        turn.frame_class,
+        Some(FrameClass::Human {
+            channel: frames::HumanChannel::Direct
+        })
+    )
+}
+
+fn standalone_user_text(object: &Map<String, Value>) -> Option<&str> {
+    let message = object.get("message")?.as_object()?;
+    if string_field(message, "role").is_some_and(|role| role != "user") {
+        return None;
+    }
+    match message.get("content")? {
+        Value::String(text) => Some(text),
+        Value::Array(values) => match values.as_slice() {
+            [Value::String(text)] => Some(text),
+            [Value::Object(block)] if string_field(block, "type") == Some("text") => {
+                string_field(block, "text")
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn join_queue_delivery(
+    raw: &RawUnit,
+    object: &Map<String, Value>,
+    timestamp: &Known<String>,
+    ctx: &mut Ctx<'_>,
+    analysis: &mut Analysis,
+) -> Result<bool, AdapterError> {
+    let Some(text) = standalone_user_text(object) else {
+        return Ok(false);
+    };
+    let Some(delivered_at) = queue_timestamp(timestamp) else {
+        return Ok(false);
+    };
+    let delivery_id = analysis.provider_event_ids.get(&raw.physical_ordinal);
+    let matches_body = |entry: &QueuedTurn| {
+        let queue_id = analysis.provider_event_ids.get(&entry.ordinal);
+        (delivery_id.is_none() || queue_id.is_none() || delivery_id == queue_id)
+            && analysis.turns[entry.turn_idx as usize].text == text.trim()
+            && entry.submitted_at <= delivered_at
+    };
+    let linked = ctx.queue.iter().position(|entry| {
+        delivery_id.is_some()
+            && analysis.provider_event_ids.get(&entry.ordinal) == delivery_id
+            && matches_body(entry)
+    });
+    let drained = || {
+        ctx.queue.iter().position(|entry| {
+            entry.drained_at.is_some_and(|drain| {
+                (TimeDelta::zero()..=QUEUE_DELIVERY_GAP).contains(&(delivered_at - drain))
+            }) && matches_body(entry)
+        })
+    };
+    let adjacent = || {
+        let entry = ctx.queue.back()?;
+        (entry.ordinal + 1 == raw.physical_ordinal
+            && delivered_at - entry.submitted_at <= QUEUE_DELIVERY_GAP
+            && matches_body(entry))
+        .then_some(ctx.queue.len() - 1)
+    };
+    let Some(index) = linked.or_else(drained).or_else(adjacent) else {
+        return Ok(false);
+    };
+    let delivery = physical_evidence(raw, "user", ctx)?;
+    // A user row can carry harness text. Only join an independently
+    // classified direct human frame and preserve both raw receipts.
+    let Some(frame) = text_frame(
+        TransportKind::DirectMessage,
+        "user",
+        text,
+        timestamp,
+        &delivery,
+    ) else {
+        return Ok(false);
+    };
+    if !matches!(
+        frames::classify(&frame).class,
+        FrameClass::Human {
+            channel: frames::HumanChannel::Direct
+        }
+    ) {
+        return Ok(false);
+    }
+    let entry = ctx
+        .queue
+        .remove(index)
+        .expect("matched an existing queue entry");
+    analysis.turns[entry.turn_idx as usize]
+        .raw_unit_refs
+        .push(delivery);
+    if let Known::Value(timestamp) = timestamp {
+        analysis
+            .queue_delivery_times
+            .insert(raw.physical_ordinal, timestamp.clone());
+    }
+    Ok(true)
 }
 
 /// The agent's shell action for a command-bearing `tool_use` (`Bash`,
@@ -1496,6 +1703,7 @@ impl Analysis {
         };
         model.context_epochs = self.context_epochs;
         model.provider_event_ids = self.provider_event_ids;
+        model.queue_delivery_times = self.queue_delivery_times;
         model.segments = finalize_segments(std::mem::take(&mut self.segments), &self.turns);
         model.turns = self.turns;
         model.tool_events = self.tool_events;

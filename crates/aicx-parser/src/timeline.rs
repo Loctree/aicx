@@ -177,6 +177,16 @@ pub enum UtteranceScopeBasis {
     Unknown,
 }
 
+/// Physical receipt for a user row corroborating a native queue submission
+/// in the same artifact. It does not change the event's source locator.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeDeliveryReceipt {
+    pub source_line: u64,
+    pub source_row_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_event_id: Option<String>,
+}
+
 /// Evidence for the event behind one view of a source message.
 ///
 /// The source span locates physical units in this view's source artifact.
@@ -207,6 +217,8 @@ pub struct UtteranceProvenance {
     pub provider_event_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_time: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_delivery: Option<NativeDeliveryReceipt>,
     /// Ledger evidence about the acoustic seal, independent of author class.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acoustically_certified: Option<bool>,
@@ -364,6 +376,7 @@ impl TimelineEntry {
             classification_safe: true,
             provider_event_id,
             delivery_time: None,
+            native_delivery: None,
             acoustically_certified: None,
         };
         receipt.rebase_native(&self.agent, &self.session_id, source_span, source_block);

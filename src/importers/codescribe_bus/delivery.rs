@@ -105,6 +105,7 @@ impl BusDeliveryLookup {
             source_part: current.source_part,
             provider_event_id: current.provider_event_id.clone(),
             delivery_time: current.delivery_time.or(current.event_time),
+            native_delivery: current.native_delivery.clone(),
             scope_basis,
             classification_safe: current.classification_safe && linked.classification_safe,
             ..linked

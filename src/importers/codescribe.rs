@@ -517,6 +517,7 @@ fn parse_codescribe_transcript_with_lexicon(
             source_part: 0,
             provider_event_id: None,
             delivery_time: None,
+            native_delivery: None,
             acoustically_certified: None,
             classification_safe: true,
         };

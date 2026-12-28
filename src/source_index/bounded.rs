@@ -13,6 +13,9 @@ use serde_json::{Map, Value};
 use super::*;
 
 const BATCH_BYTES: usize = 2 * 1024 * 1024;
+// Keep ordinary Claude queue pairs in one parse batch. Oversized windows
+// still use bounded memory and report the existing partitioned coverage.
+const CLAUDE_QUEUE_BATCH_BYTES: usize = 2 * BATCH_BYTES + DEFAULT_MAX_UNIT_BYTES;
 const RETAINED_BYTES: usize = crate::utterances::SESSION_BYTE_BUDGET as usize;
 
 pub(super) fn project(
@@ -258,6 +261,7 @@ impl Projection<'_> {
         let mut batch_cwd = cwd.clone();
         let mut omp_header = None;
         let mut line_no = 0;
+        let mut last_enqueue = None;
         loop {
             line_no += 1;
             let record =
@@ -287,7 +291,15 @@ impl Projection<'_> {
                     continue;
                 }
             }
-            if batch.len() >= BATCH_BYTES {
+            let queue_window = last_enqueue.is_some_and(|ordinal| {
+                (line_no - ordinal) as u64 <= aicx_parser::adapters::claude::QUEUE_WINDOW_ROWS
+            });
+            let batch_limit = if queue_window {
+                CLAUDE_QUEUE_BATCH_BYTES
+            } else {
+                BATCH_BYTES
+            };
+            if batch.len() >= batch_limit {
                 self.line_batch(
                     std::mem::take(&mut batch),
                     &batch_rows,
@@ -296,6 +308,7 @@ impl Projection<'_> {
                 )?;
                 batch_rows.clear();
                 batch_cwd = cwd.clone();
+                last_enqueue = None;
             }
             if agent == AgentKind::Claude
                 && let Ok(value) = serde_json::from_str::<Value>(line)
@@ -312,6 +325,11 @@ impl Projection<'_> {
                 // message. The canonical adapter only pairs within a batch.
                 self.crosses_batch_context |=
                     value.get("type").and_then(Value::as_str) == Some("queue-operation");
+                if value.get("type").and_then(Value::as_str) == Some("queue-operation")
+                    && value.get("operation").and_then(Value::as_str) == Some("enqueue")
+                {
+                    last_enqueue = Some(line_no);
+                }
             }
             batch.extend_from_slice(record.line.as_bytes());
             batch_rows.push(line_no as u64);
@@ -505,6 +523,11 @@ impl Projection<'_> {
                 let span = locators.span(provenance.source_span)?;
                 let block = locators.block(provenance.source_block)?;
                 provenance.rebase_native(&frame.agent, &frame.session_id, span, block);
+                provenance.native_delivery = provenance.native_delivery.and_then(|mut delivery| {
+                    let line = delivery.source_line;
+                    delivery.source_line = locators.span((line, line))?.0;
+                    Some(delivery)
+                });
                 Some(provenance)
             });
             // Catalog routing still supplies the legacy fallback used for
@@ -521,6 +544,10 @@ impl Projection<'_> {
                     std::mem::size_of_val(provenance.as_ref())
                         + provenance.event_key.len()
                         + provenance.provider_event_id.as_ref().map_or(0, String::len)
+                        + provenance.native_delivery.as_ref().map_or(0, |receipt| {
+                            receipt.source_row_sha256.len()
+                                + receipt.provider_event_id.as_ref().map_or(0, String::len)
+                        })
                 })
                 + frame
                     .scope_workdirs

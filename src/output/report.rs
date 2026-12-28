@@ -803,14 +803,29 @@ pub fn timeline_entries_from_model(model: &SessionModel) -> Vec<TimelineEntry> {
                 (None, Some(start)) => (start, Some("session_provenance".to_string())),
                 (None, None) => (DateTime::<Utc>::UNIX_EPOCH, Some("unknown".to_string())),
             };
-            let line_span = turn
-                .raw_unit_refs
-                .iter()
-                .map(|unit| unit.physical_ordinal)
-                .fold(None::<(u64, u64)>, |span, ordinal| match span {
+            let (origin_refs, native_delivery) = match turn.raw_unit_refs.as_slice() {
+                [origin, delivery]
+                    if matches!(
+                        turn.frame_class,
+                        Some(aicx_parser::engine::FrameClass::EchoSeal {
+                            channel: aicx_parser::engine::HumanChannel::Queue,
+                            ..
+                        })
+                    ) && model
+                        .queue_delivery_times
+                        .contains_key(&delivery.physical_ordinal) =>
+                {
+                    (std::slice::from_ref(origin), Some(delivery))
+                }
+                refs => (refs, None),
+            };
+            let line_span = origin_refs.iter().map(|unit| unit.physical_ordinal).fold(
+                None::<(u64, u64)>,
+                |span, ordinal| match span {
                     Some((low, high)) => Some((low.min(ordinal), high.max(ordinal))),
                     None => Some((ordinal, ordinal)),
-                });
+                },
+            );
             let mut entry = TimelineEntry {
                 timestamp,
                 agent: agent.clone(),
@@ -879,7 +894,7 @@ pub fn timeline_entries_from_model(model: &SessionModel) -> Vec<TimelineEntry> {
                 source_line_span: line_span,
                 utterance_provenance: None,
             };
-            if let Some(unit) = turn.raw_unit_refs.last() {
+            if let Some(unit) = origin_refs.last() {
                 let block = unit
                     .locator
                     .split_once(":blk:")
@@ -895,6 +910,23 @@ pub fn timeline_entries_from_model(model: &SessionModel) -> Vec<TimelineEntry> {
                         .cloned(),
                 );
                 *next_part += 1;
+            }
+            if let (Some(proof), Some(unit)) =
+                (entry.utterance_provenance.as_mut(), native_delivery)
+            {
+                proof.delivery_time = model
+                    .queue_delivery_times
+                    .get(&unit.physical_ordinal)
+                    .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+                    .map(|value| value.to_utc());
+                proof.native_delivery = Some(aicx_parser::timeline::NativeDeliveryReceipt {
+                    source_line: unit.physical_ordinal,
+                    source_row_sha256: unit.content_hash.clone(),
+                    provider_event_id: model
+                        .provider_event_ids
+                        .get(&unit.physical_ordinal)
+                        .cloned(),
+                });
             }
             crate::importers::codescribe_bus::mark_unlinked_delivery(&mut entry);
             entry
