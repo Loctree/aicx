@@ -51,8 +51,8 @@ share one row, which quotes the first time a person said it and lists other
 places. Short replies are equal only when they answer the same words.
 
 The points of a list are separate utterances, each with the lines that introduce
-the list. In `a copied line <- the reply` only the part behind the arrow is the
-operator's. A message that shows a copied terminal screen counts as a document.
+the list. In `a copied line <- the reply` the part behind the arrow is the
+operator's, and the copied line ranks lower. A message that shows a copied terminal screen counts as a document.
 
 An unknown project is shown as unknown. It lowers the rank of the utterance for
 a question scoped with `-p` and does not hide it. Speaker names are printed
@@ -65,8 +65,8 @@ only when a source verifies them.
    second.
 2. The reranker of `[retrieval.reranker]`, or a local one that AICX finds by
    itself, puts the most relevant first. It reads the utterances without their
-   context. Without one the search order stands. A
-   failure is reported as `not_reranked`.
+   context, as many as fit `max_candidates * max_doc_bytes`. Without a reranker
+   the search order stands. A failure is reported as `not_reranked`.
 3. The model configured in `[retrieval.decision]` scores the first 100: does
    the utterance settle the question, and does it state a choice. They go out in
    up to five requests at once, each within the input budget.

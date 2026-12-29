@@ -525,7 +525,15 @@ mod tests {
                     "The importer could read both formats at once",
                     Standing::Doubtful
                 ),
+                (
+                    "or we could convert every file before the import",
+                    Standing::Doubtful
+                ),
                 ("no, one format only", Standing::Own),
+                (
+                    "A second worker would halve the time of the export",
+                    Standing::Doubtful
+                ),
                 ("fine", Standing::Own),
                 ("and start on Monday", Standing::Own),
             ]
@@ -537,7 +545,7 @@ mod tests {
         );
         let passages = own_passages(text, &view, &mut BTreeMap::new());
         assert_eq!(
-            passages[2].quoted.clone().map(|range| &text[range]),
+            passages[4].quoted.clone().map(|range| &text[range]),
             Some("A second worker would halve the time of the export")
         );
         for whole in ["D2 <- keep it", "send the result back through count <- "] {

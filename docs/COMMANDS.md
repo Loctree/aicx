@@ -760,6 +760,10 @@ send both `top_n` and `top_k` for servers using either limit name. The response
 must cover every submitted candidate; incomplete or invalid rankings preserve
 the earlier results and report a failed stage.
 
+A question about a decision uses the same reranker for up to 200 utterances in one
+request. There the limit is the total size, `max_candidates * max_doc_bytes`. See
+[decision search](DECISION_SEARCH.md).
+
 Explicit `--rerank` or `--decide` requests a configured stage independently.
 For MCP, use `rerank: true` or `decide: true` to request a stage, and `false`
 to skip it for one request.

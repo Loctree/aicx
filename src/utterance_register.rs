@@ -937,8 +937,9 @@ fn own_passages(
         .collect()
 }
 
-/// In `a copied line <- the reply` only the reply is the person's. The copied
-/// line becomes its context, and copied lines above it lose their standing.
+/// In `a copied line <- the reply` the reply is the person's and the copied line
+/// is its context. Some people answer their own line this way, so that line and
+/// those above it stay, with a lower standing.
 fn split_replies(extract: &str, passage: Passage) -> Vec<Passage> {
     if passage.standing != Standing::Own || passage.spoken {
         return vec![passage];
@@ -951,18 +952,20 @@ fn split_replies(extract: &str, passage: Passage) -> Vec<Passage> {
         let end = cursor + line.len();
         if let Some(arrow) = reply_arrow(line) {
             let reply = trimmed(extract, cursor + arrow + REPLY_ARROW.len()..end);
-            let above = trimmed(extract, start..cursor);
-            if !above.is_empty() {
-                out.push(Passage {
-                    range: above,
-                    standing: Standing::Doubtful,
-                    quoted: quoted.take(),
-                    ..passage
-                });
+            let copied = trimmed(extract, cursor..cursor + arrow);
+            for range in [trimmed(extract, start..cursor), copied.clone()] {
+                if !range.is_empty() {
+                    out.push(Passage {
+                        range,
+                        standing: Standing::Doubtful,
+                        quoted: quoted.take(),
+                        ..passage
+                    });
+                }
             }
             out.push(Passage {
                 range: reply,
-                quoted: Some(trimmed(extract, cursor..cursor + arrow)),
+                quoted: Some(copied),
                 ..passage
             });
             quoted = None;
