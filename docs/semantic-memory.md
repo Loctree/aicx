@@ -69,6 +69,10 @@ count against available space. Guards check writes as available space changes.
 Completed batches remain reusable, and a failed candidate leaves CURRENT
 available.
 
+Cloud embedding batches retry connection interruptions, timeouts and HTTP
+429, 502, 503 and 504 for up to three minutes, with a message before each wait.
+Other HTTP errors and invalid vector dimensions stop the run.
+
 Passages cover the complete **admitted extract**. Parser/extract bounds and
 `conversation_coverage` remain explicit; this is not a claim that every raw
 provider byte is conversation. Native token overflow is an error, never silent

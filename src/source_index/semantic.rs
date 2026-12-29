@@ -472,7 +472,7 @@ pub(super) fn embed_chunks_for_semantic<'a>(
             )?;
             let at = Instant::now();
             let texts: Vec<_> = batch.iter().map(|(_, c)| c.text).collect();
-            let vectors = engine.embed_batch(&texts)?;
+            let vectors = engine.embed_batch_for_index(&texts)?;
             anyhow::ensure!(
                 vectors.len() == batch.len(),
                 "embedder returned the wrong number of vectors"

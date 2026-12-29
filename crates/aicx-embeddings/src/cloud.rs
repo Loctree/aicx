@@ -106,9 +106,10 @@ impl CloudEmbeddingConfig {
 #[cfg(feature = "cloud")]
 mod cloud_impl {
     use super::*;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use anyhow::Context;
+    use reqwest::StatusCode;
     use reqwest::blocking::Client;
 
     use crate::{
@@ -169,12 +170,12 @@ mod cloud_impl {
         embedding: Vec<f32>,
     }
 
-    impl LocalEmbeddingProvider for CloudEmbeddingProvider {
-        fn info(&self) -> &EmbeddingModelInfo {
-            &self.info
-        }
-
-        fn embed_batch(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+    impl CloudEmbeddingProvider {
+        fn request_batch(
+            &self,
+            texts: &[String],
+            index_time_left: Option<Duration>,
+        ) -> Result<Vec<Vec<f32>>> {
             if texts.is_empty() {
                 return Ok(Vec::new());
             }
@@ -201,11 +202,24 @@ mod cloud_impl {
             for (k, v) in &self.config.headers {
                 req = req.header(k, v);
             }
+            if let Some(time_left) = index_time_left {
+                let configured_timeout = Duration::from_secs(self.config.effective_timeout_secs());
+                req = req.timeout(configured_timeout.min(time_left));
+            }
             let resp = req
                 .send()
-                .with_context(|| format!("cloud embedder POST {} failed", self.config.url))?;
+                .map_err(reqwest::Error::without_url)
+                .context("cloud embedder POST failed")?;
             let status = resp.status();
             if !status.is_success() {
+                if index_time_left.is_some() {
+                    // HTTP status is sufficient for retry classification; in
+                    // particular, a stalled error body must not delay 401.
+                    resp.error_for_status_ref()
+                        .map_err(reqwest::Error::without_url)
+                        .context("cloud embedder rejected index request")?;
+                    return Err(anyhow!("cloud embedder returned HTTP {status}"));
+                }
                 let body = resp.text().unwrap_or_default();
                 let snippet: String = body.chars().take(500).collect();
                 return Err(anyhow!(
@@ -214,8 +228,13 @@ mod cloud_impl {
                     snippet
                 ));
             }
-            let parsed: EmbeddingsResponse = resp
-                .json()
+            // Read the body separately so an interrupted connection here is
+            // distinguishable from a complete but malformed JSON response.
+            let body = resp
+                .bytes()
+                .map_err(reqwest::Error::without_url)
+                .context("failed to read embeddings response")?;
+            let parsed: EmbeddingsResponse = serde_json::from_slice(&body)
                 .context("failed to parse OpenAI-compat embeddings response")?;
             if parsed.data.is_empty() {
                 return Err(anyhow!("cloud embedder returned empty `data` array"));
@@ -228,6 +247,236 @@ mod cloud_impl {
                 ));
             }
             Ok(parsed.data.into_iter().map(|e| e.embedding).collect())
+        }
+    }
+
+    impl LocalEmbeddingProvider for CloudEmbeddingProvider {
+        fn info(&self) -> &EmbeddingModelInfo {
+            &self.info
+        }
+
+        fn embed_batch(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+            self.request_batch(texts, None)
+        }
+
+        fn embed_batch_for_index(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+            retry_index_request(
+                |remaining| self.request_batch(texts, Some(remaining)),
+                Duration::from_secs(180),
+                std::thread::sleep,
+            )
+        }
+    }
+
+    fn retry_index_request<T>(
+        mut request: impl FnMut(Duration) -> Result<T>,
+        limit: Duration,
+        mut wait: impl FnMut(Duration),
+    ) -> Result<T> {
+        let started = Instant::now();
+        let mut pause = Duration::from_secs(1);
+        let mut remaining = limit;
+        loop {
+            let error = match request(remaining) {
+                Ok(value) => return Ok(value),
+                Err(error) => error,
+            };
+            let Some(reason) = retry_reason(&error) else {
+                return Err(error);
+            };
+            remaining = limit.saturating_sub(started.elapsed());
+            if remaining <= pause {
+                return Err(
+                    error.context("embedding server did not recover within the retry window")
+                );
+            }
+            eprintln!(
+                "aicx index: waiting for embedding server ({reason}); retrying batch in {}s ({}s left)",
+                pause.as_secs(),
+                remaining.as_secs()
+            );
+            wait(pause);
+            remaining = limit.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return Err(
+                    error.context("embedding server did not recover within the retry window")
+                );
+            }
+            pause = (pause * 2).min(Duration::from_secs(30));
+        }
+    }
+
+    fn retry_reason(error: &anyhow::Error) -> Option<String> {
+        let http = error.downcast_ref::<reqwest::Error>()?;
+        if let Some(status) = http.status() {
+            return matches!(
+                status,
+                StatusCode::TOO_MANY_REQUESTS
+                    | StatusCode::BAD_GATEWAY
+                    | StatusCode::SERVICE_UNAVAILABLE
+                    | StatusCode::GATEWAY_TIMEOUT
+            )
+            .then(|| format!("HTTP {status}"));
+        }
+        if http.is_timeout() {
+            return Some("request timed out".into());
+        }
+        // reqwest reports socket errors before the headers as request
+        // errors, and a truncated response body as a body/decoder error.
+        // JSON errors here come from serde_json directly.
+        (http.is_connect() || http.is_request() || http.is_body() || http.is_decode())
+            .then(|| "connection interrupted".into())
+    }
+
+    #[cfg(test)]
+    mod retry_tests {
+        use super::*;
+        use crate::{BackendPreference, EmbeddingConfig, EmbeddingEngine};
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        fn serve(
+            responses: impl IntoIterator<Item = &'static str> + Send + 'static,
+        ) -> (CloudEmbeddingConfig, std::thread::JoinHandle<()>) {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let url = format!("http://{}/v1/embeddings", listener.local_addr().unwrap());
+            let server = std::thread::spawn(move || {
+                for response in responses {
+                    let start = Instant::now();
+                    let mut stream = loop {
+                        match listener.accept() {
+                            Ok((stream, _)) => break stream,
+                            Err(error)
+                                if error.kind() == std::io::ErrorKind::WouldBlock
+                                    && start.elapsed() < Duration::from_secs(5) =>
+                            {
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                            Err(error) => panic!("test embedding request did not arrive: {error}"),
+                        }
+                    };
+                    stream.set_nonblocking(false).unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(5)))
+                        .unwrap();
+                    let mut reader = BufReader::new(&mut stream);
+                    let mut len = 0;
+                    loop {
+                        let mut line = String::new();
+                        assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                        if let Some(value) =
+                            line.to_ascii_lowercase().strip_prefix("content-length:")
+                        {
+                            len = value.trim().parse().unwrap();
+                        }
+                        if line == "\r\n" {
+                            break;
+                        }
+                    }
+                    let mut request = vec![0; len];
+                    reader.read_exact(&mut request).unwrap();
+                    let request: serde_json::Value = serde_json::from_slice(&request).unwrap();
+                    assert_eq!(request["input"], serde_json::json!(["test passage"]));
+                    stream.write_all(response.as_bytes()).unwrap();
+                }
+            });
+            let config = CloudEmbeddingConfig {
+                url,
+                model: "test".into(),
+                dimension: Some(2),
+                timeout_secs: Some(2),
+                ..Default::default()
+            };
+            (config, server)
+        }
+
+        #[test]
+        fn index_retries_dropped_connections_and_transient_http_statuses() {
+            let (config, server) = serve([
+                "",
+                "HTTP/1.1 200 OK\r\nContent-Length: 42\r\nConnection: close\r\n\r\n{",
+                "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 504 Gateway Timeout\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 200 OK\r\nContent-Length: 30\r\nConnection: close\r\n\r\n{\"data\":[{\"embedding\":[1,2]}]}",
+            ]);
+            let provider = CloudEmbeddingProvider::new(config).unwrap();
+            let mut pauses = Vec::new();
+            let vectors = retry_index_request(
+                |remaining| provider.request_batch(&["test passage".into()], Some(remaining)),
+                Duration::from_secs(180),
+                |pause| pauses.push(pause.as_secs()),
+            )
+            .unwrap();
+            server.join().unwrap();
+            assert_eq!(vectors, [vec![1.0, 2.0]]);
+            assert_eq!(pauses, [1, 2, 4, 8, 16, 30]);
+        }
+
+        #[test]
+        fn index_does_not_retry_bad_requests_or_auth_failures() {
+            for (response, reason) in [
+                (
+                    "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    "400",
+                ),
+                (
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    "401",
+                ),
+                (
+                    "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    "403",
+                ),
+            ] {
+                let (cloud, server) = serve([response]);
+                let provider = CloudEmbeddingProvider::new(cloud).unwrap();
+                let error = retry_index_request(
+                    |remaining| provider.request_batch(&["test passage".into()], Some(remaining)),
+                    Duration::from_secs(180),
+                    |_| panic!("a permanent error must not be retried"),
+                )
+                .unwrap_err();
+                server.join().unwrap();
+                assert!(format!("{error:#}").contains(reason), "{error:#}");
+            }
+        }
+
+        #[test]
+        fn index_rejects_wrong_embedding_dimensions() {
+            let (cloud, server) = serve([
+                "HTTP/1.1 200 OK\r\nContent-Length: 28\r\nConnection: close\r\n\r\n{\"data\":[{\"embedding\":[1]}]}",
+            ]);
+            let mut engine = EmbeddingEngine::with_config(EmbeddingConfig {
+                backend: BackendPreference::Cloud,
+                cloud: Some(cloud),
+                ..Default::default()
+            })
+            .unwrap();
+            let error = engine.embed_batch_for_index(&["test passage"]).unwrap_err();
+            server.join().unwrap();
+            assert!(
+                format!("{error:#}").contains("expected dimension 2"),
+                "{error:#}"
+            );
+        }
+
+        #[test]
+        fn retry_stops_when_the_next_pause_would_exceed_its_deadline() {
+            let (config, server) = serve([
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            ]);
+            let provider = CloudEmbeddingProvider::new(config).unwrap();
+            let error = retry_index_request(
+                |remaining| provider.request_batch(&["test passage".into()], Some(remaining)),
+                Duration::from_secs(1),
+                |_| panic!("there is no time for another retry"),
+            )
+            .unwrap_err();
+            server.join().unwrap();
+            assert!(format!("{error:#}").contains("retry window"), "{error:#}");
         }
     }
 }
