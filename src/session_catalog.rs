@@ -277,6 +277,7 @@ impl SourceFingerprint {
     /// Whether `now` is the same single file with more bytes. Size alone cannot
     /// show that the first bytes are untouched, so use this only for logs that
     /// are appended to. Always false where the platform has no file identity.
+    #[cfg_attr(not(feature = "app"), allow(dead_code))]
     pub(crate) fn grew_into(&self, now: &Self) -> bool {
         // dev, inode, mode, uid, gid. The change time moves with every append.
         #[cfg(unix)]

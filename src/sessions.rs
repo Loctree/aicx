@@ -3502,6 +3502,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(feature = "app")]
     #[test]
     fn a_codex_header_names_the_origin_of_its_prompts() {
         use crate::timeline::MessageOrigin as Origin;
