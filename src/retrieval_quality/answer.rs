@@ -146,6 +146,8 @@ struct Quote {
     spoken: bool,
     projects: Vec<String>,
     copies: u32,
+    /// Other places where the same words stand.
+    places: Vec<SeenAt>,
     /// What the quote replies to. It is not part of what was decided.
     context: Option<Context>,
     agent: String,
@@ -154,6 +156,14 @@ struct Quote {
     source_span: (u64, u64),
     chunk_id: String,
     extract_range: std::ops::Range<usize>,
+}
+
+#[derive(Debug, Serialize)]
+struct SeenAt {
+    agent: String,
+    session_id: String,
+    said_at: Option<DateTime<Utc>>,
+    source_span: (u64, u64),
 }
 
 #[derive(Debug, Serialize)]
@@ -571,6 +581,16 @@ impl Case {
             spoken: utterance.spoken,
             projects: utterance.projects.clone(),
             copies: utterance.copies,
+            places: self
+                .search
+                .places(utterance)
+                .map(|(place, source)| SeenAt {
+                    agent: source.agent.clone(),
+                    session_id: source.session_id.clone(),
+                    said_at: place.said_at,
+                    source_span: place.source_span,
+                })
+                .collect(),
             context: utterance.context.clone(),
             agent: source.agent.clone(),
             session_id: source.session_id.clone(),
@@ -1018,7 +1038,7 @@ fn coverage_caveats(
         (
             coverage.omitted_utterances,
             "omitted_utterances",
-            "oldest utterance(s) did not fit the register",
+            "utterance(s) did not fit the register, doubtful and old ones first",
         ),
         (
             coverage.left_out.values().sum(),
@@ -1326,6 +1346,7 @@ mod tests {
             copies: 1,
             standing: Standing::Own,
             message: 0,
+            places: Vec::new(),
             vector_row: 0,
         }
     }

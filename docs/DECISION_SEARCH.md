@@ -46,7 +46,9 @@ A reply such as "D2 -> yes" is stored with a short excerpt of the text directly
 before it. The judge reads the excerpt, and the output shows it as "not part of
 the quote". When that text is quoted or pasted, the judge learns only that it
 was there, so a short reply to pasted text settles nothing. Copies of one event,
-such as a bus message and its delivery into a session, count once.
+such as a bus message and its delivery into a session, count once. Equal texts
+share one row, which quotes the first time a person said it and lists other
+places. Short replies are equal only when they answer the same words.
 
 An unknown project is shown as unknown. It lowers the rank of the utterance for
 a question scoped with `-p` and does not hide it. Speaker names are printed
@@ -136,5 +138,6 @@ utterances: said=57 vectors_needed=57 reused=0 embedded=0
 ```
 
 Equal texts share one vector. Vectors are cached by content, so later builds
-embed only new texts. Each published index keeps at most 200,000 utterances. The
-oldest ones beyond that are left out and counted in a note.
+embed only new texts. Each published index keeps at most 200,000 utterances.
+Beyond that, doubtful texts give way first, the oldest of them before newer
+ones. What was left out is counted in a note.

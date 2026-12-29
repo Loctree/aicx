@@ -8,6 +8,7 @@
 //! project is stored as unknown. Whether an utterance decided anything is
 //! judged when somebody asks.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
 use std::ops::Range;
@@ -53,6 +54,8 @@ const VECTOR_CONTEXT_BYTES: usize = 240;
 const COPY_WINDOW_SECONDS: i64 = 600;
 const COPY_MIN_CHARS: usize = 40;
 const MAX_PROJECTS: usize = 8;
+/// Other places of one text that a row lists. `copies` counts them all.
+const MAX_PLACES: usize = 8;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct UtteranceSource {
@@ -150,6 +153,14 @@ pub(crate) enum Standing {
     Own,
 }
 
+/// Another occurrence of the same text.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Place {
+    pub(crate) source: u32,
+    pub(crate) said_at: Option<DateTime<Utc>>,
+    pub(crate) source_span: (u64, u64),
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Utterance {
     pub(crate) id: String,
@@ -171,6 +182,8 @@ pub(crate) struct Utterance {
     pub(crate) standing: Standing,
     /// Pieces of one message share this number.
     pub(crate) message: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) places: Vec<Place>,
     /// Row of this utterance in the vector file. Equal inputs share one.
     pub(crate) vector_row: u32,
 }
@@ -203,7 +216,8 @@ pub(crate) struct RegisterCoverage {
     pub(crate) hidden_sessions: BTreeMap<String, usize>,
     /// Operator messages whose quote boundaries were lost while reading.
     pub(crate) unreadable_messages: usize,
-    /// Oldest utterances left out to keep the register bounded.
+    /// Utterances left out to keep the register bounded, doubtful and old
+    /// ones first.
     pub(crate) omitted_utterances: usize,
     /// Passages on the user lane that are not a person's words, by reason.
     #[serde(default)]
@@ -294,6 +308,10 @@ impl UtteranceRegister {
             register.version == VERSION
                 && register.utterances.iter().all(|utterance| {
                     (utterance.source as usize) < register.sources.len()
+                        && utterance
+                            .places
+                            .iter()
+                            .all(|place| (place.source as usize) < register.sources.len())
                         && (utterance.vector_row as usize) < register.vector_rows
                 }),
             "unsupported or inconsistent utterance register"
@@ -316,6 +334,10 @@ impl UtteranceRegister {
 
     pub(crate) fn matches_policy(&self, visibility: &VisibilityPolicy) -> bool {
         self.policy == policy(visibility)
+    }
+
+    pub(crate) fn place_source(&self, place: &Place) -> &UtteranceSource {
+        &self.sources[place.source as usize]
     }
 
     pub(crate) fn source(&self, utterance: &Utterance) -> &UtteranceSource {
@@ -460,9 +482,29 @@ impl RegisterDraft {
     fn settle(&mut self) {
         self.utterances
             .sort_by(|a, b| (a.said_at, &a.id).cmp(&(b.said_at, &b.id)));
-        self.omitted = self.utterances.len().saturating_sub(MAX_ENTRIES);
-        self.utterances.drain(..self.omitted);
+        self.fold_equal_texts();
+        let excess = self.utterances.len().saturating_sub(MAX_ENTRIES);
+        self.omitted = shed(&mut self.utterances, excess);
         self.assign_rows();
+    }
+
+    /// One row per text. The words were first said at the earliest place, and
+    /// a later equal text is nearly always a paste or a replayed history. A
+    /// short reply is equal only when it answers the same words.
+    fn fold_equal_texts(&mut self) {
+        let mut rows: HashMap<String, usize> = HashMap::new();
+        let mut kept: Vec<Utterance> = Vec::with_capacity(self.utterances.len());
+        for utterance in self.utterances.drain(..) {
+            match rows.entry(normalized(&vector_input(&utterance))) {
+                Entry::Vacant(row) => {
+                    row.insert(kept.len());
+                    kept.push(utterance);
+                }
+                Entry::Occupied(row) => fold(&mut kept[*row.get()], utterance),
+            }
+        }
+        kept.sort_by(|a, b| (a.said_at, &a.id).cmp(&(b.said_at, &b.id)));
+        self.utterances = kept;
     }
 
     fn assign_rows(&mut self) {
@@ -526,10 +568,9 @@ impl RegisterDraft {
         let mut payload = serde_json::to_vec(&register)?;
         while payload.len() as u64 + 65 > MAX_FILE_BYTES {
             // Rows keep their vector numbers, so the vector file stays valid.
-            let dropped = register.utterances.len().div_ceil(4);
-            ensure!(dropped > 0, "utterance register sources exceed the bound");
-            register.utterances.drain(..dropped);
-            register.coverage.omitted_utterances += dropped;
+            let excess = register.utterances.len().div_ceil(8);
+            ensure!(excess > 0, "utterance register sources exceed the bound");
+            register.coverage.omitted_utterances += shed(&mut register.utterances, excess);
             payload = serde_json::to_vec(&register)?;
         }
         let mut bytes = blake3::hash(&payload).to_hex().to_string().into_bytes();
@@ -541,6 +582,27 @@ impl RegisterDraft {
         staged.open_vectors(generation)?;
         Ok(())
     }
+}
+
+/// Drop `excess` rows, doubtful ones before a person's own and old ones
+/// before new ones. The rows stay in order.
+fn shed(utterances: &mut Vec<Utterance>, excess: usize) -> usize {
+    let doubtful = utterances
+        .iter()
+        .filter(|utterance| utterance.standing == Standing::Doubtful)
+        .count();
+    let mut quota = [
+        (Standing::Doubtful, excess.min(doubtful)),
+        (Standing::Own, excess.saturating_sub(doubtful)),
+    ];
+    utterances.retain(|utterance| {
+        quota
+            .iter_mut()
+            .find(|(standing, left)| *standing == utterance.standing && *left > 0)
+            .map(|(_, left)| *left -= 1)
+            .is_none()
+    });
+    excess
 }
 
 fn write_vectors(
@@ -640,6 +702,7 @@ fn utterance(
         copies: 1,
         standing: passage.standing,
         message: 0,
+        places: Vec::new(),
         vector_row: 0,
     }
 }
@@ -732,6 +795,29 @@ fn add_projects(kept: &mut Utterance, projects: Vec<String>) {
     for project in projects {
         if !kept.projects.contains(&project) && kept.projects.len() < MAX_PROJECTS {
             kept.projects.push(project);
+        }
+    }
+}
+
+/// Add another occurrence of an equal text. Rows arrive oldest first, so the
+/// kept one is the original unless only the new one has a proven time or
+/// stands as a person's own.
+fn fold(kept: &mut Utterance, mut new: Utterance) {
+    if (new.standing, new.said_at.is_some()) > (kept.standing, kept.said_at.is_some()) {
+        std::mem::swap(kept, &mut new);
+    }
+    kept.copies += new.copies;
+    kept.spoken |= new.spoken;
+    kept.phrase_hint |= new.phrase_hint;
+    add_projects(kept, new.projects);
+    let place = Place {
+        source: new.source,
+        said_at: new.said_at,
+        source_span: new.source_span,
+    };
+    for place in std::iter::once(place).chain(new.places) {
+        if kept.places.len() < MAX_PLACES {
+            kept.places.push(place);
         }
     }
 }
@@ -1124,5 +1210,76 @@ mod tests {
     fn ordinary_words_are_not_option_labels() {
         assert_eq!(option_labels("D2 -> yes, B too, and 3"), ["D2", "B", "3"]);
         assert!(option_labels("I think we ship HTTP2 in 2026").is_empty());
+    }
+
+    fn said(id: usize, text: &str, day: u32, standing: Standing) -> Utterance {
+        Utterance {
+            id: format!("utterance:{id}"),
+            text: text.into(),
+            said_at: chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 3, day, 9, 0, 0).single(),
+            projects: vec![format!("example/{id}")],
+            spoken: false,
+            author_basis: AuthorBasis::ProviderFrame,
+            verified_person: None,
+            transport: UtteranceTransport::NativeMessage,
+            source_span: (id as u64, id as u64),
+            extract_range: 0..text.len(),
+            source: id as u32,
+            context: None,
+            phrase_hint: false,
+            copies: 1,
+            standing,
+            message: id as u32,
+            places: Vec::new(),
+            vector_row: 0,
+        }
+    }
+
+    #[test]
+    fn equal_texts_take_one_row_with_their_places() {
+        let answering = |id, day, question: &str| Utterance {
+            context: Some(Context {
+                speaker: ContextSpeaker::Assistant,
+                text: question.into(),
+                extract_range: 0..1,
+            }),
+            ..said(id, "yes, do it", day, Standing::Own)
+        };
+        let mut draft = RegisterDraft {
+            utterances: vec![
+                said(3, "Keep the nightly export!", 9, Standing::Own),
+                said(1, "keep the nightly export", 2, Standing::Doubtful),
+                said(2, "keep the nightly export", 5, Standing::Own),
+                answering(4, 6, "Drop the importer?"),
+                answering(5, 7, "Rename the worker?"),
+            ],
+            ..RegisterDraft::default()
+        };
+        draft.settle();
+        assert_eq!(draft.utterances.len(), 3);
+        // The first person who said it, not the document that had it before.
+        let row = &draft.utterances[0];
+        assert_eq!(
+            (row.source, row.copies, row.standing),
+            (2, 3, Standing::Own)
+        );
+        assert_eq!(row.projects.len(), 3);
+        let places: Vec<_> = row.places.iter().map(|place| place.source).collect();
+        assert_eq!(places, [1, 3]);
+    }
+
+    #[test]
+    fn the_limit_takes_doubtful_and_old_rows_first() {
+        let mut rows = vec![
+            said(1, "old and own", 1, Standing::Own),
+            said(2, "old and doubtful", 2, Standing::Doubtful),
+            said(3, "own", 3, Standing::Own),
+            said(4, "doubtful", 4, Standing::Doubtful),
+        ];
+        let left = |rows: &[Utterance]| rows.iter().map(|row| row.source).collect::<Vec<_>>();
+        assert_eq!(shed(&mut rows, 1), 1);
+        assert_eq!(left(&rows), [1, 3, 4]);
+        assert_eq!(shed(&mut rows, 2), 2);
+        assert_eq!(left(&rows), [3]);
     }
 }

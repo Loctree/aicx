@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use super::{PublishedSearch, candidate_scope_matches, search_project_matches};
 use crate::sanitize::fold_diacritics;
 use crate::source_index::SearchCoverageGeneration;
-use crate::utterance_register::{Utterance, UtteranceRegister};
+use crate::utterance_register::{Place, Utterance, UtteranceRegister, UtteranceSource as Session};
 use crate::visibility::VisibilityPolicy;
 
 /// Rows each lane contributes to the fusion.
@@ -123,14 +123,37 @@ impl UtteranceSearch {
         &self.register.utterances[index]
     }
 
+    /// Other places of the same words, without those hidden today.
+    pub(crate) fn places<'a>(
+        &'a self,
+        utterance: &'a Utterance,
+    ) -> impl Iterator<Item = (&'a Place, &'a Session)> {
+        utterance
+            .places
+            .iter()
+            .map(|place| (place, self.register.place_source(place)))
+            .filter(|(_, source)| !source.is_hidden(&self.visibility))
+    }
+
     /// `None` leaves the utterance out. A search for later changes keeps the
     /// project and drops the date and agent filters: a decision can be
     /// reversed next month, in another tool.
     fn scope_factor(&self, utterance: &Utterance, later_changes: bool) -> Option<f64> {
         if !later_changes {
-            let agent = &self.register.source(utterance).agent;
-            let date = utterance.said_at.map(|at| at.date_naive().to_string());
-            if !candidate_scope_matches(Some(agent), date.as_deref(), None, &self.request.filters) {
+            let fits = |source: &Session, said_at: Option<DateTime<Utc>>| {
+                let date = said_at.map(|at| at.date_naive().to_string());
+                candidate_scope_matches(
+                    Some(&source.agent),
+                    date.as_deref(),
+                    None,
+                    &self.request.filters,
+                )
+            };
+            if !fits(self.register.source(utterance), utterance.said_at)
+                && !self
+                    .places(utterance)
+                    .any(|(place, source)| fits(source, place.said_at))
+            {
                 return None;
             }
         }
