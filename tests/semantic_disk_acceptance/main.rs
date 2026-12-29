@@ -509,7 +509,7 @@ fn killed_after_the_pointer_switch_finishes_the_cleanup() {
 // Promise 3 and 6: the old checkpoint format.
 
 #[test]
-fn a_legacy_file_survives_everything_except_full_admission() {
+fn a_legacy_file_survives_until_a_publication_and_its_rows_survive_that_too() {
     let mut lab = new_lab();
     lab.corpus(2, 30);
     lab.semantic().succeeded();
@@ -574,7 +574,12 @@ fn a_legacy_file_survives_everything_except_full_admission() {
     let partial = lab.semantic().succeeded();
     lab.embedder.answer_everything();
     assert_eq!(partial.count("sources_deferred"), 1);
-    untouched("a partial admission");
+    // Something is always waiting on a busy machine, so a partial admission
+    // must give the space back. The row it could not publish moves, bit by bit.
+    assert!(!legacy.exists(), "a waiting session keeps the old file");
+    let kept = checkpoint_key(&gone.0, &gone.1);
+    let rows = lab.checkpoint_rows();
+    assert_eq!(rows.iter().filter(|row| row.key == kept).count(), 1);
     let expected: BTreeSet<_> = missing.iter().map(|(_, hash)| (*hash).clone()).collect();
     assert_eq!(partial.asked.len(), 4);
     assert!(hashes(&partial.asked).is_subset(&expected));
@@ -583,7 +588,8 @@ fn a_legacy_file_survives_everything_except_full_admission() {
 
     let full = lab.semantic().succeeded();
     assert_eq!(full.count("sources_deferred"), 0);
-    assert!(!legacy.exists(), "full admission must remove the old file");
+    assert!(!legacy.exists());
+    assert!(lab.checkpoint_rows().iter().all(|row| row.key != kept));
     lab.published();
 }
 
