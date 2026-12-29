@@ -273,6 +273,7 @@ pub(super) fn embed_chunks_for_semantic<'a>(
     root: &Path,
     parents: &'a [ChunkRef],
     deferred: &BTreeSet<String>,
+    lexical_reused: &BTreeSet<String>,
     resume: Option<(&str, &str)>,
     reporter: Arc<dyn Reporter>,
     prepared_engine: Option<crate::embedder::EmbeddingEngine>,
@@ -366,7 +367,7 @@ pub(super) fn embed_chunks_for_semantic<'a>(
                 _lock: lock,
             });
         }
-        let lexical_bytes = lexical_build_bytes(parents)?;
+        let lexical_bytes = lexical_build_bytes(root, parents, Some(lexical_reused))?;
         // The mmap staging file is renamed into place. It is the only new
         // copy of the vectors, metadata and its row-reference table.
         let dense_bytes = chunks.iter().try_fold(
@@ -538,6 +539,7 @@ pub(super) fn embed_chunks_for_semantic<'a>(
     _root: &Path,
     _parents: &'a [ChunkRef],
     _deferred: &BTreeSet<String>,
+    _lexical_reused: &BTreeSet<String>,
     _resume: Option<(&str, &str)>,
     _reporter: Arc<dyn Reporter>,
 ) -> Result<SemanticPayload<'a>> {

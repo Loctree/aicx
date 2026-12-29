@@ -787,6 +787,37 @@ mod scarce_space {
         );
     }
 
+    #[test]
+    fn scheduled_text_update_fits_above_a_sixty_mib_reserve_margin() {
+        let volume = Volume::new(1500);
+        let mut lab = lab_on(&volume, 2);
+        for session in 1..=16 {
+            let messages: Vec<_> = (0..256)
+                .map(|message_no| {
+                    let mut text = String::new();
+                    while text.len() < 4000 {
+                        text.push_str(&message(session, message_no + text.len()));
+                    }
+                    text
+                })
+                .collect();
+            lab.session(session, &messages);
+        }
+        lab.run(&["index", "--json"]).succeeded();
+        let before = lab.current();
+        lab.session(17, &["The new lighthouse signal is amber.".into()]);
+        volume.set_free(RESERVE + 60 * MIB);
+        let start = free_bytes(&volume.mount);
+        let (run, low) = lowest_free(&volume.mount, || {
+            lab.run(&["maintain", "--scheduled", "--json"])
+        });
+        run.succeeded();
+        assert_ne!(before, lab.current());
+        assert_eq!(lab.manifest().lexical_doc_count, 17);
+        assert!(low >= RESERVE);
+        eprintln!("scheduled update consumed {} bytes at peak", start - low);
+    }
+
     fn base36(mut n: u64) -> String {
         let mut digits = Vec::new();
         while n > 0 {

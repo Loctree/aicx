@@ -644,17 +644,45 @@ pub(crate) fn check_space(root: &Path, growth: u64) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn lexical_build_bytes(chunks: &[aicx_retrieve::ChunkRef]) -> Result<u64> {
-    // Budget the searchable text, stored fields, token expansion and the
-    // temporary overlap between Tantivy segments and their merge outputs.
-    let mut bytes = 16 * 1024 * 1024u64;
-    for chunk in chunks {
-        let metadata = serde_json::to_vec(&chunk.metadata)?.len() as u64;
-        let row = (chunk.text.len() as u64)
-            .saturating_add(metadata)
-            .saturating_add(chunk.id.len() as u64)
-            .saturating_add(chunk.source_path.len() as u64);
-        bytes = bytes.saturating_add(row.saturating_mul(8).saturating_add(4096));
-    }
-    Ok(bytes)
+pub(crate) fn lexical_build_bytes(
+    root: &Path,
+    chunks: &[aicx_retrieve::ChunkRef],
+    reused: Option<&std::collections::BTreeSet<String>>,
+) -> Result<u64> {
+    use aicx_retrieve::{TANTIVY_INDEX_DIR, TantivyAdapter};
+
+    let baseline = reused
+        .filter(|ids| !ids.is_empty())
+        .and_then(|_| super::pin_current(root).ok())
+        .and_then(|current| {
+            let dir = current.join(TANTIVY_INDEX_DIR);
+            check_path(&dir).ok()?;
+            inspect(&dir, true).ok()?;
+            let (_, stats) = disk_stats(&dir).ok()?;
+            let block = stats.allocation_granularity().max(1);
+            let mut bytes = 0u64;
+            for entry in fs::read_dir(dir).ok()? {
+                let metadata = entry.ok()?.metadata().ok()?;
+                let rounded = metadata.len().div_ceil(block).saturating_mul(block);
+                #[cfg(unix)]
+                let rounded = {
+                    use std::os::unix::fs::MetadataExt;
+                    rounded.max(metadata.blocks().saturating_mul(512))
+                };
+                bytes = bytes.saturating_add(rounded.saturating_add(block));
+            }
+            Some(bytes)
+        });
+    let new =
+        TantivyAdapter::estimate_new_text(chunks.iter().filter(|chunk| {
+            baseline.is_none() || !reused.is_some_and(|ids| ids.contains(&chunk.id))
+        }))?;
+    // CURRENT is the measured baseline for unchanged documents. A rebuild
+    // can momentarily hold both the old segments in the candidate and a merge.
+    // Novel terms were already charged per analyzer field, with extra room
+    // here for transient segment files and filesystem allocation.
+    Ok((4 * 1024 * 1024u64)
+        .saturating_add(baseline.unwrap_or(0).saturating_mul(2))
+        .saturating_add(new)
+        .saturating_add(new / 4))
 }

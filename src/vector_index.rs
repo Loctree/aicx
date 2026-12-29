@@ -1068,6 +1068,7 @@ pub fn publish_source_lexical_generation_with_policy(
         source_fingerprint,
         policy_fingerprint,
         false,
+        None,
         |(manifest, _)| {
             if policy_fingerprint.is_some() {
                 anyhow::ensure!(
@@ -1085,6 +1086,7 @@ pub(crate) fn publish_source_lexical_generation_checked(
     source_fingerprint: &str,
     policy_fingerprint: Option<&str>,
     full_rescan: bool,
+    reused: Option<&std::collections::BTreeSet<String>>,
     validate: impl FnOnce((&aicx_retrieve::Manifest, &Path)) -> Result<()>,
 ) -> Result<(aicx_retrieve::Manifest, u64)> {
     use aicx_retrieve::{LexicalIndex, Manifest, TantivyAdapter};
@@ -1122,7 +1124,7 @@ pub(crate) fn publish_source_lexical_generation_checked(
     {
         return publish_resumed_generation(&hybrid_root, candidate, validate);
     }
-    let lexical_bytes = generations::lexical_build_bytes(chunks)?;
+    let lexical_bytes = generations::lexical_build_bytes(&hybrid_root, chunks, reused)?;
     let copied_dense = previous_dir
         .as_ref()
         .and_then(|dir| {

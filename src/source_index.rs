@@ -1584,6 +1584,7 @@ pub fn build_with_mode(
     let mut deferred = BTreeSet::new();
     let mut carried: BTreeSet<String> = BTreeSet::new();
     let mut chunks = Vec::with_capacity(selected.len());
+    let mut lexical_reused = BTreeSet::new();
     let mut sources_parsed = 0usize;
     let mut sources_reused = 0usize;
     let mut sources_skipped = 0usize;
@@ -1623,6 +1624,7 @@ pub fn build_with_mode(
     };
 
     if let Some(loaded) = reused_from_current {
+        lexical_reused.extend(loaded.iter().map(|chunk| chunk.id.clone()));
         chunks = loaded;
         let generation = crate::vector_index::pin_current(&index_root)?;
         coverage_receipt = read_coverage_receipt(aicx_home, &generation).unwrap_or_default();
@@ -1701,6 +1703,9 @@ pub fn build_with_mode(
                 filtered_frames += record.filtered_frames;
                 sources_reused += 1;
                 next_state.sessions.insert(session_key, record);
+                if let Some(chunk) = &chunk {
+                    lexical_reused.insert(chunk.id.clone());
+                }
                 chunks.extend(chunk);
                 continue;
             }
@@ -2019,6 +2024,7 @@ pub fn build_with_mode(
             &index_root,
             &chunks,
             &deferred,
+            &lexical_reused,
             (!repairing).then_some((
                 published_fingerprint.as_str(),
                 repo_path_ignore_fingerprint.as_str(),
@@ -2211,6 +2217,7 @@ pub fn build_with_mode(
                 &published_fingerprint,
                 Some(&repo_path_ignore_fingerprint),
                 full_rescan,
+                Some(&lexical_reused),
                 validate_admission,
             )
         };

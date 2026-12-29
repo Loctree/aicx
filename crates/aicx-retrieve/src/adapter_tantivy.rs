@@ -762,6 +762,56 @@ impl TantivyAdapter {
             .ok_or_else(|| anyhow!("tantivy writer was not initialized"))
     }
 
+    /// Budget a fresh Tantivy build from its actual stored fields and analyzer
+    /// output. Keep the vocabulary scan bounded even for high-cardinality IDs.
+    pub fn estimate_new_text<'a>(chunks: impl IntoIterator<Item = &'a ChunkRef>) -> Result<u64> {
+        const VOCABULARY_LIMIT: usize = 32_768;
+
+        let mut analyzers = [body_analyzer(), body_analyzer(), compact_analyzer()];
+        let mut vocabulary: [_; 3] = std::array::from_fn(|_| std::collections::HashSet::new());
+        let mut bytes = 0u64;
+        for chunk in chunks {
+            let metadata = serde_json::to_vec(&chunk.metadata)?;
+            // Charge stored data at its uncompressed size plus document,
+            // filter, and field overhead.
+            let stored = chunk.text.len() as u64
+                + metadata.len() as u64
+                + chunk.id.len() as u64
+                + chunk.source_path.len() as u64
+                + 512;
+            bytes = bytes.saturating_add(stored);
+
+            let folded = normalize_query(&chunk.text);
+            let compact = dictation_shadow(&folded);
+            let fields = [chunk.text.as_str(), folded.as_str(), compact.as_str()];
+            for ((analyzer, seen), field) in analyzers.iter_mut().zip(&mut vocabulary).zip(fields) {
+                let mut stream = analyzer.token_stream(field);
+                while stream.advance() {
+                    let term = &stream.token().text;
+                    // Every occurrence needs postings (and possibly positions).
+                    // Distinct terms also need dictionary and posting metadata.
+                    bytes = bytes.saturating_add(3);
+                    if !seen.contains(term) {
+                        bytes = bytes.saturating_add(20 + term.len() as u64);
+                        if seen.len() < VOCABULARY_LIMIT {
+                            seen.insert(term.clone());
+                        }
+                    }
+                }
+            }
+
+            // Terms can recur in separately flushed segments. Keep the
+            // dictionary credit local to a document group once a large
+            // vocabulary exhausts the bounded census.
+            for seen in &mut vocabulary {
+                if seen.len() >= VOCABULARY_LIMIT {
+                    seen.clear();
+                }
+            }
+        }
+        Ok(bytes)
+    }
+
     fn add_chunk_to_writer(
         fields: &TantivyFields,
         writer: &mut IndexWriter,
@@ -2181,25 +2231,29 @@ fn build_schema() -> (Schema, TantivyFields) {
     (schema, fields)
 }
 
-fn register_tokenizers(index: &Index) {
-    let body_tokenizer = TextAnalyzer::builder(SimpleTokenizer::default())
+fn body_analyzer() -> TextAnalyzer {
+    TextAnalyzer::builder(SimpleTokenizer::default())
         .filter(RemoveLongFilter::limit(40))
         .filter(LowerCaser)
         .filter(PolishParticipleTrim)
         .filter(TantivyStemmersFilter::new(algorithms::english_porter_2))
-        .build();
-    let folded_tokenizer = body_tokenizer.clone();
-    let compact_tokenizer = TextAnalyzer::builder(SimpleTokenizer::default())
+        .build()
+}
+
+fn compact_analyzer() -> TextAnalyzer {
+    TextAnalyzer::builder(SimpleTokenizer::default())
         .filter(RemoveLongFilter::limit(MAX_DICTATION_JOIN_CHARS))
         .filter(LowerCaser)
-        .build();
-    index.tokenizers().register(BODY_TOKENIZER, body_tokenizer);
+        .build()
+}
+
+fn register_tokenizers(index: &Index) {
+    let body = body_analyzer();
+    index.tokenizers().register(BODY_TOKENIZER, body.clone());
+    index.tokenizers().register(FOLDED_TOKENIZER, body);
     index
         .tokenizers()
-        .register(FOLDED_TOKENIZER, folded_tokenizer);
-    index
-        .tokenizers()
-        .register(COMPACT_TOKENIZER, compact_tokenizer);
+        .register(COMPACT_TOKENIZER, compact_analyzer());
 }
 
 fn read_commit_id(index: &Index) -> Result<LexicalCommitId> {
