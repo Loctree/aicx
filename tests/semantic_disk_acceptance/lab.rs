@@ -728,7 +728,34 @@ fn hdiutil(args: &[&str]) -> String {
 #[cfg(target_os = "macos")]
 impl Drop for Volume {
     fn drop(&mut self) {
+        let image = self.image.canonicalize().ok();
         for _ in 0..5 {
+            if self.device.is_empty() {
+                break;
+            }
+            let Ok(info) = Command::new("/usr/bin/hdiutil").arg("info").output() else {
+                return;
+            };
+            if !info.status.success() {
+                return;
+            }
+            let info = String::from_utf8_lossy(&info.stdout);
+            let matching = info
+                .split("================================================")
+                .any(|entry| {
+                    let path = entry.lines().find_map(|line| {
+                        let (key, value) = line.split_once(':')?;
+                        (key.trim() == "image-path").then(|| Path::new(value.trim()))
+                    });
+                    image.as_ref().is_some_and(|image| {
+                        path.and_then(|path| path.canonicalize().ok()).as_ref() == Some(image)
+                    }) && entry
+                        .lines()
+                        .any(|line| line.split_whitespace().next() == Some(self.device.as_str()))
+                });
+            if !matching {
+                return;
+            }
             let detached = Command::new("/usr/bin/hdiutil")
                 .args(["detach", "-quiet", "-force"])
                 .arg(&self.device)

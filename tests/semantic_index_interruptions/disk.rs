@@ -222,6 +222,29 @@ fn small_updates_finish_in_the_space_they_ask_for() {
     assert!(last < first + first / 10, "from {first} to {last}");
 }
 
+#[test]
+fn an_ordinary_text_update_fits_its_plan() {
+    let volume = Volume::new(2000);
+    let mut lab = lab_on(&volume, 2);
+    for session in 1..=36 {
+        let rows: Vec<_> = (0..256)
+            .map(|message_no| {
+                let mut part = 0;
+                fill(4000, || {
+                    part += 1;
+                    message(session, message_no * 50 + part)
+                })
+            })
+            .collect();
+        lab.session(session, &rows);
+    }
+    lab.run(&LEXICAL).succeeded();
+    lab.session(37, &["The new lighthouse signal is amber.".into()]);
+    let (plan, peak) = finishes_in_the_space_it_asks_for(&volume, &lab, &LEXICAL);
+    eprintln!("ordinary text update: plan {plan}, peak {peak}");
+    assert_eq!(lab.manifest().lexical_doc_count, 37);
+}
+
 /// Another program takes the very last byte while vectors are being saved.
 #[test]
 fn a_disk_that_fills_up_completely_keeps_every_finished_vector() {

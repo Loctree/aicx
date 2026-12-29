@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - Semantic indexing reuses verified passage vectors from `CURRENT` and checkpoints only unpublished work in binary. Compatible legacy checkpoints resume in place. Manual and scheduled indexing check free space before embedding and during publication, retaining completed batches for retry.
+- Index updates allow for temporary text merge files and include pending extracts in the disk-space requirement before writing.
 - Semantic indexing frees legacy checkpoint space after publishing, even while sessions are still being written. If there is too little space to copy the remaining vectors, the next run can still reuse the old file.
 
 ## [0.17.7] - 2026-12-24

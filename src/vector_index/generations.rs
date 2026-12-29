@@ -727,12 +727,13 @@ pub(crate) fn lexical_build_bytes(
         TantivyAdapter::estimate_new_text(chunks.iter().filter(|chunk| {
             baseline.is_none() || !reused.is_some_and(|ids| ids.contains(&chunk.id))
         }))?;
-    // CURRENT is the measured baseline for unchanged documents. A rebuild
-    // can momentarily hold both the old segments in the candidate and a merge.
-    // Novel terms were already charged per analyzer field, with extra room
-    // here for transient segment files and filesystem allocation.
+    // CURRENT prices unchanged documents at their committed size. While
+    // rebuilding, unmerged segments can repeat dictionaries and store blocks
+    // that CURRENT already compacted. Budget one committed-size copy for the
+    // merge output and two for the unmerged segments and their temporary files.
+    // Fresh documents already include the analyzer fields and novel terms.
     Ok((4 * 1024 * 1024u64)
-        .saturating_add(baseline.unwrap_or(0).saturating_mul(2))
+        .saturating_add(baseline.unwrap_or(0).saturating_mul(3))
         .saturating_add(new)
         .saturating_add(new / 4))
 }
