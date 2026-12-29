@@ -880,3 +880,21 @@ fn agent_kind_exposes_session_roots_and_parser_kinds() {
         session_catalog::agy_session_roots(home)
     );
 }
+
+/// A live log keeps its identity while it grows. Everything else is a change.
+#[cfg(unix)]
+#[test]
+fn only_an_appended_file_grew_into_its_later_self() {
+    let root = TestRoot::new("grew-into");
+    let path = root.write("bus.jsonl", "one\n");
+    let observe = || session_catalog::source_bundle_fingerprint(&path).unwrap();
+    let before = observe();
+    assert!(!before.grew_into(&before), "nothing was added");
+    fs::write(&path, "one\ntwo\n").unwrap();
+    let after = observe();
+    assert!(before.grew_into(&after));
+    assert!(!after.grew_into(&before), "a shorter file lost something");
+    fs::rename(&path, root.path().join("moved.jsonl")).unwrap();
+    root.write("bus.jsonl", "one\ntwo\nthree\n");
+    assert!(!before.grew_into(&observe()), "another file took the name");
+}

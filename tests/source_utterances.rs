@@ -1625,7 +1625,7 @@ fn an_extract_from_before_the_projection_is_backfilled_not_reused() {
 }
 
 #[test]
-fn a_ledger_that_moves_during_a_build_leaves_current_alone() {
+fn a_ledger_rewritten_during_a_build_leaves_current_alone() {
     let world = World::new(test_home::isolated_home!());
     let (source, ledger) = linked_session(&world);
     world.scan();
@@ -1641,22 +1641,24 @@ fn a_ledger_that_moves_during_a_build_leaves_current_alone() {
     session.push_str(&format!("{later}\n"));
     fs::write(&source, session).unwrap();
     world.scan();
-    let act = move || {
-        let mut body = fs::read_to_string(&ledger).unwrap();
-        body.push_str("{\"schema\":\"codescribe.unrelated.v1\"}\n");
-        fs::write(&ledger, body).unwrap();
+    let build = |change: fn(String) -> String| {
+        let ledger = ledger.clone();
+        let act = move || {
+            let body = fs::read_to_string(&ledger).unwrap();
+            fs::write(&ledger, change(body)).unwrap();
+        };
+        let fired = AtomicBool::new(false);
+        let phase = "index_publish";
+        world.build(Arc::new(At { phase, act, fired }))
     };
-    let fired = AtomicBool::new(false);
-    let phase = "index_publish";
-    let result = world.build(Arc::new(At { phase, act, fired }));
-    assert!(
-        result.is_err(),
-        "the corroborating ledger changed mid-build"
-    );
+    let shortened = build(|body| body.lines().take(1).collect());
+    assert!(shortened.is_err(), "the receipts lost their ledger");
     assert_eq!(world.current(), before);
     assert_eq!(read(), published, "CURRENT still serves the old generation");
 
-    world.index();
+    // A live bus gains messages all the time. What was read is still there.
+    let grown = build(|body| body + "{\"schema\":\"codescribe.unrelated.v1\"}\n");
+    assert!(grown.is_ok(), "{grown:?}");
     assert_ne!(world.current(), before);
     only(&views_in(ALPHA), "synthetic wick");
 }
