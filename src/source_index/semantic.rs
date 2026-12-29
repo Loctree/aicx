@@ -96,9 +96,9 @@ impl SemanticPayload<'_> {
             })
     }
 
-    pub(super) fn retire(&mut self, complete: bool) -> Result<()> {
+    pub(super) fn retire(&mut self, settled: bool, complete: bool) -> Result<()> {
         let keys = self.passages.iter().map(SemanticPassage::key).collect();
-        self.checkpoint.retire(&keys, complete)
+        self.checkpoint.retire(&keys, complete, settled)
     }
 }
 
@@ -133,7 +133,7 @@ pub(super) fn retire_published_checkpoint(root: &Path, manifest: &Manifest) -> R
             keys.insert(CheckpointKey::new(&id, hash.to_hex().as_str()));
         }
     }
-    Checkpoint::open(path, &cache_header(contract, &fingerprint))?.retire(&keys, false)
+    Checkpoint::open(path, &cache_header(contract, &fingerprint))?.retire(&keys, false, true)
 }
 
 /// Partition every admitted byte, on message and whitespace boundaries. Byte
@@ -272,7 +272,7 @@ pub(super) fn input_contract(engine: &crate::embedder::EmbeddingEngine) -> Resul
 pub(super) fn embed_chunks_for_semantic<'a>(
     root: &Path,
     parents: &'a [ChunkRef],
-    deferred: &BTreeSet<String>,
+    unpublished: &BTreeSet<String>,
     lexical_reused: &BTreeSet<String>,
     resume: Option<(&str, &str)>,
     reporter: Arc<dyn Reporter>,
@@ -398,7 +398,7 @@ pub(super) fn embed_chunks_for_semantic<'a>(
                 let key = CheckpointKey::new(&id, hash.to_hex().as_str());
                 if needed.contains(&key) {
                     reusable.insert(key, row);
-                } else if deferred.contains(&parent)
+                } else if unpublished.contains(&parent)
                     && !checkpoint.has_legacy(key)?
                     && checkpoint.read_binary(key)?.is_none()
                 {
@@ -439,7 +439,7 @@ pub(super) fn embed_chunks_for_semantic<'a>(
         require_index_plan(root, generation_bytes, planned_checkpoint, rows)?;
         let mut remaining = planned_checkpoint;
         if let Some(published) = &published {
-            // Deferred inputs can disappear from the new generation. Preserve
+            // Deferred or unreadable inputs can disappear from CURRENT. Preserve
             // those newly unpublished vectors before the old CURRENT can retire.
             for batch in preserve.chunks(64) {
                 require_space(root, generation_bytes.saturating_add(remaining))?;
@@ -538,7 +538,7 @@ pub(super) fn embed_chunks_for_semantic<'a>(
 pub(super) fn embed_chunks_for_semantic<'a>(
     _root: &Path,
     _parents: &'a [ChunkRef],
-    _deferred: &BTreeSet<String>,
+    _unpublished: &BTreeSet<String>,
     _lexical_reused: &BTreeSet<String>,
     _resume: Option<(&str, &str)>,
     _reporter: Arc<dyn Reporter>,

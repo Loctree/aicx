@@ -604,11 +604,19 @@ fn one_missing_source_does_not_keep_the_legacy_file_for_ever() {
     let manifest = lab.manifest();
     lab.session(3, &[message(3, 0)]);
     lab.run(&["index", "--json"]).succeeded();
+    let with_missing = lab.published();
+    let (missing_id, missing) = with_missing
+        .iter()
+        .find(|(id, _)| !known.contains_key(*id))
+        .unwrap();
     fs::remove_file(lab.session_path(3)).unwrap();
 
     let gone = ("codex:gone:passage:0".to_owned(), hash("a deleted passage"));
     let rows = known.iter().map(|(id, row)| (id, &row.text_hash));
-    let legacy = lab.only_legacy(&manifest, rows.chain([(&gone.0, &gone.1)]));
+    let legacy = lab.only_legacy(
+        &manifest,
+        rows.chain([(&gone.0, &gone.1), (missing_id, &missing.text_hash)]),
+    );
     for _ in 0..3 {
         let run = lab.semantic().succeeded();
         assert!(run.asked.is_empty(), "{:?}", run.asked);
@@ -618,6 +626,14 @@ fn one_missing_source_does_not_keep_the_legacy_file_for_ever() {
         !legacy.exists(),
         "every existing passage is published, but the old file is still there"
     );
+
+    lab.session(3, &[message(3, 0)]);
+    let restored = lab.semantic().succeeded();
+    assert!(
+        restored.asked.is_empty(),
+        "the unreadable source's vector must survive migration"
+    );
+    assert_eq!(lab.published(), with_missing);
 }
 
 #[test]

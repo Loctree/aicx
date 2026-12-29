@@ -2020,10 +2020,15 @@ pub fn build_with_mode(
         format!("deferred:{}", source_fingerprint)
     };
     let mut semantic_payload = if semantic && !dry_run {
+        let unpublished = deferred
+            .iter()
+            .chain(coverage_receipt.omitted.keys())
+            .cloned()
+            .collect();
         Some(embed_chunks_for_semantic(
             &index_root,
             &chunks,
-            &deferred,
+            &unpublished,
             &lexical_reused,
             (!repairing).then_some((
                 published_fingerprint.as_str(),
@@ -2224,9 +2229,9 @@ pub fn build_with_mode(
         let (manifest, reclaimed) = candidate?;
         freed_bytes = freed_bytes.saturating_add(reclaimed);
         if let Some(payload) = semantic_payload.as_mut() {
-            let complete =
-                pending_count_known && pending.is_empty() && coverage_receipt.omitted.is_empty();
-            if let Err(error) = payload.retire(complete) {
+            let settled = pending_count_known && pending.is_empty();
+            let complete = settled && coverage_receipt.omitted.is_empty();
+            if let Err(error) = payload.retire(settled, complete) {
                 eprintln!("aicx: could not retire published checkpoint rows: {error:#}");
             }
         }

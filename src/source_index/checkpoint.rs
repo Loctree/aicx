@@ -303,12 +303,42 @@ impl Checkpoint {
         Ok(())
     }
 
+    fn migrate_unpublished_legacy(&mut self, published: &HashSet<CheckpointKey>) -> Result<()> {
+        let mut pending = self
+            .legacy_offsets()?
+            .iter()
+            .filter(|(key, _)| !published.contains(key))
+            .map(|(&key, &offset)| (offset, key))
+            .collect::<Vec<_>>();
+        pending.sort_unstable_by_key(|&(offset, _)| offset);
+        for group in pending.chunks(64) {
+            let mut rows = Vec::new();
+            for &(_, key) in group {
+                if self.read_binary(key)?.is_none() {
+                    let vector = self
+                        .read_legacy(key)?
+                        .context("legacy row changed during migration")?;
+                    rows.push((key, vector));
+                }
+            }
+            if !rows.is_empty() {
+                let bytes = self
+                    .allocated_row_bytes()?
+                    .saturating_mul(rows.len() as u64);
+                crate::vector_index::generations::require_space(&self.binary, bytes)?;
+                self.append_batch(rows)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The caller proved admission before providing these keys. A complete
     /// corpus can also retire inputs that are no longer in scope.
     pub(super) fn retire(
         &mut self,
         published: &HashSet<CheckpointKey>,
         complete: bool,
+        migrate_unmatched: bool,
     ) -> Result<()> {
         if self.binary.try_exists()? {
             for bucket in fs::read_dir(&self.binary)? {
@@ -345,8 +375,16 @@ impl Checkpoint {
             sync_dir(&self.binary)?;
             remove_empty_dir(&self.binary)?;
         }
+        if self.legacy_reader.is_some() && migrate_unmatched && !complete {
+            // The new generation already serves every readable passage.
+            // Copy any still useful rows before removing the legacy container.
+            // If interrupted, the old file remains and the next run skips
+            // rows whose binary copies were already verified.
+            self.migrate_unpublished_legacy(published)?;
+        }
         if self.legacy_reader.is_some()
             && (complete
+                || migrate_unmatched
                 || self
                     .legacy_offsets()?
                     .keys()
