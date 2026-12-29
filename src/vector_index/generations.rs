@@ -81,7 +81,7 @@ impl Drop for Candidate {
         self.lease.take();
         // A pointer rename may succeed even if the following directory sync failed.
         if let Some(root) = self.dir.parent().and_then(Path::parent)
-            && let Err(error) = remove(root, &self.dir)
+            && let Err(error) = remove(root, &self.dir, true)
         {
             eprintln!("aicx: generation kept {}: {error:#}", self.dir.display());
         }
@@ -129,7 +129,10 @@ fn inspect(dir: &Path, lexical: bool) -> Result<u64> {
             .map_err(|_| anyhow::anyhow!("unknown filename"))?;
         if !lexical
             && kind.is_dir()
-            && matches!(name.as_str(), "tantivy_lex" | "tantivy_lex.building")
+            && matches!(
+                name.as_str(),
+                "tantivy_lex" | "tantivy_lex.building" | "tantivy_lex.old"
+            )
         {
             bytes = bytes.saturating_add(inspect(&entry.path(), true)?);
             continue;
@@ -170,7 +173,7 @@ fn inspect(dir: &Path, lexical: bool) -> Result<u64> {
     Ok(bytes)
 }
 
-fn remove(root: &Path, dir: &Path) -> Result<u64> {
+fn remove(root: &Path, dir: &Path, own_candidate: bool) -> Result<u64> {
     check_path(dir)?;
     ensure!(
         dir.parent() == Some(root.join(HYBRID_GENERATIONS_DIR_NAME).as_path())
@@ -182,6 +185,19 @@ fn remove(root: &Path, dir: &Path) -> Result<u64> {
     );
     let pointer = root.join("CURRENT");
     let current = || -> Result<bool> {
+        if own_candidate {
+            // A failed writer owns this directory. A missing or unreadable
+            // target elsewhere must not strand the failed staging files.
+            return match pointer.symlink_metadata() {
+                Ok(metadata) if metadata.is_file() && metadata.len() <= 129 => {
+                    let name = crate::sanitize::read_to_string_validated(&pointer)?;
+                    Ok(dir.file_name().and_then(|n| n.to_str()) == Some(name.trim()))
+                }
+                Ok(_) => Ok(false),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(error) => Err(error.into()),
+            };
+        }
         ensure!(!pointer.is_symlink(), "unsafe CURRENT");
         if !pointer.try_exists()? {
             return Ok(false);
@@ -426,7 +442,7 @@ pub(crate) fn prune(root: &Path) -> Result<CleanupReport> {
             eprintln!("aicx: keeping recovery generation {}", dir.display());
             continue;
         }
-        match remove(root, &dir) {
+        match remove(root, &dir, false) {
             Ok(bytes) => freed = freed.saturating_add(bytes),
             Err(error) => eprintln!("aicx: generation kept {}: {error:#}", dir.display()),
         }
@@ -447,44 +463,70 @@ pub(crate) fn report_cleanup(result: Result<CleanupReport>) -> CleanupReport {
     })
 }
 
-// 40,000 synthetic Codex sessions: 16,120,717 lexical generation bytes
-// from 129,388,890 source bytes (12.46%). This is a planning estimate,
-// not a bound on compression or the cost of a new embedding model.
-const SOURCE_RATIO_DENOMINATOR: u64 = 8;
+/// Keep headroom for filesystem metadata, delayed allocation, and other writers.
+const INDEX_RESERVE: u64 = 1024 * 1024 * 1024;
 
-fn estimate_space(root: &Path, source_bytes: u64, growth: u64) -> Result<(u64, u64)> {
-    let current = super::pin_current(root)?;
-    let expected = if &*current != root {
-        inspect(&current, false)?.saturating_add(growth / SOURCE_RATIO_DENOMINATOR)
-    } else {
-        source_bytes / SOURCE_RATIO_DENOMINATOR
-    };
-    let volume = root
-        .ancestors()
-        .find(|p| p.is_dir())
-        .context("cannot locate index volume")?;
-    let available = fs4::available_space(volume)?;
-    Ok((expected, available))
+pub(crate) fn disk_stats(path: &Path) -> std::io::Result<(PathBuf, fs4::FsStats)> {
+    let mut volume = None;
+    for ancestor in path.ancestors() {
+        match fs::metadata(ancestor) {
+            Ok(metadata) if metadata.is_dir() => {
+                volume = Some(ancestor);
+                break;
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(std::io::Error::other(format!(
+                    "cannot locate index volume for {}: {error}",
+                    path.display()
+                )));
+            }
+        }
+    }
+    let volume = volume.ok_or_else(|| {
+        std::io::Error::other(format!("cannot locate index volume for {}", path.display()))
+    })?;
+    let stats = fs4::statvfs(volume).map_err(|error| {
+        std::io::Error::other(format!(
+            "cannot measure available disk space on the volume containing {}: {error}",
+            volume.display()
+        ))
+    })?;
+    Ok((volume.to_path_buf(), stats))
 }
 
-pub(crate) fn check_space(root: &Path, source_bytes: u64, growth: u64) -> Result<()> {
-    let (expected, available) = match estimate_space(root, source_bytes, growth) {
-        Ok(values) => values,
-        Err(error) => {
-            eprintln!("aicx: index size estimate unavailable: {error:#}");
-            return Ok(());
-        }
-    };
-    // Give uncertain projections a factor of two before refusing.
-    if available < expected {
-        eprintln!(
-            "aicx: low space, estimated {expected} bytes (source growth ratio 1/8), available {available}"
-        );
+pub(crate) fn require_space(path: &Path, growth: u64) -> std::io::Result<()> {
+    let (volume, stats) = disk_stats(path)?;
+    let available = stats.available_space();
+    let needed = growth.saturating_add(INDEX_RESERVE);
+    if available < needed {
+        return Err(std::io::Error::other(format!(
+            "insufficient disk space for index: need {needed} bytes including a {INDEX_RESERVE}-byte reserve, available {available} bytes on the volume containing {}; free space and retry",
+            volume.display()
+        )));
     }
-    ensure!(
-        available > 0 && available >= expected / 2,
-        "insufficient disk space for index: estimated {expected} bytes, available {available} bytes on {}",
-        root.display()
-    );
     Ok(())
+}
+
+/// Early floor before source projection. The semantic planner prices the
+/// actual new generation and checkpoint growth once passages are known.
+pub(crate) fn check_space(root: &Path, growth: u64) -> Result<()> {
+    require_space(root, growth)?;
+    Ok(())
+}
+
+pub(crate) fn lexical_build_bytes(chunks: &[aicx_retrieve::ChunkRef]) -> Result<u64> {
+    // Budget the searchable text, stored fields, token expansion and the
+    // temporary overlap between Tantivy segments and their merge outputs.
+    let mut bytes = 16 * 1024 * 1024u64;
+    for chunk in chunks {
+        let metadata = serde_json::to_vec(&chunk.metadata)?.len() as u64;
+        let row = (chunk.text.len() as u64)
+            .saturating_add(metadata)
+            .saturating_add(chunk.id.len() as u64)
+            .saturating_add(chunk.source_path.len() as u64);
+        bytes = bytes.saturating_add(row.saturating_mul(8).saturating_add(4096));
+    }
+    Ok(bytes)
 }

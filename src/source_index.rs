@@ -29,12 +29,13 @@ use crate::progress::{Heartbeat, NoopReporter, Phase, Reporter};
 use crate::timeline::{FrameKind, TimelineEntry};
 
 mod bounded;
+mod checkpoint;
 mod semantic;
-use semantic::embed_chunks_for_semantic;
-pub use semantic::{
+pub use checkpoint::{
     SOURCE_DENSE_CHECKPOINT_DIR, SOURCE_DENSE_CHECKPOINT_SCHEMA, SourceDenseCheckpointHeader,
     SourceDenseCheckpointRow, source_chunk_content_hash, source_dense_checkpoint_path,
 };
+use semantic::embed_chunks_for_semantic;
 
 type AfterSourceReadHook = Arc<dyn Fn(&Path) + Send + Sync>;
 
@@ -1252,6 +1253,13 @@ fn current_source_manifest(
     Ok((pointer, Some(manifest)))
 }
 
+/// Check the destination reserve before scheduled catalog writes begin.
+pub fn check_index_disk_reserve(aicx_home: &Path) -> Result<()> {
+    let root = crate::vector_index::hybrid_root_dir_at(aicx_home, None)?;
+    crate::vector_index::generations::require_space(&root, 0)?;
+    Ok(())
+}
+
 pub fn build_with_mode(
     aicx_home: &Path,
     project_filters: &[String],
@@ -1486,6 +1494,13 @@ pub fn build_with_mode(
             mode != SourceIndexMode::Semantic
         }
     } {
+        if !dry_run
+            && semantic
+            && let Some(manifest) = &manifest
+            && let Err(error) = semantic::retire_published_checkpoint(&index_root, manifest)
+        {
+            eprintln!("aicx: could not retire published checkpoint rows: {error:#}");
+        }
         let (dense_kind, dense_docs) = current_dense_stats();
         let lexical_docs = crate::vector_index::current_lexical_doc_count()?.unwrap_or(0);
         if !dry_run {
@@ -1529,9 +1544,6 @@ pub fn build_with_mode(
     // still has a previous extract on disk to publish.
     let carry_ledger = load_parse_state(aicx_home, &repo_path_ignore_fingerprint);
     if !dry_run {
-        let bytes = source_snapshot
-            .iter()
-            .fold(0u64, |total, (_, fp)| total.saturating_add(fp.len));
         let growth = selected
             .iter()
             .zip(&source_snapshot)
@@ -1542,7 +1554,7 @@ pub fn build_with_mode(
                     .map_or(0, |row| row.source_len);
                 total.saturating_add(fp.len.saturating_sub(previous))
             });
-        crate::vector_index::generations::check_space(&index_root, bytes, growth)?;
+        crate::vector_index::generations::check_space(&index_root, growth)?;
     }
     if let Some(_published) = maintain_passages {
         anyhow::ensure!(
@@ -1991,11 +2003,11 @@ pub fn build_with_mode(
     if !dry_run {
         check_contract()?;
     }
-    let semantic_payload = if semantic && !dry_run {
+    let mut semantic_payload = if semantic && !dry_run {
         Some(embed_chunks_for_semantic(
-            aicx_home,
-            &source_fingerprint,
+            &index_root,
             &chunks,
+            &deferred,
             reporter.clone(),
             #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
             prepared_engine,
@@ -2132,7 +2144,7 @@ pub fn build_with_mode(
                         &generation.join(COVERAGE_RECEIPT),
                         &serde_json::to_vec(&receipt)?,
                     )?;
-                    if cleanup.damaged_current || repairing || full_rescan {
+                    if semantic || cleanup.damaged_current || repairing || full_rescan {
                         crate::vector_index::generations::usable_generation(generation)
                             .context("replacement failed search validation, CURRENT retained")?;
                     }
@@ -2155,14 +2167,17 @@ pub fn build_with_mode(
             };
         let candidate = if semantic {
             let payload = semantic_payload
-                .as_ref()
+                .as_mut()
                 .expect("semantic payload prepared");
+            crate::vector_index::generations::require_space(&index_root, payload.generation_bytes)?;
+            let fingerprint = payload.fingerprint.clone();
+            let contract = payload.contract.clone();
             crate::vector_index::publish_source_hybrid_generation_checked(
                 &chunks,
-                payload.dense_rows(&chunks)?,
+                payload.dense_rows(),
                 &published_fingerprint,
-                &payload.fingerprint,
-                Some(&payload.contract),
+                &fingerprint,
+                Some(&contract),
                 Some(&repo_path_ignore_fingerprint),
                 validate_admission,
             )
@@ -2177,18 +2192,12 @@ pub fn build_with_mode(
         };
         let (manifest, reclaimed) = candidate?;
         freed_bytes = freed_bytes.saturating_add(reclaimed);
-        // Compaction is an optimization. Only an admitted complete run
-        // can prove that omitted checkpoint rows are obsolete; a partial
-        // run retains both previous and newly appended embedding work.
-        // Later appends and discovery hints do not omit any checkpoint
-        // rows from this verified read. Only actual deferrals do.
-        if deferred.is_empty()
-            && let Some(payload) = semantic_payload.as_ref()
-            && let Err(error) = payload.compact(&chunks)
-        {
-            crate::diagnostics::log_describe(&format!(
-                "source_index_checkpoint_compaction_failed error={error:#}"
-            ));
+        if let Some(payload) = semantic_payload.as_mut() {
+            let complete =
+                pending_count_known && pending.is_empty() && coverage_receipt.omitted.is_empty();
+            if let Err(error) = payload.retire(complete) {
+                eprintln!("aicx: could not retire published checkpoint rows: {error:#}");
+            }
         }
         // A ledger never leads CURRENT: failed candidates do not update it.
         if project_filters.is_empty() {
@@ -4730,6 +4739,7 @@ fn write_parse_state(aicx_home: &Path, state: &SourceParseState) -> Result<()> {
     let tmp = path.with_extension("json.tmp");
     let tmp_write = crate::sanitize::validate_write_path(&tmp)
         .with_context(|| format!("validate parse-state tmp {}", tmp.display()))?;
+    crate::vector_index::generations::require_space(&tmp_write, body.len() as u64)?;
     fs::write(&tmp_write, body)
         .with_context(|| format!("write parse-state tmp {}", tmp_write.display()))?;
     fs::rename(&tmp_write, &write_path).with_context(|| {
@@ -5298,6 +5308,7 @@ fn write_if_changed(aicx_home: &Path, path: &Path, bytes: &[u8]) -> Result<bool>
         .with_context(|| format!("validate extract write path {}", path.display()))?;
     let tmp_write = crate::sanitize::validate_write_path(&tmp)
         .with_context(|| format!("validate extract tmp path {}", tmp.display()))?;
+    crate::vector_index::generations::require_space(&tmp_write, bytes.len() as u64)?;
     fs::write(&tmp_write, bytes)
         .with_context(|| format!("write extract tmp {}", tmp_write.display()))?;
     fs::rename(&tmp_write, &write_path).with_context(|| {

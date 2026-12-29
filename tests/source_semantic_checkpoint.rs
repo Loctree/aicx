@@ -208,6 +208,24 @@ fn create_test_session(root: &Path, n: usize) -> (String, PathBuf) {
     (sid, path)
 }
 
+fn checkpoint_rows(root: &Path) -> Vec<PathBuf> {
+    let checkpoints = root.join("indexed/_all/hybrid/dense-checkpoints");
+    let mut rows = Vec::new();
+    if let Ok(namespaces) = std::fs::read_dir(checkpoints) {
+        for namespace in namespaces {
+            let path = namespace.unwrap().path();
+            if path.extension().is_some_and(|ext| ext == "bin-v1") {
+                for bucket in std::fs::read_dir(path).unwrap() {
+                    for row in std::fs::read_dir(bucket.unwrap().path()).unwrap() {
+                        rows.push(row.unwrap().path());
+                    }
+                }
+            }
+        }
+    }
+    rows
+}
+
 #[test]
 fn test_dense_checkpoint_resumes_interrupted_run_and_avoids_reembed() {
     test_home::isolated_home!();
@@ -267,24 +285,11 @@ fn test_dense_checkpoint_resumes_interrupted_run_and_avoids_reembed() {
     let res1 = aicx::source_index::build_with_reporter(&root, &[], false, false, true, capture1);
     assert!(res1.is_err(), "first build must fail at 2nd batch");
 
-    // Checkpoint must exist on disk!
-    let checkpoint_dir = root.join("indexed/_all/hybrid/dense-checkpoints");
-    assert!(checkpoint_dir.is_dir(), "dense-checkpoints dir must exist");
-    let checkpoint_files: Vec<_> = std::fs::read_dir(&checkpoint_dir)
-        .unwrap()
-        .filter_map(|e| e.ok())
-        .collect();
-    assert_eq!(
-        checkpoint_files.len(),
-        1,
-        "exactly 1 checkpoint file must exist"
-    );
-
-    // Read the checkpoint file to verify it contains the 1st chunk
-    let checkpoint_content = std::fs::read_to_string(checkpoint_files[0].path()).unwrap();
-    let lines: Vec<&str> = checkpoint_content.lines().collect();
-    assert_eq!(lines.len(), 2, "header + 1 embedded row in checkpoint");
-    assert!(lines[0].contains("aicx.source_dense_checkpoint.v2"));
+    let rows = checkpoint_rows(&root);
+    assert_eq!(rows.len(), 1, "one completed row must be checkpointed");
+    let row = std::fs::read(&rows[0]).unwrap();
+    assert_eq!(&row[..8], b"AICXVEC1");
+    assert_eq!(row.len(), 8 + 2 * 4 + 32);
 
     // Now resume with a working embedder (no failure)
     embedder.fail_after.store(0, Ordering::SeqCst);
@@ -306,10 +311,9 @@ fn test_dense_checkpoint_resumes_interrupted_run_and_avoids_reembed() {
         "must only embed the 2 missing chunks, reusing 1 from checkpoint"
     );
 
-    // Successful publication retains reusable work for the next corpus.
     assert!(
-        checkpoint_files[0].path().exists(),
-        "completed embeddings must remain durable after publication"
+        checkpoint_rows(&root).is_empty(),
+        "CURRENT owns the published vectors"
     );
 }
 
@@ -421,7 +425,7 @@ fn test_checkpoint_truncated_tail_repaired() {
 
     let cwd = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let mut catalog = String::new();
-    for n in 1..=2 {
+    for n in 1..=3 {
         let (sid, path) = create_test_session(&root, n);
         catalog.push_str(&format!(
             "{}\n",
@@ -441,32 +445,21 @@ fn test_checkpoint_truncated_tail_repaired() {
     )
     .unwrap();
 
-    // First run interrupted after 1 item
-    embedder.fail_after.store(1, Ordering::SeqCst);
+    // First run interrupted after two items
+    embedder.fail_after.store(2, Ordering::SeqCst);
     let capture1 = Arc::new(Capture::default());
     let _ = aicx::source_index::build_with_reporter(&root, &[], false, false, true, capture1);
 
-    let checkpoint_dir = root.join("indexed/_all/hybrid/dense-checkpoints");
-    let files: Vec<_> = std::fs::read_dir(&checkpoint_dir)
+    let rows = checkpoint_rows(&root);
+    assert_eq!(rows.len(), 2);
+    // Simulate a process kill before the last append finished.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&rows[1])
         .unwrap()
-        .filter_map(|e| e.ok())
-        .collect();
-    assert_eq!(files.len(), 1);
-    let ck_path = files[0].path();
+        .set_len(10)
+        .unwrap();
 
-    // Append a corrupted partial line simulating process kill mid-write
-    {
-        use std::io::Write;
-        let mut f = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&ck_path)
-            .unwrap();
-        f.write_all(b"{\"chunk_id\":\"torn-tail-without-newline")
-            .unwrap();
-        f.flush().unwrap();
-    }
-
-    // Resume: must repair the truncated line, reuse the 1 valid line, embed the remaining chunk
     embedder.fail_after.store(0, Ordering::SeqCst);
     let capture2 = Arc::new(Capture::default());
     let res = aicx::source_index::build_with_reporter(&root, &[], false, false, true, capture2);
@@ -476,7 +469,8 @@ fn test_checkpoint_truncated_tail_repaired() {
         res.err()
     );
     let report = res.unwrap();
-    assert_eq!(report.dense_docs, 2);
+    assert_eq!(report.dense_docs, 3);
+    assert_eq!((report.dense_reused, report.dense_embedded), (1, 2));
 }
 
 #[test]
@@ -815,21 +809,9 @@ fn semantic_reuses_after_publish_add_edit_delete_and_model_change() {
         ),
         (2, 2, 0, 2)
     );
-    let cache = std::fs::read_dir(root.join("indexed/_all/hybrid/dense-checkpoints"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let rows = std::fs::read_to_string(cache).unwrap();
-    assert_eq!(
-        rows.lines().count(),
-        3,
-        "pruned cache contains header and current inputs only"
-    );
     assert!(
-        !rows.contains("000000000002"),
-        "deleted session is absent from the live cache"
+        checkpoint_rows(root).is_empty(),
+        "published vectors have no checkpoint copy"
     );
     let config = root.join("embedder.toml");
     let cfg = std::fs::read_to_string(&config)
@@ -889,8 +871,21 @@ fn semantic_embeds_tail_after_8192_and_detects_cache_vector_mutation() {
     }
     rows.push_str(&format!("{}\n", json!({"timestamp":"2026-10-01T10:20:00Z","type":"event_msg","payload":{"type":"agent_message","message":"TAIL_ACCEPTANCE: the final decision is saffron retention."}})));
     std::fs::write(source, rows).unwrap();
+    server.fail_after.store(3, Ordering::SeqCst);
+    assert!(aicx::source_index::build(root, &[], false, false, true).is_err());
+    let checkpoint = checkpoint_rows(root);
+    assert_eq!(checkpoint.len(), 3);
+    let mut row = std::fs::read(&checkpoint[0]).unwrap();
+    row[8] ^= 0x01;
+    std::fs::write(&checkpoint[0], row).unwrap();
+    server.fail_after.store(0, Ordering::SeqCst);
     let report = aicx::source_index::build(root, &[], false, false, true).unwrap();
     assert!(report.dense_docs > report.lexical_docs);
+    assert_eq!(
+        report.dense_reused, 2,
+        "the corrupted vector must be embedded again"
+    );
+    assert_eq!(report.dense_embedded, report.dense_docs - 2);
     let inputs = server.inputs.lock().unwrap().clone();
     assert!(
         inputs.iter().any(|s| s.contains("TAIL_ACCEPTANCE")),
@@ -900,27 +895,6 @@ fn semantic_embeds_tail_after_8192_and_detects_cache_vector_mutation() {
         inputs.iter().all(|s| s.len() <= 4096),
         "each complete passage fits the input budget"
     );
-    let cache = std::fs::read_dir(root.join("indexed/_all/hybrid/dense-checkpoints"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let mut lines: Vec<_> = std::fs::read_to_string(&cache)
-        .unwrap()
-        .lines()
-        .map(str::to_string)
-        .collect();
-    let mut row: serde_json::Value = serde_json::from_str(&lines[1]).unwrap();
-    row["embedding"] = json!([0.7, 0.8]);
-    lines[1] = row.to_string();
-    std::fs::write(cache, lines.join("\n") + "\n").unwrap();
-    let repaired = aicx::source_index::build(root, &[], false, true, true).unwrap();
-    assert_eq!(
-        repaired.dense_embedded, 1,
-        "modified vector checksum cannot be reused"
-    );
-    assert_eq!(repaired.dense_reused, report.dense_docs - 1);
 }
 
 #[test]
@@ -1162,7 +1136,7 @@ fn source_drift_during_embedding_defers_changed_session_and_retries_it() {
 }
 
 #[test]
-fn admitted_dense_mutation_is_rejected_and_cache_restores_without_reembedding() {
+fn admitted_dense_mutation_is_rejected_and_repair_reembeds() {
     test_home::isolated_home!();
     use std::io::{Seek, SeekFrom};
     let _guard = SERIAL.lock().unwrap();
@@ -1207,8 +1181,8 @@ fn admitted_dense_mutation_is_rejected_and_cache_restores_without_reembedding() 
     assert!(!error.allows_filesystem_fallback());
     let before = server.calls.load(Ordering::SeqCst);
     let restored = aicx::source_index::build(root, &[], false, false, true).unwrap();
-    assert_eq!((restored.dense_reused, restored.dense_embedded), (1, 0));
-    assert_eq!(server.calls.load(Ordering::SeqCst), before);
+    assert_eq!((restored.dense_reused, restored.dense_embedded), (0, 1));
+    assert_eq!(server.calls.load(Ordering::SeqCst), before + 1);
     let path = aicx::vector_index::hybrid_manifest_path(None).unwrap();
     aicx_retrieve::Manifest::read_from_path(&path)
         .unwrap()

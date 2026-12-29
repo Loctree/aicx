@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -15,8 +15,8 @@ use tantivy::directory::error::{
     DeleteError, LockError, OpenDirectoryError, OpenReadError, OpenWriteError,
 };
 use tantivy::directory::{
-    Directory, DirectoryLock, FileHandle, FileSlice, Lock, META_LOCK, MmapDirectory, WatchCallback,
-    WatchHandle, WritePtr,
+    AntiCallToken, Directory, DirectoryLock, FileHandle, FileSlice, Lock, META_LOCK, MmapDirectory,
+    TerminatingWrite, WatchCallback, WatchHandle, WritePtr,
 };
 use tantivy::query::{
     AllQuery, BooleanQuery, ConstScoreQuery, PhraseQuery, Query, QueryParser, TermQuery,
@@ -196,6 +196,92 @@ impl Directory for ReadOnlyMmapDirectory {
     }
 }
 
+type WriteCheck = Arc<dyn Fn(u64) -> io::Result<()> + Send + Sync>;
+
+#[derive(Clone)]
+struct CheckedDirectory {
+    inner: MmapDirectory,
+    check: WriteCheck,
+}
+
+impl std::fmt::Debug for CheckedDirectory {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_tuple("CheckedDirectory")
+            .field(&self.inner)
+            .finish()
+    }
+}
+
+impl Directory for CheckedDirectory {
+    fn get_file_handle(&self, path: &Path) -> Result<Arc<dyn FileHandle>, OpenReadError> {
+        self.inner.get_file_handle(path)
+    }
+
+    fn exists(&self, path: &Path) -> Result<bool, OpenReadError> {
+        self.inner.exists(path)
+    }
+
+    fn delete(&self, path: &Path) -> Result<(), DeleteError> {
+        self.inner.delete(path)
+    }
+
+    fn open_write(&self, path: &Path) -> Result<WritePtr, OpenWriteError> {
+        (self.check)(4096).map_err(|error| OpenWriteError::wrap_io_error(error, path.into()))?;
+        let (writer, _) = self.inner.open_write(path)?.into_parts();
+        Ok(io::BufWriter::with_capacity(
+            64 * 1024,
+            Box::new(CheckedWriter {
+                writer,
+                check: self.check.clone(),
+            }),
+        ))
+    }
+
+    fn atomic_read(&self, path: &Path) -> Result<Vec<u8>, OpenReadError> {
+        self.inner.atomic_read(path)
+    }
+
+    fn atomic_write(&self, path: &Path, data: &[u8]) -> io::Result<()> {
+        (self.check)(data.len() as u64 + 4096)?;
+        self.inner.atomic_write(path, data)
+    }
+
+    fn sync_directory(&self) -> io::Result<()> {
+        self.inner.sync_directory()
+    }
+
+    fn acquire_lock(&self, lock: &Lock) -> Result<DirectoryLock, LockError> {
+        self.inner.acquire_lock(lock)
+    }
+
+    fn watch(&self, callback: WatchCallback) -> tantivy::Result<WatchHandle> {
+        self.inner.watch(callback)
+    }
+}
+
+struct CheckedWriter {
+    writer: Box<dyn TerminatingWrite + Send + Sync>,
+    check: WriteCheck,
+}
+
+impl Write for CheckedWriter {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        (self.check)(data.len() as u64 + 4096)?;
+        self.writer.write(data)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.writer.flush()
+    }
+}
+
+impl TerminatingWrite for CheckedWriter {
+    fn terminate_ref(&mut self, token: AntiCallToken) -> io::Result<()> {
+        self.writer.terminate_ref(token)
+    }
+}
+
 fn is_access_denied_io(err: &io::Error) -> bool {
     matches!(
         err.kind(),
@@ -280,6 +366,7 @@ pub struct TantivyAdapter {
     pub dir: PathBuf,
     fields: TantivyFields,
     _lease: Option<fs::File>,
+    check_write: Option<WriteCheck>,
 }
 
 #[derive(Clone)]
@@ -313,6 +400,13 @@ impl TantivyAdapter {
                 .with_context(|| format!("create tantivy index {}", dir.display()))?
         };
         Self::from_index(dir, index)
+    }
+
+    pub fn set_write_check(
+        &mut self,
+        check: impl Fn(u64) -> io::Result<()> + Send + Sync + 'static,
+    ) {
+        self.check_write = Some(Arc::new(check));
     }
 
     /// Open a committed lexical index without initializing a missing artifact
@@ -369,6 +463,7 @@ impl TantivyAdapter {
             schema,
             writer: None,
             _lease: None,
+            check_write: None,
             commit_id,
             doc_count,
             dir,
@@ -1757,9 +1852,26 @@ impl LexicalIndex for TantivyAdapter {
             .with_context(|| format!("create staging tantivy dir {}", staging.display()))?;
 
         let (schema, fields) = build_schema();
-        {
-            let index = Index::create_in_dir(&staging, schema.clone())
-                .with_context(|| format!("create staging tantivy index {}", staging.display()))?;
+        let write_failure = Arc::new(std::sync::Mutex::new(None));
+        let staged = (|| -> Result<()> {
+            let index = if let Some(check) = &self.check_write {
+                let failure = write_failure.clone();
+                let check = check.clone();
+                let directory = CheckedDirectory {
+                    inner: MmapDirectory::open(&staging)?,
+                    check: Arc::new(move |bytes| {
+                        let mut failure = failure.lock().unwrap_or_else(|error| error.into_inner());
+                        if let Some(message) = failure.as_ref() {
+                            return Err(io::Error::other(String::clone(message)));
+                        }
+                        check(bytes).inspect_err(|error| *failure = Some(error.to_string()))
+                    }),
+                };
+                Index::create(directory, schema.clone(), Default::default())
+            } else {
+                Index::create_in_dir(&staging, schema.clone())
+            }
+            .with_context(|| format!("create staging tantivy index {}", staging.display()))?;
             register_tokenizers(&index);
             let mut writer = index
                 .writer_with_num_threads(1, WRITER_HEAP_BYTES)
@@ -1772,7 +1884,18 @@ impl LexicalIndex for TantivyAdapter {
             writer
                 .wait_merging_threads()
                 .context("finish staging merges")?;
+            Ok(())
+        })();
+        // Tantivy can report a generic worker failure or finish without an
+        // optional merge. Preserve the precise disk diagnostic in both cases.
+        if let Some(message) = write_failure
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
+        {
+            return Err(anyhow!(message));
         }
+        staged?;
 
         // Promote staging -> live, preserving the previous index until the
         // final rename (last-good stays available throughout the build).

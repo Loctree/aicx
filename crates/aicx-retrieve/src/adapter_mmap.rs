@@ -69,6 +69,16 @@ struct StoredMetadata {
     metadata: serde_json::Value,
 }
 
+impl StoredMetadata {
+    fn from_chunk(chunk: &crate::ChunkRef) -> Self {
+        Self {
+            chunk_id: chunk.id.clone(),
+            source_path: chunk.source_path.clone(),
+            metadata: chunk.metadata.clone(),
+        }
+    }
+}
+
 /// Filter-pass projection of [`StoredMetadata`]: the hot loop only needs the
 /// `metadata` object, so `chunk_id`/`source_path` string allocations are
 /// skipped while the scan decides which rows to score.
@@ -280,17 +290,67 @@ impl MmapDenseAdapter {
             .with_context(|| format!("parse mmap dense metadata row {row}"))
     }
 
+    /// Identity and exact input bytes for a reusable semantic row. Older
+    /// dense formats without a complete passage are ineligible for reuse.
+    pub fn semantic_row_identity(
+        &self,
+        row: usize,
+    ) -> Result<Option<(String, String, blake3::Hash)>> {
+        let stored = self.metadata(row)?;
+        let Some([text]) = stored
+            .metadata
+            .get("semantic_passage_lines")
+            .and_then(|value| value.as_array())
+            .map(Vec::as_slice)
+        else {
+            return Ok(None);
+        };
+        let Some(text) = text.as_str() else {
+            return Ok(None);
+        };
+        let Some(parent) = stored
+            .metadata
+            .get("parent_chunk_id")
+            .and_then(|value| value.as_str())
+        else {
+            return Ok(None);
+        };
+        Ok(Some((
+            stored.chunk_id,
+            parent.to_owned(),
+            blake3::hash(text.as_bytes()),
+        )))
+    }
+
+    pub fn read_embedding(&self, row: usize) -> Result<Vec<f32>> {
+        Ok(self
+            .vector_components(row)?
+            .iter()
+            .copied()
+            .map(f32::from_le_bytes)
+            .collect())
+    }
+
+    /// On-disk row size including its fixed-width metadata table entry.
+    pub fn encoded_row_bytes(chunk: &crate::ChunkRef, dim: usize) -> Result<u64> {
+        let metadata = serde_json::to_vec(&StoredMetadata::from_chunk(chunk))?.len();
+        Ok((dim as u64)
+            .saturating_mul(4)
+            .saturating_add(MMAP_METADATA_REF_LEN as u64)
+            .saturating_add(metadata as u64))
+    }
+
     fn metadata_filter_value(&self, row: usize) -> Result<serde_json::Value> {
         serde_json::from_slice::<FilterMetadata>(self.metadata_slice(row)?)
             .map(|stored| stored.metadata)
             .with_context(|| format!("parse mmap dense metadata row {row}"))
     }
 
-    /// Score one stored row. Accumulation stays in the sequential order the
-    /// legacy brute-force leg uses, so scores are bit-identical across legs;
-    /// `query_norm_sq` is that same sequential self-product, hoisted out of
-    /// the scan because it does not vary per row.
-    fn vector_score(&self, row: usize, query: &[f32], query_norm_sq: f32) -> Result<f32> {
+    fn vector_components(&self, row: usize) -> Result<&[[u8; 4]]> {
+        anyhow::ensure!(
+            row < self.header.count,
+            "mmap dense vector row out of range: {row}"
+        );
         let row_bytes = checked_mul(self.header.dim, size_of::<f32>(), "vector row bytes")?;
         let start = checked_add(
             self.header.vectors_offset,
@@ -300,6 +360,16 @@ impl MmapDenseAdapter {
         let end = checked_add(start, row_bytes, "vector end")?;
         let (components, remainder) = self.data[start..end].as_chunks::<4>();
         debug_assert!(remainder.is_empty());
+
+        Ok(components)
+    }
+
+    /// Score one stored row. Accumulation stays in the sequential order the
+    /// legacy brute-force leg uses, so scores are bit-identical across legs;
+    /// `query_norm_sq` is that same sequential self-product, hoisted out of
+    /// the scan because it does not vary per row.
+    fn vector_score(&self, row: usize, query: &[f32], query_norm_sq: f32) -> Result<f32> {
+        let components = self.vector_components(row)?;
 
         let score = match self.header.distance {
             Distance::Cosine => {
@@ -430,6 +500,15 @@ impl MmapDenseAdapter {
         count: usize,
         rows: impl IntoIterator<Item = Result<T>>,
     ) -> Result<()> {
+        self.build_from_rows_checked(count, rows, |_| Ok(()))
+    }
+
+    pub fn build_from_rows_checked<T: Borrow<DenseChunkRef>>(
+        &mut self,
+        count: usize,
+        rows: impl IntoIterator<Item = Result<T>>,
+        check_write: impl Fn(u64) -> Result<()>,
+    ) -> Result<()> {
         let tmp_path = temporary_path(&self.path)?;
         let staged = (|| {
             if let Some(parent) = self.path.parent() {
@@ -439,7 +518,7 @@ impl MmapDenseAdapter {
             let vectors = File::create(&tmp_path)
                 .with_context(|| format!("create mmap dense tmp {}", tmp_path.display()))?;
             let metadata = fs::OpenOptions::new().write(true).open(&tmp_path)?;
-            self.write_rows(vectors, metadata, count, rows)
+            self.write_rows(vectors, metadata, count, rows, check_write)
         })();
         if let Err(error) = staged {
             let _ = fs::remove_file(&tmp_path);
@@ -485,6 +564,7 @@ impl MmapDenseAdapter {
         metadata_file: File,
         count: usize,
         rows: impl IntoIterator<Item = Result<T>>,
+        check_write: impl Fn(u64) -> Result<()>,
     ) -> Result<()> {
         if self.header.dim == 0 {
             bail!("mmap dense dimension must be non-zero");
@@ -514,6 +594,11 @@ impl MmapDenseAdapter {
         let mut refs = Vec::with_capacity(count);
         let mut metadata_len = 0;
         let mut blob = Vec::new();
+        // Check before buffered writes and again before flushing the table.
+        // Both handles can still have outstanding 128 KiB buffers.
+        const WRITE_WINDOW: u64 = 1024 * 1024;
+        const BUFFERED: u64 = 256 * 1024;
+        let mut unchecked = 0;
         for row in rows {
             anyhow::ensure!(refs.len() < count, "more dense rows than declared");
             let row = row?;
@@ -533,14 +618,7 @@ impl MmapDenseAdapter {
                 );
             }
             blob.clear();
-            serde_json::to_writer(
-                &mut blob,
-                &StoredMetadata {
-                    chunk_id: chunk.chunk.id.clone(),
-                    source_path: chunk.chunk.source_path.clone(),
-                    metadata: chunk.chunk.metadata.clone(),
-                },
-            )?;
+            serde_json::to_writer(&mut blob, &StoredMetadata::from_chunk(&chunk.chunk))?;
             if blob.is_empty() || blob.len() > MAX_METADATA_RECORD_BYTES {
                 bail!(
                     "build: chunk {} metadata size {} is outside 1..={MAX_METADATA_RECORD_BYTES}",
@@ -553,12 +631,19 @@ impl MmapDenseAdapter {
                 len: blob.len(),
             });
             metadata_len = checked_add(metadata_len, blob.len(), "metadata payload length")?;
+            let bytes = blob.len() as u64 + self.header.dim as u64 * 4;
+            if bytes > unchecked {
+                unchecked = bytes.max(WRITE_WINDOW);
+                check_write(unchecked.saturating_add(BUFFERED))?;
+            }
+            unchecked -= bytes;
             metadata.write_all(&blob)?;
             for value in &chunk.embedding {
                 vectors.write_all(&value.to_le_bytes())?;
             }
         }
         anyhow::ensure!(refs.len() == count, "fewer dense rows than declared");
+        check_write(refs_len as u64 + MMAP_DENSE_HEADER_LEN as u64 + BUFFERED)?;
         metadata.flush()?;
         drop(metadata);
         let file_len = checked_add(metadata_offset, metadata_len, "file length")?;
