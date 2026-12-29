@@ -2,7 +2,8 @@
 //!
 //! Schema: POST `{url}` with header `Authorization: Bearer ${env_var}` and
 //! JSON body `{"model": "...", "input": ["text1", "text2"]}`. Response is
-//! `{"data": [{"embedding": [floats]}, ...]}`. Many providers honor this
+//! `{"data": [{"index": 0, "embedding": [floats]}, ...]}`. A response that
+//! omits every index is interpreted in input order. Many providers honor this
 //! contract — OpenAI, Voyage AI, Together, LM Studio cloud, vLLM, plus
 //! various OpenAI-proxy gateways (OpenRouter, LiteLLM).
 //!
@@ -347,7 +348,9 @@ mod cloud_impl {
         let header_values = config.headers.iter().flat_map(|(name, value)| {
             let auth = name.eq_ignore_ascii_case("authorization")
                 || name.eq_ignore_ascii_case("proxy-authorization");
-            let credential = value.split_once(' ').map(|(_, credential)| credential);
+            let credential = value
+                .split_once(char::is_whitespace)
+                .map(|(_, credential)| credential.trim());
             [Some(value.as_str()), credential.filter(|_| auth)]
                 .into_iter()
                 .flatten()
@@ -550,11 +553,12 @@ mod cloud_impl {
 
         fn serve_after(
             responses: impl IntoIterator<Item = &'static str> + Send + 'static,
-            delays: &'static [Duration],
+            delays: &[Duration],
         ) -> (CloudEmbeddingConfig, std::thread::JoinHandle<()>) {
             let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
             listener.set_nonblocking(true).unwrap();
             let url = format!("http://{}/v1/embeddings", listener.local_addr().unwrap());
+            let delays = delays.to_vec();
             let server = std::thread::spawn(move || {
                 for (index, response) in responses.into_iter().enumerate() {
                     let start = Instant::now();

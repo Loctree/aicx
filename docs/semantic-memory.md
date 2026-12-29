@@ -61,18 +61,22 @@ can resume a matching candidate after verifying its artifacts and repeating
 admission. It reclaims stale staging before planning another generation. Once
 CURRENT is durable, its generation stops being staging.
 
-Before computing embeddings, AICX finds reusable rows and checks space for the
-new generation, checkpoint growth and a 1 GiB reserve. For text it uses the
-measured lexical allocation of CURRENT for reused documents and estimates new
-documents using stored bytes and the indexed token streams. The refusal gives
-the total, the available bytes and the amount to free. Existing files already
-count against available space. Guards check writes as available space changes.
-Completed batches remain reusable, and a failed candidate leaves CURRENT
-available.
+Before writing new extracts or computing embeddings, AICX checks space for the
+extracts, new generation, checkpoint growth and a 1 GiB reserve. The text plan
+allows room for unmerged segments and their merge output. It uses the measured
+lexical allocation of CURRENT for reused documents and estimates new documents
+from stored bytes and indexed token streams. The refusal gives the total,
+available bytes and the amount to free. Existing files already count against
+available space. Guards check writes as available space changes. Completed
+batches remain reusable, and a failed candidate leaves CURRENT available.
 
-Cloud embedding batches retry connection interruptions, timeouts and HTTP
-429, 502, 503 and 504 for up to three minutes, with a message before each wait.
-Other HTTP errors and invalid vector dimensions stop the run.
+Cloud embedding batches wait up to three minutes to retry interrupted
+connections or HTTP 429, 502, 503 and 504. A connection failure before the
+server has responded gets a shorter window. Each request can use the full
+`[embedder.cloud].timeout_secs`. A request timeout gets one retry with a longer
+limit before indexing reports which setting to increase. Other HTTP errors
+stop the run and show a short server reason when available. Responses that
+provide an index for each vector must match every input exactly once.
 
 Passages cover the complete **admitted extract**. Parser/extract bounds and
 `conversation_coverage` remain explicit; this is not a claim that every raw

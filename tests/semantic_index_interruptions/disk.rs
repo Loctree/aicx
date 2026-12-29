@@ -47,8 +47,7 @@ fn finishes_in_the_space_it_asks_for(volume: &Volume, lab: &Lab, args: &[&str]) 
     panic!("the requirement kept growing");
 }
 
-/// Remove the index, but keep the extracts. They are written before the plan
-/// is known and are not a part of it.
+/// Keep the reusable extracts while measuring the cost of a new index.
 fn forget_the_index(volume: &Volume, lab: &Lab, args: &[&str]) {
     volume.set_free(RESERVE + 400 * MIB);
     lab.run(args).succeeded();
@@ -243,6 +242,51 @@ fn an_ordinary_text_update_fits_its_plan() {
     let (plan, peak) = finishes_in_the_space_it_asks_for(&volume, &lab, &LEXICAL);
     eprintln!("ordinary text update: plan {plan}, peak {peak}");
     assert_eq!(lab.manifest().lexical_doc_count, 37);
+}
+
+#[test]
+fn the_first_semantic_refusal_prices_extracts_and_vectors() {
+    let volume = Volume::new(1450);
+    let mut lab = lab_on(&volume, REAL_DIM);
+    lab.configure("test-model", "v1", REAL_DIM, 32);
+    lab.corpus(2, 60);
+    volume.set_free(RESERVE - MIB);
+    let run = lab.semantic().refused();
+    let (plan, available) = run.refusal();
+    assert!(available < RESERVE && plan > RESERVE + 5 * MIB);
+    assert!(run.stderr.contains("generation "));
+    assert!(run.stderr.contains("checkpoint "));
+    assert!(run.stderr.contains("extracts and source metadata "));
+    assert!(run.asked.is_empty());
+    assert!(lab.current().is_none());
+    assert!(!lab.home.join("extracts").exists(), "{}", run.stderr);
+
+    volume.set_free(plan + 128 * 1024);
+    let (_, low) = lowest_free(&volume.mount, || lab.semantic().succeeded());
+    assert!(low >= RESERVE);
+    assert_eq!(lab.published().len(), 120);
+}
+
+#[test]
+fn a_resumed_candidate_waits_for_write_headroom() {
+    let volume = Volume::new(1450);
+    let mut lab = lab_on(&volume, REAL_DIM);
+    lab.corpus(2, 30);
+    let candidate = abandon_a_finished_candidate(&lab);
+    volume.set_free(RESERVE + MIB);
+
+    let refused = lab.semantic().refused();
+    let (plan, available) = refused.refusal();
+    assert!(available < plan);
+    assert!(refused.stderr.contains("extra write headroom"));
+    assert!(refused.asked.is_empty());
+    assert!(lab.current().is_none());
+    assert_eq!(lab.generations(), std::slice::from_ref(&candidate));
+
+    volume.set_free(plan + 128 * 1024);
+    let run = lab.semantic().succeeded();
+    assert!(run.asked.is_empty());
+    assert_eq!(lab.generation(), candidate);
 }
 
 /// Another program takes the very last byte while vectors are being saved.

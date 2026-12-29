@@ -1069,6 +1069,7 @@ pub fn publish_source_lexical_generation_with_policy(
         policy_fingerprint,
         false,
         None,
+        None,
         |(manifest, _)| {
             if policy_fingerprint.is_some() {
                 anyhow::ensure!(
@@ -1087,6 +1088,7 @@ pub(crate) fn publish_source_lexical_generation_checked(
     policy_fingerprint: Option<&str>,
     full_rescan: bool,
     reused: Option<&std::collections::BTreeSet<String>>,
+    source_output: Option<&mut crate::source_index::SourceOutput<'_>>,
     validate: impl FnOnce((&aicx_retrieve::Manifest, &Path)) -> Result<()>,
 ) -> Result<(aicx_retrieve::Manifest, u64)> {
     use aicx_retrieve::{LexicalIndex, Manifest, TantivyAdapter};
@@ -1122,6 +1124,9 @@ pub(crate) fn publish_source_lexical_generation_checked(
             None,
         )?
     {
+        if let Some(output) = source_output {
+            output.admit(&hybrid_root, 0, 0, 0)?;
+        }
         return publish_resumed_generation(&hybrid_root, candidate, validate);
     }
     let lexical_bytes = generations::lexical_build_bytes(&hybrid_root, chunks, reused)?;
@@ -1131,7 +1136,12 @@ pub(crate) fn publish_source_lexical_generation_checked(
             std::fs::metadata(dir.join(aicx_retrieve::MMAP_DENSE_PAYLOAD_FILE_NAME)).ok()
         })
         .map_or(0, |metadata| metadata.len());
-    generations::require_space(&hybrid_root, lexical_bytes.saturating_add(copied_dense))?;
+    let generation_bytes = lexical_bytes.saturating_add(copied_dense);
+    if let Some(output) = source_output {
+        output.admit(&hybrid_root, generation_bytes, 0, 0)?;
+    } else {
+        generations::require_space(&hybrid_root, generation_bytes)?;
+    }
     let generation_dir = hybrid_root
         .join(HYBRID_GENERATIONS_DIR_NAME)
         .join(generation_dir_name(&Manifest::fresh_generation_id()));

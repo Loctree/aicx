@@ -12,9 +12,7 @@ use super::*;
 
 pub(super) const PASSAGE_INPUT_VERSION: &str = "signal-passages-v1";
 
-use crate::vector_index::generations::{
-    lexical_build_bytes, require_index_plan, require_space, require_write_space,
-};
+use crate::vector_index::generations::{lexical_build_bytes, require_space, require_write_space};
 use aicx_retrieve::{
     ChunkRef, DenseChunkRef, DenseIndex, EmbedderFingerprint, Manifest, MmapDenseAdapter,
 };
@@ -273,11 +271,13 @@ pub(super) fn input_contract(engine: &crate::embedder::EmbeddingEngine) -> Resul
 }
 
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn embed_chunks_for_semantic<'a>(
     root: &Path,
     parents: &'a [ChunkRef],
     unpublished: &BTreeSet<String>,
     lexical_reused: &BTreeSet<String>,
+    source_output: &mut super::SourceOutput<'_>,
     resume: Option<(&str, &str)>,
     reporter: Arc<dyn Reporter>,
     prepared_engine: Option<crate::embedder::EmbeddingEngine>,
@@ -356,6 +356,7 @@ pub(super) fn embed_chunks_for_semantic<'a>(
                 Some((&fingerprint, &contract, chunks.len())),
             )?
         {
+            source_output.admit(root, 0, 0, 0)?;
             phase.tick(chunks.len() as u64);
             return Ok(SemanticPayload {
                 fingerprint,
@@ -438,12 +439,13 @@ pub(super) fn embed_chunks_for_semantic<'a>(
         // Existing files already reduce available space. Count only the new
         // checkpoint rows, and give the whole plan before asking for vectors.
         let mut remaining = missing.len() + preserve.len();
-        require_index_plan(
+        source_output.admit(
             root,
             generation_bytes,
             checkpoint.planned_append_bytes(remaining)?,
             remaining,
         )?;
+        let generation_bytes = generation_bytes.saturating_add(source_output.metadata_bytes());
         if let Some(published) = &published {
             // Deferred or unreadable inputs can disappear from CURRENT. Preserve
             // those newly unpublished vectors before the old CURRENT can retire.
@@ -551,6 +553,7 @@ pub(super) fn embed_chunks_for_semantic<'a>(
     _parents: &'a [ChunkRef],
     _unpublished: &BTreeSet<String>,
     _lexical_reused: &BTreeSet<String>,
+    _source_output: &mut super::SourceOutput<'_>,
     _resume: Option<(&str, &str)>,
     _reporter: Arc<dyn Reporter>,
 ) -> Result<SemanticPayload<'a>> {

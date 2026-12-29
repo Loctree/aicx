@@ -57,6 +57,7 @@ const STAGING_MARKER: &str = ".aicx-candidate";
 pub(crate) struct Candidate {
     dir: PathBuf,
     lease: Option<File>,
+    remove_on_drop: bool,
 }
 
 impl Candidate {
@@ -74,6 +75,7 @@ impl Candidate {
         let candidate = Self {
             dir: dir.into(),
             lease: Some(pin(dir)?),
+            remove_on_drop: true,
         };
         let marker = crate::sanitize::validate_write_path(&dir.join(STAGING_MARKER))?;
         crate::legacy_archive::atomic_write::atomic_write_private(&marker, projection.as_bytes())?;
@@ -181,6 +183,8 @@ pub(super) fn resume_candidate(
             recovered = Some((
                 Candidate {
                     lease: Some(pin(&dir)?),
+                    // A verified candidate can be retried if publication refuses it.
+                    remove_on_drop: false,
                     dir,
                 },
                 manifest,
@@ -200,7 +204,8 @@ impl Drop for Candidate {
     fn drop(&mut self) {
         self.lease.take();
         // A pointer rename may succeed even if the following directory sync failed.
-        if let Some(root) = self.dir.parent().and_then(Path::parent)
+        if self.remove_on_drop
+            && let Some(root) = self.dir.parent().and_then(Path::parent)
             && let Err(error) = remove(root, &self.dir, true)
         {
             eprintln!("aicx: generation kept {}: {error:#}", self.dir.display());
@@ -611,6 +616,7 @@ pub(crate) fn report_cleanup(result: Result<CleanupReport>) -> CleanupReport {
 
 /// Keep headroom for filesystem metadata, delayed allocation, and other writers.
 const INDEX_RESERVE: u64 = 1024 * 1024 * 1024;
+const WRITE_HEADROOM: u64 = 2 * 1024 * 1024;
 
 pub(crate) fn disk_stats(path: &Path) -> std::io::Result<(PathBuf, fs4::FsStats)> {
     let mut volume = None;
@@ -642,6 +648,23 @@ pub(crate) fn disk_stats(path: &Path) -> std::io::Result<(PathBuf, fs4::FsStats)
     Ok((volume.to_path_buf(), stats))
 }
 
+/// Keep an exceptionally large new or grown source from triggering a
+/// runaway read. Ordinary runs use the projected output to plan writes.
+pub(crate) fn require_source_capacity(path: &Path, source_growth: u64) -> std::io::Result<()> {
+    if source_growth == 0 {
+        return Ok(());
+    }
+    let (volume, stats) = disk_stats(path)?;
+    if source_growth > stats.total_space() {
+        return Err(std::io::Error::other(format!(
+            "insufficient disk space to start reading sources: one source grew by {source_growth} bytes, above the {}-byte capacity of the volume containing {}. The build needs at least the {INDEX_RESERVE}-byte reserve plus space for extracts, the generation and any new checkpoints. Check the source size before retrying.",
+            stats.total_space(),
+            volume.display()
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn require_space(path: &Path, growth: u64) -> std::io::Result<()> {
     require_space_with_plan(path, growth, None)
 }
@@ -649,7 +672,6 @@ pub(crate) fn require_space(path: &Path, growth: u64) -> std::io::Result<()> {
 /// Leave room for filesystem allocation beyond the immediate write and
 /// for bounded buffered writes already in flight if available space drops.
 pub(crate) fn require_write_space(path: &Path, growth: u64) -> std::io::Result<()> {
-    const WRITE_HEADROOM: u64 = 2 * 1024 * 1024;
     require_space(path, growth.saturating_add(WRITE_HEADROOM))
 }
 
@@ -658,26 +680,29 @@ pub(crate) fn require_index_plan(
     generation: u64,
     checkpoint: u64,
     rows: usize,
+    source_output: u64,
 ) -> std::io::Result<()> {
+    // A resumed candidate has no segment writes left, but its final
+    // receipt and pointer writes still need room above the reserve.
+    let write_headroom = WRITE_HEADROOM.saturating_sub(generation);
     require_space_with_plan(
         path,
-        generation.saturating_add(checkpoint),
-        Some((generation, checkpoint, rows)),
+        generation
+            .saturating_add(checkpoint)
+            .saturating_add(source_output)
+            .saturating_add(write_headroom),
+        Some(&format!(
+            "generation {generation} bytes, checkpoint {checkpoint} bytes for {rows} missing or retained vectors, extracts and source metadata {source_output} bytes, extra write headroom {write_headroom} bytes, "
+        )),
     )
 }
 
-fn require_space_with_plan(
-    path: &Path,
-    growth: u64,
-    plan: Option<(u64, u64, usize)>,
-) -> std::io::Result<()> {
+fn require_space_with_plan(path: &Path, growth: u64, plan: Option<&str>) -> std::io::Result<()> {
     let (volume, stats) = disk_stats(path)?;
     let available = stats.available_space();
     let needed = growth.saturating_add(INDEX_RESERVE);
     if available < needed {
-        let detail = plan.map_or_else(String::new, |(generation, checkpoint, rows)| {
-            format!("generation {generation} bytes, checkpoint {checkpoint} bytes for {rows} missing or retained vectors, ")
-        });
+        let detail = plan.unwrap_or_default();
         let shortfall = needed - available;
         return Err(std::io::Error::other(format!(
             "insufficient disk space for index: need {needed} bytes ({detail}{INDEX_RESERVE}-byte reserve), available {available} bytes on the volume containing {}; free at least {shortfall} bytes and retry",
@@ -687,10 +712,18 @@ fn require_space_with_plan(
     Ok(())
 }
 
-/// Early floor before source projection. The semantic planner prices the
-/// actual new generation and checkpoint growth once passages are known.
-pub(crate) fn check_space(root: &Path, growth: u64) -> Result<()> {
-    require_space(root, growth)?;
+/// Keep the reserve available before scheduled catalog writes. The growth
+/// of the refreshed catalog and index cannot be known at this point.
+pub(crate) fn require_scheduled_reserve(root: &Path) -> std::io::Result<()> {
+    let (volume, stats) = disk_stats(root)?;
+    let available = stats.available_space();
+    if available < INDEX_RESERVE {
+        let shortfall = INDEX_RESERVE - available;
+        return Err(std::io::Error::other(format!(
+            "insufficient disk space for scheduled maintenance: need {INDEX_RESERVE} bytes for the reserve alone plus space for any new catalog, extracts, generation and checkpoint files, available {available} bytes on the volume containing {}; free at least {shortfall} bytes before maintenance can calculate the full plan",
+            volume.display()
+        )));
+    }
     Ok(())
 }
 
