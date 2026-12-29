@@ -679,10 +679,16 @@ impl Volume {
             .append(true)
             .open(&ballast)
             .unwrap();
-        for _ in 0..20 {
+        // Each round measures what the round before it achieved, so the last
+        // one only measures.
+        const ROUNDS: usize = 40;
+        for round in 0..=ROUNDS {
             let now = free_bytes(&self.mount);
             if now.abs_diff(free) <= 128 * 1024 {
                 return;
+            }
+            if round == ROUNDS {
+                panic!("could not leave {free} bytes free, have {now}");
             }
             let size = file.metadata().unwrap().len();
             if now > free {
@@ -704,10 +710,6 @@ impl Volume {
                 file.set_len(size - give_back).unwrap();
             }
         }
-        panic!(
-            "could not leave {free} bytes free, have {}",
-            free_bytes(&self.mount)
-        );
     }
 }
 
