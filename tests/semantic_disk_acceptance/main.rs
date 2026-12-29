@@ -813,10 +813,13 @@ mod scarce_space {
         });
         drop(held.lock().unwrap().take());
         assert_eq!(lab.checkpoint_rows().len(), 240);
+        let finished = lab.generations();
+        assert_eq!(finished.len(), 1);
         let run = lab.semantic();
         let refusal = run.stderr.lines().last().unwrap_or_default();
         assert!(run.ok, "finished work cannot be published: {refusal}");
         assert!(run.asked.is_empty());
+        assert_eq!([lab.generation()], finished.as_slice());
     }
 
     #[test]

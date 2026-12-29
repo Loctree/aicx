@@ -52,13 +52,15 @@ pub(crate) fn pin(dir: &Path) -> Result<File> {
     Ok(file)
 }
 
-pub(super) struct Candidate {
+const STAGING_MARKER: &str = ".aicx-candidate";
+
+pub(crate) struct Candidate {
     dir: PathBuf,
     lease: Option<File>,
 }
 
 impl Candidate {
-    pub(super) fn create(dir: &Path) -> Result<Self> {
+    pub(super) fn create(dir: &Path, projection: &str) -> Result<Self> {
         check_path(dir)?;
         let parent = dir.parent().context("missing generations directory")?;
         check_path(parent)?;
@@ -69,11 +71,125 @@ impl Candidate {
             let path = crate::sanitize::validate_write_path(&dir.join(".lease"))?;
             crate::legacy_archive::atomic_write::atomic_write_private(&path, b"")?;
         }
-        Ok(Self {
+        let candidate = Self {
             dir: dir.into(),
             lease: Some(pin(dir)?),
-        })
+        };
+        let marker = crate::sanitize::validate_write_path(&dir.join(STAGING_MARKER))?;
+        crate::legacy_archive::atomic_write::atomic_write_private(&marker, projection.as_bytes())?;
+        Ok(candidate)
     }
+}
+
+impl std::ops::Deref for Candidate {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.dir
+    }
+}
+
+pub(super) fn projection_digest(chunks: &[aicx_retrieve::ChunkRef]) -> Result<String> {
+    let mut hash = blake3::Hasher::new();
+    serde_json::to_writer(&mut hash, chunks)?;
+    Ok(hash.finalize().to_hex().to_string())
+}
+
+pub(super) fn mark_published(dir: &Path) -> Result<()> {
+    check_path(dir)?;
+    let marker = dir.join(STAGING_MARKER);
+    match marker.symlink_metadata() {
+        Ok(meta) if meta.is_file() => {
+            fs::remove_file(marker)?;
+            #[cfg(unix)]
+            crate::sanitize::open_file_validated(dir)?.sync_all()?;
+        }
+        Ok(_) => anyhow::bail!("invalid generation staging marker"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+
+fn is_staging(dir: &Path) -> bool {
+    dir.join(STAGING_MARKER)
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.is_file())
+}
+
+pub(crate) fn has_staged_generations(root: &Path) -> bool {
+    let dir = root.join(HYBRID_GENERATIONS_DIR_NAME);
+    !dir.is_symlink()
+        && fs::read_dir(dir).is_ok_and(|mut entries| {
+            entries.any(|entry| {
+                entry.is_ok_and(|entry| {
+                    entry.file_type().is_ok_and(|ty| ty.is_dir()) && is_staging(&entry.path())
+                })
+            })
+        })
+}
+
+/// Scan only writer-owned staging directories. A former CURRENT loses its
+/// staging marker before it can become eligible for removal here.
+pub(super) fn resume_candidate(
+    root: &Path,
+    projection: Option<&str>,
+    matches: impl Fn(&aicx_retrieve::Manifest) -> bool,
+) -> Result<Option<(Candidate, aicx_retrieve::Manifest)>> {
+    let parent = root.join(HYBRID_GENERATIONS_DIR_NAME);
+    check_path(&parent)?;
+    if !parent.try_exists()? {
+        return Ok(None);
+    }
+    let current = super::current_target(root)?;
+    let mut recovered = None;
+    for entry in fs::read_dir(&parent)? {
+        let entry = entry?;
+        let dir = entry.path();
+        if current.as_ref() == Some(&dir)
+            || !entry.file_type()?.is_dir()
+            || !entry.file_name().to_str().is_some_and(generated)
+            || !is_staging(&dir)
+        {
+            continue;
+        }
+        let lock = lock_file(&dir)?;
+        if lock.try_lock().is_err() {
+            continue;
+        }
+        // The publication lock excludes other recovery attempts; Tantivy
+        // needs a shared generation lease while verifying the artifacts.
+        drop(lock);
+        let manifest = projection
+            .filter(|_| recovered.is_none())
+            .filter(|expected| {
+                let marker = dir.join(STAGING_MARKER);
+                fs::symlink_metadata(&marker).is_ok_and(|meta| meta.len() == 64)
+                    && crate::sanitize::read_to_string_validated(&marker)
+                        .is_ok_and(|value| &value == expected)
+            })
+            .and_then(|_| {
+                let manifest =
+                    aicx_retrieve::Manifest::read_from_path(&dir.join("manifest.json")).ok()?;
+                if !matches(&manifest) {
+                    return None;
+                }
+                inspect(&dir, false).ok()?;
+                usable_generation(&dir).ok()
+            });
+        if let Some(manifest) = manifest {
+            recovered = Some((
+                Candidate {
+                    lease: Some(pin(&dir)?),
+                    dir,
+                },
+                manifest,
+            ));
+        } else {
+            remove(root, &dir, false)?;
+        }
+    }
+    Ok(recovered)
 }
 
 impl Drop for Candidate {
@@ -106,7 +222,11 @@ fn atomic_temporary(name: &str) -> bool {
     };
     if !matches!(
         target,
-        "..lease" | ".manifest.json" | ".source-coverage.v1.json" | ".dense.exact_mmap_v1.bin"
+        "..lease"
+            | "..aicx-candidate"
+            | ".manifest.json"
+            | ".source-coverage.v1.json"
+            | ".dense.exact_mmap_v1.bin"
     ) {
         return false;
     }
@@ -160,6 +280,7 @@ fn inspect(dir: &Path, lexical: bool) -> Result<u64> {
                     | "source-coverage.v1.json"
                     | "source-coverage.v1.md.tmp"
                     | ".lease"
+                    | STAGING_MARKER
                     | aicx_retrieve::MMAP_DENSE_PAYLOAD_FILE_NAME
             ) || name.strip_suffix(".tmp") == Some(aicx_retrieve::MMAP_DENSE_PAYLOAD_FILE_NAME)
                 || atomic_temporary(&name)
@@ -329,12 +450,19 @@ pub(crate) fn prune(root: &Path) -> Result<CleanupReport> {
         return Ok(CleanupReport::default());
     }
     let current = super::pin_current(root)?;
+    if &*current != root {
+        mark_published(&current)?;
+    }
     let mut entries = Vec::new();
     for entry in fs::read_dir(&dirs)? {
         match entry {
             Ok(entry) if entry.path() != *current => {
                 if entry.file_name().to_str().is_some_and(generated) {
-                    entries.push(entry.path());
+                    // The source writer will resume or reclaim staging after
+                    // it identifies the desired source and embedder contract.
+                    if !is_staging(&entry.path()) {
+                        entries.push(entry.path());
+                    }
                 } else {
                     eprintln!(
                         "aicx: unrecognized generation kept {}",

@@ -1256,7 +1256,9 @@ fn current_source_manifest(
 /// Check the destination reserve before scheduled catalog writes begin.
 pub fn check_index_disk_reserve(aicx_home: &Path) -> Result<()> {
     let root = crate::vector_index::hybrid_root_dir_at(aicx_home, None)?;
-    crate::vector_index::generations::require_space(&root, 0)?;
+    if !crate::vector_index::generations::has_staged_generations(&root) {
+        crate::vector_index::generations::require_space(&root, 0)?;
+    }
     Ok(())
 }
 
@@ -1494,6 +1496,9 @@ pub fn build_with_mode(
             mode != SourceIndexMode::Semantic
         }
     } {
+        if !dry_run && crate::vector_index::generations::has_staged_generations(&index_root) {
+            crate::vector_index::discard_staged_generations(&index_root)?;
+        }
         if !dry_run
             && semantic
             && let Some(manifest) = &manifest
@@ -1543,7 +1548,7 @@ pub fn build_with_mode(
     // so this run re-reads sources, but a session that moves during the run
     // still has a previous extract on disk to publish.
     let carry_ledger = load_parse_state(aicx_home, &repo_path_ignore_fingerprint);
-    if !dry_run {
+    if !dry_run && !crate::vector_index::generations::has_staged_generations(&index_root) {
         let growth = selected
             .iter()
             .zip(&source_snapshot)
@@ -2003,11 +2008,21 @@ pub fn build_with_mode(
     if !dry_run {
         check_contract()?;
     }
+    let published_fingerprint = if deferred.is_empty() {
+        source_fingerprint.clone()
+    } else {
+        // A partial generation must not match the live corpus digest.
+        format!("deferred:{}", source_fingerprint)
+    };
     let mut semantic_payload = if semantic && !dry_run {
         Some(embed_chunks_for_semantic(
             &index_root,
             &chunks,
             &deferred,
+            (!repairing).then_some((
+                published_fingerprint.as_str(),
+                repo_path_ignore_fingerprint.as_str(),
+            )),
             reporter.clone(),
             #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
             prepared_engine,
@@ -2034,12 +2049,9 @@ pub fn build_with_mode(
             ));
         }
         check_contract()?;
-        let published_fingerprint = if deferred.is_empty() {
-            source_fingerprint.clone()
-        } else {
-            // A partial generation must not match the live corpus digest.
-            format!("deferred:{}", source_fingerprint)
-        };
+        let resumed = semantic_payload
+            .as_ref()
+            .is_some_and(|payload| payload.candidate.is_some());
         let validate_admission =
             |(_, generation): (&aicx_retrieve::Manifest, &Path)| -> Result<()> {
                 // Also exposes this final boundary to progress consumers.
@@ -2144,7 +2156,8 @@ pub fn build_with_mode(
                         &generation.join(COVERAGE_RECEIPT),
                         &serde_json::to_vec(&receipt)?,
                     )?;
-                    if semantic || cleanup.damaged_current || repairing || full_rescan {
+                    if !resumed && (semantic || cleanup.damaged_current || repairing || full_rescan)
+                    {
                         crate::vector_index::generations::usable_generation(generation)
                             .context("replacement failed search validation, CURRENT retained")?;
                     }
@@ -2169,18 +2182,29 @@ pub fn build_with_mode(
             let payload = semantic_payload
                 .as_mut()
                 .expect("semantic payload prepared");
-            crate::vector_index::generations::require_space(&index_root, payload.generation_bytes)?;
-            let fingerprint = payload.fingerprint.clone();
-            let contract = payload.contract.clone();
-            crate::vector_index::publish_source_hybrid_generation_checked(
-                &chunks,
-                payload.dense_rows(),
-                &published_fingerprint,
-                &fingerprint,
-                Some(&contract),
-                Some(&repo_path_ignore_fingerprint),
-                validate_admission,
-            )
+            if let Some(candidate) = payload.candidate.take() {
+                crate::vector_index::publish_resumed_generation(
+                    &index_root,
+                    candidate,
+                    validate_admission,
+                )
+            } else {
+                crate::vector_index::generations::require_space(
+                    &index_root,
+                    payload.generation_bytes,
+                )?;
+                let fingerprint = payload.fingerprint.clone();
+                let contract = payload.contract.clone();
+                crate::vector_index::publish_source_hybrid_generation_checked(
+                    &chunks,
+                    payload.dense_rows(),
+                    &published_fingerprint,
+                    &fingerprint,
+                    Some(&contract),
+                    Some(&repo_path_ignore_fingerprint),
+                    validate_admission,
+                )
+            }
         } else {
             crate::vector_index::publish_source_lexical_generation_checked(
                 &chunks,

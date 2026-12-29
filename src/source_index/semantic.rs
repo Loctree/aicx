@@ -57,6 +57,7 @@ pub(super) struct SemanticPayload<'a> {
     pub reused: usize,
     pub embedded: usize,
     pub generation_bytes: u64,
+    pub candidate: Option<(crate::vector_index::generations::Candidate, Manifest)>,
     checkpoint: Checkpoint,
     published: Option<PublishedRows>,
     passages: Vec<SemanticPassage<'a>>,
@@ -272,6 +273,7 @@ pub(super) fn embed_chunks_for_semantic<'a>(
     root: &Path,
     parents: &'a [ChunkRef],
     deferred: &BTreeSet<String>,
+    resume: Option<(&str, &str)>,
     reporter: Arc<dyn Reporter>,
     prepared_engine: Option<crate::embedder::EmbeddingEngine>,
 ) -> Result<SemanticPayload<'a>> {
@@ -337,6 +339,33 @@ pub(super) fn embed_chunks_for_semantic<'a>(
         });
     };
     let result: Result<_> = (|| {
+        let lock = crate::locks::acquire_exclusive(root.join("semantic-cache.lock"))?;
+        let path = source_dense_checkpoint_path(root, &contract, &fingerprint);
+        let mut checkpoint = Checkpoint::open(path, &cache_header(&contract, &fingerprint))?;
+        if let Some((source_fingerprint, policy)) = resume
+            && let Some(candidate) = crate::vector_index::resume_source_candidate(
+                root,
+                parents,
+                source_fingerprint,
+                Some(policy),
+                Some((&fingerprint, &contract, chunks.len())),
+            )?
+        {
+            phase.tick(chunks.len() as u64);
+            return Ok(SemanticPayload {
+                fingerprint,
+                contract,
+                reused: chunks.len(),
+                embedded: 0,
+                generation_bytes: 0,
+                candidate: Some(candidate),
+                checkpoint,
+                published: None,
+                passages: chunks,
+                locations: Vec::new(),
+                _lock: lock,
+            });
+        }
         let lexical_bytes = lexical_build_bytes(parents)?;
         // The mmap staging file is renamed into place. It is the only new
         // copy of the vectors, metadata and its row-reference table.
@@ -353,10 +382,6 @@ pub(super) fn embed_chunks_for_semantic<'a>(
         // CURRENT and existing checkpoints already reduce available bytes.
         // First check the unavoidable generation allocation before scanning reuse.
         require_space(root, generation_bytes)?;
-        fs::create_dir_all(root)?;
-        let lock = crate::locks::acquire_exclusive(root.join("semantic-cache.lock"))?;
-        let path = source_dense_checkpoint_path(root, &contract, &fingerprint);
-        let mut checkpoint = Checkpoint::open(path, &cache_header(&contract, &fingerprint))?;
         let published = match PublishedRows::open(root, &fingerprint, &contract) {
             Ok(published) => published,
             Err(error) => {
@@ -468,6 +493,7 @@ pub(super) fn embed_chunks_for_semantic<'a>(
             reused,
             embedded,
             generation_bytes,
+            candidate: None,
             checkpoint,
             published,
             passages: chunks,
@@ -512,6 +538,7 @@ pub(super) fn embed_chunks_for_semantic<'a>(
     _root: &Path,
     _parents: &'a [ChunkRef],
     _deferred: &BTreeSet<String>,
+    _resume: Option<(&str, &str)>,
     _reporter: Arc<dyn Reporter>,
 ) -> Result<SemanticPayload<'a>> {
     anyhow::bail!("aicx index --semantic requires cloud-embedder and/or native-embedder features")
