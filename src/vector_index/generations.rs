@@ -185,8 +185,12 @@ pub(super) fn resume_candidate(
                 },
                 manifest,
             ));
-        } else {
-            remove(root, &dir, false)?;
+        } else if let Err(error) = remove(root, &dir, false) {
+            if error.is::<UnrecognizedGenerationEntry>() {
+                eprintln!("aicx: abandoned generation kept {}: {error}", dir.display());
+            } else {
+                return Err(error);
+            }
         }
     }
     Ok(recovered)
@@ -238,6 +242,17 @@ fn atomic_temporary(name: &str) -> bool {
     }) && fields.next().is_none()
 }
 
+#[derive(Debug)]
+struct UnrecognizedGenerationEntry(String);
+
+impl std::fmt::Display for UnrecognizedGenerationEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "unrecognized generation entry {}", self.0)
+    }
+}
+
+impl std::error::Error for UnrecognizedGenerationEntry {}
+
 fn inspect(dir: &Path, lexical: bool) -> Result<u64> {
     let mut bytes = 0u64;
     for entry in fs::read_dir(dir)? {
@@ -246,7 +261,10 @@ fn inspect(dir: &Path, lexical: bool) -> Result<u64> {
         let name = entry
             .file_name()
             .into_string()
-            .map_err(|_| anyhow::anyhow!("unknown filename"))?;
+            .map_err(|name| UnrecognizedGenerationEntry(format!("{name:?}")))?;
+        if kind.is_file() && (name == ".DS_Store" || name.starts_with("._")) {
+            continue;
+        }
         if !lexical
             && kind.is_dir()
             && matches!(
@@ -285,10 +303,9 @@ fn inspect(dir: &Path, lexical: bool) -> Result<u64> {
             ) || name.strip_suffix(".tmp") == Some(aicx_retrieve::MMAP_DENSE_PAYLOAD_FILE_NAME)
                 || atomic_temporary(&name)
         };
-        ensure!(
-            kind.is_file() && (known || name == ".DS_Store"),
-            "unrecognized generation entry {name}"
-        );
+        if !kind.is_file() || !known {
+            return Err(UnrecognizedGenerationEntry(name.escape_debug().to_string()).into());
+        }
         bytes = bytes.saturating_add(entry.metadata()?.len());
     }
     Ok(bytes)

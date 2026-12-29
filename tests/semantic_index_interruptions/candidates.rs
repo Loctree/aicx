@@ -234,6 +234,14 @@ fn a_stray_file_in_a_stale_candidate_does_not_stop_later_runs() {
         "one stray file stops indexing: {}",
         run.stderr.lines().last().unwrap_or_default()
     );
+    assert_eq!(
+        run.stderr
+            .matches("unrecognized generation entry notes.txt")
+            .count(),
+        1,
+        "{}",
+        run.stderr
+    );
     assert_eq!(published_hashes(&lab).len(), 62);
 }
 
@@ -246,6 +254,7 @@ fn a_stray_file_in_a_stale_candidate_does_not_fail_an_unchanged_run() {
     lab.session(3, &[message(3, 0)]);
     let candidate = abandon_a_finished_candidate(&lab);
     fs::write(candidate.join("._manifest.json"), "metadata").unwrap();
+    fs::write(candidate.join("tantivy_lex/.DS_Store"), "metadata").unwrap();
     lab.forget_session(3);
     let run = lab.run(&["maintain", "--scheduled", "--json"]);
     assert!(
@@ -253,4 +262,6 @@ fn a_stray_file_in_a_stale_candidate_does_not_fail_an_unchanged_run() {
         "one stray file stops maintenance: {}",
         run.stderr.lines().last().unwrap_or_default()
     );
+    assert!(!candidate.exists(), "metadata prevented cleanup");
+    assert!(!run.stderr.contains("unrecognized generation entry"));
 }
