@@ -300,9 +300,13 @@ impl Checkpoint {
         &mut self,
         published: &HashSet<CheckpointKey>,
         complete: bool,
-        migrate_unmatched: bool,
     ) -> Result<()> {
-        self.segments.retire(published, complete)?;
+        let legacy_present = self.legacy_reader.is_some();
+        // While migration is unfinished, preserve binary copies of rows
+        // that are absent from this publication, including earlier batches
+        // of a migration that ran out of space.
+        let discard_unmatched = complete && !legacy_present;
+        self.segments.retire(published, discard_unmatched)?;
         if self.binary.try_exists()? {
             for bucket in fs::read_dir(&self.binary)? {
                 let bucket = bucket?;
@@ -325,7 +329,7 @@ impl Checkpoint {
                         continue;
                     }
                     let key = CheckpointKey(blake3::Hash::from_hex(hex)?);
-                    if complete || published.contains(&key) {
+                    if discard_unmatched || published.contains(&key) {
                         fs::remove_file(entry.path())?;
                         removed = true;
                     }
@@ -338,21 +342,13 @@ impl Checkpoint {
             sync_dir(&self.binary)?;
             remove_empty_dir(&self.binary)?;
         }
-        if self.legacy_reader.is_some() && migrate_unmatched && !complete {
-            // The new generation already serves every readable passage.
-            // Copy any still useful rows before removing the legacy container.
+        if legacy_present {
+            // Copy only rows that aren't already in CURRENT or a checkpoint.
             // If interrupted, the old file remains and the next run skips
             // rows whose binary copies were already verified.
-            self.migrate_unpublished_legacy(published)?;
-        }
-        if self.legacy_reader.is_some()
-            && (complete
-                || migrate_unmatched
-                || self
-                    .legacy_offsets()?
-                    .keys()
-                    .all(|key| published.contains(key)))
-        {
+            self.migrate_unpublished_legacy(published).context(
+                "could not move unpublished vectors; the old checkpoint is kept for the next run",
+            )?;
             self.legacy_reader = None;
             remove_if_present(&self.legacy)?;
         }

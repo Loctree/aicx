@@ -47,10 +47,11 @@ at most 128 rows. A torn or corrupt row is a miss. After publication AICX
 retires the rows now served by CURRENT and keeps vectors awaiting admission.
 It can also read existing one-file-per-row binary checkpoints.
 
-Matching v2 `.ndjson` checkpoints are read in place. A settled publication can
-retire the legacy file even if a source is unreadable: matching rows are served
-by CURRENT and AICX moves the remaining valid rows into the binary checkpoint
-first. A pending admission keeps the old file if it still has unpublished work.
+Matching v2 `.ndjson` checkpoints are read in place. After a durable publication,
+AICX copies valid rows that CURRENT does not serve into binary checkpoints and
+removes the old file. This also applies when sessions are deferred, growing or
+unreadable. If space runs short during the copy, the old file stays in place and
+the next run can reuse it along with rows already copied.
 An unchanged run can finish cleanup interrupted after publication. A lexical-only
 build leaves checkpoints alone. Checkpoints for other models or input contracts
 are left alone.

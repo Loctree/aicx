@@ -100,9 +100,9 @@ impl SemanticPayload<'_> {
             })
     }
 
-    pub(super) fn retire(&mut self, settled: bool, complete: bool) -> Result<()> {
+    pub(super) fn retire(&mut self, complete: bool) -> Result<()> {
         let keys = self.passages.iter().map(SemanticPassage::key).collect();
-        self.checkpoint.retire(&keys, complete, settled)
+        self.checkpoint.retire(&keys, complete)
     }
 }
 
@@ -137,7 +137,7 @@ pub(super) fn retire_published_checkpoint(root: &Path, manifest: &Manifest) -> R
             keys.insert(CheckpointKey::new(&id, hash.to_hex().as_str()));
         }
     }
-    Checkpoint::open(path, &cache_header(contract, &fingerprint))?.retire(&keys, false, true)
+    Checkpoint::open(path, &cache_header(contract, &fingerprint))?.retire(&keys, false)
 }
 
 /// Partition every admitted byte, on message and whitespace boundaries. Byte

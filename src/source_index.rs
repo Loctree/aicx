@@ -2229,9 +2229,9 @@ pub fn build_with_mode(
         let (manifest, reclaimed) = candidate?;
         freed_bytes = freed_bytes.saturating_add(reclaimed);
         if let Some(payload) = semantic_payload.as_mut() {
-            let settled = pending_count_known && pending.is_empty();
-            let complete = settled && coverage_receipt.omitted.is_empty();
-            if let Err(error) = payload.retire(settled, complete) {
+            let complete =
+                pending_count_known && pending.is_empty() && coverage_receipt.omitted.is_empty();
+            if let Err(error) = payload.retire(complete) {
                 eprintln!("aicx: could not retire published checkpoint rows: {error:#}");
             }
         }
