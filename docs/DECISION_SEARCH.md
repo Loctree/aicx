@@ -60,27 +60,40 @@ only when a source verifies them.
 
 ## How an answer is reached
 
-1. Search picks up to 30 utterances by words and, when the index has vectors, by
-   meaning.
-2. The model configured in `[retrieval.decision]` scores each one: does it
-   settle the question, and does the speaker commit to it.
-3. A second search looks for later utterances on the subject of the best
+1. Search picks up to 200 utterances by words and, when the index has vectors, by
+   meaning. Each message and each wording gets one place before any gets a
+   second.
+2. The reranker of `[retrieval.reranker]`, or a local one that AICX finds by
+   itself, puts the most relevant first. It reads the utterances without their
+   context. Without one the search order stands. A
+   failure is reported as `not_reranked`.
+3. The model configured in `[retrieval.decision]` scores the first 100: does
+   the utterance settle the question, and does it state a choice. They go out in
+   up to five requests at once, each within the input budget.
+4. A second search looks for later utterances on the subject of the best
    quotes. It ignores date and agent filters, because a decision can be reversed
    later in another tool.
-4. The judge scores whether each later utterance replaces an earlier one. AICX
+5. The judge scores whether each later utterance replaces an earlier one. AICX
    accepts a replacement only from a strictly later utterance.
 
-That makes at most two model calls. The judge sees temporary ids and returns
-scores. AICX prints the stored quote, time and speaker, so a model cannot
-invent any of them. An answer about an unknown id is never used.
+That makes at most one reranker call and six judge calls, five of them in
+parallel. `judgement.calls` and `timings_ms` show what a question took. The judge
+sees temporary ids and returns scores. AICX prints the stored quote, time and
+speaker, so a model cannot invent any of them. An answer about an unknown id is
+never used. If one of the parallel requests fails, there is no verdict.
+
+With a model of the Qwen3 embedding family, a question is embedded together with
+a short description of the task, as its authors recommend. Stored texts and
+queries that are not questions are embedded unchanged.
 
 The endpoint, protocol, timeout and redaction are those of the existing decision
 stage. `systemone`, `responses` and `chat_completions` share one contract: named
 yes/no questions in, one probability per name out. `systemone` fits best, since
 a chat model may answer only 0 or 1, which leaves nothing to calibrate. The
-input budget is `max_candidates * max_doc_bytes`. When it cannot hold all
-candidates, the answer says how many were judged. Raise `timeout_secs` if a slow
-endpoint cannot score about 60 short questions in one request.
+input budget of one request is `max_candidates * max_doc_bytes`. When five
+requests cannot hold all candidates, the answer says how many were judged. Raise
+`timeout_secs` if a slow endpoint cannot score about 100 short questions in one
+request.
 
 ## When the answer is "I do not know"
 

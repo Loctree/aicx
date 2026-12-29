@@ -45,6 +45,8 @@ mod query_dates;
 mod utterance_search;
 pub use query_dates::extract_date_from_query;
 pub use utterance_search::UtteranceSource;
+#[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
+use utterance_search::question_input;
 pub(crate) use utterance_search::{Found, UtteranceSearch, asks_a_question};
 
 /// Search options that control rendering. Limits, sorting and retrieval
@@ -2572,7 +2574,18 @@ fn try_semantic_search_native(
     let embed_text = crate::redact::redact_secrets(query);
     // Reject caller input without poisoning the backend health cache.
     aicx_embeddings::enforce_embed_input_budget(&embed_text).map_err(query_embedding_failure)?;
-    let query_embedding = engine.embed(&embed_text).map_err(query_embedding_failure)?;
+    // Utterances are looked up with the wording the model expects of a
+    // question. Sessions keep the plain query. One request embeds both.
+    let mut inputs = vec![embed_text];
+    inputs.extend(question_input(&info.model_id, query, &inputs[0]));
+    let mut embedded = engine
+        .embed_batch(&inputs)
+        .map_err(query_embedding_failure)?
+        .into_iter();
+    let query_embedding = embedded
+        .next()
+        .ok_or_else(|| query_embedding_failure(anyhow::anyhow!("the embedder returned nothing")))?;
+    let question_embedding = embedded.next();
 
     let retrieval_filters = SemanticRetrievalFilters {
         kind: kind_filter,
@@ -2784,7 +2797,7 @@ fn try_semantic_search_native(
         },
         boundary,
         coverage_generation,
-        query_embedding: Some(query_embedding),
+        query_embedding: question_embedding.or(Some(query_embedding)),
     })
 }
 

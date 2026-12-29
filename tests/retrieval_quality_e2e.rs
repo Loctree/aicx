@@ -24,6 +24,18 @@ impl RetrievalQualityFixture {
     }
 
     fn with_project_documents(project_documents: usize) -> Self {
+        Self::with_sessions((1..=project_documents + 1).map(|n| {
+            let project = if n == project_documents + 1 {
+                "fixture/foreign"
+            } else {
+                "fixture/quality"
+            };
+            (project, vec![format!("Quartz availability evidence number {n}: Tantivy retains usable search results when optional services fail.")])
+        }))
+    }
+
+    /// One session per project entry, with the messages its user typed.
+    fn with_sessions(sessions: impl IntoIterator<Item = (&'static str, Vec<String>)>) -> Self {
         static NEXT_FIXTURE: AtomicUsize = AtomicUsize::new(0);
         let root = std::env::temp_dir().join(format!(
             "aicx-quality-{}-{}-{}",
@@ -38,19 +50,17 @@ impl RetrievalQualityFixture {
         fs::create_dir_all(home.join("catalog")).unwrap();
         fs::create_dir_all(home.join("sources")).unwrap();
         let mut catalog = String::new();
-        for n in 1..=project_documents + 1 {
+        for (n, (project, messages)) in (1..).zip(sessions) {
             let id = format!("11111111-1111-4111-8111-{n:012}");
             let source = home.join("sources").join(format!("{id}.jsonl"));
-            let project = if n == project_documents + 1 {
-                "fixture/foreign"
-            } else {
-                "fixture/quality"
-            };
             let cwd = format!("/synthetic/{project}");
-            let rows = [
+            let mut rows = vec![
                 json!({"timestamp":"2026-11-23T08:00:00Z","type":"session_meta","payload":{"id":id,"cwd":cwd}}),
-                json!({"timestamp":"2026-11-23T08:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":format!("Quartz availability evidence number {n}: Tantivy retains usable search results when optional services fail.")}]}}),
             ];
+            rows.extend(messages.iter().zip(1..).map(|(text, second)| {
+                let time = format!("2026-11-23T08:{:02}:{:02}Z", second / 60, second % 60);
+                json!({"timestamp":time,"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":text}]}})
+            }));
             fs::write(
                 &source,
                 rows.iter().map(|r| format!("{r}\n")).collect::<String>(),
@@ -71,6 +81,22 @@ impl RetrievalQualityFixture {
             String::from_utf8_lossy(&result.stderr)
         );
         fixture
+    }
+
+    /// The answer to a question about a decision, as the CLI prints it.
+    fn answer(&self, question: &str) -> Value {
+        let output = self
+            .command(env!("CARGO_BIN_EXE_aicx"))
+            .args(["search", question, "-H", "0", "--json"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let payload: Value = serde_json::from_slice(&output.stdout).expect("CLI JSON");
+        payload["answerability"].clone()
     }
 
     fn command(&self, binary: &str) -> Command {
@@ -840,4 +866,156 @@ fn deep_search_against_lexical_only_current_preserves_semantic_not_built_on_cli_
             "{surface} lost semantic_index_hint: {payload}"
         );
     }
+}
+
+/// A judge that decides by the text of an utterance. The rule returns how well
+/// it settles the question and how firm it is.
+fn judge_by(rule: fn(&str) -> (f64, f64)) -> ModelServer {
+    ModelServer::new(Arc::new(move |request| {
+        let state: Value = serde_json::from_str(request["state"].as_str().unwrap()).unwrap();
+        let text_of = |id: &str| {
+            let utterances = state["utterances"].as_array().unwrap();
+            let utterance = utterances.iter().find(|one| one["id"] == id);
+            utterance.unwrap()["text"].as_str().unwrap()
+        };
+        let answers: serde_json::Map<_, _> = request["questions"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(|name| {
+                let (id, asked) = name.split_once('_').unwrap();
+                let (settles, decision) = rule(text_of(id));
+                let probability = match asked {
+                    "settles" => settles,
+                    "decision" => decision,
+                    _ => 0.0,
+                };
+                (name.clone(), json!({"type": "noul", "noul": probability}))
+            })
+            .collect();
+        (
+            200,
+            json!({"model": "synthetic-test-model", "answers": answers}),
+        )
+    }))
+}
+
+/// Many remarks share the words of the question. The answer shares one.
+fn talk_and_one_answer() -> Vec<String> {
+    let mut messages: Vec<_> = (1..=90)
+        .map(|n| {
+            let topic = ["queue", "ledger", "report", "mirror", "parser"][n % 5];
+            format!("the nightly export format came up again near {topic} number{n} without result{n} from meeting{n}")
+        })
+        .collect();
+    messages.insert(40, "the export goes out as Parquet from now on".into());
+    messages
+}
+
+const EXPORT_QUESTION: &str = "Which format did we choose for the nightly export?";
+
+#[test]
+fn the_reranker_brings_an_answer_with_few_shared_words_to_the_judge() {
+    let fixture =
+        RetrievalQualityFixture::with_sessions([("fixture/quality", talk_and_one_answer())]);
+    let judge = judge_by(|text| {
+        if text.contains("Parquet") {
+            (0.95, 0.9)
+        } else {
+            (0.1, 0.1)
+        }
+    });
+    let small = "protocol = \"systemone\"\nmax_candidates = 12\nmax_doc_bytes = 700\n";
+    let judge_config = judge.config("decision", small);
+    for broken in [false, true] {
+        let reranker = ModelServer::new(Arc::new(move |request| {
+            if broken {
+                return (500, json!({}));
+            }
+            let rows: Vec<_> = request["documents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .map(|(index, text)| {
+                    let answers = text.as_str().unwrap().contains("Parquet");
+                    let score = if answers { 1.0 } else { index as f64 / 1000.0 };
+                    json!({"index": index, "relevance_score": score})
+                })
+                .collect();
+            (200, json!({"results": rows}))
+        }));
+        fixture.config(&format!(
+            "{}{judge_config}",
+            reranker.config("reranker", "max_candidates = 50\n")
+        ));
+        judge.requests.lock().unwrap().clear();
+        let answer = fixture.answer(EXPORT_QUESTION);
+        let reranked = reranker.requests.lock().unwrap();
+        let read = reranked[0]["documents"].as_array().unwrap().len();
+        assert!(read > 60, "the reranker reads the whole pool, not {read}");
+
+        let candidates = answer["judgement"]["candidates"].as_array().unwrap();
+        let first = candidates[0]["text"].as_str().unwrap();
+        assert_eq!(first.contains("Parquet"), !broken, "{first}");
+        assert!(candidates.len() > 60);
+        // Several small requests, each with its own utterances.
+        let requests = judge.requests.lock().unwrap();
+        let first_round: Vec<_> = requests
+            .iter()
+            .filter(|request| request.to_string().contains("_settles"))
+            .collect();
+        assert!((2..=5).contains(&first_round.len()));
+        assert_eq!(
+            answer["judgement"]["calls"].as_u64().unwrap() as usize,
+            requests.len()
+        );
+        let noted = answer["caveats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note["code"] == "not_reranked");
+        assert_eq!(noted, broken);
+        assert_eq!(
+            answer["searched"]["reranked"],
+            if broken { 0 } else { read }
+        );
+        if !broken {
+            assert_eq!(answer["status"], "answered", "{answer}");
+            assert_eq!(
+                answer["answers"][0]["quote"],
+                "the export goes out as Parquet from now on"
+            );
+        }
+    }
+}
+
+#[test]
+fn one_failed_judge_request_gives_no_verdict() {
+    let fixture =
+        RetrievalQualityFixture::with_sessions([("fixture/quality", talk_and_one_answer())]);
+    let judge = ModelServer::new(Arc::new(|request| {
+        // Only the first batch holds the first seat.
+        if request["questions"].get("u001_settles").is_none() {
+            return (500, json!({}));
+        }
+        let answers: serde_json::Map<_, _> = request["questions"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(|name| (name.clone(), json!({"type": "noul", "noul": 0.9})))
+            .collect();
+        (
+            200,
+            json!({"model": "synthetic-test-model", "answers": answers}),
+        )
+    }));
+    fixture.config(&judge.config(
+        "decision",
+        "protocol = \"systemone\"\nmax_candidates = 12\nmax_doc_bytes = 700\n",
+    ));
+    let answer = fixture.answer(EXPORT_QUESTION);
+    assert_eq!(answer["status"], "not_judged", "{answer}");
+    assert_eq!(answer["cause"], "judge_unavailable");
+    assert!(answer["answers"].as_array().is_none_or(Vec::is_empty));
 }

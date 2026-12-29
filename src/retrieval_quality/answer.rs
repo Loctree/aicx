@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use super::config::{Endpoint, Setting};
 use super::judge::{self, Answers, Questions};
-use super::{QualityConfig, checked_query};
+use super::{QualityConfig, checked_query, http, rerank};
 use crate::search_engine::{
     Found, PublishedSearch, UtteranceSearch, UtteranceSource, asks_a_question,
 };
@@ -27,7 +27,13 @@ use crate::utterance_register::{Context, ContextSpeaker, SourceState, Utterance}
 
 const PROFILE_FILE: &str = "decision-gate.json";
 const MAX_PROFILE_BYTES: u64 = 16 * 1024;
-const MAX_CANDIDATES: usize = 30;
+/// Utterances that the reranker reads, and those that the judge reads after it.
+const MAX_POOL: usize = 200;
+const MAX_CANDIDATES: usize = 100;
+/// Requests of the first judge round. They run side by side.
+const MAX_BATCHES: usize = 5;
+/// Damping of reciprocal ranks, as in the search that made the first order.
+const RANK_DAMPING: f64 = 60.0;
 const MAX_FINALISTS: usize = 4;
 const MAX_LATER: usize = 10;
 const MAX_PAIRS: usize = 48;
@@ -189,6 +195,8 @@ struct Searched {
     until: Option<DateTime<Utc>>,
     indexed_at: Option<DateTime<Utc>>,
     lanes: Vec<&'static str>,
+    /// Candidates that the reranker read.
+    reranked: usize,
     /// Later utterances on the same subject that the judge compared.
     later_compared: usize,
 }
@@ -228,6 +236,7 @@ struct Judgement {
 struct Timings {
     open_register: u128,
     retrieval: u128,
+    rerank: u128,
     judge: Vec<u128>,
     total: u128,
 }
@@ -476,7 +485,7 @@ async fn build_answer(
     let retrieving = Instant::now();
     let question = query.to_owned();
     let matched = tokio::task::spawn_blocking(move || {
-        let list = search.matching(&question, MAX_CANDIDATES);
+        let list = search.matching(&question, MAX_POOL);
         (search, list)
     })
     .await;
@@ -543,7 +552,27 @@ async fn build_answer(
         Ok(question) => question,
         Err(error) => return case.not_judged(&list.found, &format!("Not sent: {error}")),
     };
-    case.judge(endpoint, profile, &question, list.found).await
+    let found = case
+        .best_first(&config.reranker, &question, list.found)
+        .await;
+    case.judge(endpoint, profile, &question, found).await
+}
+
+/// Join two orders of the same candidates. The reranker reads question and
+/// text together and counts twice. The search order still helps where a model
+/// overlooks a reply that is short or has no subject of its own.
+fn joined_order(scores: &[f64], total: usize) -> Vec<usize> {
+    let mut reranked: Vec<_> = (0..scores.len()).collect();
+    reranked.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]).then(a.cmp(&b)));
+    let mut support: Vec<_> = (0..total)
+        .map(|rank| 1.0 / (RANK_DAMPING + rank as f64 + 1.0))
+        .collect();
+    for (rank, index) in reranked.into_iter().enumerate() {
+        support[index] += 2.0 / (RANK_DAMPING + rank as f64 + 1.0);
+    }
+    let mut order: Vec<_> = (0..total).collect();
+    order.sort_by(|&a, &b| support[b].total_cmp(&support[a]).then(a.cmp(&b)));
+    order
 }
 
 /// Everything known about one question while its answer is put together.
@@ -601,6 +630,63 @@ impl Case {
         }
     }
 
+    /// Put the most relevant utterances in front of the judge. Without a
+    /// reranker the order of the search stands.
+    async fn best_first(
+        &mut self,
+        reranker: &Setting,
+        question: &str,
+        found: Vec<Found>,
+    ) -> Vec<Found> {
+        let discovered;
+        let endpoint = match reranker {
+            Setting::Configured(endpoint) => endpoint,
+            Setting::LocalReranker => match http::discover_local_reranker().await {
+                Ok(endpoint) => {
+                    discovered = endpoint;
+                    &discovered
+                }
+                Err(_) => return found,
+            },
+            Setting::Invalid(_) | Setting::Disabled => return found,
+        };
+        let mut budget = endpoint
+            .max_candidates
+            .saturating_mul(endpoint.max_doc_bytes);
+        // The text alone. With its context a remark ranks by what it answers.
+        let documents: Vec<_> = found
+            .iter()
+            .map(|found| crate::redact::redact_secrets(&self.search.utterance(found.index).text))
+            .take_while(|text| {
+                let fits = text.len() <= budget;
+                budget = budget.saturating_sub(text.len());
+                fits
+            })
+            .collect();
+        if documents.len() < 2 {
+            return found;
+        }
+        let asked = Instant::now();
+        let scores = rerank::scores(endpoint, question, &documents).await;
+        self.timings.rerank = asked.elapsed().as_millis();
+        match scores {
+            Ok(scores) => {
+                self.searched.reranked = scores.len();
+                joined_order(&scores, found.len())
+                    .into_iter()
+                    .map(|index| found[index])
+                    .collect()
+            }
+            Err(error) => {
+                self.note(
+                    "not_reranked",
+                    format!("the reranker did not order the candidates ({error})"),
+                );
+                found
+            }
+        }
+    }
+
     fn not_judged(self, found: &[Found], reason: &str) -> Answerability {
         let said = found
             .iter()
@@ -629,48 +715,73 @@ impl Case {
             .max_candidates
             .saturating_mul(endpoint.max_doc_bytes);
         let mut bench = Bench::new(budget);
-        for candidate in &found {
-            bench.admit(&self.search, *candidate);
+        let mut batches = vec![Vec::new()];
+        for candidate in found.iter().take(MAX_CANDIDATES) {
+            let mut seat = bench.admit(&self.search, *candidate);
+            if seat.is_none() && batches.len() < MAX_BATCHES {
+                batches.push(Vec::new());
+                bench.refill(budget);
+                seat = bench.admit(&self.search, *candidate);
+            }
+            // The next one may be shorter and still fit.
+            if let Some((seat, batch)) = seat.zip(batches.last_mut()) {
+                batch.push(seat);
+            }
         }
+        batches.retain(|batch| !batch.is_empty());
         if bench.seats.is_empty() {
             return self.not_judged(&found, "No utterance fits the judge's input budget");
         }
-        if bench.seats.len() < found.len() {
+        let wanted = found.len().min(MAX_CANDIDATES);
+        if bench.seats.len() < wanted {
             self.note(
                 "candidates_cut",
                 format!(
                     "{} of {} matching utterances fit the judge's input budget",
                     bench.seats.len(),
-                    found.len()
+                    wanted
                 ),
             );
-        }
-        let mut questions = Questions::new();
-        for seat in 0..bench.seats.len() {
-            let name = seat_name(seat);
-            questions.insert(settles_key(seat), settles_question(&name, question));
-            questions.insert(decision_key(seat), decision_question(&name));
         }
         let mut judgement = Judgement {
             model: endpoint.model.clone(),
             thresholds: profile.clone(),
-            calls: 1,
+            calls: batches.len(),
             candidates: Vec::new(),
             replacements: Vec::new(),
             failure: None,
         };
         let asked = Instant::now();
-        let all: Vec<_> = (0..bench.seats.len()).collect();
-        let first = judge::ask(
-            endpoint,
-            &bench.state(&self.search, question, &all),
-            &questions,
-        )
+        let rounds: Vec<_> = batches
+            .iter()
+            .map(|batch| {
+                let mut questions = Questions::new();
+                for &seat in batch {
+                    let name = seat_name(seat);
+                    questions.insert(settles_key(seat), settles_question(&name, question));
+                    questions.insert(decision_key(seat), decision_question(&name));
+                }
+                (bench.state(&self.search, question, batch), questions)
+            })
+            .collect();
+        let first = futures::future::join_all(rounds.iter().map(async |(state, questions)| {
+            let answers = judge::ask(endpoint, state, questions).await;
+            (answers, asked.elapsed().as_millis())
+        }))
         .await;
-        self.timings.judge.push(asked.elapsed().as_millis());
-        match first {
-            Ok(answers) => bench.record(&answers),
-            Err(error) => {
+        // A verdict on a part of the candidates could miss the one that
+        // matters, so one failed request fails the round.
+        let mut failure = None;
+        for (answers, elapsed) in first {
+            self.timings.judge.push(elapsed);
+            match answers {
+                Ok(answers) => bench.record(&answers),
+                Err(error) => failure = Some(error),
+            }
+        }
+        match failure {
+            None => {}
+            Some(error) => {
                 judgement.failure = Some(error.to_string());
                 let mut answer =
                     self.not_judged(&found, &format!("The judge is unavailable ({error})"));
@@ -810,7 +921,7 @@ impl Case {
             questions.insert(replaces_key(new, old), format!("{new_name} was said after {old_name}. Does {new_name} change, reverse or cancel the choice made in {old_name}? Answer no when it repeats, confirms or only mentions it, or is about something else."));
         }
         let asked = Instant::now();
-        judgement.calls = 2;
+        judgement.calls += 1;
         let second = judge::ask(
             endpoint,
             &bench.state(&self.search, question, &shown),
@@ -983,6 +1094,7 @@ fn searched(search: &UtteranceSearch, request: &PublishedSearch) -> Searched {
         until: search.said_until,
         indexed_at: Some(search.register.indexed_at),
         lanes,
+        reranked: 0,
         later_compared: 0,
     }
 }
@@ -1100,7 +1212,7 @@ fn successors(
 fn seat_name(seat: usize) -> String {
     // Padded, so that sorted questions keep the order of the utterances. Chat
     // models mixed up neighboring ids otherwise.
-    format!("u{:02}", seat + 1)
+    format!("u{:03}", seat + 1)
 }
 
 fn settles_key(seat: usize) -> String {
@@ -1353,7 +1465,7 @@ mod tests {
 
     #[test]
     fn the_judge_reads_what_an_assistant_said_and_never_a_paste() {
-        let after = |speaker| rendered("u01", &reply_after(speaker)).to_string();
+        let after = |speaker| rendered("u001", &reply_after(speaker)).to_string();
         assert!(after(ContextSpeaker::Assistant).contains("gRPC"));
         let pasted = after(ContextSpeaker::Quoted);
         assert!(!pasted.contains("gRPC"), "{pasted}");
@@ -1364,5 +1476,14 @@ mod tests {
     fn sorted_questions_keep_the_order_of_the_utterances() {
         let names: Vec<_> = (0..MAX_CANDIDATES + MAX_LATER).map(settles_key).collect();
         assert!(names.is_sorted());
+    }
+
+    #[test]
+    fn the_reranker_outweighs_the_search_order_without_erasing_it() {
+        // Best of the reranker, best of the search, then the rest.
+        assert_eq!(joined_order(&[0.2, 0.1, 0.9], 3), [2, 0, 1]);
+        // Candidates that did not fit the request keep their order.
+        assert_eq!(joined_order(&[0.1, 0.9], 4), [1, 0, 2, 3]);
+        assert_eq!(joined_order(&[], 3), [0, 1, 2]);
     }
 }

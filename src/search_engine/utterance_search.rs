@@ -14,14 +14,21 @@ use chrono::{DateTime, Utc};
 use super::{PublishedSearch, candidate_scope_matches, search_project_matches};
 use crate::sanitize::fold_diacritics;
 use crate::source_index::SearchCoverageGeneration;
-use crate::utterance_register::{Place, Utterance, UtteranceRegister, UtteranceSource as Session};
+use crate::utterance_register::{
+    Place, Standing, Utterance, UtteranceRegister, UtteranceSource as Session,
+};
 use crate::visibility::VisibilityPolicy;
 
 /// Rows each lane contributes to the fusion.
-const LANE_DEPTH: usize = 60;
+const LANE_DEPTH: usize = 400;
 /// Vector rows read before scope filters remove some of them.
 const DENSE_SCAN_DEPTH: usize = 4000;
+/// Several transcripts of one take, or a text and its edited copy, share this
+/// many of their words. Shorter texts share words by chance.
+const NEAR_COPY_SHARE: f64 = 0.8;
+const NEAR_COPY_WORDS: usize = 6;
 const UNKNOWN_SCOPE_FACTOR: f64 = 0.7;
+const DOUBTFUL_FACTOR: f64 = 0.5;
 const PHRASE_HINT_FACTOR: f64 = 1.05;
 const CONTEXT_WEIGHT: f64 = 0.4;
 const INFLECTED_WEIGHT: f64 = 0.8;
@@ -313,6 +320,12 @@ impl UtteranceSearch {
     ) -> Shortlist {
         let mut merged: HashMap<usize, (f64, Found)> = HashMap::new();
         for (lane, ranked) in [lexical, dense].into_iter().enumerate() {
+            let ranked = spread(
+                &self.register.utterances,
+                &self.words,
+                ranked.to_vec(),
+                |index| index,
+            );
             for (rank, &index) in ranked.iter().enumerate() {
                 let (score, found) = merged.entry(index).or_insert((
                     0.0,
@@ -338,14 +351,28 @@ impl UtteranceSearch {
                 } else {
                     1.0
                 };
-                (score * factors[found.index].unwrap_or(0.0) * hint, found)
+                let standing = if self.utterance(found.index).standing == Standing::Doubtful {
+                    DOUBTFUL_FACTOR
+                } else {
+                    1.0
+                };
+                (
+                    score * factors[found.index].unwrap_or(0.0) * hint * standing,
+                    found,
+                )
             })
             .collect();
         ranked.sort_by(|(a, left), (b, right)| {
             b.total_cmp(a).then_with(|| right.index.cmp(&left.index))
         });
+        let ranked = spread(
+            &self.register.utterances,
+            &self.words,
+            ranked.into_iter().map(|(_, found)| found).collect(),
+            |found| found.index,
+        );
         let mut list = Shortlist::default();
-        for (_, found) in ranked {
+        for found in ranked {
             if list.found.len() == limit {
                 break;
             }
@@ -358,6 +385,49 @@ impl UtteranceSearch {
         }
         list
     }
+}
+
+/// Give every message and every wording one place before any of them gets a
+/// second one. Nothing is dropped: two takes of one sentence can differ in the
+/// word that matters.
+fn spread<T: Copy>(
+    utterances: &[Utterance],
+    words: &WordIndex,
+    ranked: Vec<T>,
+    row: impl Fn(T) -> usize,
+) -> Vec<T> {
+    let mut messages = HashSet::new();
+    let mut wordings: Vec<Vec<u32>> = Vec::new();
+    let (mut first, second): (Vec<_>, Vec<_>) = ranked.into_iter().partition(|&found| {
+        let index = row(found);
+        let message = utterances[index].message;
+        let wording = words.wording(index);
+        if messages.contains(&message) || wordings.iter().any(|other| repeats(other, &wording)) {
+            return false;
+        }
+        messages.insert(message);
+        wordings.push(wording);
+        true
+    });
+    first.extend(second);
+    first
+}
+
+/// Whether the longer text repeats nearly all words of the shorter one. Both
+/// lists are sorted and hold every word once.
+fn repeats(left: &[u32], right: &[u32]) -> bool {
+    let (short, long) = if left.len() < right.len() {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    let needed = (NEAR_COPY_SHARE * short.len() as f64).ceil() as usize;
+    short.len() >= NEAR_COPY_WORDS
+        && short
+            .iter()
+            .filter(|word| long.binary_search(word).is_ok())
+            .count()
+            >= needed
 }
 
 /// Word counts of every utterance and its context, built once per question.
@@ -404,6 +474,15 @@ impl WordIndex {
             vocabulary,
             documents,
         }
+    }
+
+    /// The different words of an utterance without its context, sorted.
+    fn wording(&self, index: usize) -> Vec<u32> {
+        let (words, own) = &self.documents[index];
+        let mut words = words[..*own].to_vec();
+        words.sort_unstable();
+        words.dedup();
+        words
     }
 
     /// BM25 with short inflected endings folded into the queried word.
@@ -514,6 +593,17 @@ fn topic_terms(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Models of the Qwen3 family are trained to embed a query behind a short task
+/// description, and stored texts without one. In this form a question meets an
+/// answer that repeats none of its words, also in another language.
+pub(crate) fn question_input(model: &str, query: &str, redacted: &str) -> Option<String> {
+    (model.to_ascii_lowercase().contains("qwen3-embedding") && asks_a_question(query)).then(|| {
+        format!(
+            "Instruct: Given a question about what was decided, retrieve what a person said that answers it\nQuery:{redacted}"
+        )
+    })
+}
+
 /// Whether the words ask for an answer at all. A bare keyword query keeps
 /// browsing sessions. The wording of the question never selects an answer.
 pub(crate) fn asks_a_question(query: &str) -> bool {
@@ -622,5 +712,64 @@ mod tests {
             ["nocnego", "eksportu"]
         );
         assert!(topic_terms("what did we decide?").is_empty());
+    }
+
+    fn utterance(text: &str, message: u32, standing: Standing) -> Utterance {
+        Utterance {
+            id: format!("utterance:{message}"),
+            text: text.into(),
+            said_at: None,
+            projects: Vec::new(),
+            spoken: false,
+            author_basis: crate::timeline::AuthorBasis::ProviderFrame,
+            verified_person: None,
+            transport: crate::timeline::UtteranceTransport::NativeMessage,
+            source_span: (1, 1),
+            extract_range: 0..text.len(),
+            source: 0,
+            context: None,
+            phrase_hint: false,
+            copies: 1,
+            standing,
+            message,
+            places: Vec::new(),
+            vector_row: 0,
+        }
+    }
+
+    #[test]
+    fn copies_and_second_pieces_wait_until_every_message_had_a_place() {
+        let rows = [
+            utterance(
+                "move the import job behind a separate queue today",
+                1,
+                Standing::Own,
+            ),
+            utterance("and the second half of the same message", 1, Standing::Own),
+            utterance(
+                "ok move the import job behind a separate queue",
+                2,
+                Standing::Own,
+            ),
+            utterance("yes", 3, Standing::Own),
+            utterance("yes", 4, Standing::Own),
+        ];
+        let words = WordIndex::build(&rows);
+        assert_eq!(
+            spread(&rows, &words, (0..5).collect(), |row| row),
+            [0, 3, 4, 1, 2]
+        );
+    }
+
+    #[test]
+    fn only_a_question_for_a_model_that_knows_tasks_is_reworded() {
+        let question = "what did we decide about exports";
+        let input = question_input("Qwen/Qwen3-Embedding-8B", question, "what [REDACTED]").unwrap();
+        assert!(input.starts_with("Instruct: ") && input.ends_with("Query:what [REDACTED]"));
+        assert_eq!(question_input("bge-m3", question, question), None);
+        assert_eq!(
+            question_input("qwen3-embedding-8b", "Quartz", "Quartz"),
+            None
+        );
     }
 }

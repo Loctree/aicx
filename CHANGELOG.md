@@ -15,6 +15,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `[retrieval.decision]` judges the quotes. Run `aicx index` or
   `aicx index --semantic` to publish the utterances. See [decision
   search](docs/DECISION_SEARCH.md).
+- Decision search looks at 200 utterances instead of 30, lets the reranker put
+  the most relevant first and has the judge read up to 100 of them in parallel
+  requests. Copies and further pieces of one message no longer push other
+  messages out.
 - `aicx index` reports how many operator utterances it holds and how many
   vectors they need.
 
