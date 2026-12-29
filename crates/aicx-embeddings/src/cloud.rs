@@ -116,12 +116,18 @@ mod cloud_impl {
         EmbeddingModelInfo, EmbeddingProfile, LocalEmbeddingProvider, NativeEmbeddingSource,
     };
 
+    const INITIAL_CONNECT_WINDOW: Duration = Duration::from_secs(8);
+    const INDEX_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+    const INDEX_RETRY_WINDOW: Duration = Duration::from_secs(180);
+
     /// Stateful cloud embedder. Holds the HTTP client (with keep-alive
     /// to amortize TLS handshake) plus the resolved config and info.
     pub struct CloudEmbeddingProvider {
         info: EmbeddingModelInfo,
         config: CloudEmbeddingConfig,
         client: Client,
+        index_client: Option<Client>,
+        index_server_reached: bool,
     }
 
     impl CloudEmbeddingProvider {
@@ -142,6 +148,8 @@ mod cloud_impl {
                 info,
                 config,
                 client,
+                index_client: None,
+                index_server_reached: false,
             })
         }
 
@@ -173,6 +181,7 @@ mod cloud_impl {
     impl CloudEmbeddingProvider {
         fn request_batch(
             &self,
+            client: &Client,
             texts: &[String],
             index_timeout: Option<Duration>,
         ) -> Result<Vec<Vec<f32>>> {
@@ -191,8 +200,7 @@ mod cloud_impl {
                 "model": self.config.model,
                 "input": texts,
             });
-            let mut req = self
-                .client
+            let mut req = client
                 .post(&self.config.url)
                 .header("Content-Type", "application/json")
                 .json(&body);
@@ -255,37 +263,85 @@ mod cloud_impl {
         }
 
         fn embed_batch(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-            self.request_batch(texts, None)
+            self.request_batch(&self.client, texts, None)
         }
 
         fn embed_batch_for_index(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+            if texts.is_empty() {
+                return Ok(Vec::new());
+            }
             let timeout = Duration::from_secs(self.config.effective_timeout_secs());
-            retry_index_request(
-                || self.request_batch(texts, Some(timeout)),
-                Duration::from_secs(180),
+            if self.index_client.is_none() {
+                // Expire the connection first so a blackholed endpoint is
+                // distinguishable from a server still processing a request.
+                let connect_timeout =
+                    INDEX_CONNECT_TIMEOUT.min(timeout - Duration::from_millis(100));
+                self.index_client = Some(
+                    Client::builder()
+                        .connect_timeout(connect_timeout)
+                        .build()
+                        .context("failed to build cloud index HTTP client")?,
+                );
+            }
+            let client = self.index_client.as_ref().expect("index HTTP client");
+            let result = retry_index_request(
+                |timeout| self.request_batch(client, texts, Some(timeout)),
+                self.index_server_reached,
+                timeout,
+                INDEX_RETRY_WINDOW,
                 std::thread::sleep,
-            )
+            );
+            self.index_server_reached |= result.is_ok();
+            result
         }
     }
 
     fn retry_index_request<T>(
-        mut request: impl FnMut() -> Result<T>,
+        mut request: impl FnMut(Duration) -> Result<T>,
+        mut reached_server: bool,
+        timeout: Duration,
         limit: Duration,
         mut wait: impl FnMut(Duration),
     ) -> Result<T> {
         let started = Instant::now();
         let mut pause = Duration::from_secs(1);
+        let mut request_timeout = timeout;
         loop {
-            let error = match request() {
+            let error = match request(request_timeout) {
                 Ok(value) => return Ok(value),
                 Err(error) => error,
             };
-            let Some(reason) = retry_reason(&error) else {
+            let Some(http) = error.downcast_ref::<reqwest::Error>() else {
                 return Err(error);
+            };
+            let connect_failure = http.is_connect();
+            if !connect_failure && http.is_timeout() {
+                if request_timeout > timeout {
+                    return Err(error.context(format!(
+                        "embedding request timed out again; increase [embedder.cloud].timeout_secs (currently {}s)",
+                        timeout.as_secs(),
+                    )));
+                }
+                reached_server = true;
+                request_timeout = timeout.saturating_mul(2).max(Duration::from_secs(5));
+                eprintln!(
+                    "aicx index: waiting for embedding server (request timed out); retrying batch once with a {}s timeout",
+                    request_timeout.as_secs()
+                );
+                continue;
+            }
+            let Some(reason) = retry_reason(http) else {
+                return Err(error);
+            };
+            reached_server |= !connect_failure;
+            let retry_window = if reached_server {
+                limit
+            } else {
+                limit.min(INITIAL_CONNECT_WINDOW)
             };
             // The window decides whether to start another request. A request
             // already in flight is allowed its full configured timeout.
-            let remaining = limit.saturating_sub(started.elapsed());
+            let remaining = retry_window.saturating_sub(started.elapsed());
             if remaining <= pause {
                 return Err(
                     error.context("embedding server did not recover within the retry window")
@@ -297,7 +353,7 @@ mod cloud_impl {
                 remaining.as_secs()
             );
             wait(pause);
-            if started.elapsed() >= limit {
+            if started.elapsed() >= retry_window {
                 return Err(
                     error.context("embedding server did not recover within the retry window")
                 );
@@ -306,8 +362,7 @@ mod cloud_impl {
         }
     }
 
-    fn retry_reason(error: &anyhow::Error) -> Option<String> {
-        let http = error.downcast_ref::<reqwest::Error>()?;
+    fn retry_reason(http: &reqwest::Error) -> Option<String> {
         if let Some(status) = http.status() {
             return matches!(
                 status,
@@ -317,9 +372,6 @@ mod cloud_impl {
                     | StatusCode::GATEWAY_TIMEOUT
             )
             .then(|| format!("HTTP {status}"));
-        }
-        if http.is_timeout() {
-            return Some("request timed out".into());
         }
         // reqwest reports socket errors before the headers as request
         // errors, and a truncated response body as a body/decoder error.
@@ -338,11 +390,18 @@ mod cloud_impl {
         fn serve(
             responses: impl IntoIterator<Item = &'static str> + Send + 'static,
         ) -> (CloudEmbeddingConfig, std::thread::JoinHandle<()>) {
+            serve_after(responses, &[])
+        }
+
+        fn serve_after(
+            responses: impl IntoIterator<Item = &'static str> + Send + 'static,
+            delays: &'static [Duration],
+        ) -> (CloudEmbeddingConfig, std::thread::JoinHandle<()>) {
             let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
             listener.set_nonblocking(true).unwrap();
             let url = format!("http://{}/v1/embeddings", listener.local_addr().unwrap());
             let server = std::thread::spawn(move || {
-                for response in responses {
+                for (index, response) in responses.into_iter().enumerate() {
                     let start = Instant::now();
                     let mut stream = loop {
                         match listener.accept() {
@@ -378,7 +437,13 @@ mod cloud_impl {
                     reader.read_exact(&mut request).unwrap();
                     let request: serde_json::Value = serde_json::from_slice(&request).unwrap();
                     assert_eq!(request["input"], serde_json::json!(["test passage"]));
-                    stream.write_all(response.as_bytes()).unwrap();
+                    if let Some(delay) = delays.get(index) {
+                        std::thread::sleep(*delay);
+                        // The caller may have already closed a timed-out request.
+                        let _ = stream.write_all(response.as_bytes());
+                    } else {
+                        stream.write_all(response.as_bytes()).unwrap();
+                    }
                 }
             });
             let config = CloudEmbeddingConfig {
@@ -405,7 +470,15 @@ mod cloud_impl {
             let provider = CloudEmbeddingProvider::new(config).unwrap();
             let mut pauses = Vec::new();
             let vectors = retry_index_request(
-                || provider.request_batch(&["test passage".into()], Some(Duration::from_secs(2))),
+                |timeout| {
+                    provider.request_batch(
+                        &provider.client,
+                        &["test passage".into()],
+                        Some(timeout),
+                    )
+                },
+                false,
+                Duration::from_secs(2),
                 Duration::from_secs(180),
                 |pause| pauses.push(pause.as_secs()),
             )
@@ -434,10 +507,15 @@ mod cloud_impl {
                 let (cloud, server) = serve([response]);
                 let provider = CloudEmbeddingProvider::new(cloud).unwrap();
                 let error = retry_index_request(
-                    || {
-                        provider
-                            .request_batch(&["test passage".into()], Some(Duration::from_secs(2)))
+                    |timeout| {
+                        provider.request_batch(
+                            &provider.client,
+                            &["test passage".into()],
+                            Some(timeout),
+                        )
                     },
+                    false,
+                    Duration::from_secs(2),
                     Duration::from_secs(180),
                     |_| panic!("a permanent error must not be retried"),
                 )
@@ -445,6 +523,40 @@ mod cloud_impl {
                 server.join().unwrap();
                 assert!(format!("{error:#}").contains(reason), "{error:#}");
             }
+        }
+
+        #[test]
+        fn index_retries_a_timed_out_batch_with_a_longer_timeout() {
+            let response = "HTTP/1.1 200 OK\r\nContent-Length: 30\r\nConnection: close\r\n\r\n{\"data\":[{\"embedding\":[1,2]}]}";
+            let (mut config, server) = serve_after(
+                [response; 2],
+                &[Duration::from_millis(1200), Duration::from_millis(1200)],
+            );
+            config.timeout_secs = Some(1);
+            let mut provider = CloudEmbeddingProvider::new(config).unwrap();
+            let vectors = provider
+                .embed_batch_for_index(&["test passage".into()])
+                .unwrap();
+            server.join().unwrap();
+            assert_eq!(vectors, [vec![1.0, 2.0]]);
+        }
+
+        #[test]
+        fn index_gives_up_after_a_second_request_timeout() {
+            let (mut config, server) = serve_after(
+                [""; 2],
+                &[Duration::from_millis(1200), Duration::from_secs(6)],
+            );
+            config.timeout_secs = Some(1);
+            let mut provider = CloudEmbeddingProvider::new(config).unwrap();
+            let error = provider
+                .embed_batch_for_index(&["test passage".into()])
+                .unwrap_err();
+            server.join().unwrap();
+            assert!(
+                format!("{error:#}").contains("increase [embedder.cloud].timeout_secs"),
+                "{error:#}"
+            );
         }
 
         #[test]
@@ -473,7 +585,15 @@ mod cloud_impl {
             ]);
             let provider = CloudEmbeddingProvider::new(config).unwrap();
             let error = retry_index_request(
-                || provider.request_batch(&["test passage".into()], Some(Duration::from_secs(2))),
+                |timeout| {
+                    provider.request_batch(
+                        &provider.client,
+                        &["test passage".into()],
+                        Some(timeout),
+                    )
+                },
+                false,
+                Duration::from_secs(2),
                 Duration::from_secs(1),
                 |_| panic!("there is no time for another retry"),
             )

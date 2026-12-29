@@ -316,10 +316,6 @@ impl Server {
 
     /// The state once no build runs any more.
     fn settled(&self) -> Value {
-        self.settled_with_limit(BUILD_LIMIT)
-    }
-
-    fn settled_with_limit(&self, limit: Duration) -> Value {
         let started = Instant::now();
         loop {
             let state = self.state();
@@ -327,7 +323,7 @@ impl Server {
                 return state;
             }
             assert!(
-                started.elapsed() < limit,
+                started.elapsed() < BUILD_LIMIT,
                 "the build never finished: {}",
                 state["index"]
             );
@@ -872,14 +868,7 @@ fn a_broken_model_or_a_silent_service_is_still_an_error() {
             home.embedder(silent);
         }
         assert_eq!(server.build_index().0, 202);
-        // A missing cloud endpoint is now transient until the 180-second
-        // retry window expires. A broken local model still fails promptly.
-        let limit = if broken {
-            BUILD_LIMIT
-        } else {
-            Duration::from_secs(200)
-        };
-        let index = &server.settled_with_limit(limit)["index"];
+        let index = &server.settled()["index"];
         let error = index["refresh_error"].as_str().expect(what);
         assert!(error.contains(what), "{error}");
         if !broken {
