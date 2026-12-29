@@ -625,12 +625,37 @@ pub(crate) fn disk_stats(path: &Path) -> std::io::Result<(PathBuf, fs4::FsStats)
 }
 
 pub(crate) fn require_space(path: &Path, growth: u64) -> std::io::Result<()> {
+    require_space_with_plan(path, growth, None)
+}
+
+pub(crate) fn require_index_plan(
+    path: &Path,
+    generation: u64,
+    checkpoint: u64,
+    rows: usize,
+) -> std::io::Result<()> {
+    require_space_with_plan(
+        path,
+        generation.saturating_add(checkpoint),
+        Some((generation, checkpoint, rows)),
+    )
+}
+
+fn require_space_with_plan(
+    path: &Path,
+    growth: u64,
+    plan: Option<(u64, u64, usize)>,
+) -> std::io::Result<()> {
     let (volume, stats) = disk_stats(path)?;
     let available = stats.available_space();
     let needed = growth.saturating_add(INDEX_RESERVE);
     if available < needed {
+        let detail = plan.map_or_else(String::new, |(generation, checkpoint, rows)| {
+            format!("generation {generation} bytes, checkpoint {checkpoint} bytes for {rows} missing or retained vectors, ")
+        });
+        let shortfall = needed - available;
         return Err(std::io::Error::other(format!(
-            "insufficient disk space for index: need {needed} bytes including a {INDEX_RESERVE}-byte reserve, available {available} bytes on the volume containing {}; free space and retry",
+            "insufficient disk space for index: need {needed} bytes ({detail}{INDEX_RESERVE}-byte reserve), available {available} bytes on the volume containing {}; free at least {shortfall} bytes and retry",
             volume.display()
         )));
     }

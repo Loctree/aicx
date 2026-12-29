@@ -687,21 +687,21 @@ mod scarce_space {
         Lab::inside(&volume.mount, env!("CARGO_BIN_EXE_aicx"), dim)
     }
 
-    /// The largest requirement the planner states when nothing can fit.
+    /// One preflight reports both the generation and any new checkpoint rows.
     #[track_caller]
     fn planned(volume: &Volume, lab: &Lab) -> u64 {
-        // The first check covers the generation, the second one adds the
-        // missing checkpoint rows. Give the first check what it asks for.
         volume.set_free(RESERVE + 4 * MIB);
-        let generation = lab.semantic().refused();
-        assert!(generation.asked.is_empty());
-        volume.set_free(generation.refusal().0 + 256 * 1024);
-        let whole = lab.semantic();
-        if whole.ok {
-            panic!("the plan has no checkpoint part to report");
-        }
-        assert!(whole.asked.is_empty(), "refused after embedding started");
-        whole.refusal().0
+        let run = lab.semantic().refused();
+        assert!(run.asked.is_empty(), "refused after embedding started");
+        let (needed, available) = run.refusal();
+        assert!(run.stderr.contains("generation "));
+        assert!(run.stderr.contains("checkpoint "));
+        assert!(run.stderr.contains(&format!("{RESERVE}-byte reserve")));
+        assert!(
+            run.stderr
+                .contains(&format!("free at least {} bytes", needed - available))
+        );
+        needed
     }
 
     /// The case this change exists for: no vectors in CURRENT, a large old

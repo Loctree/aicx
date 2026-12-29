@@ -10,7 +10,7 @@ use super::*;
 
 pub(super) const PASSAGE_INPUT_VERSION: &str = "signal-passages-v1";
 
-use crate::vector_index::generations::{lexical_build_bytes, require_space};
+use crate::vector_index::generations::{lexical_build_bytes, require_index_plan, require_space};
 use aicx_retrieve::{
     ChunkRef, DenseChunkRef, DenseIndex, EmbedderFingerprint, Manifest, MmapDenseAdapter,
 };
@@ -380,9 +380,6 @@ pub(super) fn embed_chunks_for_semantic<'a>(
             },
         )?;
         let generation_bytes = dense_bytes.saturating_add(lexical_bytes);
-        // CURRENT and existing checkpoints already reduce available bytes.
-        // First check the unavoidable generation allocation before scanning reuse.
-        require_space(root, generation_bytes)?;
         let published = match PublishedRows::open(root, &fingerprint, &contract) {
             Ok(published) => published,
             Err(error) => {
@@ -435,8 +432,11 @@ pub(super) fn embed_chunks_for_semantic<'a>(
         drop(reusable);
         drop(needed);
         let row_bytes = checkpoint.allocated_row_bytes()?;
-        let planned_checkpoint = row_bytes.saturating_mul((missing.len() + preserve.len()) as u64);
-        require_space(root, generation_bytes.saturating_add(planned_checkpoint))?;
+        // Existing files already reduce available space. Count only the new
+        // checkpoint rows, and give the whole plan before asking for vectors.
+        let rows = missing.len() + preserve.len();
+        let planned_checkpoint = row_bytes.saturating_mul(rows as u64);
+        require_index_plan(root, generation_bytes, planned_checkpoint, rows)?;
         let mut remaining = planned_checkpoint;
         if let Some(published) = &published {
             // Deferred inputs can disappear from the new generation. Preserve
