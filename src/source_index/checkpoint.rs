@@ -268,7 +268,7 @@ impl Checkpoint {
             let path = self.row_path(key)?;
             let bucket = path.parent().context("missing checkpoint bucket")?;
             if buckets.insert(bucket.to_path_buf()) {
-                fs::create_dir_all(bucket)?;
+                fs::create_dir_all(crate::sanitize::validate_write_path(bucket)?)?;
             }
             // A present file here was already classified as a miss. Unlink it
             // before create_new to avoid overwriting links or valid old rows.
@@ -388,7 +388,7 @@ fn open_if_present(path: &Path) -> Result<Option<File>> {
                 "invalid checkpoint file: {}",
                 path.display()
             );
-            Ok(Some(File::open(path)?))
+            Ok(Some(crate::sanitize::open_file_validated(path)?))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
@@ -413,10 +413,10 @@ fn is_hex(text: &str, len: usize) -> bool {
     text.len() == len && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn sync_dir(_path: &Path) -> std::io::Result<()> {
+fn sync_dir(_path: &Path) -> Result<()> {
     #[cfg(unix)]
     if _path.is_dir() {
-        File::open(_path)?.sync_all()?;
+        crate::sanitize::open_file_validated(_path)?.sync_all()?;
     }
     Ok(())
 }
