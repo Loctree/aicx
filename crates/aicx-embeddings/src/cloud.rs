@@ -177,7 +177,16 @@ mod cloud_impl {
 
     #[derive(Deserialize)]
     struct EmbeddingsEntry {
+        #[serde(default, deserialize_with = "present_index")]
+        index: Option<usize>,
         embedding: Vec<f32>,
+    }
+
+    fn present_index<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Option<usize>, D::Error> {
+        // An omitted field is optional. A supplied index must be an integer.
+        usize::deserialize(deserializer).map(Some)
     }
 
     struct HttpRejection {
@@ -274,7 +283,27 @@ mod cloud_impl {
                     texts.len()
                 ));
             }
-            Ok(parsed.data.into_iter().map(|e| e.embedding).collect())
+            if parsed.data.iter().all(|entry| entry.index.is_none()) {
+                return Ok(parsed.data.into_iter().map(|e| e.embedding).collect());
+            }
+            let mut ordered = vec![None; texts.len()];
+            for entry in parsed.data {
+                let index = entry
+                    .index
+                    .context("cloud embedder returned a missing embedding index")?;
+                let slot = ordered.get_mut(index).with_context(|| {
+                    format!("cloud embedder returned out-of-range embedding index {index}")
+                })?;
+                anyhow::ensure!(
+                    slot.is_none(),
+                    "cloud embedder returned duplicate embedding index {index}"
+                );
+                *slot = Some(entry.embedding);
+            }
+            ordered
+                .into_iter()
+                .map(|vector| vector.context("cloud embedder did not return every embedding index"))
+                .collect()
         }
 
         fn explain_rejection(&self, mut error: anyhow::Error) -> anyhow::Error {

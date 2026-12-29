@@ -131,6 +131,32 @@ fn vectors_that_arrive_out_of_order_stay_with_their_passages() {
     }
 }
 
+#[test]
+fn malformed_embedding_indices_are_not_retried_or_published() {
+    for mode in ["partly missing", "duplicate", "out of range", "null"] {
+        let mut lab = new_lab();
+        lab.corpus(1, 30);
+        let calls = raw_server(&lab, 30, move |texts| {
+            assert!(texts.len() >= 2);
+            let mut data: Vec<_> = texts.iter().enumerate().map(|(n, t)| entry(n, t)).collect();
+            match mode {
+                "partly missing" => {
+                    data[1].as_object_mut().unwrap().remove("index");
+                }
+                "duplicate" => data[1]["index"] = 0.into(),
+                "out of range" => data[1]["index"] = texts.len().into(),
+                "null" => data[1]["index"] = serde_json::Value::Null,
+                _ => unreachable!(),
+            }
+            http("200 OK", &serde_json::json!({ "data": data }).to_string())
+        });
+        let run = lab.semantic().refused();
+        assert!(run.stderr.contains("index"), "{mode}: {}", run.stderr);
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "{mode}");
+        assert!(lab.checkpoint_rows().is_empty(), "{mode}");
+    }
+}
+
 /// The reason for a refusal is in its body, for example a wrong model name.
 #[test]
 fn a_rejected_request_still_shows_the_reason_the_server_gave() {
