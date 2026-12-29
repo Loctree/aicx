@@ -23,7 +23,7 @@ use crate::search_engine::{
     Found, PublishedSearch, UtteranceSearch, UtteranceSource, asks_a_question,
 };
 use crate::timeline::{AuthorBasis, FrameKind, UtteranceTransport};
-use crate::utterance_register::{Context, ContextSpeaker, SourceState, Utterance};
+use crate::utterance_register::{Context, ContextSpeaker, SourceState, Standing, Utterance};
 
 const PROFILE_FILE: &str = "decision-gate.json";
 const MAX_PROFILE_BYTES: u64 = 16 * 1024;
@@ -35,6 +35,10 @@ const MAX_BATCHES: usize = 5;
 /// Damping of reciprocal ranks, as in the search that made the first order.
 const RANK_DAMPING: f64 = 60.0;
 const MAX_FINALISTS: usize = 4;
+/// A later choice may replace an earlier one below the threshold for a first
+/// answer, because an outdated decision must not pass as current. It still has
+/// to be about the question.
+const MIN_SUCCESSOR_SETTLES: f64 = 0.5;
 const MAX_LATER: usize = 10;
 const MAX_PAIRS: usize = 48;
 const MAX_SAID: usize = 5;
@@ -62,7 +66,7 @@ impl Default for GateProfile {
             min_settles: 0.6,
             min_decision: 0.6,
             min_instruction: 0.5,
-            min_replaces: 0.6,
+            min_replaces: 0.3,
             min_related: 0.2,
         }
     }
@@ -912,13 +916,17 @@ impl Case {
             questions.insert(instruction_key(seat), format!("Is the text of {} an order for somebody to do something, rather than a statement of what was chosen?", seat_name(seat)));
         }
         for &seat in &later {
+            let name = seat_name(seat);
             if bench.seats[seat].decision.is_none() {
-                questions.insert(decision_key(seat), decision_question(&seat_name(seat)));
+                questions.insert(settles_key(seat), settles_question(&name, question));
+                questions.insert(decision_key(seat), decision_question(&name));
             }
         }
         for &(new, old) in pairs {
-            let (new_name, old_name) = (seat_name(new), seat_name(old));
-            questions.insert(replaces_key(new, old), format!("{new_name} was said after {old_name}. Does {new_name} change, reverse or cancel the choice made in {old_name}? Answer no when it repeats, confirms or only mentions it, or is about something else."));
+            questions.insert(
+                replaces_key(new, old),
+                replaces_question(&seat_name(new), &seat_name(old), question),
+            );
         }
         let asked = Instant::now();
         judgement.calls += 1;
@@ -940,6 +948,8 @@ impl Case {
                         probability,
                         accepted: probability.is_some_and(|p| p >= profile.min_replaces)
                             && bench.seats[new].decision() >= profile.min_decision
+                            && bench.seats[new].settles() >= MIN_SUCCESSOR_SETTLES
+                            && bench.utterance(&self.search, new).standing == Standing::Own
                             && same_speaker(
                                 bench.utterance(&self.search, new),
                                 bench.utterance(&self.search, old),
@@ -974,7 +984,22 @@ impl Case {
         let mut settled: BTreeSet<_> = finalists.iter().copied().collect();
         settled.extend(successors.values().copied());
         settled.extend(successors.keys().copied());
-        let mut answers: Vec<_> = settled
+        // The best supported one leads. A later one that changed it would have
+        // replaced it above.
+        let mut settled: Vec<_> = settled.into_iter().collect();
+        settled.sort_by(|&a, &b| {
+            let replaced = |seat| successors.contains_key(&seat);
+            (replaced(a).cmp(&replaced(b)))
+                .then_with(|| {
+                    let support = |seat: usize| bench.seats[seat].support();
+                    support(b).total_cmp(&support(a))
+                })
+                .then_with(|| {
+                    let said_at = |seat| bench.utterance(&self.search, seat).said_at;
+                    said_at(b).cmp(&said_at(a))
+                })
+        });
+        let answers: Vec<_> = settled
             .into_iter()
             .map(|seat| {
                 let replaced_by = successors
@@ -1000,11 +1025,6 @@ impl Case {
                 }
             })
             .collect();
-        answers.sort_by(|a, b| {
-            (a.state == State::Replaced)
-                .cmp(&(b.state == State::Replaced))
-                .then_with(|| b.quote.said_at.cmp(&a.quote.said_at))
-        });
         self.note_quoted_sources(&answers);
         judgement.candidates = bench.scores(&self.search);
         let message = match answers[0].state {
@@ -1231,14 +1251,28 @@ fn replaces_key(new: usize, old: usize) -> String {
     format!("{}_replaces_{}", seat_name(new), seat_name(old))
 }
 
-/// The subject comes first and the question is repeated next to every id. A
-/// judge otherwise accepts any firm statement, whatever it is about.
-fn settles_question(name: &str, question: &str) -> String {
-    let asked = if question.len() <= MAX_REPEATED_QUESTION {
+/// The question as it stands next to an id, unless it is too long to repeat.
+fn asked(question: &str) -> String {
+    if question.len() <= MAX_REPEATED_QUESTION {
         format!("the question {question:?}")
     } else {
         "the question in state".into()
-    };
+    }
+}
+
+/// Two firm sentences often concern different things. Whether the later one
+/// replaces the earlier one depends on what was asked.
+fn replaces_question(new: &str, old: &str, question: &str) -> String {
+    let asked = asked(question);
+    format!(
+        "{new} was said after {old}. Would {new} give another answer to {asked} than {old}? Answer no when {new} repeats or completes {old}, or does not answer the question."
+    )
+}
+
+/// The subject comes first and the question is repeated next to every id. A
+/// judge otherwise accepts any firm statement, whatever it is about.
+fn settles_question(name: &str, question: &str) -> String {
+    let asked = asked(question);
     format!(
         "Is {name} about the same subject as {asked}, and does it say what was chosen there? Read its text together with its before field. Answer no when it is about any other subject, however firm it sounds. Answer no when it only mentions the subject, asks, weighs options, proposes or reports."
     )
@@ -1246,7 +1280,7 @@ fn settles_question(name: &str, question: &str) -> String {
 
 fn decision_question(name: &str) -> String {
     format!(
-        "Does the speaker of {name} commit to a choice, approve one, or order it to be carried out? Answer no for a discussion, a question, a wish, a proposal, a plan without approval or a report."
+        "The speaker directs this work. Does the text of {name} itself state a choice, a rule, a ban, an approval or an order, also when it is worded as a wish of the speaker? The before field was said by somebody else. Answer no for an open question, for options that are still being weighed and for a report of what somebody did."
     )
 }
 
@@ -1265,6 +1299,10 @@ impl Seat {
 
     fn decision(&self) -> f64 {
         self.decision.unwrap_or(0.0)
+    }
+
+    fn support(&self) -> f64 {
+        self.settles() * self.decision()
     }
 }
 
@@ -1342,6 +1380,7 @@ impl Bench {
             .filter(|&seat| {
                 self.seats[seat].settles() >= profile.min_settles
                     && self.seats[seat].decision() >= profile.min_decision
+                    && self.utterance(search, seat).standing == Standing::Own
             })
             .collect();
         let latest = settled
@@ -1349,7 +1388,7 @@ impl Bench {
             .copied()
             .max_by_key(|&seat| self.utterance(search, seat).said_at);
         settled.sort_by(|&a, &b| {
-            let support = |seat: usize| self.seats[seat].settles() * self.seats[seat].decision();
+            let support = |seat: usize| self.seats[seat].support();
             support(b).total_cmp(&support(a)).then(a.cmp(&b))
         });
         settled.truncate(MAX_FINALISTS);

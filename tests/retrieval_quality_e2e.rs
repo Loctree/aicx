@@ -869,8 +869,8 @@ fn deep_search_against_lexical_only_current_preserves_semantic_not_built_on_cli_
 }
 
 /// A judge that decides by the text of an utterance. The rule returns how well
-/// it settles the question and how firm it is.
-fn judge_by(rule: fn(&str) -> (f64, f64)) -> ModelServer {
+/// it settles the question, how firm it is and how surely it replaces others.
+fn judge_by(rule: fn(&str) -> (f64, f64, f64)) -> ModelServer {
     ModelServer::new(Arc::new(move |request| {
         let state: Value = serde_json::from_str(request["state"].as_str().unwrap()).unwrap();
         let text_of = |id: &str| {
@@ -884,10 +884,11 @@ fn judge_by(rule: fn(&str) -> (f64, f64)) -> ModelServer {
             .keys()
             .map(|name| {
                 let (id, asked) = name.split_once('_').unwrap();
-                let (settles, decision) = rule(text_of(id));
+                let (settles, decision, replaces) = rule(text_of(id));
                 let probability = match asked {
                     "settles" => settles,
                     "decision" => decision,
+                    _ if asked.starts_with("replaces") => replaces,
                     _ => 0.0,
                 };
                 (name.clone(), json!({"type": "noul", "noul": probability}))
@@ -920,9 +921,9 @@ fn the_reranker_brings_an_answer_with_few_shared_words_to_the_judge() {
         RetrievalQualityFixture::with_sessions([("fixture/quality", talk_and_one_answer())]);
     let judge = judge_by(|text| {
         if text.contains("Parquet") {
-            (0.95, 0.9)
+            (0.95, 0.9, 0.0)
         } else {
-            (0.1, 0.1)
+            (0.1, 0.1, 0.0)
         }
     });
     let small = "protocol = \"systemone\"\nmax_candidates = 12\nmax_doc_bytes = 700\n";
@@ -963,7 +964,7 @@ fn the_reranker_brings_an_answer_with_few_shared_words_to_the_judge() {
         let requests = judge.requests.lock().unwrap();
         let first_round: Vec<_> = requests
             .iter()
-            .filter(|request| request.to_string().contains("_settles"))
+            .filter(|request| !request.to_string().contains("_instruction"))
             .collect();
         assert!((2..=5).contains(&first_round.len()));
         assert_eq!(
@@ -1018,4 +1019,106 @@ fn one_failed_judge_request_gives_no_verdict() {
     assert_eq!(answer["status"], "not_judged", "{answer}");
     assert_eq!(answer["cause"], "judge_unavailable");
     assert!(answer["answers"].as_array().is_none_or(Vec::is_empty));
+}
+
+#[test]
+fn a_pasted_document_never_answers_and_the_best_supported_quote_leads() {
+    let mut pasted = String::from("read this plan about the nightly export\n\n");
+    for step in 1..=40 {
+        pasted.push_str(&format!(
+            "- step {step}: the nightly export writes format{step} files in Avro\n"
+        ));
+    }
+    pasted.push_str("\nand tell me what you think of the export");
+    let judge = judge_by(|text| {
+        if text.contains("Avro") {
+            (0.99, 0.99, 0.0)
+        } else if text.contains("Parquet") {
+            (0.95, 0.9, 0.0)
+        } else if text.contains("compressed") {
+            (0.7, 0.8, 0.0)
+        } else {
+            (0.1, 0.1, 0.0)
+        }
+    });
+    let config = judge.config("decision", "protocol = \"systemone\"\ntimeout_secs = 5\n");
+    let config = config.replacen("timeout_secs = 1\n", "", 1);
+
+    let fixture =
+        RetrievalQualityFixture::with_sessions([("fixture/quality", vec![pasted.clone()])]);
+    fixture.config(&config);
+    let answer = fixture.answer(EXPORT_QUESTION);
+    assert_eq!(answer["status"], "unknown", "{answer}");
+    assert_eq!(answer["cause"], "found_not_settled");
+
+    let fixture = RetrievalQualityFixture::with_sessions([(
+        "fixture/quality",
+        vec![
+            pasted,
+            "the nightly export goes out as Parquet".into(),
+            "the nightly export stays compressed".into(),
+        ],
+    )]);
+    fixture.config(&config);
+    let answer = fixture.answer(EXPORT_QUESTION);
+    let quotes: Vec<_> = answer["answers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| {
+            (
+                one["quote"].as_str().unwrap(),
+                one["state"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        quotes,
+        [
+            ("the nightly export goes out as Parquet", "in_force"),
+            ("the nightly export stays compressed", "in_force"),
+        ]
+    );
+}
+
+#[test]
+fn a_later_choice_replaces_an_earlier_one_only_on_the_same_question() {
+    let judge = judge_by(|text| {
+        if text.contains("Parquet") {
+            (0.95, 0.9, 0.0)
+        } else if text.contains("CSV") {
+            // Not clear enough to be a first answer.
+            (0.55, 0.9, 0.35)
+        } else if text.contains("colour") {
+            (0.1, 0.95, 0.9)
+        } else {
+            (0.1, 0.1, 0.0)
+        }
+    });
+    let config = judge.config("decision", "protocol = \"systemone\"\n");
+    let states = |messages: &[&str]| {
+        let messages = messages.iter().map(|text| text.to_string()).collect();
+        let fixture = RetrievalQualityFixture::with_sessions([("fixture/quality", messages)]);
+        fixture.config(&config);
+        let answer = fixture.answer(EXPORT_QUESTION);
+        let shown = answer["answers"].as_array().unwrap().iter();
+        shown
+            .map(|one| {
+                let text = |key: &str| one[key].as_str().unwrap().to_owned();
+                (text("quote"), text("state"))
+            })
+            .collect::<Vec<_>>()
+    };
+    let pair = |text: &str, state: &str| (text.to_owned(), state.to_owned());
+
+    let first = "the nightly export goes out as Parquet";
+    let changed = "well, that export should be CSV after all";
+    let other = "the export button gets a green colour";
+    assert_eq!(
+        states(&[first, changed]),
+        [pair(changed, "in_force"), pair(first, "replaced")]
+    );
+    assert_eq!(states(&[first, other]), [pair(first, "in_force")]);
+    // Said before it, the same words replace nothing.
+    assert_eq!(states(&[changed, first]), [pair(first, "in_force")]);
 }

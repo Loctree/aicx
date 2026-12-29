@@ -73,14 +73,19 @@ only when a source verifies them.
 4. A second search looks for later utterances on the subject of the best
    quotes. It ignores date and agent filters, because a decision can be reversed
    later in another tool.
-5. The judge scores whether each later utterance replaces an earlier one. AICX
-   accepts a replacement only from a strictly later utterance.
+5. The judge scores whether each later utterance gives another answer to the
+   question than an earlier one. AICX accepts a replacement only from a strictly
+   later choice about the same question.
 
 That makes at most one reranker call and six judge calls, five of them in
 parallel. `judgement.calls` and `timings_ms` show what a question took. The judge
 sees temporary ids and returns scores. AICX prints the stored quote, time and
 speaker, so a model cannot invent any of them. An answer about an unknown id is
 never used. If one of the parallel requests fails, there is no verdict.
+
+A text that ranks lower because it may not be the operator's own is shown at
+most as something that was said. It neither settles a question nor replaces a
+decision. When several quotes are in force, the best supported one comes first.
 
 With a model of the Qwen3 embedding family, a question is embedded together with
 a short description of the task, as its authors recommend. Stored texts and
@@ -133,13 +138,14 @@ without a new index.
   "min_settles": 0.6,
   "min_decision": 0.6,
   "min_instruction": 0.5,
-  "min_replaces": 0.6,
+  "min_replaces": 0.3,
   "min_related": 0.2
 }
 ```
 
-These are the built-in values. They have not been calibrated against a real
-judge. All fields are required and lie above 0 and at most 1. Profiles written for
+These are the built-in values. They were chosen on a small set of questions with
+one Systemone judge. `min_replaces` is low on purpose: showing an outdated
+decision as current does more harm than marking a valid one as replaced. All fields are required and lie above 0 and at most 1. Profiles written for
 the earlier word-matching gate are invalid.
 
 ## Indexing cost
