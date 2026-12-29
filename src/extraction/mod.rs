@@ -40,6 +40,7 @@ pub mod projection;
 pub use conversation::{
     ConversationProjection, is_harness_injected_noise, to_conversation, to_conversation_with_stats,
 };
+#[cfg(test)]
 pub(crate) use conversation::{IntentLineModality, intent_line_modality};
 pub(crate) use files::{MAX_LINE_BYTES, walk_jsonl_files};
 pub(crate) use importer_support::{
@@ -186,6 +187,7 @@ pub fn extract_agent_sessions(
         return Ok(SessionExtractionBatch::default());
     }
     order_sources_freshest_first(&mut sources);
+    let mut bus_delivery_lookup = None;
     for source in sources {
         if visibility.is_source_path_hidden(&source.path) {
             batch.ignored_sessions += 1;
@@ -207,6 +209,18 @@ pub fn extract_agent_sessions(
                 };
                 let before_privacy = session_entries.len();
                 let privacy_scope = visibility.filter_frames(&mut session_entries, session_cwd);
+                if session_entries.iter().any(|frame| {
+                    frame.utterance_provenance.as_ref().is_some_and(|proof| {
+                        proof.author_basis == crate::timeline::AuthorBasis::UnverifiedDelivery
+                    })
+                }) {
+                    let lookup = bus_delivery_lookup.get_or_insert_with(|| {
+                        crate::source_index::load_bus_delivery_lookup(&visibility)
+                    });
+                    for frame in &mut session_entries {
+                        lookup.link_frame(frame);
+                    }
+                }
                 if session_entries.is_empty()
                     && (privacy_scope.hidden_scopes > 0
                         || (before_privacy > 0 && visibility.is_cwd_hidden(session_cwd)))

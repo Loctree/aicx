@@ -127,6 +127,156 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UtteranceAuthor {
+    HumanOperator,
+    Assistant,
+    SystemOrTool,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthorBasis {
+    ProviderFrame,
+    LedgerDelivery,
+    TranscriptImport,
+    UnverifiedDelivery,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UtteranceTransport {
+    NativeMessage,
+    NativeQueue,
+    NativeEcho,
+    NativeControl,
+    BusVoice,
+    BusText,
+    TranscriptVoice,
+    Unknown,
+}
+
+/// How a message on the user lane got into its session, as far as the provider
+/// recorded it. The lane alone does not say so: harness notes, prompts of
+/// scripted sessions and messages of other agents arrive on it as well.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageOrigin {
+    /// The source records nothing about it. Most providers never do.
+    #[default]
+    Unstated,
+    /// Entered by somebody at an interactive session.
+    Person,
+    /// Nothing shows that somebody typed it here: the prompt of a scripted
+    /// session, a side conversation, a note marked as metadata. A person's
+    /// words can still be among them.
+    Unattended,
+    /// Recorded as sent by a program or another agent.
+    Program,
+}
+
+impl MessageOrigin {
+    fn is_unstated(&self) -> bool {
+        *self == Self::Unstated
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventTimeBasis {
+    ProviderRecord,
+    LedgerFirstObserved,
+    LedgerRecorded,
+    TranscriptFilenameOffset,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UtteranceScopeBasis {
+    ProviderWorkdir,
+    RecipientRoute,
+    Unknown,
+}
+
+/// Physical receipt for a user row corroborating a native queue submission
+/// in the same artifact. It does not change the event's source locator.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeDeliveryReceipt {
+    pub source_line: u64,
+    pub source_row_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_event_id: Option<String>,
+}
+
+/// Evidence for the event behind one view of a source message.
+///
+/// The source span locates physical units in this view's source artifact.
+/// For line-framed sources it gives one-based, inclusive line numbers.
+/// Block and part distinguish multiple frames inside a physical unit.
+/// Text offsets in a rendered extract use a separate coordinate system.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UtteranceProvenance {
+    pub event_key: String,
+    pub author: UtteranceAuthor,
+    pub author_basis: AuthorBasis,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_person: Option<String>,
+    pub transport: UtteranceTransport,
+    #[serde(default, skip_serializing_if = "MessageOrigin::is_unstated")]
+    pub origin: MessageOrigin,
+    pub event_time: Option<DateTime<Utc>>,
+    pub time_basis: EventTimeBasis,
+    pub scope_basis: UtteranceScopeBasis,
+    pub source_span: (u64, u64),
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_block: Option<u64>,
+    pub source_part: u32,
+    /// False when shaping removed content that could have set quote or code
+    /// boundaries. The event identity remains available in either case.
+    #[serde(default)]
+    pub classification_safe: bool,
+    /// Hashed provider event ID when the original record supplied one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_event_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_time: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_delivery: Option<NativeDeliveryReceipt>,
+    /// Ledger evidence about the acoustic seal, independent of author class.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acoustically_certified: Option<bool>,
+}
+
+impl UtteranceProvenance {
+    /// Translate a native frame from a bounded batch to the original source.
+    pub fn rebase_native(
+        &mut self,
+        agent: &str,
+        session_id: &str,
+        source_span: (u64, u64),
+        source_block: Option<u64>,
+    ) {
+        self.source_span = source_span;
+        self.source_block = source_block;
+        // The row and part identify an occurrence. Equal words in two rows
+        // are independent, and appending a row preserves every existing key.
+        let address = serde_json::to_vec(&(
+            agent,
+            session_id,
+            self.provider_event_id.is_none().then_some(source_span),
+            &self.provider_event_id,
+            source_block,
+            self.source_part,
+        ))
+        .expect("native event address is serializable");
+        self.event_key = format!("native.v1:{}", crate::engine::sha256_hex(&address));
+    }
+}
+
 /// Unified timeline entry from any AI agent source.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TimelineEntry {
@@ -182,6 +332,84 @@ pub struct TimelineEntry {
     pub source_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_line_span: Option<(u64, u64)>,
+    /// Absent on legacy rows and frames with no source locator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utterance_provenance: Option<Box<UtteranceProvenance>>,
+}
+
+impl TimelineEntry {
+    /// Attach provenance from a parsed source frame, never from display roles
+    /// alone. The same constructor serves native and bounded projections.
+    pub fn attach_native_provenance(
+        &mut self,
+        event_time: Option<DateTime<Utc>>,
+        source_block: Option<u64>,
+        source_part: u32,
+        provider_event_id: Option<String>,
+    ) {
+        use crate::engine::{FrameClass, HumanChannel};
+        let Some(source_span) = self.source_line_span else {
+            return;
+        };
+        let (author, transport) = match self.frame_class.as_ref() {
+            Some(FrameClass::Human { channel } | FrameClass::EchoSeal { channel, .. }) => (
+                UtteranceAuthor::HumanOperator,
+                match channel {
+                    HumanChannel::Direct => UtteranceTransport::NativeMessage,
+                    HumanChannel::Queue => UtteranceTransport::NativeQueue,
+                    HumanChannel::EchoBus => UtteranceTransport::NativeEcho,
+                },
+            ),
+            Some(FrameClass::AssistantFinal) => (
+                UtteranceAuthor::Assistant,
+                UtteranceTransport::NativeMessage,
+            ),
+            Some(_) => (
+                UtteranceAuthor::SystemOrTool,
+                UtteranceTransport::NativeControl,
+            ),
+            None => match self.frame_kind {
+                Some(FrameKind::ToolCall | FrameKind::SystemNote | FrameKind::InternalThought) => (
+                    UtteranceAuthor::SystemOrTool,
+                    UtteranceTransport::NativeControl,
+                ),
+                _ => (UtteranceAuthor::Unknown, UtteranceTransport::Unknown),
+            },
+        };
+        let mut receipt = UtteranceProvenance {
+            event_key: String::new(),
+            author,
+            author_basis: if author == UtteranceAuthor::Unknown {
+                AuthorBasis::Unknown
+            } else {
+                AuthorBasis::ProviderFrame
+            },
+            verified_person: None,
+            transport,
+            origin: MessageOrigin::Unstated,
+            event_time,
+            time_basis: if event_time.is_some() {
+                EventTimeBasis::ProviderRecord
+            } else {
+                EventTimeBasis::Unknown
+            },
+            scope_basis: if self.scope_conflict || self.scope_unattributed || self.cwd.is_none() {
+                UtteranceScopeBasis::Unknown
+            } else {
+                UtteranceScopeBasis::ProviderWorkdir
+            },
+            source_span,
+            source_block,
+            source_part,
+            classification_safe: true,
+            provider_event_id,
+            delivery_time: None,
+            native_delivery: None,
+            acoustically_certified: None,
+        };
+        receipt.rebase_native(&self.agent, &self.session_id, source_span, source_block);
+        self.utterance_provenance = Some(Box::new(receipt));
+    }
 }
 
 /// Denoised conversation message — the canonical projection of a TimelineEntry
@@ -213,6 +441,8 @@ pub struct ConversationMessage {
     /// Present only when `message_kind` is `collapse_stub`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collapse_stub_kind: Option<CollapseStubKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utterance_provenance: Option<Box<UtteranceProvenance>>,
 }
 
 /// Configuration for extraction.

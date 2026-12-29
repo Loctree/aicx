@@ -773,6 +773,7 @@ pub fn lineage_entries(
             source_path: None,
             source_sha256: None,
             source_line_span: None,
+            utterance_provenance: None,
         })
         .collect()
 }
@@ -1073,47 +1074,24 @@ const HARNESS_HEAD_MARKERS: [&str; 8] = [
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) enum IntentLineModality {
     TypedDirective,
     PastedReference,
     Other,
 }
 
-const PASTED_REFERENCE_HEAD_MARKERS: [&str; 2] = [
-    ">",              // Markdown blockquote pasted as reference material
-    "[Pasted text #", // Claude clipboard placeholder for pasted content
-];
-
-const TYPED_DIRECTIVE_HEAD_MARKERS: [&str; 4] = [
-    "zadanie:", // Polish "Task:" directive head
-    "task:", "intent:", "[intent]",
-];
-
-/// Classify whether a user-authored line is a typed directive or pasted
-/// reference material.
-///
-/// Like [`is_harness_injected_noise`], detection is role-disciplined and
-/// head-anchored on the raw left-trimmed line. Markers that appear deeper in a
-/// line are ordinary quoted content and do not change the modality.
+/// Compatibility adapter for the earlier modality assertions.
+#[cfg(test)]
 pub(crate) fn intent_line_modality(role: &str, line: &str) -> IntentLineModality {
     if projection_role_for_role(role) != Some(ProjectionRole::Human) {
         return IntentLineModality::Other;
     }
 
-    let head = line.trim_start();
-    if PASTED_REFERENCE_HEAD_MARKERS
-        .iter()
-        .any(|marker| head.starts_with(marker))
-    {
+    if crate::utterance_classifier::head_reference(line).is_some() {
         return IntentLineModality::PastedReference;
     }
-
-    // Allocation-free case-insensitive prefix check: this runs for every
-    // transcript line, and the markers are ASCII.
-    if TYPED_DIRECTIVE_HEAD_MARKERS.iter().any(|marker| {
-        head.get(..marker.len())
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(marker))
-    }) {
+    if crate::utterance_classifier::is_typed_directive(line) {
         return IntentLineModality::TypedDirective;
     }
 
@@ -1235,6 +1213,7 @@ pub fn project_conversation(
             branch: entry.branch.clone(),
             message_kind,
             collapse_stub_kind,
+            utterance_provenance: entry.utterance_provenance.clone(),
         });
     }
 
@@ -1267,6 +1246,7 @@ fn exact_short_dup_key(agent: &str, session_id: &str, trimmed: &str) -> u64 {
 
 fn drop_exact_short_user_duplicates(messages: Vec<ConversationMessage>) -> ConversationProjection {
     let mut deduped: Vec<ConversationMessage> = Vec::with_capacity(messages.len());
+    let mut seen_events = std::collections::HashSet::new();
     let mut last_seen_user: HashMap<u64, DateTime<Utc>> = HashMap::new();
     let mut exact_short_duplicates_dropped = 0;
 
@@ -1274,7 +1254,9 @@ fn drop_exact_short_user_duplicates(messages: Vec<ConversationMessage>) -> Conve
         let trimmed = msg.message.trim();
         let is_short_user = projection_role_for_role(&msg.role) == Some(ProjectionRole::Human)
             && trimmed.len() <= EXACT_SHORT_DUP_MAX_CHARS;
-        let is_exact_short_duplicate = if is_short_user {
+        let is_exact_short_duplicate = if let Some(provenance) = &msg.utterance_provenance {
+            !seen_events.insert(provenance.event_key.clone())
+        } else if is_short_user {
             let key = exact_short_dup_key(&msg.agent, &msg.session_id, trimmed);
             let is_duplicate = last_seen_user.get(&key).is_some_and(|previous_timestamp| {
                 msg.timestamp
@@ -1369,6 +1351,7 @@ mod harness_noise_tests {
             source_path: None,
             source_sha256: None,
             source_line_span: None,
+            utterance_provenance: None,
         }
     }
 

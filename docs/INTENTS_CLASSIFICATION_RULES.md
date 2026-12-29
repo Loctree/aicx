@@ -16,3 +16,7 @@ requests. Verify the speaker and the timestamp. A promised action can
 remain open even when a later message mentions it.
 
 See [signal categories](INTENTS_CORE_ONTOLOGY.md) for examples.
+
+For an exact quote with its source and any later replacement, use an ordinary
+search question such as `aicx search 'What did we decide about snapshot retention?'`.
+See [decision search](DECISION_SEARCH.md).

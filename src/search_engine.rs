@@ -41,6 +41,14 @@ use crate::source_index::{
 };
 use crate::timeline::FrameKind;
 
+mod query_dates;
+mod utterance_search;
+pub use query_dates::extract_date_from_query;
+pub use utterance_search::UtteranceSource;
+#[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
+use utterance_search::question_input;
+pub(crate) use utterance_search::{Found, UtteranceSearch, asks_a_question};
+
 /// Search options that control rendering. Limits, sorting and retrieval
 /// filters select hits before this projection is applied.
 #[derive(Debug, Clone)]
@@ -221,6 +229,8 @@ struct SearchCandidates {
     outcome: SemanticOutcome,
     boundary: CandidateBoundary,
     coverage_generation: Option<SearchCoverageGeneration>,
+    /// Kept so that the utterance lane does not embed the query again.
+    query_embedding: Option<Vec<f32>>,
 }
 
 const BACKEND_HYBRID_RRF: &str = "hybrid_rrf";
@@ -569,6 +579,13 @@ enum FreshnessAdmission {
 /// [`FRESHNESS_PROBES_MAX_IN_FLIGHT`]. A panic releases that slot and the
 /// in-flight marker.
 fn bounded_generation_freshness(manifest: &aicx_retrieve::Manifest) -> FreshnessObservation {
+    observe_generation_freshness(manifest, true)
+}
+
+fn observe_generation_freshness(
+    manifest: &aicx_retrieve::Manifest,
+    use_cached: bool,
+) -> FreshnessObservation {
     if manifest.source_policy_fingerprint.is_none() {
         return ("unknown", "missing_policy_fingerprint");
     }
@@ -577,7 +594,7 @@ fn bounded_generation_freshness(manifest: &aicx_retrieve::Manifest) -> Freshness
     let ttl = freshness_cache_ttl();
     let admission = {
         let mut registry = lock_freshness_registry();
-        if let Some(observation) = registry.cached(&key, ttl) {
+        if use_cached && let Some(observation) = registry.cached(&key, ttl) {
             FreshnessAdmission::Done(observation)
         } else if let Some(flight) = registry.inflight.get(&key).cloned() {
             FreshnessAdmission::Join(flight)
@@ -1230,11 +1247,13 @@ fn try_semantic_search_with_boundary(
     let mut any_global_project_scope = false;
     let mut boundary = CandidateBoundary::default();
     let mut coverage_generation = None;
+    let mut query_embedding = None;
     for (index, scope) in scopes.into_iter().enumerate() {
         let SearchCandidates {
             mut outcome,
             boundary: scope_boundary,
             coverage_generation: scope_generation,
+            query_embedding: scope_embedding,
         } = crate::vector_index::generations::decode_lexical(|| {
             let search = if deep || legacy_dense {
                 try_semantic_search_native
@@ -1284,6 +1303,7 @@ fn try_semantic_search_with_boundary(
         if let Some(status) = outcome.retrieval_status.clone() {
             hybrid_statuses.push(status);
         }
+        query_embedding = query_embedding.or(scope_embedding);
         if index == 0 {
             coverage_generation = scope_generation;
         } else if coverage_generation != scope_generation {
@@ -1334,6 +1354,7 @@ fn try_semantic_search_with_boundary(
         },
         boundary,
         coverage_generation,
+        query_embedding,
     })
 }
 
@@ -1881,6 +1902,7 @@ fn try_lexical_search_native(
         },
         boundary,
         coverage_generation,
+        query_embedding: None,
     })
 }
 
@@ -2552,7 +2574,18 @@ fn try_semantic_search_native(
     let embed_text = crate::redact::redact_secrets(query);
     // Reject caller input without poisoning the backend health cache.
     aicx_embeddings::enforce_embed_input_budget(&embed_text).map_err(query_embedding_failure)?;
-    let query_embedding = engine.embed(&embed_text).map_err(query_embedding_failure)?;
+    // Utterances are looked up with the wording the model expects of a
+    // question. Sessions keep the plain query. One request embeds both.
+    let mut inputs = vec![embed_text];
+    inputs.extend(question_input(&info.model_id, query, &inputs[0]));
+    let mut embedded = engine
+        .embed_batch(&inputs)
+        .map_err(query_embedding_failure)?
+        .into_iter();
+    let query_embedding = embedded
+        .next()
+        .ok_or_else(|| query_embedding_failure(anyhow::anyhow!("the embedder returned nothing")))?;
+    let question_embedding = embedded.next();
 
     let retrieval_filters = SemanticRetrievalFilters {
         kind: kind_filter,
@@ -2587,6 +2620,7 @@ fn try_semantic_search_native(
             outcome,
             boundary: CandidateBoundary::default(),
             coverage_generation: None,
+            query_embedding: None,
         });
     }
 
@@ -2763,6 +2797,7 @@ fn try_semantic_search_native(
         },
         boundary,
         coverage_generation,
+        query_embedding: question_embedding.or(Some(query_embedding)),
     })
 }
 
@@ -3707,9 +3742,25 @@ pub struct PublishedHits {
     pub filtered: FilteredSemanticOutcome,
     pub dense_failure: Option<&'static str>,
     coverage_generation: Option<SearchCoverageGeneration>,
+    query_embedding: Option<Vec<f32>>,
 }
 
 impl PublishedHits {
+    /// Hand the exact served generation to the utterance lane.
+    pub fn take_utterance_source(&mut self) -> UtteranceSource {
+        UtteranceSource {
+            generation: self.coverage_generation.take(),
+            current: self
+                .filtered
+                .outcome
+                .retrieval_status
+                .as_ref()
+                .is_some_and(|status| status.corpus_freshness == "current"),
+            query_embedding: self.query_embedding.take(),
+            dense_failure: self.dense_failure,
+        }
+    }
+
     pub fn search_coverage(&self, aicx_home: &Path) -> SearchCoverage {
         #[cfg(test)]
         {
@@ -3763,6 +3814,15 @@ impl PublishedSearch {
             }))
     }
 
+    pub(crate) fn covers_project(&self, stored: &str) -> bool {
+        self.projects.is_empty()
+            || self.projects.iter().any(|project| {
+                project
+                    .as_deref()
+                    .is_none_or(|filter| search_project_matches(stored, filter))
+            })
+    }
+
     pub fn retrieve(&self, query: &str) -> Result<PublishedHits, SemanticError> {
         validate_search_frame_kind(self.frame)?;
         if query.trim().is_empty() || query.contains('\0') {
@@ -3777,7 +3837,11 @@ impl PublishedSearch {
             .map(Option::as_deref)
             .collect::<Vec<_>>();
         let retrieve = |filters: &SemanticSearchFilters| {
-            let (mut filtered, coverage_generation) = search_filtered_with_generation(
+            let ServedCandidates {
+                mut filtered,
+                coverage_generation,
+                query_embedding,
+            } = search_filtered_with_generation(
                 &self.home, query, self.limit, &scopes, self.frame, self.kind, filters,
             )?;
             // The distill axis is an indexed scalar, already enforced by retrieval.
@@ -3791,6 +3855,7 @@ impl PublishedSearch {
                 filtered,
                 dense_failure: None,
                 coverage_generation,
+                query_embedding,
             })
         };
         // Explicit primary-index recovery works even when CURRENT is absent or
@@ -3972,7 +4037,13 @@ pub fn try_semantic_search_filtered(
         kind_filter,
         post_filters,
     )
-    .map(|(filtered, _)| filtered)
+    .map(|served| served.filtered)
+}
+
+struct ServedCandidates {
+    filtered: FilteredSemanticOutcome,
+    coverage_generation: Option<SearchCoverageGeneration>,
+    query_embedding: Option<Vec<f32>>,
 }
 
 fn search_filtered_with_generation(
@@ -3983,13 +4054,14 @@ fn search_filtered_with_generation(
     frame_kind_filter: Option<FrameKind>,
     kind_filter: Option<&str>,
     post_filters: &SemanticSearchFilters,
-) -> Result<(FilteredSemanticOutcome, Option<SearchCoverageGeneration>), SemanticError> {
+) -> Result<ServedCandidates, SemanticError> {
     let fetch_limit = semantic_fetch_limit(user_limit, frame_kind_filter, post_filters);
 
     let SearchCandidates {
         outcome,
         boundary: candidate_boundary,
         coverage_generation,
+        query_embedding,
     } = try_semantic_search_with_boundary(
         aicx_home,
         query,
@@ -4049,7 +4121,11 @@ fn search_filtered_with_generation(
         },
         diagnostic,
     };
-    Ok((filtered, coverage_generation))
+    Ok(ServedCandidates {
+        filtered,
+        coverage_generation,
+        query_embedding,
+    })
 }
 
 fn apply_default_semantic_quality(

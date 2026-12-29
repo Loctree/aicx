@@ -193,8 +193,10 @@ fn semantic_progress_model_drift_and_failed_rebuild_preserve_current() {
     let build =
         || aicx::source_index::build_with_reporter(&root, &[], false, false, true, capture.clone());
     let first = build().unwrap();
-    assert_eq!(first.dense_docs, 2);
-    assert_eq!(embedder.calls.load(Ordering::SeqCst), 2);
+    assert_eq!((first.dense_docs, first.dense_embedded), (2, 2));
+    // Both sessions hold the same utterance, so one vector serves them.
+    assert_eq!(first.utterance_vectors_embedded, 1);
+    assert_eq!(embedder.calls.load(Ordering::SeqCst), 3);
     let events = capture.0.lock().unwrap().clone();
     let embed: Vec<_> = events
         .iter()
@@ -213,13 +215,13 @@ fn semantic_progress_model_drift_and_failed_rebuild_preserve_current() {
         vec![("start", 2), ("tick", 1), ("tick", 2), ("ok", 0)]
     );
     assert!(build().unwrap().unchanged);
-    assert_eq!(embedder.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(embedder.calls.load(Ordering::SeqCst), 3);
     write_config("fixture-v2");
     assert!(
         !build().unwrap().unchanged,
         "same dimension cannot hide a model change"
     );
-    assert_eq!(embedder.calls.load(Ordering::SeqCst), 4);
+    assert_eq!(embedder.calls.load(Ordering::SeqCst), 6);
     let hybrid = root.join("indexed/_all/hybrid");
     let dir = aicx::vector_index::resolve_hybrid_generation_dir(&hybrid);
     std::fs::write(

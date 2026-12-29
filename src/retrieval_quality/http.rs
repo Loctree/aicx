@@ -3,7 +3,7 @@
 use anyhow::{Result, anyhow, bail};
 use reqwest::{Client, Error, Response, header, redirect};
 use serde::{Deserialize, de::DeserializeOwned};
-use std::time::Duration;
+use std::{sync::OnceLock, time::Duration};
 
 use super::config::{Endpoint, LOCAL_RERANKER_API, local_reranker};
 
@@ -18,16 +18,29 @@ fn transport_error(error: Error) -> anyhow::Error {
     }
 }
 
+/// One client for local and one for remote endpoints. Building a client reads
+/// the certificates of the system, about 200 ms on macOS, and would hold up the
+/// requests that already wait for an answer. No connection is kept, because a
+/// connection belongs to the runtime that opened it.
 fn client(loopback: bool) -> Result<Client> {
-    let builder = Client::builder().redirect(redirect::Policy::none());
+    static LOCAL: OnceLock<Client> = OnceLock::new();
+    static REMOTE: OnceLock<Client> = OnceLock::new();
+    let shared = if loopback { &LOCAL } else { &REMOTE };
+    if let Some(client) = shared.get() {
+        return Ok(client.clone());
+    }
+    let builder = Client::builder()
+        .redirect(redirect::Policy::none())
+        .pool_max_idle_per_host(0);
     let builder = if loopback {
         builder.no_proxy()
     } else {
         builder
     };
-    builder
+    let client = builder
         .build()
-        .map_err(|_| anyhow!("cannot initialize HTTP client"))
+        .map_err(|_| anyhow!("cannot initialize HTTP client"))?;
+    Ok(shared.get_or_init(|| client).clone())
 }
 
 pub(super) async fn discover_local_reranker() -> Result<Endpoint> {

@@ -52,6 +52,7 @@ pub(crate) fn build_timeline_entry(
         source_path: meta.source_path,
         source_sha256: meta.source_sha256,
         source_line_span: meta.source_line_span,
+        utterance_provenance: None,
     }
 }
 

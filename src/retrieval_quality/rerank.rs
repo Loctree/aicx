@@ -20,26 +20,20 @@ struct Response {
     data: Option<Vec<Ranked>>,
 }
 
-/// Rerank the candidates whose evidence fits the per-document budget.
-///
-/// Only the fitting, redacted subset is sent. Reranked candidates come first
-/// in score order; over-budget candidates keep their original relative
-/// order after them. Fails only when no candidate fits (or the endpoint
-/// misbehaves), so a partially covered pool still counts as applied.
-pub(super) async fn reorder(
+/// Relevance of each document to the query, in the order of the documents.
+pub(super) async fn scores(
     endpoint: &Endpoint,
     query: &str,
-    pool: &mut [FuzzyResult],
-) -> Result<Coverage> {
-    let batch = model_batch(pool, endpoint.max_doc_bytes)?;
-    let sent = batch.documents.len();
+    documents: &[String],
+) -> Result<Vec<f64>> {
+    let sent = documents.len();
     let response: Response = http::post(
         endpoint,
         &json!({
-            "model": endpoint.model, "query": checked_query(query)?,
+            "model": endpoint.model, "query": query,
             // Reranker servers use both names for the same requested limit.
             // MLX ignores top_n and otherwise silently returns only ten rows.
-            "documents": batch.documents, "top_n": sent, "top_k": sent,
+            "documents": documents, "top_n": sent, "top_k": sent,
         }),
     )
     .await?;
@@ -63,6 +57,24 @@ pub(super) async fn reorder(
             .ok_or_else(|| anyhow!("rerank index out of range"))?;
         ensure!(slot.replace(score).is_none(), "duplicate rerank index");
     }
+    // As many rows as documents and none twice, so every slot is filled.
+    Ok(scores.into_iter().flatten().collect())
+}
+
+/// Rerank the candidates whose evidence fits the per-document budget.
+///
+/// Only the fitting, redacted subset is sent. Reranked candidates come first
+/// in score order; over-budget candidates keep their original relative
+/// order after them. Fails only when no candidate fits (or the endpoint
+/// misbehaves), so a partially covered pool still counts as applied.
+pub(super) async fn reorder(
+    endpoint: &Endpoint,
+    query: &str,
+    pool: &mut [FuzzyResult],
+) -> Result<Coverage> {
+    let batch = model_batch(pool, endpoint.max_doc_bytes)?;
+    let sent = batch.documents.len();
+    let scores = scores(endpoint, &checked_query(query)?, &batch.documents).await?;
 
     // Stable ties follow the original local order, even if the server shuffled its rows.
     // Validate the complete mapping before moving a single candidate.

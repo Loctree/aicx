@@ -133,6 +133,9 @@ pub mod steer_index;
 mod steer_index_contract;
 #[cfg(test)]
 mod test_home;
+pub mod utterance_classifier;
+#[cfg(feature = "app")]
+mod utterance_register;
 #[cfg(feature = "app")]
 pub mod utterances;
 mod uuid_shape;

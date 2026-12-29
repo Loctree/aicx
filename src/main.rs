@@ -7207,119 +7207,6 @@ fn is_noise_artifact(path: &std::path::Path) -> bool {
     is_noise
 }
 
-/// Month names → number, supports English + Polish.
-fn month_number(s: &str) -> Option<u32> {
-    match s {
-        "january" | "jan" | "styczen" | "stycznia" | "styczeń" => Some(1),
-        "february" | "feb" | "luty" | "lutego" => Some(2),
-        "march" | "mar" | "marzec" | "marca" => Some(3),
-        "april" | "apr" | "kwiecien" | "kwietnia" | "kwiecień" => Some(4),
-        "may" | "maj" | "maja" => Some(5),
-        "june" | "jun" | "czerwiec" | "czerwca" => Some(6),
-        "july" | "jul" | "lipiec" | "lipca" => Some(7),
-        "august" | "aug" | "sierpien" | "sierpnia" | "sierpień" => Some(8),
-        "september" | "sep" | "wrzesien" | "września" | "wrzesień" => Some(9),
-        "october" | "oct" | "pazdziernik" | "października" | "październik" => Some(10),
-        "november" | "nov" | "listopad" | "listopada" => Some(11),
-        "december" | "dec" | "grudzien" | "grudnia" | "grudzień" => Some(12),
-        _ => None,
-    }
-}
-
-/// Extract inline date hints from query, returning (cleaned_query, Option<date_filter>).
-/// Recognises: "january 2026", "march 2026", "2026-03", "2026-01-15".
-fn extract_date_from_query(query: &str) -> (String, Option<String>) {
-    let words: Vec<&str> = query.split_whitespace().collect();
-    let lower: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
-    let mut used = vec![false; words.len()];
-    let mut date_filter: Option<String> = None;
-
-    // Pattern 1: "<month> <year>" e.g. "january 2026"
-    for i in 0..words.len().saturating_sub(1) {
-        if let Some(m) = month_number(&lower[i])
-            && let Ok(y) = lower[i + 1].parse::<u32>()
-            && (2020..=2099).contains(&y)
-        {
-            let days = days_in_month(y, m);
-            let lo = format!("{y:04}-{m:02}-01");
-            let hi = format!("{y:04}-{m:02}-{days:02}");
-            date_filter = Some(format!("{lo}..{hi}"));
-            used[i] = true;
-            used[i + 1] = true;
-        }
-    }
-
-    // Pattern 2: "<year> <month>" e.g. "2026 january"
-    if date_filter.is_none() {
-        for i in 0..words.len().saturating_sub(1) {
-            if let Ok(y) = lower[i].parse::<u32>()
-                && (2020..=2099).contains(&y)
-                && let Some(m) = month_number(&lower[i + 1])
-            {
-                let days = days_in_month(y, m);
-                let lo = format!("{y:04}-{m:02}-01");
-                let hi = format!("{y:04}-{m:02}-{days:02}");
-                date_filter = Some(format!("{lo}..{hi}"));
-                used[i] = true;
-                used[i + 1] = true;
-            }
-        }
-    }
-
-    // Pattern 3: YYYY-MM (no day) e.g. "2026-01"
-    if date_filter.is_none() {
-        let re_ym = regex::Regex::new(r"^(\d{4})-(\d{2})$").unwrap();
-        for (i, w) in lower.iter().enumerate() {
-            if let Some(caps) = re_ym.captures(w) {
-                let y: u32 = caps[1].parse().unwrap();
-                let m: u32 = caps[2].parse().unwrap();
-                if (1..=12).contains(&m) {
-                    let days = days_in_month(y, m);
-                    let lo = format!("{y:04}-{m:02}-01");
-                    let hi = format!("{y:04}-{m:02}-{days:02}");
-                    date_filter = Some(format!("{lo}..{hi}"));
-                    used[i] = true;
-                }
-            }
-        }
-    }
-
-    // Pattern 4: full ISO date YYYY-MM-DD → single day
-    if date_filter.is_none() {
-        let re_ymd = regex::Regex::new(r"^(\d{4}-\d{2}-\d{2})$").unwrap();
-        for (i, w) in lower.iter().enumerate() {
-            if re_ymd.is_match(w) {
-                date_filter = Some(w.clone());
-                used[i] = true;
-            }
-        }
-    }
-
-    let cleaned: Vec<&str> = words
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| !used[*i])
-        .map(|(_, w)| *w)
-        .collect();
-
-    (cleaned.join(" "), date_filter)
-}
-
-fn days_in_month(year: u32, month: u32) -> u32 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) {
-                29
-            } else {
-                28
-            }
-        }
-        _ => 30,
-    }
-}
-
 /// Parse a date filter string into (Option<start>, Option<end>) inclusive bounds.
 /// Formats: "2026-03-28", "2026-03-20..2026-03-28", "2026-03-20..", "..2026-03-28"
 fn parse_date_filter(s: &str) -> Result<(Option<String>, Option<String>)> {
@@ -7947,16 +7834,11 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
     // card.v3 distill axes bypass the document-class vocabulary: they
     // translate to flat metadata scalars the index materializes.
     let distill_kind = matches!(kind, Some("decision" | "decisions"));
-    if distill_kind {
-        eprintln!(
-            "search: --kind decision selects card.v3 documents (has_decisions=true);              documents indexed before the distill cut are v2 and invisible on this axis —              coverage grows incrementally with `aicx index` (see distill line in its report)"
-        );
-    }
     let kind = if distill_kind { None } else { kind };
     let kind_filter = kind.and_then(aicx::timeline::Kind::parse);
     // Extract inline date hints from query if no explicit --date given
     let (effective_query, inline_date) = if date.is_none() {
-        extract_date_from_query(query)
+        aicx::search_engine::extract_date_from_query(query)
     } else {
         (query.to_string(), None)
     };
@@ -8033,16 +7915,17 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
         embedder_cached_unavailable: false,
     };
     let mut coverage;
+    let mut utterance_source = aicx::search_engine::UtteranceSource::default();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build();
     let (results, scanned, semantic_status, pushdown_diagnostic, semantic_fallback) = match request
         .retrieve(&search_query)
     {
         Ok(mut pass) => {
             telemetry.record_base(&pass);
             if quality.active() {
-                match tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                {
+                match &runtime {
                     Ok(runtime) => {
                         runtime.block_on(telemetry.apply(
                             &quality,
@@ -8055,6 +7938,7 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
                 }
             }
             coverage = pass.search_coverage(&root);
+            utterance_source = pass.take_utterance_source();
             let aicx::search_engine::FilteredSemanticOutcome {
                 outcome,
                 diagnostic,
@@ -8114,22 +7998,18 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
                 filters.frame_kind.map(Into::into),
                 &post_filters,
             )?;
-            if !json {
-                eprintln!(
-                    "aicx search: index not built; falling back to filesystem fuzzy (recency-ranked)."
-                );
-                eprintln!("  kind:           {}", err.kind());
-                eprintln!("  reason:         {}", err.reason());
-                eprintln!("  recommendation: {}", err.recommendation());
-            }
             coverage = aicx::source_index::SearchCoverage::filesystem_fuzzy(scanned);
             (results, scanned, None, diagnostic, Some(fallback))
         }
     };
 
-    if !json {
+    let print_diagnostics = || {
         telemetry.print_summary();
-    }
+        if let Some(fallback) = &semantic_fallback {
+            eprintln!("aicx search: serving filesystem search ({})", fallback.kind);
+            eprintln!("{}", fallback.recommendation);
+        }
+    };
 
     // Defensive kind retain ahead of the evidence path: the shared finalize
     // below retains too, but `--evidence` consumes `results` before finalize
@@ -8140,9 +8020,24 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
     }
 
     coverage.record_query(pushdown_diagnostic.as_ref(), limit, results.len());
+    let answer = runtime
+        .context("start the runtime that answers questions")?
+        .block_on(aicx::retrieval_quality::answer_question(
+            &request,
+            &quality,
+            &search_query,
+            utterance_source,
+        ));
 
     if evidence {
         let report = telemetry.evidence(&search_query, results, limit);
+        if !json {
+            if let Some(answer) = &answer {
+                print!("{}", answer.render_text(!report.items.is_empty()));
+                let _ = io::stdout().flush();
+            }
+            print_diagnostics();
+        }
         let source_paths_verified = aicx::oracle::verify_paths(
             aicx::evidence::evidence_source_paths(&report).map(Path::to_path_buf),
         );
@@ -8216,6 +8111,7 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
             }
             payload = coverage.attach(&payload)?;
             eprintln!("{}", coverage.render_line());
+            let payload = aicx::retrieval_quality::Answerability::attach(answer.as_ref(), payload)?;
             println!("{}", telemetry.attach(payload)?);
             return Ok(());
         }
@@ -8289,6 +8185,13 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
     // View over the finalized hits: score floor, frame-kind axis, shell
     // stub / head / full. The index is untouched.
     let results = aicx::search_engine::project_search_results(results, &projection);
+    if !json {
+        if let Some(answer) = &answer {
+            print!("{}", answer.render_text(!results.is_empty()));
+            let _ = io::stdout().flush();
+        }
+        print_diagnostics();
+    }
     if let Some(note) = aicx::search_engine::render_search_projection_note(&projection) {
         eprintln!("{note}");
     }
@@ -8369,6 +8272,7 @@ fn run_search(args: SearchRunArgs<'_>) -> Result<()> {
         }
         payload = coverage.attach(&payload)?;
         eprintln!("{}", coverage.render_line());
+        let payload = aicx::retrieval_quality::Answerability::attach(answer.as_ref(), payload)?;
         println!("{}", telemetry.attach(payload)?);
         return Ok(());
     }
@@ -8587,6 +8491,13 @@ fn run_index(
         eprintln!(
             "  dense: kind={} passages={} reused={} embedded={}",
             report.dense_kind, report.dense_docs, report.dense_reused, report.dense_embedded
+        );
+        eprintln!(
+            "  utterances: said={} vectors_needed={} reused={} embedded={}",
+            report.utterances,
+            report.utterance_vectors_needed,
+            report.utterance_vectors_reused,
+            report.utterance_vectors_embedded
         );
         if let Some(path) = &report.manifest_path {
             eprintln!("  manifest: {path}");

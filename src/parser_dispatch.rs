@@ -231,7 +231,7 @@ pub fn parse_handle_detailed(handle: &SourceHandle) -> Result<ValidatedSession, 
     }
 }
 
-fn safe_source_id(value: &str) -> String {
+pub(crate) fn safe_source_id(value: &str) -> String {
     let mut safe = String::with_capacity(value.len());
     let mut separator = false;
     for ch in value.chars() {

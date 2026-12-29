@@ -44,6 +44,7 @@ fn per_frame_cwd_prevents_cross_repo_session_contamination() {
         source_path: None,
         source_sha256: None,
         source_line_span: None,
+        utterance_provenance: None,
     };
     let mut frames = vec![
         frame(
@@ -155,6 +156,7 @@ fn nested_checkout_frames_do_not_inherit_the_parent_project() {
         source_path: None,
         source_sha256: None,
         source_line_span: None,
+        utterance_provenance: None,
     };
     let mut frames = vec![
         frame(&parent, "olive root turn"),
@@ -231,6 +233,7 @@ fn a_resolvable_frame_fails_closed_against_a_vanished_baseline() {
         source_path: None,
         source_sha256: None,
         source_line_span: None,
+        utterance_provenance: None,
     };
 
     let mut frames = vec![frame(
@@ -306,6 +309,7 @@ fn an_unresolved_frame_is_spelled_in_only_beside_an_unresolved_root() {
         source_path: None,
         source_sha256: None,
         source_line_span: None,
+        utterance_provenance: None,
     };
 
     let mut frames = vec![frame(removed_nested.to_string_lossy().as_ref())];
@@ -369,6 +373,7 @@ fn dead_baseline_keeps_frame_whose_owner_and_repo_are_the_project() {
         source_path: None,
         source_sha256: None,
         source_line_span: None,
+        utterance_provenance: None,
     };
     let mut frames = vec![frame(&checkout, "this project")];
     retain_frames_for_project(
@@ -416,6 +421,7 @@ fn foreign_repo_with_the_same_leaf_name_stays_out() {
         source_path: None,
         source_sha256: None,
         source_line_span: None,
+        utterance_provenance: None,
     };
     for project in ["Loctree/aicx", "/aicx", "aicx"] {
         let mut frames = vec![frame(&foreign)];
@@ -467,6 +473,7 @@ fn missing_directory_inside_the_session_checkout_stays() {
         source_path: None,
         source_sha256: None,
         source_line_span: None,
+        utterance_provenance: None,
     };
     let mut frames = vec![frame(&missing)];
     retain_frames_for_project(
@@ -516,6 +523,7 @@ fn missing_directory_outside_the_session_checkout_stays_out() {
         source_path: None,
         source_sha256: None,
         source_line_span: None,
+        utterance_provenance: None,
     };
     let mut frames = vec![
         frame(&missing_elsewhere, "other checkout"),
@@ -556,6 +564,7 @@ fn mixed_session_filter_is_fail_closed_for_unproven_frames() {
         source_path: None,
         source_sha256: None,
         source_line_span: None,
+        utterance_provenance: None,
     };
     let mut frames = vec![
         frame(Some("/Users/user/Git/olive"), false, "olive opening"),

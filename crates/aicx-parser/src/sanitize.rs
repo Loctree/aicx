@@ -308,19 +308,25 @@ fn outside_allowed_directories_hint(path: &Path) -> String {
 /// A relocated store is authoritative only for paths explicitly addressed
 /// through that store. Do not grant unrelated callers access to its volume.
 fn under_store_alias(requested: &Path, resolved: &Path) -> bool {
-    let Some(store) = std::env::var_os("AICX_HOME")
+    store_alias_base(requested, resolved).is_some()
+}
+
+/// The resolved store root that contains `resolved`, when `requested` was
+/// addressed through that store.
+fn store_alias_base(requested: &Path, resolved: &Path) -> Option<PathBuf> {
+    let store = std::env::var_os("AICX_HOME")
         .filter(|p| !p.is_empty())
         .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|h| h.join(".aicx")))
-    else {
-        return false;
-    };
-    [store.join("indexed"), store].iter().any(|base| {
-        requested.starts_with(base)
-            && base
-                .canonicalize()
-                .is_ok_and(|root| resolved.starts_with(root))
-    })
+        .or_else(|| dirs::home_dir().map(|h| h.join(".aicx")))?;
+    store_alias_base_in(&store, requested, resolved)
+}
+
+fn store_alias_base_in(store: &Path, requested: &Path, resolved: &Path) -> Option<PathBuf> {
+    [store.join("indexed"), store.to_path_buf()]
+        .into_iter()
+        .filter(|base| requested.starts_with(base))
+        .filter_map(|base| base.canonicalize().ok())
+        .find(|root| resolved.starts_with(root))
 }
 
 /// Sanitize and validate a path that must exist (for reading).
@@ -539,7 +545,10 @@ pub fn read_dir_validated(path: &Path) -> Result<std::fs::ReadDir> {
     // std::io-shaped rebuild helper so the read_dir sink sees a path
     // reconstructed under a trusted base — not the original candidate.
     let validated = validate_dir_path(path)?;
-    let base = matching_allowed_base(&validated)?;
+    // The policy accepts a store outside the user directories, so the rebuild
+    // needs that store as its base too.
+    let base = matching_allowed_base(&validated)
+        .or_else(|error| store_alias_base(path, &validated).ok_or(error))?;
     read_dir_rebuilt_under_base(&base, &validated).map_err(|e| {
         anyhow!(
             "Failed to read dir '{}' under base '{}': {}",
@@ -1068,6 +1077,37 @@ mod tests {
             .filter_map(|entry| entry.ok())
             .count();
         assert_eq!(entries, 1);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn store_base_covers_only_paths_addressed_through_the_store() {
+        let tmp = std::env::temp_dir().join(format!("aicx-store-base-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let real = tmp.join("volume/store");
+        fs::create_dir_all(real.join("indexed/project")).unwrap();
+        let store = tmp.join("alias");
+        std::os::unix::fs::symlink(&real, &store).unwrap();
+        let root = real.canonicalize().unwrap();
+        let project = root.join("indexed/project");
+
+        assert_eq!(
+            store_alias_base_in(&store, &store.join("indexed/project"), &project),
+            Some(root.join("indexed"))
+        );
+        assert_eq!(
+            store_alias_base_in(&store, &store.join("notes"), &root.join("notes")),
+            Some(root.clone())
+        );
+        // The same directory named without the store, and an escape from it.
+        assert_eq!(store_alias_base_in(&store, &project, &project), None);
+        let outside = tmp.canonicalize().unwrap().join("outside");
+        assert_eq!(
+            store_alias_base_in(&store, &store.join("indexed/project"), &outside),
+            None
+        );
 
         let _ = fs::remove_dir_all(&tmp);
     }

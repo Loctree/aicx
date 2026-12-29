@@ -729,6 +729,11 @@ Tantivy serves lexical search. When the dense leg succeeds, the hybrid results
 can be reranked. The decision model runs after successful reranking. If it
 fails, the reranked hits remain available.
 
+A question is answered from what the operator said, with at most two calls to
+the same decision model. It replaces the assessment of session hits described
+below, which still serves keyword queries. See [decision
+search](DECISION_SEARCH.md).
+
 With no `[retrieval.reranker]` section, AICX checks the local model catalog on
 `127.0.0.1:12346`. It uses the model when the catalog advertises a single
 reranker. For another reranker, or to add a decision model, set the full endpoint
@@ -741,7 +746,7 @@ examples in `aicx config init` show the limits and optional `api_key_env` name.
 Set `max_refinements = 0` to stop after the assessment.
 
 Intern-Decision uses `protocol = "systemone"` and the exact `/v1/systemone`
-URL and served model ID. AICX sends the query and up to four snippets (4096
+URL and served model ID. For a keyword query AICX sends the query and up to four snippets (4096
 UTF-8 bytes each) as text. It requests one binary assessment for sufficiency
 and one for each snippet in the same call. It reports the calibrated
 `sufficiency_probability` and returns a sufficient assessment at 0.8 or
@@ -754,6 +759,10 @@ automatically discovered local reranker uses the full 50-candidate cap. Requests
 send both `top_n` and `top_k` for servers using either limit name. The response
 must cover every submitted candidate; incomplete or invalid rankings preserve
 the earlier results and report a failed stage.
+
+A question about a decision uses the same reranker for up to 200 utterances in one
+request. There the limit is the total size, `max_candidates * max_doc_bytes`. See
+[decision search](DECISION_SEARCH.md).
 
 Explicit `--rerank` or `--decide` requests a configured stage independently.
 For MCP, use `rerank: true` or `decide: true` to request a stage, and `false`

@@ -7,7 +7,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::BufReader;
 
 use crate::importers::operator_markdown::split_operator_frontmatter;
-use crate::timeline::FrameKind;
+use crate::timeline::{
+    AuthorBasis, EventTimeBasis, FrameKind, MessageOrigin, UtteranceAuthor, UtteranceProvenance,
+    UtteranceScopeBasis, UtteranceTransport,
+};
 
 pub(crate) const CODESCRIBE_AGENT: &str = "codescribe";
 /// Catalog bucket of dictated takes. A take names no repository, and intents
@@ -407,7 +410,7 @@ fn parse_codescribe_transcript_with_lexicon(
 ) -> Result<Vec<TimelineEntry>> {
     let content = sanitize::read_to_string_validated(path)?;
     let (source_path, source_sha256) = source_path_and_sha256(path);
-    let source_line_span = Some((1, content.lines().count().max(1) as u64));
+    let source_span = (1, content.lines().count().max(1) as u64);
 
     let mut project_hint = None;
     let (frontmatter, body) = split_operator_frontmatter(&content);
@@ -458,7 +461,12 @@ fn parse_codescribe_transcript_with_lexicon(
     let source_file = path.display();
 
     let mut entries = Vec::new();
-    for segment in segments {
+    let filename_time_recorded = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.get(..6))
+        .is_some_and(|time| NaiveTime::parse_from_str(time, "%H%M%S").is_ok());
+    for (part, segment) in segments.into_iter().enumerate() {
         let timestamp = codescribe_timestamp(path, date, segment.start_ms);
         if timestamp < config.cutoff || config.watermark.is_some_and(|w| timestamp < w) {
             continue;
@@ -476,7 +484,7 @@ fn parse_codescribe_transcript_with_lexicon(
             segment.start_ms, segment.text
         );
 
-        entries.push(build_timeline_entry(
+        let mut frame = build_timeline_entry(
             timestamp,
             CODESCRIBE_AGENT,
             &session_id,
@@ -487,10 +495,41 @@ fn parse_codescribe_transcript_with_lexicon(
                 frame_kind: Some(FrameKind::UserMsg),
                 source_path: Some(source_path.clone()),
                 source_sha256: source_sha256.clone(),
-                source_line_span,
+                source_line_span: Some(source_span),
                 ..TimelineEntryMeta::default()
             },
-        ));
+        );
+        let mut provenance = UtteranceProvenance {
+            event_key: String::new(),
+            author: UtteranceAuthor::HumanOperator,
+            author_basis: AuthorBasis::TranscriptImport,
+            verified_person: None,
+            transport: UtteranceTransport::TranscriptVoice,
+            origin: MessageOrigin::Person,
+            event_time: filename_time_recorded.then_some(timestamp),
+            time_basis: if filename_time_recorded {
+                EventTimeBasis::TranscriptFilenameOffset
+            } else {
+                EventTimeBasis::Unknown
+            },
+            scope_basis: UtteranceScopeBasis::Unknown,
+            source_span,
+            source_block: Some(part as u64),
+            source_part: 0,
+            provider_event_id: None,
+            delivery_time: None,
+            native_delivery: None,
+            acoustically_certified: None,
+            classification_safe: true,
+        };
+        provenance.rebase_native(
+            CODESCRIBE_AGENT,
+            &session_id,
+            source_span,
+            Some(part as u64),
+        );
+        frame.utterance_provenance = Some(Box::new(provenance));
+        entries.push(frame);
     }
 
     Ok(entries)

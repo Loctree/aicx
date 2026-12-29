@@ -788,6 +788,7 @@ fn parse_model_timestamp(value: &Known<String>) -> Option<DateTime<Utc>> {
 pub fn timeline_entries_from_model(model: &SessionModel) -> Vec<TimelineEntry> {
     let agent = model.provenance.agent.as_str().to_string();
     let session_start = parse_model_timestamp(&model.provenance.started_at);
+    let mut parts = HashMap::new();
     model
         .turns
         .iter()
@@ -802,15 +803,30 @@ pub fn timeline_entries_from_model(model: &SessionModel) -> Vec<TimelineEntry> {
                 (None, Some(start)) => (start, Some("session_provenance".to_string())),
                 (None, None) => (DateTime::<Utc>::UNIX_EPOCH, Some("unknown".to_string())),
             };
-            let line_span = turn
-                .raw_unit_refs
-                .iter()
-                .map(|unit| unit.physical_ordinal)
-                .fold(None::<(u64, u64)>, |span, ordinal| match span {
+            let (origin_refs, native_delivery) = match turn.raw_unit_refs.as_slice() {
+                [origin, delivery]
+                    if matches!(
+                        turn.frame_class,
+                        Some(aicx_parser::engine::FrameClass::EchoSeal {
+                            channel: aicx_parser::engine::HumanChannel::Queue,
+                            ..
+                        })
+                    ) && model
+                        .queue_delivery_times
+                        .contains_key(&delivery.physical_ordinal) =>
+                {
+                    (std::slice::from_ref(origin), Some(delivery))
+                }
+                refs => (refs, None),
+            };
+            let line_span = origin_refs.iter().map(|unit| unit.physical_ordinal).fold(
+                None::<(u64, u64)>,
+                |span, ordinal| match span {
                     Some((low, high)) => Some((low.min(ordinal), high.max(ordinal))),
                     None => Some((ordinal, ordinal)),
-                });
-            TimelineEntry {
+                },
+            );
+            let mut entry = TimelineEntry {
                 timestamp,
                 agent: agent.clone(),
                 session_id: model.session_id.clone(),
@@ -876,7 +892,52 @@ pub fn timeline_entries_from_model(model: &SessionModel) -> Vec<TimelineEntry> {
                 source_path: None,
                 source_sha256: Some(model.provenance.original_source_hash.clone()),
                 source_line_span: line_span,
+                utterance_provenance: None,
+            };
+            if let Some(unit) = origin_refs.last() {
+                let block = unit
+                    .locator
+                    .split_once(":blk:")
+                    .and_then(|(_, block)| block.parse::<u64>().ok());
+                let next_part = parts.entry((line_span, block)).or_insert(0u32);
+                entry.attach_native_provenance(
+                    turn_timestamp,
+                    block,
+                    *next_part,
+                    model
+                        .provider_event_ids
+                        .get(&unit.physical_ordinal)
+                        .cloned(),
+                );
+                *next_part += 1;
+                // A queued message is described by the row that delivered it.
+                let described = native_delivery.unwrap_or(unit);
+                if let (Some(proof), Some(origin)) = (
+                    entry.utterance_provenance.as_mut(),
+                    model.message_origins.get(&described.physical_ordinal),
+                ) {
+                    proof.origin = *origin;
+                }
             }
+            if let (Some(proof), Some(unit)) =
+                (entry.utterance_provenance.as_mut(), native_delivery)
+            {
+                proof.delivery_time = model
+                    .queue_delivery_times
+                    .get(&unit.physical_ordinal)
+                    .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+                    .map(|value| value.to_utc());
+                proof.native_delivery = Some(aicx_parser::timeline::NativeDeliveryReceipt {
+                    source_line: unit.physical_ordinal,
+                    source_row_sha256: unit.content_hash.clone(),
+                    provider_event_id: model
+                        .provider_event_ids
+                        .get(&unit.physical_ordinal)
+                        .cloned(),
+                });
+            }
+            crate::importers::codescribe_bus::mark_unlinked_delivery(&mut entry);
+            entry
         })
         .collect()
 }

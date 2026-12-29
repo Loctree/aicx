@@ -100,17 +100,16 @@ The normative case is Claude `queue-operation`:
   turn, timestamped from the record and referencing the record's own evidence.
   No new schema, no new turn kind, no new consumed kind.
 - Empty bodies and `<task-notification` heads are harness chatter, not input.
-  `remove` / `dequeue` / `popAll` repeat text `enqueue` already carried.
+  `remove` / `dequeue` / `popAll` are queue bookkeeping.
 
 A message submitted while a turn is running may exist only in the enqueue
 record. If delivery is interrupted, no later user row is guaranteed.
-Account for the message at enqueue time and deduplicate it in two cases.
-
-1. the same text enqueued more than once (interrupt, then re-submit) — the
-   first enqueue is the message;
-2. a queued message the harness later delivers after the turn ends, where it
-   also becomes a real `user` row — the projection loses to the real row, on
-   equal trimmed text with a delivery timestamp at or after the enqueue.
+Each enqueue is a submission, including repeated text. A later direct user
+row can corroborate an enqueue inside the local delivery window through a
+shared provider ID, queue drain bookkeeping, or an adjacent legacy pair
+with matching text and plausible ordering. An intervening independent
+human turn closes the window. A corroborated message keeps the enqueue
+timestamp and one turn with both raw row references.
 
 ### 2.2 Unit bounds — a unit is refused, never a session
 

@@ -1665,6 +1665,7 @@ mod tests {
             source_path: None,
             source_sha256: None,
             source_line_span: None,
+            utterance_provenance: None,
         }
     }
 
@@ -1893,6 +1894,7 @@ mod tests {
                 source_path: None,
                 source_sha256: None,
                 source_line_span: None,
+                utterance_provenance: None,
             },
             TimelineEntry {
                 timestamp: Utc.with_ymd_and_hms(2026, 1, 21, 10, 0, 0).unwrap(),
@@ -1913,6 +1915,7 @@ mod tests {
                 source_path: None,
                 source_sha256: None,
                 source_line_span: None,
+                utterance_provenance: None,
             },
         ];
 

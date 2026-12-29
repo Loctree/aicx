@@ -12,18 +12,26 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::chunker::{
-    is_decision_tag, is_local_command_artifact_line, is_outcome_tag, is_result_line, normalize_key,
+    is_local_command_artifact_line, is_outcome_tag, is_result_line, normalize_key,
     parse_checklist_task, truncate_signal_line,
 };
 use crate::extraction::conversation::{projection_kind_for_role, projection_role_for_role};
+use crate::extraction::is_harness_injected_noise;
 use crate::extraction::projection::{ProjectionKind, ProjectionRole, ProjectionSpec};
-use crate::extraction::{IntentLineModality, intent_line_modality, is_harness_injected_noise};
 use crate::legacy_archive;
 use crate::sanitize;
 use crate::timeline::FrameKind;
 #[cfg(feature = "app")]
-use crate::timeline::TimelineEntry;
+use crate::timeline::{TimelineEntry, UtteranceAuthor};
 use crate::types::{EntryState, EntryType, IntentEntry, Link, LinkType};
+#[cfg(test)]
+use crate::utterance_classifier::commit_block_indices;
+pub(crate) use crate::utterance_classifier::is_dispatch_brief;
+use crate::utterance_classifier::{
+    CodeFence, SpeechLane, UtteranceClass, charter_head_markers, classify_spans, code_span_ranges,
+    has_explicit_decision, has_policy_phrase, is_reingested_charter_block, is_typed_directive,
+    starts_with_marker,
+};
 
 mod display;
 mod schema;
@@ -1899,7 +1907,7 @@ fn catalog_frames_to_intent_file(
         .count();
     receipt.human_messages = frames
         .iter()
-        .filter(|f| is_user_role(&f.role) && !is_dispatch_brief(&f.message))
+        .filter(|f| is_user_role(intent_frame_role(f)) && !is_dispatch_brief(&f.message))
         .count();
     receipt.scope_withheld_frames = receipt.parsed_frames.saturating_sub(receipt.scoped_frames);
     receipt.outside_window_frames = receipt
@@ -1960,15 +1968,18 @@ fn catalog_frames_to_intent_file(
             frames
                 .into_iter()
                 .enumerate()
-                .map(|(ordinal, frame)| TranscriptEntry {
-                    timestamp: frame_has_conversation_time(&frame).then_some(frame.timestamp),
-                    locator: Some(frame.source_line_span.map_or_else(
-                        || format!("role-frame:{ordinal}"),
-                        |(start, end)| format!("source-lines:{start}-{end}"),
-                    )),
-                    cwd: frame.cwd,
-                    role: frame.role,
-                    lines: frame.message.lines().map(str::to_string).collect(),
+                .map(|(ordinal, frame)| {
+                    let role = intent_frame_role(&frame).to_string();
+                    TranscriptEntry {
+                        timestamp: frame_has_conversation_time(&frame).then_some(frame.timestamp),
+                        locator: Some(frame.source_line_span.map_or_else(
+                            || format!("role-frame:{ordinal}"),
+                            |(start, end)| format!("source-lines:{start}-{end}"),
+                        )),
+                        cwd: frame.cwd,
+                        role,
+                        lines: frame.message.lines().map(str::to_string).collect(),
+                    }
                 })
                 .collect(),
         ),
@@ -1976,6 +1987,23 @@ fn catalog_frames_to_intent_file(
         validated_extract: None,
         body: None,
     })
+}
+
+#[cfg(feature = "app")]
+fn intent_frame_role(frame: &TimelineEntry) -> &str {
+    match frame.utterance_provenance.as_deref().map(|source| {
+        if source.classification_safe {
+            source.author
+        } else {
+            UtteranceAuthor::Unknown
+        }
+    }) {
+        Some(UtteranceAuthor::HumanOperator) => "user",
+        Some(UtteranceAuthor::Assistant) => "assistant",
+        Some(UtteranceAuthor::Unknown) => "unknown",
+        Some(UtteranceAuthor::SystemOrTool) if !role_is_tool_or_system(&frame.role) => "system",
+        _ => &frame.role,
+    }
 }
 
 /// Is this session a guardian — control-plane evidence that stays out of the
@@ -2563,27 +2591,22 @@ fn parse_extract_document(content: &str) -> Vec<TranscriptEntry> {
 
     let mut entries: Vec<TranscriptEntry> = Vec::new();
     let mut current: Option<TranscriptEntry> = None;
-    let mut fenced = false;
-
+    let mut fence = CodeFence::default();
     for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("```") {
-            fenced = !fenced;
-            continue;
-        }
-        if fenced {
-            continue;
-        }
-        if let Some(heading) = trimmed.strip_prefix("## ")
+        // The renderer escapes message lines shaped like these headings, so a
+        // heading always opens a turn, even after an unclosed fence.
+        if let Some(heading) = line.strip_prefix("## ")
             && let Some((timestamp, role)) = heading.rsplit_once(ROLE_SEPARATOR)
+            && matches!(role.trim(), "user" | "assistant")
         {
             if let Some(entry) = current.take() {
                 entries.push(entry);
             }
+            fence = CodeFence::default();
             current = Some(TranscriptEntry {
                 timestamp: DateTime::parse_from_rfc3339(timestamp.trim())
                     .ok()
-                    .map(|t| t.with_timezone(&Utc)),
+                    .map(|timestamp| timestamp.with_timezone(&Utc)),
                 locator: Some(format!("extract-heading:{}", entries.len())),
                 cwd: None,
                 role: role.trim().to_string(),
@@ -2592,7 +2615,14 @@ fn parse_extract_document(content: &str) -> Vec<TranscriptEntry> {
             continue;
         }
         if let Some(entry) = current.as_mut() {
-            entry.lines.push(line.to_string());
+            // A blank stands in for a fenced line, so the shared classifier
+            // still sees where one paragraph ended and the next began.
+            let fenced = fence.contains_line(line);
+            entry.lines.push(if fenced {
+                String::new()
+            } else {
+                line.to_string()
+            });
         }
     }
 
@@ -2631,7 +2661,7 @@ pub(crate) fn extract_user_messages_from_document(content: &str) -> Vec<String> 
 
 fn parse_chunk_document(content: &str) -> (Vec<String>, Vec<TranscriptEntry>) {
     let mut in_signals = false;
-    let mut fenced = false;
+    let mut fence = CodeFence::default();
     let mut signal_lines = Vec::new();
     let mut transcript_lines = Vec::new();
 
@@ -2659,11 +2689,7 @@ fn parse_chunk_document(content: &str) -> (Vec<String>, Vec<TranscriptEntry>) {
         // material — classifying them as user intents or assistant decisions is
         // a category error (`let's encrypt` inside a code block is a tool name,
         // not an intent).
-        if trimmed.starts_with("```") {
-            fenced = !fenced;
-            continue;
-        }
-        if fenced {
+        if fence.contains_line(line) {
             continue;
         }
         transcript_lines.push(line.to_string());
@@ -2740,21 +2766,19 @@ fn extract_signal_candidates(
     let mut task_events = Vec::new();
     let mut section = SignalSection::None;
     let mut in_skill_banner = false;
-    // Track ``` fenced blocks within the signal section. Pasted markdown
-    // snippets inside [signals] (e.g. example "- [ ] task" demonstrating
-    // checklist syntax) must not be picked up as real tasks.
-    let mut in_fence = false;
+    let message = signal_lines.join("\n");
 
-    for (line_index, raw_line) in signal_lines.iter().enumerate() {
-        let line = raw_line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line.starts_with("```") {
-            in_fence = !in_fence;
-            continue;
-        }
-        if in_fence {
+    for (line_index, span) in classify_spans(&message, SpeechLane::Assistant)
+        .into_iter()
+        .enumerate()
+    {
+        let line = message[span.range].trim();
+        if line.is_empty()
+            || matches!(
+                span.class,
+                UtteranceClass::Reference | UtteranceClass::Unknown
+            )
+        {
             continue;
         }
         if line == "=== SKILL ENTER ===" {
@@ -2997,34 +3021,32 @@ fn extract_transcript_candidates(
         );
         let file = &frame_file;
         let is_user = is_intent_signal_role(&signal_spec, &entry.role);
-        let mut dispatch_brief = false;
-        if is_user {
-            let message = entry.lines.join("\n");
-            if (is_harness_injected_noise(&entry.role, &message)
+        let message = entry.lines.join("\n");
+        if is_user
+            && ((is_harness_injected_noise(&entry.role, &message)
                 && !is_local_command_artifact_line(message.lines().next().unwrap_or_default()))
-                || is_reingested_charter_block(&message)
-            {
-                continue;
-            }
-            dispatch_brief = is_dispatch_brief(&message);
+                || is_reingested_charter_block(&message))
+        {
+            continue;
         }
+        let dispatch_brief = is_user && is_dispatch_brief(&message);
+        // Keep the brief's checklist lane, even though its whole envelope is
+        // machine text in the utterance surface.
+        let lane = match (is_user, dispatch_brief, entry.role.as_str()) {
+            (true, false, _) => SpeechLane::Human,
+            (_, _, "unknown") => SpeechLane::Unknown,
+            (_, _, role) if role_is_tool_or_system(role) => SpeechLane::Control,
+            _ => SpeechLane::Assistant,
+        };
         let mut codescribe_parser = CodescribeParser::new();
-        // Document-role awareness: a pasted run of commit/changelog lines is
-        // historical reference, not operator intent.
-        let commit_block = commit_block_indices(&entry.lines);
-
-        let mut fenced = false;
-        for (index, raw_line) in entry.lines.iter().enumerate() {
-            if raw_line.trim_start().starts_with("```") {
-                fenced = !fenced;
+        for (index, span) in classify_spans(&message, lane).into_iter().enumerate() {
+            if matches!(
+                span.class,
+                UtteranceClass::Reference | UtteranceClass::Unknown
+            ) {
                 continue;
             }
-            if fenced || raw_line.trim_start().starts_with('>') {
-                continue;
-            }
-            if commit_block.contains(&index) {
-                continue;
-            }
+            let raw_line = &message[span.range];
             let (cleaned, is_voice) = codescribe_parser.process(raw_line);
             let line = cleaned.trim();
             if line.is_empty() {
@@ -3075,7 +3097,12 @@ fn extract_transcript_candidates(
 
             let allow_agent_decision =
                 frame_kind == FrameKind::AgentReply && !role_is_tool_or_system(&entry.role);
-            let Some(kind) = infer_kind_from_line(line, is_user, allow_agent_decision) else {
+            let kind = if line == raw_line.trim() {
+                infer_kind_from_classified_line(line, span.class, is_user, allow_agent_decision)
+            } else {
+                infer_kind_from_line(line, is_user, allow_agent_decision)
+            };
+            let Some(kind) = kind else {
                 continue;
             };
             if role_suppresses_outcome_promotion(&entry.role) && kind == IntentKind::Outcome {
@@ -3146,51 +3173,6 @@ fn transcript_provenance(
         }
         .into(),
     }
-}
-
-/// Machine text that arrives under a user role, judged by its head.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ReingestedBlock {
-    /// Charter or doctrine pasted back in: dropped before any candidate.
-    Charter,
-    /// A Vibecrafted launcher envelope carrying the operator agent's brief:
-    /// kept as evidence under `dispatch_brief`, never human speech.
-    DispatchBrief,
-}
-
-fn reingested_block(message: &str) -> Option<ReingestedBlock> {
-    let head = message.trim_start();
-    let opens_with = |markers: &[&str]| {
-        markers
-            .iter()
-            .any(|marker| starts_with_marker(head, marker))
-    };
-    if opens_with(charter_head_markers()) {
-        Some(ReingestedBlock::Charter)
-    } else if opens_with(dispatch_head_markers()) {
-        Some(ReingestedBlock::DispatchBrief)
-    } else {
-        None
-    }
-}
-
-/// Lines the Vibecrafted launcher writes as a worker's first user turn: the
-/// inline envelope (the corpus screen titles headless sessions by it) and
-/// the pointer to a private prompt file.
-fn dispatch_head_markers() -> &'static [&'static str] {
-    &[
-        "You are running under Vibecrafted core runtime.",
-        "Read and follow the private task file: ",
-    ]
-}
-
-fn is_reingested_charter_block(message: &str) -> bool {
-    reingested_block(message) == Some(ReingestedBlock::Charter)
-}
-
-/// Does this user-role message open with a Vibecrafted launcher turn?
-pub(crate) fn is_dispatch_brief(message: &str) -> bool {
-    reingested_block(message) == Some(ReingestedBlock::DispatchBrief)
 }
 
 fn role_suppresses_outcome_promotion(role: &str) -> bool {
@@ -3269,68 +3251,45 @@ fn is_reingested_charter_line(line: &str) -> bool {
     .any(|marker| lower.starts_with(marker))
 }
 
-fn starts_with_marker(text: &str, marker: &str) -> bool {
-    text.get(..marker.len())
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(marker))
-}
-
-fn charter_head_markers() -> &'static [&'static str] {
-    &[
-        "# AGENTS.md instructions",
-        "# CLAUDE.md instructions",
-        "<INSTRUCTIONS>",
-        "<!-- loctree-doctrine",
-        "<!-- loctree-advise",
-        "# Vetcoders Global Agent Charter",
-        "# Vetcoders Agent Operating Guide",
-        "# Loctree + AICX + Vibecrafted Agent Operating Guide",
-        "# The Vibecrafted Manifesto",
-        "## **LOCTREE + AICX + VIBECRAFTED",
-    ]
-}
-
 fn infer_kind_from_line(
     line: &str,
     is_user_line: bool,
     allow_agent_decision: bool,
 ) -> Option<IntentKind> {
-    let modality = if is_user_line {
-        intent_line_modality("user", line)
+    let lane = if is_user_line {
+        SpeechLane::Human
     } else {
-        IntentLineModality::Other
+        SpeechLane::Assistant
     };
-    if modality == IntentLineModality::PastedReference {
+    let span = classify_spans(line, lane).into_iter().next()?;
+    infer_kind_from_classified_line(line, span.class, is_user_line, allow_agent_decision)
+}
+
+fn infer_kind_from_classified_line(
+    line: &str,
+    class: UtteranceClass,
+    is_user_line: bool,
+    allow_agent_decision: bool,
+) -> Option<IntentKind> {
+    if matches!(class, UtteranceClass::Reference | UtteranceClass::Unknown) {
         return None;
+    }
+    if class == UtteranceClass::DecisionCandidate && (is_user_line || allow_agent_decision) {
+        return Some(IntentKind::Decision);
     }
 
     if is_user_line
-        && let Some((entry_type, confidence)) = classify_line_entry_type(line, true)
+        && let Some((entry_type, confidence)) = classify_prose_entry_type(line, true)
         && confidence >= CLASSIFIER_ABSTAIN_THRESHOLD
+        && entry_type != EntryType::Decision
         && let Some(kind) = entry_type_to_timeline_kind(entry_type)
     {
         return Some(kind);
     }
-
-    // A decision tag is promoted in the human lane only on a human turn: an
-    // agent, tool or `[signals]` line that says "decision:" is a claim, not
-    // the user's decision. In an explicit `AgentReply` lane, assistant
-    // decision tags remain visible with `agent_claim` attribution.
-    if (is_user_line || allow_agent_decision) && is_decision_tag(line) {
-        return Some(IntentKind::Decision);
-    }
-    if is_user_line && looks_like_operator_decision_line(line) {
-        return Some(IntentKind::Decision);
-    }
-    if is_user_line && looks_like_operator_requirement_line(line) {
-        return Some(IntentKind::Intent);
-    }
     if is_outcome_line(line) {
         return Some(IntentKind::Outcome);
     }
-    if modality == IntentLineModality::TypedDirective {
-        return Some(IntentKind::Intent);
-    }
-    if is_user_line && looks_like_intent_line(line) {
+    if class == UtteranceClass::Instruction {
         return Some(IntentKind::Intent);
     }
     None
@@ -3379,30 +3338,6 @@ fn is_bare_affirmation(line: &str) -> bool {
         trimmed.trim_start_matches(['-', '*', '+', '>', ' ', '\t']),
     );
     bare.iter().any(|word| stripped == *word)
-}
-
-/// Inline backtick code-span ranges within a single line, as byte offsets
-/// `(start, end_exclusive)`. Used so keyword classifiers ignore matches that
-/// fall inside `` `inline code` `` (e.g. `` `let's encrypt` `` is a tool name,
-/// not an intent).
-fn code_span_ranges(line: &str) -> Vec<(usize, usize)> {
-    let bytes = line.as_bytes();
-    let mut ranges = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'`' {
-            if let Some(rel) = bytes[i + 1..].iter().position(|&b| b == b'`') {
-                let close = i + 1 + rel;
-                ranges.push((i, close + 1));
-                i = close + 1;
-            } else {
-                break;
-            }
-        } else {
-            i += 1;
-        }
-    }
-    ranges
 }
 
 /// Word boundaries treat alphanumerics (Unicode) and `_` as "word" chars.
@@ -3512,7 +3447,7 @@ fn matches_keyword_word_boundary(line: &str, keyword: &str) -> bool {
     matches_folded_keyword_word_boundary(&folded_line, &spans, &folded_kw)
 }
 
-fn looks_like_intent_line(line: &str) -> bool {
+pub(crate) fn looks_like_intent_line(line: &str) -> bool {
     let folded = crate::sanitize::fold_diacritics(line);
     if folded.starts_with("intent:") || folded.starts_with("[intent]") {
         return true;
@@ -3566,25 +3501,13 @@ fn is_source_metadata_line(line: &str) -> bool {
     .any(|prefix| lower.starts_with(prefix))
 }
 
-fn looks_like_operator_decision_folded(folded: &str) -> bool {
-    crate::parser::intent_phrases::phrases()
-        .folded()
-        .decision_policy
-        .iter()
-        .any(|marker| folded.contains(marker))
-}
-
-fn looks_like_operator_decision_line(line: &str) -> bool {
-    looks_like_operator_decision_folded(&crate::sanitize::fold_diacritics(line))
-}
-
 /// `true` when a line is a code/log fragment rather than prose — a bare
 /// identifier (`DEFAULT_KEYWORDS_PATH`), an assignment to one
 /// (`DEFAULT_KEYWORDS_PATH = "..."`), or a kwarg call
 /// (`field(default_factory=list)`). These leak into the classifier through
 /// substring policy markers ("default", "canonical") and must not become
 /// intents/decisions/outcomes.
-fn is_code_fragment_line(line: &str) -> bool {
+pub(crate) fn is_code_fragment_line(line: &str) -> bool {
     let s = line.trim().trim_start_matches(['-', '*', '+']).trim();
     if s.is_empty() {
         return false;
@@ -3664,130 +3587,12 @@ fn has_kwarg_call(s: &str) -> bool {
     false
 }
 
-/// Capitalized English commit-subject verbs (git/changelog/conventional-commit
-/// imperative mood). Case-sensitive: real commit subjects are Capitalized, so
-/// lowercase prose ("add a retry") is not matched here.
-const COMMIT_SUBJECT_VERBS: &[&str] = &[
-    "Add",
-    "Fix",
-    "Update",
-    "Remove",
-    "Refactor",
-    "Implement",
-    "Create",
-    "Delete",
-    "Move",
-    "Rename",
-    "Drop",
-    "Bump",
-    "Split",
-    "Harden",
-    "Allow",
-    "Stabilize",
-    "Port",
-    "Merge",
-    "Revert",
-    "Close",
-    "Resolve",
-    "Improve",
-    "Switch",
-    "Enable",
-    "Disable",
-    "Replace",
-    "Extract",
-    "Introduce",
-    "Wire",
-    "Guard",
-    "Expose",
-    "Prevent",
-    "Support",
-];
-
-const CONVENTIONAL_COMMIT_TYPES: &[&str] = &[
-    "feat", "fix", "chore", "docs", "refactor", "test", "perf", "build", "ci", "style", "revert",
-    "ops", "polish", "release",
-];
-
-/// `type: subject` or `type(scope): subject` conventional-commit prefix.
-fn is_conventional_commit_prefix(s: &str) -> bool {
-    let Some((head, rest)) = s.split_once(": ") else {
-        return false;
-    };
-    if rest.trim().is_empty() {
-        return false;
-    }
-    let type_word = head.split_once('(').map(|(t, _)| t).unwrap_or(head);
-    // scope form must actually close its paren
-    if head.contains('(') && !head.ends_with(')') {
-        return false;
-    }
-    CONVENTIONAL_COMMIT_TYPES.contains(&type_word)
-}
-
-/// `true` when a line reads like a git-log / changelog entry: a leading commit
-/// hash, a conventional-commit prefix, or a capitalized commit-subject verb.
-/// Used only as a per-line signal; a single such line is NOT enough to suppress
-/// it (see [`commit_block_indices`]).
-fn looks_like_commit_log_line(line: &str) -> bool {
-    let s = line.trim().trim_start_matches(['-', '*', '+', '>']).trim();
-    if s.is_empty() {
-        return false;
-    }
-    if let Some((first, rest)) = s.split_once(char::is_whitespace)
-        && !rest.trim().is_empty()
-        && looks_like_commit_hash(first)
-    {
-        return true;
-    }
-    if is_conventional_commit_prefix(s) {
-        return true;
-    }
-    if let Some((first, rest)) = s.split_once(char::is_whitespace)
-        && !rest.trim().is_empty()
-        && COMMIT_SUBJECT_VERBS.contains(&first)
-    {
-        return true;
-    }
-    false
-}
-
-/// Document-role awareness: indices of lines that belong to a
-/// pasted commit-list / changelog BLOCK — a run of >=2 consecutive
-/// commit-log-like lines. A lone imperative is left alone (it may be a real
-/// task); only a run is treated as historical reference.
-fn commit_block_indices(lines: &[String]) -> HashSet<usize> {
-    let flags: Vec<bool> = lines
-        .iter()
-        .map(|l| looks_like_commit_log_line(l))
-        .collect();
-    let mut block = HashSet::new();
-    let mut i = 0;
-    while i < flags.len() {
-        if flags[i] {
-            let start = i;
-            while i < flags.len() && flags[i] {
-                i += 1;
-            }
-            if i - start >= 2 {
-                block.extend(start..i);
-            }
-        } else {
-            i += 1;
-        }
-    }
-    block
-}
-
 fn looks_like_operator_requirement_folded(folded: &str) -> bool {
     crate::parser::intent_phrases::phrases()
         .folded()
         .requirement
         .iter()
         .any(|marker| folded.contains(marker))
-}
-
-fn looks_like_operator_requirement_line(line: &str) -> bool {
-    looks_like_operator_requirement_folded(&crate::sanitize::fold_diacritics(line))
 }
 
 fn is_garbled_transcription(summary: &str) -> bool {
@@ -4074,7 +3879,7 @@ fn looks_like_file_ref(token: &str) -> bool {
     })
 }
 
-fn looks_like_commit_hash(token: &str) -> bool {
+pub(crate) fn looks_like_commit_hash(token: &str) -> bool {
     (7..=40).contains(&token.len()) && token.chars().all(|ch| ch.is_ascii_hexdigit())
 }
 
@@ -4090,7 +3895,7 @@ fn looks_like_score(token: &str) -> bool {
 
 /// Drops candidates whose entire summary is a numeric list-item heading like
 /// "1 Dostęp do rampy" or "4 Pojemność regału". These slip
-/// through `looks_like_operator_decision_line` because numbered headings
+/// through policy phrase detection because numbered headings
 /// inside long Polish reflective passages look like "musi"-bearing imperatives
 /// to the heuristic, but carry no decision content on their own.
 fn is_metadata_only_summary(text: &str) -> bool {
@@ -4642,20 +4447,28 @@ fn looks_like_commitment_folded(folded_head: &str) -> bool {
 }
 
 pub fn classify_line_entry_type(line: &str, is_user: bool) -> Option<(EntryType, f32)> {
+    let lane = if is_user {
+        SpeechLane::Human
+    } else {
+        SpeechLane::Assistant
+    };
+    let span = classify_spans(line, lane).into_iter().next()?;
+    if matches!(
+        span.class,
+        UtteranceClass::Reference | UtteranceClass::Unknown
+    ) {
+        return None;
+    }
+    classify_prose_entry_type(line, is_user)
+}
+
+pub(crate) fn classify_prose_entry_type(line: &str, is_user: bool) -> Option<(EntryType, f32)> {
     let orig_trimmed = line.trim();
     let folded = crate::sanitize::fold_diacritics(line);
     let trimmed = folded.trim();
-    let modality = if is_user {
-        intent_line_modality("user", line)
-    } else {
-        IntentLineModality::Other
-    };
+    let spans = code_span_ranges(trimmed);
 
-    if modality == IntentLineModality::PastedReference {
-        return None;
-    }
-
-    if trimmed.starts_with("decision:") || trimmed.contains("[decision]") {
+    if has_explicit_decision(trimmed, &spans) {
         return Some((EntryType::Decision, 0.95));
     }
     if looks_like_task_directive_line(line) {
@@ -4675,7 +4488,6 @@ pub fn classify_line_entry_type(line: &str, is_user: bool) -> Option<(EntryType,
         return Some((EntryType::Question, 0.95));
     }
     let folded_phrases = crate::parser::intent_phrases::phrases().folded();
-    let spans = code_span_ranges(trimmed);
     let punctuated_question = orig_trimmed.ends_with('?')
         && orig_trimmed.len() >= 4
         && folded_phrases
@@ -4695,7 +4507,7 @@ pub fn classify_line_entry_type(line: &str, is_user: bool) -> Option<(EntryType,
         return Some((EntryType::Question, 0.7));
     }
 
-    if is_user && looks_like_operator_decision_folded(&folded) {
+    if is_user && has_policy_phrase(trimmed, &spans) {
         return Some((EntryType::Decision, 0.75));
     }
     if is_user && looks_like_operator_requirement_folded(&folded) {
@@ -4771,14 +4583,11 @@ pub fn classify_line_entry_type(line: &str, is_user: bool) -> Option<(EntryType,
         return Some((EntryType::Why, 0.7));
     }
 
-    if modality == IntentLineModality::TypedDirective {
+    if is_user && is_typed_directive(line) {
         return Some((EntryType::Intent, 0.8));
     }
     if user_has_intent_keyword {
         return Some((EntryType::Intent, 0.7));
-    }
-    if is_decision_tag(line) {
-        return Some((EntryType::Decision, 0.9));
     }
 
     None
@@ -4919,9 +4728,6 @@ fn classify_signal_line(line: &str) -> Option<(EntryType, f32)> {
         return Some(result);
     }
 
-    if is_decision_tag(line) {
-        return Some((EntryType::Decision, 0.9));
-    }
     if is_outcome_tag(line) || is_result_line(line) {
         return Some((EntryType::Outcome, 0.75));
     }

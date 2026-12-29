@@ -107,7 +107,10 @@ fn atomic_temporary(name: &str) -> bool {
     if !matches!(
         target,
         "..lease" | ".manifest.json" | ".source-coverage.v1.json" | ".dense.exact_mmap_v1.bin"
-    ) {
+    ) && !target.strip_prefix('.').is_some_and(|name| {
+        use crate::utterance_register::{FILE, RETIRED_FILE};
+        matches!(name, FILE | RETIRED_FILE)
+    }) {
         return false;
     }
     let mut fields = suffix.split('.');
@@ -156,10 +159,18 @@ fn inspect(dir: &Path, lexical: bool) -> Result<u64> {
                     | "manifest.json.tmp"
                     | "source-coverage.v1.json"
                     | "source-coverage.v1.md.tmp"
+                    | crate::utterance_register::FILE
+                    | crate::utterance_register::RETIRED_FILE
+                    | crate::utterance_register::VECTORS_FILE
                     | ".lease"
                     | aicx_retrieve::MMAP_DENSE_PAYLOAD_FILE_NAME
-            ) || name.strip_suffix(".tmp") == Some(aicx_retrieve::MMAP_DENSE_PAYLOAD_FILE_NAME)
-                || atomic_temporary(&name)
+            ) || matches!(
+                name.strip_suffix(".tmp"),
+                Some(
+                    aicx_retrieve::MMAP_DENSE_PAYLOAD_FILE_NAME
+                        | crate::utterance_register::VECTORS_FILE
+                )
+            ) || atomic_temporary(&name)
         };
         ensure!(
             kind.is_file() && (known || name == ".DS_Store"),

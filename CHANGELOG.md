@@ -6,6 +6,39 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Ordinary CLI and MCP search answer questions about decisions with the exact
+  sentence the operator said or typed, in Polish or English and without any
+  special wording. The answer names time and source and tells whether something
+  later replaced it, or says why it does not know. The model in
+  `[retrieval.decision]` judges the quotes. Run `aicx index` or
+  `aicx index --semantic` to publish the utterances. See [decision
+  search](docs/DECISION_SEARCH.md).
+- Decision search looks at 200 utterances instead of 30, lets the reranker put
+  the most relevant first and has the judge read up to 100 of them in parallel
+  requests. Copies and further pieces of one message no longer push other
+  messages out. The best supported quote comes first, a later choice on the same
+  question marks an earlier one as replaced, and text that may not be the
+  operator's own is never given as a decision.
+- `aicx index` reports how many operator utterances it holds and how many
+  vectors they need.
+
+### Fixed
+
+- Claude conversations display a queued message and its matched delivery once,
+  retaining both source locations. Separate submissions with the same text
+  remain separate messages.
+- Indented code, delivered bus copies and pasted text no longer count as the
+  operator's own words. Prose typed after a paste marker does.
+- Messages sent by programs, scripted briefs, machine envelopes and the inside of
+  long pasted documents no longer take places from what people said. Equal texts
+  share one row, so the utterances of a longer history fit the index. The next
+  `aicx index` reads all sessions again once to record who sent each message.
+- Each point of a list and each reply written behind a copied line (`<-`) is an
+  utterance of its own, so one answer no longer mixes several decisions.
+- Phrase suggestions in the setup screen skip fenced and quoted text.
+
 ## [0.17.7] - 2026-12-24
 
 ### Security

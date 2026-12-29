@@ -302,9 +302,16 @@ fn test_dense_checkpoint_resumes_interrupted_run_and_avoids_reembed() {
     // Embedder was only called for the remaining 2 chunks!
     let calls_during_resume = embedder.calls.load(Ordering::SeqCst) - calls_before;
     assert_eq!(
-        calls_during_resume, 2,
+        (report.dense_embedded, report.dense_reused),
+        (2, 1),
         "must only embed the 2 missing chunks, reusing 1 from checkpoint"
     );
+    assert_eq!(
+        (report.utterances, report.utterance_vectors_embedded),
+        (3, 3),
+        "each session holds one distinct operator utterance"
+    );
+    assert_eq!(calls_during_resume, 5, "no other text reaches the embedder");
 
     // Successful publication retains reusable work for the next corpus.
     assert!(
@@ -815,22 +822,22 @@ fn semantic_reuses_after_publish_add_edit_delete_and_model_change() {
         ),
         (2, 2, 0, 2)
     );
-    let cache = std::fs::read_dir(root.join("indexed/_all/hybrid/dense-checkpoints"))
+    let caches: Vec<_> = std::fs::read_dir(root.join("indexed/_all/hybrid/dense-checkpoints"))
         .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let rows = std::fs::read_to_string(cache).unwrap();
-    assert_eq!(
-        rows.lines().count(),
-        3,
-        "pruned cache contains header and current inputs only"
-    );
-    assert!(
-        !rows.contains("000000000002"),
-        "deleted session is absent from the live cache"
-    );
+        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect();
+    assert_eq!(caches.len(), 2, "session passages and operator utterances");
+    for rows in caches {
+        assert_eq!(
+            rows.lines().count(),
+            3,
+            "pruned cache contains header and current inputs only"
+        );
+        assert!(
+            !rows.contains("000000000002"),
+            "deleted session is absent from the live cache"
+        );
+    }
     let config = root.join("embedder.toml");
     let cfg = std::fs::read_to_string(&config)
         .unwrap()
@@ -843,10 +850,10 @@ fn semantic_reuses_after_publish_add_edit_delete_and_model_change() {
         "no-op must not initialize or switch embedders"
     );
     let source = root.join("00000000-0000-4000-8000-000000000001.jsonl");
-    let edited = std::fs::read_to_string(&source)
+    let revised = std::fs::read_to_string(&source)
         .unwrap()
         .replace("Changed text", "New revision");
-    std::fs::write(source, edited).unwrap();
+    std::fs::write(source, revised).unwrap();
     assert!(
         maintain()
             .unwrap_err()
@@ -856,7 +863,18 @@ fn semantic_reuses_after_publish_add_edit_delete_and_model_change() {
     assert_eq!(before, std::fs::read(&pointer).unwrap());
     let model = aicx::source_index::build(root, &[], false, false, true).unwrap();
     assert_eq!((model.dense_embedded, model.dense_reused), (2, 0));
-    assert_eq!(server.calls.load(Ordering::SeqCst), 6);
+    let utterances = [&first, &added, &edited, &removed, &model].map(|build| {
+        (
+            build.utterance_vectors_embedded,
+            build.utterance_vectors_reused,
+        )
+    });
+    assert_eq!(utterances, [(2, 0), (1, 2), (1, 2), (0, 2), (2, 0)]);
+    assert_eq!(
+        server.calls.load(Ordering::SeqCst),
+        12,
+        "six session passages and six operator utterances"
+    );
 }
 
 #[test]
@@ -902,10 +920,12 @@ fn semantic_embeds_tail_after_8192_and_detects_cache_vector_mutation() {
     );
     let cache = std::fs::read_dir(root.join("indexed/_all/hybrid/dense-checkpoints"))
         .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            let rows = std::fs::read_to_string(path).unwrap();
+            !rows.lines().next().unwrap().contains("utterances-v1:")
+        })
+        .expect("cache of session passages");
     let mut lines: Vec<_> = std::fs::read_to_string(&cache)
         .unwrap()
         .lines()
@@ -921,6 +941,59 @@ fn semantic_embeds_tail_after_8192_and_detects_cache_vector_mutation() {
         "modified vector checksum cannot be reused"
     );
     assert_eq!(repaired.dense_reused, report.dense_docs - 1);
+}
+
+/// Passages carry the address of their lexical parent. The receipt itself
+/// stays there, next to the only text its byte ranges fit.
+#[test]
+fn dense_passages_lead_to_the_one_utterance_receipt_of_their_parent() {
+    use aicx_retrieve::{DenseIndex, FilterSet, Manifest};
+    test_home::isolated_home!();
+    let _guard = SERIAL.lock().unwrap();
+    let (fixture, _server) = contract_fixture();
+    let root = &fixture.root;
+    catalog_members(root, &[1]);
+    let source = root.join("00000000-0000-4000-8000-000000000001.jsonl");
+    let mut rows = std::fs::read_to_string(&source).unwrap();
+    for n in 0..60 {
+        rows.push_str(&format!("{}\n", json!({"timestamp":"2026-10-01T10:10:00Z","type":"event_msg",
+        "payload":{"type":"user_message","message":format!("Synthetic note {n}. {}", "Żółty łubin. ".repeat(12))}})));
+    }
+    std::fs::write(source, rows).unwrap();
+    let report = aicx::source_index::build(root, &[], false, false, true).unwrap();
+    assert!(report.dense_docs > report.lexical_docs);
+
+    let hybrid = root.join("indexed/_all/hybrid");
+    let live = aicx::vector_index::resolve_hybrid_generation_dir(&hybrid);
+    let manifest = Manifest::read_from_path(&live.join("manifest.json")).unwrap();
+    let dense = manifest.open_dense_payload(&live).unwrap();
+    let passages = dense
+        .query(&[0.6, 0.8], report.dense_docs, &FilterSet::default())
+        .unwrap();
+    assert_eq!(passages.len(), report.dense_docs);
+    let parents = aicx::vector_index::current_lexical_chunks().unwrap();
+    for passage in passages {
+        let metadata = &passage.metadata;
+        assert!(
+            metadata.get("utterance_projection").is_none(),
+            "{} copies the receipt",
+            passage.chunk_id
+        );
+        let parent = parents
+            .iter()
+            .find(|parent| metadata["parent_chunk_id"] == parent.id.as_str())
+            .unwrap_or_else(|| panic!("{} has no lexical parent", passage.chunk_id));
+        let receipt = aicx::source_index::SourceUtteranceProjection::from_extract(
+            &parent.metadata,
+            &parent.text,
+        );
+        assert_eq!(
+            receipt.expect("the parent holds the receipt").views.len(),
+            62
+        );
+        let text = metadata["semantic_passage_lines"][0].as_str().unwrap();
+        assert!(parent.text.contains(text), "{}", passage.chunk_id);
+    }
 }
 
 #[test]

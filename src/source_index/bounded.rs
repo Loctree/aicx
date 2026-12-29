@@ -13,6 +13,9 @@ use serde_json::{Map, Value};
 use super::*;
 
 const BATCH_BYTES: usize = 2 * 1024 * 1024;
+// Keep ordinary Claude queue pairs in one parse batch. Oversized windows
+// still use bounded memory and report the existing partitioned coverage.
+const CLAUDE_QUEUE_BATCH_BYTES: usize = 2 * BATCH_BYTES + DEFAULT_MAX_UNIT_BYTES;
 const RETAINED_BYTES: usize = crate::utterances::SESSION_BYTE_BUDGET as usize;
 
 pub(super) fn project(
@@ -102,6 +105,46 @@ struct Projection<'a> {
     crosses_batch_context: bool,
 }
 
+enum BatchLocators<'a> {
+    Lines {
+        rows: &'a [u64],
+        header_rows: u64,
+    },
+    Document {
+        first_message: u64,
+        complete_messages: &'a [bool],
+    },
+}
+
+impl BatchLocators<'_> {
+    fn span(&self, (first, last): (u64, u64)) -> Option<(u64, u64)> {
+        match self {
+            Self::Lines { rows, header_rows } => {
+                let original_row = |row: u64| {
+                    let index = row.checked_sub(*header_rows + 1)?;
+                    rows.get(usize::try_from(index).ok()?).copied()
+                };
+                Some((original_row(first)?, original_row(last)?))
+            }
+            Self::Document { .. } => Some((first, last)),
+        }
+    }
+
+    fn block(&self, block: Option<u64>) -> Option<Option<u64>> {
+        match self {
+            Self::Lines { .. } => Some(block),
+            Self::Document {
+                first_message,
+                complete_messages,
+            } => {
+                let block = block?;
+                let complete = complete_messages.get(usize::try_from(block).ok()?)?;
+                complete.then_some(Some(first_message.checked_add(block)?))
+            }
+        }
+    }
+}
+
 impl Projection<'_> {
     fn document<R: Read>(
         &mut self,
@@ -111,7 +154,11 @@ impl Projection<'_> {
         json.expect(b'{')?;
         let mut first_field = true;
         let mut messages = Vec::new();
+        let mut complete_messages = Vec::new();
+        let mut first_message_index = 0u64;
         let mut recovered = false;
+        let mut seen_message_array = false;
+        let mut duplicate_message_array = false;
         let read = (|| -> Result<()> {
             while let Some(key) = json.field(&mut first_field)? {
                 if key != "messages" {
@@ -119,15 +166,26 @@ impl Projection<'_> {
                     continue;
                 }
                 json.expect(b'[')?;
+                duplicate_message_array |= seen_message_array;
+                seen_message_array = true;
                 let mut first_message = true;
                 let mut bytes = 0;
                 while json.has_item(b']', &mut first_message)? {
-                    let (message, size) = self.document_message(&mut json)?;
+                    let (message, size, complete) = self.document_message(&mut json)?;
                     messages.push(message);
+                    complete_messages.push(complete);
                     bytes += size;
                     recovered = true;
                     if bytes >= BATCH_BYTES || messages.len() >= 4096 {
-                        self.document_batch(metadata, &mut messages)?;
+                        let count = messages.len() as u64;
+                        self.document_batch(
+                            metadata,
+                            &mut messages,
+                            first_message_index,
+                            &complete_messages,
+                        )?;
+                        first_message_index += count;
+                        complete_messages.clear();
                         bytes = 0;
                     }
                 }
@@ -140,18 +198,37 @@ impl Projection<'_> {
             }
             self.malformed();
         }
-        self.document_batch(metadata, &mut messages)
+        self.document_batch(
+            metadata,
+            &mut messages,
+            first_message_index,
+            &complete_messages,
+        )?;
+        if duplicate_message_array {
+            // The full decoder uses the last occurrence of a duplicate field.
+            // Neither array can use the streamed offsets as canonical locators.
+            self.malformed();
+            for frame in &mut self.frames {
+                frame.utterance_provenance = None;
+            }
+        }
+        Ok(())
     }
 
-    fn document_message<R: Read>(&mut self, json: &mut JsonValues<R>) -> Result<(Value, usize)> {
+    fn document_message<R: Read>(
+        &mut self,
+        json: &mut JsonValues<R>,
+    ) -> Result<(Value, usize, bool)> {
         json.expect(b'{')?;
         let mut first = true;
         let mut fields = Map::new();
         let mut bytes = 2;
+        let mut complete = true;
         while let Some(key) = json.field(&mut first)? {
             let cap = DEFAULT_MAX_UNIT_BYTES.saturating_sub(bytes + key.len() + 4);
             let Some(raw) = json.value(cap)? else {
                 self.skip("oversized_document_message_field");
+                complete = false;
                 continue;
             };
             bytes += key.len() + raw.len() + 4;
@@ -159,10 +236,13 @@ impl Projection<'_> {
                 Ok(value) => {
                     fields.insert(key, value);
                 }
-                Err(_) => self.malformed(),
+                Err(_) => {
+                    self.malformed();
+                    complete = false;
+                }
             }
         }
-        Ok((Value::Object(fields), bytes))
+        Ok((Value::Object(fields), bytes, complete))
     }
 
     fn lines(&mut self, file: &mut std::fs::File, len: u64) -> Result<()> {
@@ -175,11 +255,13 @@ impl Projection<'_> {
             None
         };
         let mut reader = BufReader::new(file.take(len));
-        let mut cwd = self.entry.cwd.clone();
+        let mut cwd = None;
         let mut batch = Vec::new();
+        let mut batch_rows = Vec::new();
         let mut batch_cwd = cwd.clone();
         let mut omp_header = None;
         let mut line_no = 0;
+        let mut last_enqueue = None;
         loop {
             line_no += 1;
             let record =
@@ -209,30 +291,51 @@ impl Projection<'_> {
                     continue;
                 }
             }
-            if batch.len() >= BATCH_BYTES {
+            let queue_window = last_enqueue.is_some_and(|ordinal| {
+                (line_no - ordinal) as u64 <= aicx_parser::adapters::claude::QUEUE_WINDOW_ROWS
+            });
+            let batch_limit = if queue_window {
+                CLAUDE_QUEUE_BATCH_BYTES
+            } else {
+                BATCH_BYTES
+            };
+            if batch.len() >= batch_limit {
                 self.line_batch(
                     std::mem::take(&mut batch),
+                    &batch_rows,
                     batch_cwd.take(),
                     omp_header.as_deref(),
                 )?;
+                batch_rows.clear();
                 batch_cwd = cwd.clone();
+                last_enqueue = None;
             }
             if agent == AgentKind::Claude
                 && let Ok(value) = serde_json::from_str::<Value>(line)
             {
                 // Claude segments carry cwd forward when a row omits it.
-                if let Some(path) = value.get("cwd").and_then(Value::as_str) {
+                if let Some(path) = value
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .filter(|path| !path.is_empty())
+                {
                     cwd = Some(path.to_owned());
                 }
                 // Queued user text can be duplicated by a later delivered
                 // message. The canonical adapter only pairs within a batch.
                 self.crosses_batch_context |=
                     value.get("type").and_then(Value::as_str) == Some("queue-operation");
+                if value.get("type").and_then(Value::as_str) == Some("queue-operation")
+                    && value.get("operation").and_then(Value::as_str) == Some("enqueue")
+                {
+                    last_enqueue = Some(line_no);
+                }
             }
             batch.extend_from_slice(record.line.as_bytes());
+            batch_rows.push(line_no as u64);
         }
         if !batch.is_empty() {
-            self.line_batch(batch, batch_cwd, omp_header.as_deref())?;
+            self.line_batch(batch, &batch_rows, batch_cwd, omp_header.as_deref())?;
         }
         Ok(())
     }
@@ -280,6 +383,7 @@ impl Projection<'_> {
     fn line_batch(
         &mut self,
         batch: Vec<u8>,
+        rows: &[u64],
         cwd: Option<String>,
         omp_header: Option<&str>,
     ) -> Result<()> {
@@ -299,6 +403,7 @@ impl Projection<'_> {
             }
             _ => None,
         };
+        let header_rows = u64::from(header.is_some() || omp_header.is_some());
         let batch = if let Some(header) = header {
             let mut input = serde_json::to_vec(&header)?;
             input.push(b'\n');
@@ -312,13 +417,15 @@ impl Projection<'_> {
         } else {
             batch
         };
-        self.batch(batch)
+        self.batch(batch, BatchLocators::Lines { rows, header_rows })
     }
 
     fn document_batch(
         &mut self,
         metadata: &mut Map<String, Value>,
         messages: &mut Vec<Value>,
+        first_message: u64,
+        complete_messages: &[bool],
     ) -> Result<()> {
         if messages.is_empty() {
             return Ok(());
@@ -329,10 +436,16 @@ impl Projection<'_> {
         );
         let body = serde_json::to_vec(metadata)?;
         metadata.remove("messages");
-        self.batch(body)
+        self.batch(
+            body,
+            BatchLocators::Document {
+                first_message,
+                complete_messages,
+            },
+        )
     }
 
-    fn batch(&mut self, body: Vec<u8>) -> Result<()> {
+    fn batch(&mut self, body: Vec<u8>, locators: BatchLocators<'_>) -> Result<()> {
         self.batches += 1;
         let original = &self.source.artifacts()[0];
         let mut artifacts = vec![SourceArtifact::memory(
@@ -383,7 +496,13 @@ impl Projection<'_> {
         }
         for mut frame in crate::output::timeline_entries_from_model(model) {
             if is_signal_frame(&frame) {
-                frame.message = clean_message_with_coverage(&frame.message, &mut self.details);
+                // Native wake payloads must be matched to the ledger before
+                // redaction. The retained-byte cap still applies to them.
+                if frame.utterance_provenance.as_ref().is_none_or(|proof| {
+                    proof.author_basis != crate::timeline::AuthorBasis::UnverifiedDelivery
+                }) {
+                    clean_signal_frame(&mut frame, &mut self.details);
+                }
             } else {
                 // Scope evidence can ride on a tool call. Its body cannot
                 // enter the conversation projection and need not be kept.
@@ -391,12 +510,45 @@ impl Projection<'_> {
                 frame.message.shrink_to_fit();
             }
             frame.session_kind = self.session_kind.map(str::to_owned);
-            frame.source_line_span = None;
+            // The model read synthetic batch bytes. Preserve original record
+            // coordinates, but never claim the batch hash fingerprints the file.
+            frame.source_sha256 = None;
+            frame.source_line_span = match locators {
+                BatchLocators::Lines { .. } => {
+                    frame.source_line_span.and_then(|span| locators.span(span))
+                }
+                BatchLocators::Document { .. } => None,
+            };
+            frame.utterance_provenance = frame.utterance_provenance.and_then(|mut provenance| {
+                let span = locators.span(provenance.source_span)?;
+                let block = locators.block(provenance.source_block)?;
+                provenance.rebase_native(&frame.agent, &frame.session_id, span, block);
+                provenance.native_delivery = provenance.native_delivery.and_then(|mut delivery| {
+                    let line = delivery.source_line;
+                    delivery.source_line = locators.span((line, line))?.0;
+                    Some(delivery)
+                });
+                Some(provenance)
+            });
+            // Catalog routing still supplies the legacy fallback used for
+            // browsing and privacy. It is not a recorded provider workdir.
+            if self.source.agent() == AgentKind::Claude && frame.cwd.is_none() {
+                frame.cwd.clone_from(&self.entry.cwd);
+            }
             let size = std::mem::size_of::<TimelineEntry>()
                 + frame.message.len()
                 + frame.session_id.len()
                 + frame.source_path.as_ref().map_or(0, String::len)
                 + frame.cwd.as_ref().map_or(0, String::len)
+                + frame.utterance_provenance.as_ref().map_or(0, |provenance| {
+                    std::mem::size_of_val(provenance.as_ref())
+                        + provenance.event_key.len()
+                        + provenance.provider_event_id.as_ref().map_or(0, String::len)
+                        + provenance.native_delivery.as_ref().map_or(0, |receipt| {
+                            receipt.source_row_sha256.len()
+                                + receipt.provider_event_id.as_ref().map_or(0, String::len)
+                        })
+                })
                 + frame
                     .scope_workdirs
                     .iter()
@@ -439,12 +591,22 @@ impl Projection<'_> {
         if self.accepted_batches == 0 && self.batches > 0 {
             anyhow::bail!("no readable batch in bounded conversation projection");
         }
-        if self.batches > 1 && self.crosses_batch_context {
+        let partitioned_context = self.batches > 1 && self.crosses_batch_context;
+        if partitioned_context {
             // Queue pairing, branching and related provenance can depend on
             // records outside this batch. Never certify a full canonical read.
             self.details
                 .uncertain
                 .insert("partitioned_parser_context".into(), 1);
+        }
+        if partitioned_context || !self.details.partial_records.is_empty() {
+            for provenance in self
+                .frames
+                .iter_mut()
+                .filter_map(|frame| frame.utterance_provenance.as_deref_mut())
+            {
+                provenance.scope_basis = aicx_parser::timeline::UtteranceScopeBasis::Unknown;
+            }
         }
         let base = if self.unstable {
             ConversationCoverage::Uncacheable

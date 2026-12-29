@@ -819,6 +819,33 @@ pub(crate) struct CodexSessionMetadata {
     pub cwd: Option<String>,
     pub date: Option<String>,
     pub session_kind: Option<String>,
+    pub origin: crate::timeline::MessageOrigin,
+}
+
+/// How a rollout was started. `codex exec` runs one prompt from a command
+/// line, and most of those prompts were written by a script or an agent.
+#[cfg(feature = "app")]
+fn codex_message_origin(payload: Option<&serde_json::Value>) -> crate::timeline::MessageOrigin {
+    use crate::timeline::MessageOrigin;
+    let text = |key| {
+        payload
+            .and_then(|payload| payload.get(key))
+            .and_then(serde_json::Value::as_str)
+    };
+    if codex_subagent_session_kind(payload).is_some()
+        || matches!(
+            text("thread_source"),
+            Some("subagent" | "automation" | "agent_created_thread" | "guardian_review")
+        )
+    {
+        MessageOrigin::Program
+    } else if text("source") == Some("exec") {
+        MessageOrigin::Unattended
+    } else if text("source").is_some() {
+        MessageOrigin::Person
+    } else {
+        MessageOrigin::Unstated
+    }
 }
 
 #[cfg(feature = "app")]
@@ -857,6 +884,9 @@ pub(crate) fn codex_session_metadata_from_source(path: &Path) -> Option<CodexSes
         let payload = value.get("payload");
         if metadata.session_kind.is_none() {
             metadata.session_kind = codex_subagent_session_kind(payload);
+        }
+        if metadata.origin == Default::default() {
+            metadata.origin = codex_message_origin(payload);
         }
         let id = payload
             .and_then(|payload| payload.get("id"))
@@ -3470,6 +3500,27 @@ mod tests {
             assert_eq!(metadata.cwd.as_deref(), kept.then_some(cwd), "cwd {cwd:?}");
         }
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(feature = "app")]
+    #[test]
+    fn a_codex_header_names_the_origin_of_its_prompts() {
+        use crate::timeline::MessageOrigin as Origin;
+        for (payload, origin) in [
+            (serde_json::json!({"source": "cli"}), Origin::Person),
+            (serde_json::json!({"source": "exec"}), Origin::Unattended),
+            (
+                serde_json::json!({"source": "cli", "thread_source": "automation"}),
+                Origin::Program,
+            ),
+            (
+                serde_json::json!({"source": {"subagent": "review"}}),
+                Origin::Program,
+            ),
+            (serde_json::json!({"cwd": "/fixtures"}), Origin::Unstated),
+        ] {
+            assert_eq!(codex_message_origin(Some(&payload)), origin, "{payload}");
+        }
     }
 
     #[test]

@@ -15,6 +15,7 @@ fn test_conversation_json_extract_stats_are_additive() {
         branch: None,
         message_kind: crate::timeline::MessageKind::Conversation,
         collapse_stub_kind: None,
+        utterance_provenance: None,
     }];
     let metadata = ReportMetadata {
         generated_at: Utc.with_ymd_and_hms(2026, 1, 23, 13, 0, 0).unwrap(),
@@ -81,6 +82,7 @@ fn write_conversation_markdown_emits_date_heading_for_recency() {
         branch: None,
         message_kind: crate::timeline::MessageKind::Conversation,
         collapse_stub_kind: None,
+        utterance_provenance: None,
     };
     let messages = vec![
         mk(2026, 1, 23, 9, "user", "first day"),
@@ -124,6 +126,7 @@ fn write_conversation_markdown_handles_non_ascii_session_ids() {
         branch: None,
         message_kind: crate::timeline::MessageKind::Conversation,
         collapse_stub_kind: None,
+        utterance_provenance: None,
     }];
     let metadata = ReportMetadata {
         generated_at: Utc.with_ymd_and_hms(2026, 1, 24, 13, 0, 0).unwrap(),
@@ -159,6 +162,7 @@ fn test_conversation_json_extract_stats_can_report_redaction_disabled() {
         branch: None,
         message_kind: crate::timeline::MessageKind::Conversation,
         collapse_stub_kind: None,
+        utterance_provenance: None,
     }];
     let metadata = ReportMetadata {
         generated_at: Utc.with_ymd_and_hms(2026, 1, 23, 13, 0, 0).unwrap(),

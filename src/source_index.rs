@@ -25,8 +25,15 @@ use aicx_parser::engine::scope_evidence::{
 };
 
 use crate::catalog::CatalogEntry;
+use crate::importers::codescribe_bus::{
+    BusDeliveryLookup, mark_unlinked_delivery, replay_bus_reader,
+};
 use crate::progress::{Heartbeat, NoopReporter, Phase, Reporter};
-use crate::timeline::{FrameKind, TimelineEntry};
+use crate::timeline::{FrameKind, TimelineEntry, UtteranceProvenance};
+use crate::utterance_classifier::{
+    ClassificationBasis, ClassifiedSpan, UtteranceClass, classify_spans,
+};
+use crate::utterance_register::{RegisterCoverage, RegisterDraft, UtteranceDocument};
 
 mod bounded;
 mod semantic;
@@ -73,7 +80,14 @@ const MAX_JSONL_RECORD_BYTES: usize = 2 * 1024 * 1024;
 ///
 /// v8: secret redaction entered the signal boundary. Extracts written by an
 /// earlier version may hold credentials verbatim, so none of them is reusable.
-pub(crate) const SIGNAL_FILTER_VERSION: &str = "signal-v9-secret-redaction";
+pub(crate) const SIGNAL_FILTER_VERSION: &str = "signal-v11-native-queue-receipts";
+const LEGACY_REDACTED_FILTER_VERSION: &str = "signal-v9-secret-redaction";
+const LEGACY_NATIVE_FILTER_VERSION: &str = "signal-v10-native-chat-parity";
+
+pub(crate) const UTTERANCE_PROJECTION_VERSION: &str = "aicx.source_utterances.v3";
+/// Written before message origins were read. Its quotes stay valid.
+const PRIOR_UTTERANCE_PROJECTION_VERSION: &str = "aicx.source_utterances.v2";
+pub(crate) const UTTERANCE_PROJECTION_METADATA: &str = "utterance_projection";
 
 const PARSE_STATE_SCHEMA: &str = "aicx.source_parse_state.v1";
 const PARSE_STATE_RELPATH: &str = "indexed/_all/source_parse_state.v1.json";
@@ -237,6 +251,17 @@ pub struct SourceIndexReport {
     /// Durable embeddings used without a provider call, including after corpus changes.
     pub dense_reused: usize,
     pub dense_embedded: usize,
+    /// Statements of the human operator that decision questions can quote.
+    #[serde(default)]
+    pub utterances: usize,
+    /// Vectors a first semantic build computes for them. Known without an
+    /// embedder; equal texts share one vector.
+    #[serde(default)]
+    pub utterance_vectors_needed: usize,
+    #[serde(default)]
+    pub utterance_vectors_reused: usize,
+    #[serde(default)]
+    pub utterance_vectors_embedded: usize,
     /// `optional_not_built` | `exact_mmap_v1` | …
     #[serde(default)]
     pub dense_kind: String,
@@ -946,6 +971,10 @@ struct SessionParseRecord {
     /// cannot reconstruct branches, hidden scopes, or removed tool-call paths.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scope: Option<crate::extraction::conversation::ScopeReport>,
+    /// Missing on legacy extracts. Reuse those for browsing, and backfill
+    /// source-backed receipts on the next live parse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    utterance_projection: Option<Box<SourceUtteranceProjection>>,
     /// `.aicxignore` withheld every frame the session recorded: there is no
     /// extract and no chunk, and this record is the session's only trace in
     /// the index lane. Without it the session vanished from CURRENT and from
@@ -1329,6 +1358,7 @@ pub fn build_with_mode(
     let user_home = crate::os_user_home().unwrap_or_else(|| aicx_home.to_path_buf());
     let visibility = crate::visibility::VisibilityPolicy::load_at(aicx_home, &user_home)?;
     let repo_path_ignore_fingerprint = visibility.repo_matcher().fingerprint();
+    let store_ignore_fingerprint = visibility.store_matcher().fingerprint();
     let mut source_allow = crate::source_path::SourceAllowlist::for_operator(&user_home, aicx_home);
     // Digest includes LIVE size+mtime so appends without catalog rebuild still
     // move the generation fingerprint (source-change incremental).
@@ -1450,12 +1480,26 @@ pub fn build_with_mode(
     {
         cleanup.require_searchable()?;
     }
+    let mut utterance_counts = (0, 0);
     let current_matches = !cleanup.damaged_current
         && !full_rescan
         && project_filters.is_empty()
         && !repairing
         && !links_changed
         && crate::vector_index::source_lexical_generation_matches(&source_fingerprint)?
+        && crate::vector_index::pin_current(&index_root)
+            .ok()
+            .is_some_and(|generation| {
+                // Store rules decide which sessions the register may quote. They
+                // are not part of the corpus digest, so compare them here.
+                crate::utterance_register::UtteranceRegister::load(&generation)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|register| {
+                        utterance_counts = register.counts();
+                        register.matches_policy(&visibility)
+                    })
+            })
         && layout.ledger_is_current(&prior_state)
         && prior_state
             .sessions
@@ -1513,6 +1557,10 @@ pub fn build_with_mode(
             dense_docs,
             dense_reused: dense_docs,
             dense_embedded: 0,
+            utterances: utterance_counts.0,
+            utterance_vectors_needed: utterance_counts.1,
+            utterance_vectors_reused: 0,
+            utterance_vectors_embedded: 0,
             dense_kind,
             semantic_requested: semantic,
             unchanged: true,
@@ -1589,6 +1637,8 @@ pub fn build_with_mode(
         repo_path_ignore_fingerprint: repo_path_ignore_fingerprint.clone(),
         sessions: BTreeMap::new(),
     };
+    let delivery_sources = bus_delivery_sources(&selected, &source_allow, &visibility);
+    let delivery_revision = delivery_sources.revision();
 
     let parse_phase = Phase::start(reporter.clone(), "index_parse", Some(selected.len() as u64));
     let parse_hb = Heartbeat::spawn_with_backoff(
@@ -1622,6 +1672,7 @@ pub fn build_with_mode(
             "parsed=0 reused={sources_reused} skipped=0 (reused matching lexical generation)"
         ));
     } else {
+        let delivery_lookup = delivery_sources.read(&source_allow);
         for (entry, observed) in selected.iter().zip(&mut source_snapshot) {
             parse_phase
                 .tick((sources_parsed + sources_reused + sources_skipped + deferred.len()) as u64);
@@ -1641,10 +1692,22 @@ pub fn build_with_mode(
             } else {
                 &carry_ledger
             };
-            let ledger_has_current_contract = ledger
-                .sessions
-                .get(&session_key)
-                .is_some_and(maintenance_record_reusable);
+            let ledger_has_current_contract =
+                ledger.sessions.get(&session_key).is_some_and(|record| {
+                    maintenance_record_reusable(record)
+                        && (!observed.0
+                            || record.withheld
+                            || record
+                                .utterance_projection
+                                .as_ref()
+                                .is_some_and(|projection| {
+                                    projection.version == UTTERANCE_PROJECTION_VERSION
+                                        && projection
+                                            .delivery_revision
+                                            .as_deref()
+                                            .is_none_or(|revision| revision == delivery_revision)
+                                }))
+                });
             // A withheld session reuses its marker and publishes nothing.
             let reused = ledger_has_current_contract
                 .then(|| {
@@ -1679,6 +1742,12 @@ pub fn build_with_mode(
                 }
                 let mut record = record.clone();
                 normalize_legacy_coverage(&mut record, chunk.as_mut());
+                if !observed.0 {
+                    record.utterance_projection = None;
+                    if let Some(chunk) = &mut chunk {
+                        chunk.metadata[UTTERANCE_PROJECTION_METADATA] = serde_json::Value::Null;
+                    }
+                }
                 raw_frames += record.raw_frames;
                 signal_frames += record.signal_frames;
                 filtered_frames += record.filtered_frames;
@@ -1737,7 +1806,7 @@ pub fn build_with_mode(
                 deferred.insert(session_key);
                 continue;
             }
-            let (parsed_source, mut coverage) =
+            let (mut parsed_source, mut coverage) =
                 match parse_catalog_source_checked(entry, &source_path, &source_allow) {
                     Ok(parsed) => parsed,
                     Err(error) => {
@@ -1759,6 +1828,9 @@ pub fn build_with_mode(
                         continue;
                     }
                 };
+            for frame in &mut parsed_source.frames {
+                delivery_lookup.link_frame(frame);
+            }
             notify_after_source_read(&source_path);
             let unstable_scope = layout
                 .fingerprint(entry.cwd.as_deref(), &parsed_source.recorded_workdirs)
@@ -1834,7 +1906,7 @@ pub fn build_with_mode(
                 };
             }
             sources_parsed += 1;
-            let indexed = index_parsed_session(
+            let mut indexed = index_parsed_session(
                 aicx_home,
                 entry,
                 (&source_path, observed.1.clone()),
@@ -1843,6 +1915,25 @@ pub fn build_with_mode(
                 dry_run,
                 &mut layout,
             )?;
+            if let Some(projection) = indexed
+                .record
+                .as_mut()
+                .and_then(|record| record.utterance_projection.as_mut())
+                && entry.agent != crate::importers::codescribe::CODESCRIBE_AGENT
+                && projection.views.iter().any(|view| {
+                    matches!(
+                        view.provenance.author_basis,
+                        crate::timeline::AuthorBasis::LedgerDelivery
+                            | crate::timeline::AuthorBasis::UnverifiedDelivery
+                    )
+                })
+            {
+                projection.delivery_revision = Some(delivery_revision.clone());
+                if let Some(chunk) = &mut indexed.chunk {
+                    chunk.metadata[UTTERANCE_PROJECTION_METADATA] =
+                        serde_json::to_value(projection)?;
+                }
+            }
             coverage_receipt.previews.insert(
                 preview_signature(entry, observed, &repo_path_ignore_fingerprint),
                 indexed.has_preview,
@@ -1983,19 +2074,31 @@ pub fn build_with_mode(
         let live_visibility = crate::visibility::VisibilityPolicy::load_at(aicx_home, &user_home)?;
         anyhow::ensure!(
             live_visibility.repo_matcher().fingerprint() == repo_path_ignore_fingerprint
+                && live_visibility.store_matcher().fingerprint() == store_ignore_fingerprint
                 && sync_rules()? == initial_rules,
             "privacy policy changed before generation admission; CURRENT retained; retry index"
+        );
+        anyhow::ensure!(
+            delivery_sources.is_current(&source_allow),
+            "bus delivery sources changed before generation admission; CURRENT retained; retry index"
         );
         Ok(())
     };
     if !dry_run {
         check_contract()?;
     }
+    let register = RegisterDraft::collect(utterance_documents(
+        (&selected, &source_snapshot),
+        &chunks,
+        &next_state,
+        (&source_allow, &visibility),
+    ));
     let semantic_payload = if semantic && !dry_run {
         Some(embed_chunks_for_semantic(
             aicx_home,
             &source_fingerprint,
             &chunks,
+            &register.vector_inputs,
             reporter.clone(),
             #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
             prepared_engine,
@@ -2029,7 +2132,7 @@ pub fn build_with_mode(
             format!("deferred:{}", source_fingerprint)
         };
         let validate_admission =
-            |(_, generation): (&aicx_retrieve::Manifest, &Path)| -> Result<()> {
+            |(manifest, generation): (&aicx_retrieve::Manifest, &Path)| -> Result<()> {
                 // Also exposes this final boundary to progress consumers.
                 let phase = Phase::start(reporter.clone(), "index_admission", None);
                 let checked = (|| -> Result<()> {
@@ -2132,6 +2235,24 @@ pub fn build_with_mode(
                         &generation.join(COVERAGE_RECEIPT),
                         &serde_json::to_vec(&receipt)?,
                     )?;
+                    let coverage = utterance_coverage(
+                        (&selected, &source_snapshot),
+                        &chunks,
+                        &next_state,
+                        (&receipt, &pending, pending_count_known),
+                    );
+                    let previous = crate::vector_index::pin_current(&index_root).ok();
+                    register.publish(
+                        manifest,
+                        generation,
+                        previous.as_deref(),
+                        &visibility,
+                        coverage,
+                        semantic_payload
+                            .as_ref()
+                            .map(|payload| payload.utterance_vectors(&register.vector_inputs))
+                            .transpose()?,
+                    )?;
                     if cleanup.damaged_current || repairing || full_rescan {
                         crate::vector_index::generations::usable_generation(generation)
                             .context("replacement failed search validation, CURRENT retained")?;
@@ -2184,7 +2305,7 @@ pub fn build_with_mode(
         // rows from this verified read. Only actual deferrals do.
         if deferred.is_empty()
             && let Some(payload) = semantic_payload.as_ref()
-            && let Err(error) = payload.compact(&chunks)
+            && let Err(error) = payload.compact(&chunks, &register.vector_inputs)
         {
             crate::diagnostics::log_describe(&format!(
                 "source_index_checkpoint_compaction_failed error={error:#}"
@@ -2239,6 +2360,12 @@ pub fn build_with_mode(
         if dry_run { " (dry run)" } else { "" }
     ));
 
+    let (dense_reused, dense_embedded) = semantic_payload
+        .as_ref()
+        .map_or((0, 0), |payload| payload.passage_counts());
+    let (utterance_vectors_reused, utterance_vectors_embedded) = semantic_payload
+        .as_ref()
+        .map_or((0, 0), |payload| payload.utterance_counts());
     Ok(SourceIndexReport {
         waiting: None,
         notice,
@@ -2259,8 +2386,12 @@ pub fn build_with_mode(
         distill_docs,
         lexical_docs: chunks.len(),
         dense_docs,
-        dense_reused: semantic_payload.as_ref().map_or(0, |p| p.reused),
-        dense_embedded: semantic_payload.as_ref().map_or(0, |p| p.embedded),
+        dense_reused,
+        dense_embedded,
+        utterances: register.len(),
+        utterance_vectors_needed: register.vector_inputs.len(),
+        utterance_vectors_reused,
+        utterance_vectors_embedded,
         dense_kind,
         semantic_requested: semantic,
         unchanged: false,
@@ -2268,6 +2399,97 @@ pub fn build_with_mode(
         manifest_path,
         skipped_by_agent,
     })
+}
+
+type SourceObservation = (bool, crate::session_catalog::SourceFingerprint);
+
+/// The sessions whose utterances may be quoted. A session that grew after it
+/// was read stays in: what was read is still what was said.
+fn utterance_documents<'a>(
+    (selected, observations): (&'a [CatalogEntry], &'a [SourceObservation]),
+    chunks: &'a [aicx_retrieve::ChunkRef],
+    state: &'a SourceParseState,
+    (allow, visibility): (
+        &'a crate::source_path::SourceAllowlist,
+        &'a crate::visibility::VisibilityPolicy,
+    ),
+) -> impl Iterator<Item = UtteranceDocument<'a>> {
+    let by_id: HashMap<_, _> = chunks
+        .iter()
+        .map(|chunk| (chunk.id.as_str(), chunk))
+        .collect();
+    selected
+        .iter()
+        .zip(observations)
+        .filter_map(move |(catalog, (_, fingerprint))| {
+            let key = session_state_key(&catalog.agent, &catalog.session_id);
+            let chunk = *by_id.get(key.as_str())?;
+            let record = state.sessions.get(&key)?;
+            // A source on an unplugged volume can still be quoted from its
+            // extract. The answer then says that the file is out of reach.
+            let resolved_source = allow
+                .resolve_file(&catalog.source_path)
+                .unwrap_or_else(|_| PathBuf::from(&catalog.source_path));
+            let hidden = visibility
+                .is_session_hidden(catalog.cwd.as_deref(), Some(&catalog.source_path))
+                || visibility.is_source_path_hidden(&resolved_source)
+                || visibility.is_store_path_hidden(Path::new(&chunk.source_path))
+                || record
+                    .scope_paths
+                    .iter()
+                    .any(|path| visibility.is_cwd_hidden(Some(path)));
+            (!hidden).then_some(UtteranceDocument {
+                chunk,
+                catalog,
+                resolved_source,
+                fingerprint,
+                scope_paths: &record.scope_paths,
+            })
+        })
+}
+
+/// Count what an answer has to admit it did not see.
+fn utterance_coverage(
+    (selected, observations): (&[CatalogEntry], &[SourceObservation]),
+    chunks: &[aicx_retrieve::ChunkRef],
+    state: &SourceParseState,
+    (receipt, pending, pending_known): (&SourceCoverageReceipt, &BTreeSet<String>, bool),
+) -> RegisterCoverage {
+    let indexed: HashSet<_> = chunks.iter().map(|chunk| chunk.id.as_str()).collect();
+    let mut coverage = RegisterCoverage {
+        unread_count_known: pending_known,
+        ..RegisterCoverage::default()
+    };
+    let mut unlisted = pending.clone();
+    for (catalog, (live, _)) in selected.iter().zip(observations) {
+        let key = session_state_key(&catalog.agent, &catalog.session_id);
+        let record = state.sessions.get(&key);
+        if record.is_some_and(|record| {
+            record.withheld
+                || record
+                    .scope
+                    .as_ref()
+                    .is_some_and(|scope| scope.hidden_scopes > 0)
+        }) {
+            let project = catalog.project.as_deref().unwrap_or("_unknown");
+            *coverage
+                .hidden_sessions
+                .entry(project.to_ascii_lowercase())
+                .or_default() += 1;
+        }
+        let withheld = record.is_some_and(|record| record.withheld);
+        let partial = receipt
+            .details
+            .get(&key)
+            .is_some_and(|details| *details != CoverageDetails::default());
+        let absent = !indexed.contains(key.as_str()) && !receipt.empty.contains(&key) && !withheld;
+        if unlisted.remove(&key) || !live || partial || absent || receipt.omitted.contains_key(&key)
+        {
+            coverage.unread(catalog.project.as_deref());
+        }
+    }
+    coverage.unread_sessions_unscoped += unlisted.len();
+    coverage
 }
 
 /// What indexing one freshly parsed session produced.
@@ -2316,12 +2538,18 @@ fn index_parsed_session(
     // counted into the report here, or this chunk's scope silently forgets
     // the session's own baseline.
     let SignalSession {
-        frames,
-        scope,
+        mut frames,
+        mut scope,
         unattributed: session_unattributed,
         recency,
         details,
     } = signal_session(frames, ignore);
+    if ignore.ignores_cwd(Some(entry.source_path.as_str()))
+        || ignore.ignores_cwd(Some(&source_path.to_string_lossy()))
+    {
+        frames.clear();
+        scope.hidden_scopes = scope.hidden_scopes.max(1);
+    }
     coverage = coverage.with_details(details);
     let mut indexed = IndexedSession {
         has_preview: crate::dashboard::has_readable_turn(&frames),
@@ -2362,6 +2590,7 @@ fn index_parsed_session(
     } else {
         let rendered = render_extract(entry, &frames);
         coverage = extract_coverage(coverage, rendered.omitted_frames);
+        let utterance_projection = rendered.utterance_projection;
         let extract = rendered.body;
         if extract.trim().is_empty() {
             indexed.empty_details = coverage.details();
@@ -2406,6 +2635,7 @@ fn index_parsed_session(
             "conversation_coverage": coverage.base(),
             "source_coverage": coverage.details(),
         });
+        metadata[UTTERANCE_PROJECTION_METADATA] = serde_json::to_value(&utterance_projection)?;
         if let Some(distill) = &distill {
             // card.v3: distill block + flat filter scalars. Reused
             // cached extracts skip this branch, so their documents stay v2
@@ -2431,13 +2661,15 @@ fn index_parsed_session(
             .unwrap_or_else(|_| extract_path.clone());
         Some((
             rel.to_string_lossy().replace('\\', "/"),
-            sha256_hex(extract.as_bytes()),
+            utterance_projection.extract_sha256.clone(),
             date,
+            Some(Box::new(utterance_projection)),
         ))
     };
     // The verified read owns this signature even if the extract write raced an append.
     let withheld = published.is_none();
-    let (extract_relpath, extract_sha256, date) = published.unwrap_or_default();
+    let (extract_relpath, extract_sha256, date, utterance_projection) =
+        published.unwrap_or_default();
     indexed.record = Some(SessionParseRecord {
         source_path: entry.source_path.clone(),
         source_len: fingerprint.len,
@@ -2459,6 +2691,7 @@ fn index_parsed_session(
         scope_paths: recorded_workdirs,
         coverage: Some(coverage.recorded()),
         scope: Some(scope),
+        utterance_projection,
         withheld,
         recency,
     });
@@ -2529,6 +2762,10 @@ impl PartialEq for SearchCoverageGeneration {
 impl Eq for SearchCoverageGeneration {}
 
 impl SearchCoverageGeneration {
+    pub(crate) fn directory(&self) -> &Path {
+        &self.directory
+    }
+
     pub(crate) fn new(directory: &Path, manifest: &aicx_retrieve::Manifest) -> Option<Self> {
         // The pre-CURRENT layout stores its artifacts in a mutable root.
         // Only versioned publication directories bind coverage to retrieval.
@@ -3287,6 +3524,31 @@ fn parse_catalog_source_with_budget(
     allow: &crate::source_path::SourceAllowlist,
     full_parse_budget: u64,
 ) -> Result<(ParsedCatalogSource, ConversationCoverage)> {
+    let (mut parsed, coverage) = parse_source_frames(entry, path, allow, full_parse_budget)?;
+    // A rollout says once, in its header, how the whole session was started.
+    // Stamped here, both the full and the bounded reader carry it.
+    if entry.agent == "codex"
+        && let Some(header) =
+            crate::sessions::codex_session_metadata_from_source(&allow.resolve_file(path)?)
+    {
+        for frame in &mut parsed.frames {
+            if let Some(provenance) = &mut frame.utterance_provenance
+                && provenance.author == crate::timeline::UtteranceAuthor::HumanOperator
+                && provenance.author_basis == crate::timeline::AuthorBasis::ProviderFrame
+            {
+                provenance.origin = header.origin;
+            }
+        }
+    }
+    Ok((parsed, coverage))
+}
+
+fn parse_source_frames(
+    entry: &CatalogEntry,
+    path: &Path,
+    allow: &crate::source_path::SourceAllowlist,
+    full_parse_budget: u64,
+) -> Result<(ParsedCatalogSource, ConversationCoverage)> {
     // Canonicalize + prove containment under approved source roots before any open.
     let path = allow
         .resolve_file(path)
@@ -3364,6 +3626,7 @@ fn parse_catalog_source_with_budget(
                     source_path: Some(entry.source_path.clone()),
                     source_sha256: None,
                     source_line_span: None,
+                    utterance_provenance: None,
                 }],
             },
             coverage.with_details(details),
@@ -3646,18 +3909,30 @@ pub(crate) fn read_conversation_with_budget(
     let source_path = source_allow
         .resolve_file(entry.source_path.as_str())
         .context(SourceOpenFailure)?;
-    let (parsed_source, coverage) =
+    let (mut parsed_source, coverage) =
         parse_catalog_source_with_budget(entry, &source_path, &source_allow, full_parse_budget)?;
     let scope_windows_closed = parsed_source.scope_windows_closed;
     let recorded_workdirs = parsed_source.recorded_workdirs.clone();
     let visibility = crate::visibility::VisibilityPolicy::load_at(aicx_home, &user_home)?;
+    if parsed_source.frames.iter().any(|frame| {
+        frame.utterance_provenance.as_ref().is_some_and(|proof| {
+            proof.author_basis == crate::timeline::AuthorBasis::UnverifiedDelivery
+        })
+    }) {
+        let lookup = load_bus_delivery_lookup(&visibility);
+        for frame in &mut parsed_source.frames {
+            lookup.link_frame(frame);
+        }
+    }
     let SignalSession {
         mut frames,
         mut scope,
         details,
         ..
     } = signal_session(parsed_source.frames, visibility.repo_matcher());
-    if visibility.is_cwd_hidden(Some(entry.source_path.as_str())) {
+    if visibility.is_cwd_hidden(Some(entry.source_path.as_str()))
+        || visibility.is_source_path_hidden(&source_path)
+    {
         frames.clear();
         scope.hidden_scopes = scope.hidden_scopes.max(1);
     }
@@ -3731,7 +4006,7 @@ fn signal_session(
         false
     });
     for frame in &mut frames {
-        frame.message = clean_message_with_coverage(&frame.message, &mut details);
+        clean_signal_frame(frame, &mut details);
     }
     frames.retain(|frame| !frame.message.trim().is_empty());
     SignalSession {
@@ -3949,6 +4224,7 @@ fn parse_large_codex_signal_checked(
         source_path: Some(entry.source_path.clone()),
         source_sha256: None,
         source_line_span: Some((line_no, line_no)),
+        utterance_provenance: None,
     };
     let call_frame = |call: Option<(chrono::DateTime<chrono::Utc>, u64)>, cwd: Option<String>| {
         call.map(|(timestamp, line)| {
@@ -4096,71 +4372,94 @@ fn parse_large_codex_signal_checked(
             }
             _ => continue,
         };
-        let frame_kind = if role == "user" {
-            FrameKind::UserMsg
+        use aicx_parser::adapters::codex::{classify_rollout_chat, rollout_message_id};
+        use aicx_parser::engine::{FrameClass, RawUnitRef, TransportRole};
+        let transport_role = if role == "user" {
+            TransportRole::User
         } else {
-            FrameKind::AgentReply
+            TransportRole::Assistant
         };
-        let message = if fallback {
-            payload
-                .get("message")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_owned()
-        } else {
-            payload
-                .get("content")
-                .and_then(serde_json::Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|item| {
-                    let kind = item.get("type")?.as_str()?;
-                    if !matches!(kind, "input_text" | "output_text" | "text") {
-                        return None;
-                    }
-                    item.get("text")?.as_str()
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
+        let evidence = RawUnitRef {
+            evidence_event_id: String::new(),
+            coverage_ordinal: line_no,
+            physical_ordinal: line_no,
+            locator: String::new(),
+            unit_kind: String::new(),
+            artifact: String::new(),
+            content_hash: String::new(),
+            original_bytes: record.line.len() as u64,
         };
-        if message.trim().is_empty() {
-            continue;
-        }
-        let message = clean_message_with_coverage(&message, &mut truncated);
-        let size = std::mem::size_of::<TimelineEntry>()
-            + message.len()
-            + entry.source_path.len()
-            + entry.session_id.len()
-            + baseline_cwd.as_ref().map_or(0, String::len);
-        if retained_bytes.saturating_add(size) > crate::utterances::SESSION_BYTE_BUDGET as usize {
-            retained_omissions += 1;
-            continue;
-        }
-        retained_bytes += size;
         let recorded_time = record_timestamp(&value);
-        let timestamp = recorded_time.unwrap_or_else(|| {
-            stable = false;
-            missing_timestamp = true;
-            chrono::DateTime::UNIX_EPOCH
-        });
-        let mut message_frame = frame(
-            role,
-            frame_kind,
-            message,
-            timestamp,
-            line_no,
-            baseline_cwd.clone(),
-        );
-        message_frame.timestamp_source = Some(
-            match (fallback, recorded_time.is_some()) {
-                (true, true) => "stream_fallback_record",
-                (true, false) => "stream_fallback_unknown",
-                (false, true) => "record",
-                (false, false) => "unknown",
+        let provider_event_id = (!fallback).then(|| rollout_message_id(payload)).flatten();
+        let mut source_part = 0u32;
+        for classified in classify_rollout_chat(payload, transport_role, fallback, evidence) {
+            let part = source_part;
+            source_part += match &classified.class {
+                FrameClass::ShellAction { result, .. } if !result.text.is_empty() => 2,
+                _ if classified.content.is_empty() => 0,
+                _ => 1,
+            };
+            let (role, frame_kind) = match &classified.class {
+                FrameClass::Human { .. } | FrameClass::EchoSeal { .. } => {
+                    ("user", FrameKind::UserMsg)
+                }
+                FrameClass::AssistantFinal => ("assistant", FrameKind::AgentReply),
+                _ => continue,
+            };
+            if classified.content.trim().is_empty() {
+                continue;
             }
-            .to_owned(),
-        );
-        window_frames.push(message_frame);
+            // Keep the original in memory only for the existing capped record
+            // budget. The shared signal projection performs the redaction.
+            let size = std::mem::size_of::<TimelineEntry>()
+                + std::mem::size_of::<crate::timeline::UtteranceProvenance>()
+                + classified.content.len()
+                + entry.source_path.len()
+                + entry.session_id.len()
+                + baseline_cwd.as_ref().map_or(0, String::len)
+                + 180; // Event key and provider event ID allocations.
+            if retained_bytes.saturating_add(size) > crate::utterances::SESSION_BYTE_BUDGET as usize
+            {
+                retained_omissions += 1;
+                continue;
+            }
+            retained_bytes += size;
+            let timestamp = recorded_time.unwrap_or_else(|| {
+                stable = false;
+                missing_timestamp = true;
+                chrono::DateTime::UNIX_EPOCH
+            });
+            let mut message_frame = frame(
+                role,
+                frame_kind,
+                classified.content,
+                timestamp,
+                line_no,
+                baseline_cwd.clone(),
+            );
+            message_frame.frame_class = Some(classified.class);
+            message_frame.session_id = entry
+                .logical_session_id
+                .clone()
+                .unwrap_or_else(|| crate::parser_dispatch::safe_source_id(&entry.session_id));
+            message_frame.attach_native_provenance(
+                recorded_time,
+                None,
+                part,
+                provider_event_id.clone(),
+            );
+            mark_unlinked_delivery(&mut message_frame);
+            message_frame.timestamp_source = Some(
+                match (fallback, recorded_time.is_some()) {
+                    (true, true) => "stream_fallback_record",
+                    (true, false) => "stream_fallback_unknown",
+                    (false, true) => "record",
+                    (false, false) => "unknown",
+                }
+                .to_owned(),
+            );
+            window_frames.push(message_frame);
+        }
     }
     // The final flush drains the window that a `turn_context` never closed.
     // A later tool call in that window re-scopes the messages already in it.
@@ -4328,6 +4627,16 @@ fn flush_scope_window(
             }
             WindowScope::Baseline => {}
         }
+        for frame in window_frames.iter_mut() {
+            if let Some(provenance) = &mut frame.utterance_provenance {
+                provenance.scope_basis =
+                    if frame.scope_conflict || frame.scope_unattributed || frame.cwd.is_none() {
+                        crate::timeline::UtteranceScopeBasis::Unknown
+                    } else {
+                        crate::timeline::UtteranceScopeBasis::ProviderWorkdir
+                    };
+            }
+        }
         frames.append(window_frames);
     }
     window_workdirs.clear();
@@ -4382,6 +4691,154 @@ fn parse_codescribe_bus_source(
         },
         coverage,
     ))
+}
+
+struct BusDeliverySources<'a> {
+    ledgers: BTreeMap<
+        &'a str,
+        (
+            Option<crate::session_catalog::SourceFingerprint>,
+            Vec<&'a str>,
+        ),
+    >,
+}
+
+fn bus_delivery_sources<'a>(
+    entries: &'a [CatalogEntry],
+    allow: &crate::source_path::SourceAllowlist,
+    visibility: &crate::visibility::VisibilityPolicy,
+) -> BusDeliverySources<'a> {
+    let mut ledgers = BTreeMap::new();
+    for entry in entries {
+        if entry.agent != crate::importers::codescribe::CODESCRIBE_AGENT
+            || !entry.session_id.starts_with("bus-")
+            || visibility.is_session_hidden(entry.cwd.as_deref(), Some(&entry.source_path))
+        {
+            continue;
+        }
+        let Ok(path) = allow.resolve_file(&entry.source_path) else {
+            continue;
+        };
+        if visibility.is_source_path_hidden(&path) {
+            continue;
+        }
+        let (_, recipients) = ledgers
+            .entry(entry.source_path.as_str())
+            .or_insert_with(|| {
+                (
+                    crate::catalog::live_source_bundle_fingerprint(&path),
+                    Vec::new(),
+                )
+            });
+        recipients.push(entry.session_id.as_str());
+    }
+    BusDeliverySources { ledgers }
+}
+
+impl BusDeliverySources<'_> {
+    fn revision(&self) -> String {
+        let identities: Vec<_> = self
+            .ledgers
+            .iter()
+            .map(|(path, (fingerprint, recipients))| {
+                (
+                    *path,
+                    fingerprint.as_ref().map(|fp| {
+                        (
+                            fp.len,
+                            fp.modified_unix_nanos,
+                            &fp.physical_identity,
+                            &fp.bundle_fingerprint,
+                        )
+                    }),
+                    recipients,
+                )
+            })
+            .collect();
+        sha256_hex(&serde_json::to_vec(&identities).expect("bus source snapshot serializes"))
+    }
+
+    /// A live bus gains messages during a long build. Receipts come from the
+    /// first `len` bytes only, so growth leaves them valid, and the next build
+    /// sees a new revision. A removed, replaced, shortened or rewritten ledger
+    /// does not count as current.
+    fn is_current(&self, allow: &crate::source_path::SourceAllowlist) -> bool {
+        self.ledgers.iter().all(|(path, (expected, _))| {
+            let live = allow
+                .resolve_file(path)
+                .ok()
+                .and_then(|path| crate::catalog::live_source_bundle_fingerprint(&path));
+            match (expected, &live) {
+                (Some(expected), Some(live)) => expected == live || expected.grew_into(live),
+                (expected, live) => expected.is_none() && live.is_none(),
+            }
+        })
+    }
+
+    fn read(&self, allow: &crate::source_path::SourceAllowlist) -> BusDeliveryLookup {
+        use std::io::Read;
+        const MAX_LINK_LEDGER_BYTES: u64 = 64 * 1024 * 1024;
+        let mut lookup = BusDeliveryLookup::default();
+        let mut read_bytes = 0u64;
+        let mut ledgers: Vec<_> = self.ledgers.iter().collect();
+        ledgers.sort_by_key(|(_, (fingerprint, _))| {
+            std::cmp::Reverse(fingerprint.as_ref().map(|fp| fp.modified_unix_nanos))
+        });
+        for (path, (expected, recipients)) in ledgers {
+            let Some(expected) = expected.as_ref() else {
+                lookup.require_explicit_delivery_id();
+                continue;
+            };
+            if read_bytes.saturating_add(expected.len) > MAX_LINK_LEDGER_BYTES {
+                lookup.require_explicit_delivery_id();
+                continue;
+            }
+            let Ok(path) = allow.resolve_file(path) else {
+                lookup.require_explicit_delivery_id();
+                continue;
+            };
+            if !crate::catalog::live_source_bundle_fingerprint(&path)
+                .is_some_and(|live| *expected == live || expected.grew_into(&live))
+            {
+                lookup.require_explicit_delivery_id();
+                continue;
+            }
+            let Ok(file) = allow.open_file(&path) else {
+                lookup.require_explicit_delivery_id();
+                continue;
+            };
+            read_bytes += expected.len;
+            let Ok(replay) = replay_bus_reader(file.take(expected.len)) else {
+                lookup.require_explicit_delivery_id();
+                continue;
+            };
+            if !crate::catalog::live_source_bundle_fingerprint(&path)
+                .is_some_and(|live| *expected == live || expected.grew_into(&live))
+            {
+                lookup.require_explicit_delivery_id();
+                continue;
+            }
+            if replay.skipped_records() != 0 {
+                lookup.require_explicit_delivery_id();
+            }
+            for recipient in recipients {
+                lookup.add_session(&path, &replay, recipient);
+            }
+        }
+        lookup
+    }
+}
+
+pub(crate) fn load_bus_delivery_lookup(
+    visibility: &crate::visibility::VisibilityPolicy,
+) -> BusDeliveryLookup {
+    let home = visibility.aicx_home();
+    let user_home = crate::os_user_home().unwrap_or_else(|| home.to_path_buf());
+    let allow = crate::source_path::SourceAllowlist::for_operator(&user_home, home);
+    crate::catalog::read_entries_at(home).map_or_else(
+        |_| BusDeliveryLookup::default(),
+        |entries| bus_delivery_sources(&entries, &allow, visibility).read(&allow),
+    )
 }
 
 /// One dictated Codescribe take, parsed by the existing transcript importer
@@ -4548,8 +5005,22 @@ fn clean_message(message: &str) -> String {
 }
 
 fn clean_message_with_coverage(message: &str, coverage: &mut CoverageDetails) -> String {
+    clean_signal_text(message, coverage).0
+}
+
+fn clean_signal_frame(frame: &mut TimelineEntry, coverage: &mut CoverageDetails) {
+    let (message, classification_safe) = clean_signal_text(&frame.message, coverage);
+    if let Some(provenance) = &mut frame.utterance_provenance {
+        provenance.classification_safe &= classification_safe;
+    }
+    frame.message = message;
+}
+
+fn clean_signal_text(message: &str, coverage: &mut CoverageDetails) -> (String, bool) {
     let stripped = strip_known_harness_blocks(message);
+    let mut classification_safe = stripped == message;
     let message = crate::redact::redact_secrets(&stripped);
+    classification_safe &= message.lines().count() == stripped.lines().count();
     let mut cleaned = String::new();
     let mut chars = 0;
     for line in message.lines() {
@@ -4559,6 +5030,7 @@ fn clean_message_with_coverage(message: &str, coverage: &mut CoverageDetails) ->
                 && line_chars > MAX_UNBROKEN_TOKEN_CHARS / 2)
         {
             *coverage.truncated.entry("line_limit".into()).or_default() += 1;
+            classification_safe = false;
             continue;
         }
         if chars + line_chars + 1 > MAX_MESSAGE_CHARS {
@@ -4567,13 +5039,19 @@ fn clean_message_with_coverage(message: &str, coverage: &mut CoverageDetails) ->
                 .entry("message_limit".into())
                 .or_default() += 1;
             cleaned.push_str("\n[message truncated by source index]\n");
+            classification_safe = false;
             break;
         }
         chars += line_chars + 1;
         cleaned.push_str(line);
         cleaned.push('\n');
     }
-    cleaned.trim().to_string()
+    // The existing rendering trim can strip indentation from a leading
+    // code block. The locator survives, while interpretation stays unknown.
+    // A stray leading space marks nothing.
+    classification_safe &= !cleaned.trim_start_matches(['\n', '\r']).starts_with("    ")
+        && !cleaned.trim_start_matches(['\n', '\r']).starts_with('\t');
+    (cleaned.trim().to_string(), classification_safe)
 }
 
 fn strip_known_harness_blocks(message: &str) -> String {
@@ -4609,6 +5087,57 @@ fn extract_coverage(coverage: ConversationCoverage, omitted: usize) -> Conversat
 struct RenderedExtract {
     body: String,
     omitted_frames: usize,
+    utterance_projection: SourceUtteranceProjection,
+}
+
+/// Source-backed rows tied to the exact redacted extract bytes. Offsets are
+/// UTF-8 byte ranges in that extract. The source receipt uses physical units
+/// instead, so redaction or trimming never shifts its locator.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SourceUtteranceProjection {
+    pub version: String,
+    pub extract_sha256: String,
+    pub views: Vec<IndexedUtteranceView>,
+    /// Rendered frames missing usable source evidence.
+    pub unlocated_frames: usize,
+    /// Classification spans beyond the per-extract metadata budget.
+    pub omitted_spans: usize,
+    /// Catalog-scoped ledger snapshot used to corroborate native copies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_revision: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IndexedUtteranceView {
+    pub provenance: UtteranceProvenance,
+    /// Project carried by the matching catalog workdir. A recipient-route
+    /// basis is a routing hint and cannot establish the utterance's scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_project: Option<String>,
+    pub extract_body: std::ops::Range<usize>,
+    pub classifications: Vec<ClassifiedSpan>,
+}
+
+impl SourceUtteranceProjection {
+    /// Decode from an exact lexical document. Absent metadata and stale or
+    /// invalid projections provide no verified provenance.
+    pub fn from_extract(metadata: &serde_json::Value, extract: &str) -> Option<Self> {
+        let projection: Self =
+            serde_json::from_value(metadata.get(UTTERANCE_PROJECTION_METADATA)?.clone()).ok()?;
+        (matches!(
+            projection.version.as_str(),
+            UTTERANCE_PROJECTION_VERSION | PRIOR_UTTERANCE_PROJECTION_VERSION
+        ) && projection.extract_sha256 == sha256_hex(extract.as_bytes())
+            && projection.views.iter().all(|view| {
+                extract.get(view.extract_body.clone()).is_some()
+                    && view.classifications.iter().all(|span| {
+                        span.range.start >= view.extract_body.start
+                            && span.range.end <= view.extract_body.end
+                            && extract.get(span.range.clone()).is_some()
+                    })
+            }))
+        .then_some(projection)
+    }
 }
 
 #[cfg(test)]
@@ -4624,6 +5153,10 @@ fn render_extract(entry: &CatalogEntry, frames: &[TimelineEntry]) -> RenderedExt
     );
     let mut rendered_frames = 0usize;
     let mut chars = out.chars().count();
+    let mut views = Vec::new();
+    let mut unlocated_frames = 0;
+    let mut omitted_spans = 0;
+    let mut spans_left = 8192usize;
     for frame in frames {
         let role = if frame.role == "user" {
             "user"
@@ -4657,12 +5190,57 @@ fn render_extract(entry: &CatalogEntry, frames: &[TimelineEntry]) -> RenderedExt
             break;
         }
         out.push_str(&header);
+        let start = out.len();
         out.push_str(&message);
+        if let Some(provenance) = &frame.utterance_provenance {
+            let mut classifications = if provenance.classification_safe {
+                classify_spans(&message, provenance.author.into())
+            } else {
+                vec![ClassifiedSpan {
+                    range: 0..message.len(),
+                    class: UtteranceClass::Unknown,
+                    basis: ClassificationBasis::ProjectionLoss,
+                }]
+            };
+            omitted_spans += classifications.len().saturating_sub(spans_left);
+            classifications.truncate(spans_left);
+            if !classifications.is_empty() {
+                spans_left -= classifications.len();
+                for span in &mut classifications {
+                    span.range.start += start;
+                    span.range.end += start;
+                }
+                views.push(IndexedUtteranceView {
+                    provenance: (**provenance).clone(),
+                    scope_project: match provenance.scope_basis {
+                        crate::timeline::UtteranceScopeBasis::ProviderWorkdir
+                        | crate::timeline::UtteranceScopeBasis::RecipientRoute
+                            if frame.cwd.is_some() && frame.cwd == entry.cwd =>
+                        {
+                            entry.project.clone()
+                        }
+                        _ => None,
+                    },
+                    extract_body: start..out.len(),
+                    classifications,
+                });
+            }
+        } else {
+            unlocated_frames += 1;
+        }
         out.push_str("\n\n");
         chars += frame_chars + 2;
         rendered_frames += 1;
     }
     RenderedExtract {
+        utterance_projection: SourceUtteranceProjection {
+            version: UTTERANCE_PROJECTION_VERSION.to_owned(),
+            extract_sha256: sha256_hex(out.as_bytes()),
+            views,
+            unlocated_frames,
+            omitted_spans,
+            delivery_revision: None,
+        },
         body: out,
         omitted_frames: frames.len().saturating_sub(rendered_frames),
     }
@@ -4710,12 +5288,19 @@ fn load_parse_state(aicx_home: &Path, repo_path_ignore_fingerprint: &str) -> Sou
         return SourceParseState::default();
     };
     if state.schema != PARSE_STATE_SCHEMA
-        || state.signal_filter_version != SIGNAL_FILTER_VERSION
+        || !redacted_parse_version(&state.signal_filter_version)
         || state.repo_path_ignore_fingerprint != repo_path_ignore_fingerprint
     {
         return SourceParseState::default();
     }
     state
+}
+
+fn redacted_parse_version(version: &str) -> bool {
+    matches!(
+        version,
+        SIGNAL_FILTER_VERSION | LEGACY_NATIVE_FILTER_VERSION | LEGACY_REDACTED_FILTER_VERSION
+    )
 }
 
 fn write_parse_state(aicx_home: &Path, state: &SourceParseState) -> Result<()> {
@@ -4803,7 +5388,7 @@ fn durable_record<'a>(
     repo_path_ignore_fingerprint: &str,
     layout: &mut ScopeLayoutProbe,
 ) -> Option<&'a SessionParseRecord> {
-    if prior.signal_filter_version != SIGNAL_FILTER_VERSION
+    if !redacted_parse_version(&prior.signal_filter_version)
         || prior.repo_path_ignore_fingerprint != repo_path_ignore_fingerprint
     {
         return None;
@@ -4921,7 +5506,7 @@ fn cached_chunk(
         .take(6)
         .map(|line| line.chars().take(240).collect())
         .collect();
-    let metadata = serde_json::json!({
+    let mut metadata = serde_json::json!({
         "source_path": extract_path.to_string_lossy(),
         "project": project,
         "agent": entry.agent,
@@ -4939,6 +5524,8 @@ fn cached_chunk(
         "conversation_coverage": record.coverage.as_ref().map(ConversationCoverage::base),
         "source_coverage": record.coverage.as_ref().unwrap_or(&ConversationCoverage::LegacyUnknown).published_details(),
     });
+    metadata[UTTERANCE_PROJECTION_METADATA] =
+        serde_json::to_value(&record.utterance_projection).ok()?;
     Some(aicx_retrieve::ChunkRef {
         id: format!("{}:{}", entry.agent, entry.session_id),
         source_path: extract_path.display().to_string(),
@@ -4964,6 +5551,10 @@ impl CarriedFrames {
 fn mark_carried_forward(chunk: &mut aicx_retrieve::ChunkRef) {
     if let Some(metadata) = chunk.metadata.as_object_mut() {
         metadata.insert("carried_forward".to_string(), serde_json::Value::Bool(true));
+        metadata.insert(
+            UTTERANCE_PROJECTION_METADATA.to_owned(),
+            serde_json::Value::Null,
+        );
     }
 }
 
@@ -5002,6 +5593,7 @@ fn carry_forward_prior(
         return None;
     }
     let mut record = record.clone();
+    record.utterance_projection = None;
     let mut chunk = cached_chunk(aicx_home, entry, &record)?;
     normalize_legacy_coverage(&mut record, Some(&mut chunk));
     mark_carried_forward(&mut chunk);
@@ -5131,6 +5723,8 @@ fn fingerprint_snapshot(
     // Filter generation first so a catalog-identical CURRENT cannot hide a
     // pre-filter corpus after signal-body rules change.
     hasher.update(SIGNAL_FILTER_VERSION.as_bytes());
+    hasher.update(UTTERANCE_PROJECTION_VERSION.as_bytes());
+    hasher.update(crate::utterance_register::VERSION.as_bytes());
     hasher.update(semantic::PASSAGE_INPUT_VERSION.as_bytes());
     hasher.update([0]);
     // Privacy rules are part of corpus identity. A rule edit must invalidate
@@ -5620,6 +6214,7 @@ mod tests {
             source_path: None,
             source_sha256: None,
             source_line_span: None,
+            utterance_provenance: None,
         };
         let mut frames = vec![
             frame("keep public", "/repo/public"),
@@ -6337,6 +6932,7 @@ mod tests {
                     scope_paths: Vec::new(),
                     coverage: None,
                     scope: None,
+                    utterance_projection: None,
                     withheld: false,
                     recency: None,
                 },
@@ -6455,6 +7051,7 @@ mod tests {
             source_path: Some(entry.source_path.clone()),
             source_sha256: None,
             source_line_span: None,
+            utterance_provenance: None,
         };
         let rendered = render_extract(&entry, &[frame(0), frame(1), frame(2)]);
         assert!(rendered.omitted_frames > 0);
@@ -6540,6 +7137,7 @@ mod tests {
                 scope_paths: Vec::new(),
                 coverage: None,
                 scope: None,
+                utterance_projection: None,
                 withheld: false,
                 recency: None,
             },
@@ -6823,6 +7421,7 @@ mod tests {
                     scope_paths: vec![nested.to_string_lossy().into_owned()],
                     coverage: None,
                     scope: None,
+                    utterance_projection: None,
                     withheld: false,
                     recency: None,
                 },
@@ -7021,6 +7620,7 @@ mod tests {
                     scope_paths: Vec::new(),
                     coverage: Some(ConversationCoverage::CompleteVisible),
                     scope: None,
+                    utterance_projection: None,
                     withheld: false,
                     recency: None,
                 },
@@ -7541,6 +8141,7 @@ mod tests {
                 scope_paths: parsed.recorded_workdirs.clone(),
                 coverage: None,
                 scope: None,
+                utterance_projection: None,
                 withheld: false,
                 recency: None,
             },
@@ -7680,6 +8281,7 @@ mod aicxignore_index_lane {
                 source_path: None,
                 source_sha256: None,
                 source_line_span: None,
+                utterance_provenance: None,
             }
         }
 

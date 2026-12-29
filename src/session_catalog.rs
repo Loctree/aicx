@@ -274,6 +274,27 @@ impl SourceFingerprint {
         }
     }
 
+    /// Whether `now` is the same single file with more bytes. Size alone cannot
+    /// show that the first bytes are untouched, so use this only for logs that
+    /// are appended to. Always false where the platform has no file identity.
+    #[cfg_attr(not(all(unix, feature = "app")), allow(dead_code))]
+    pub(crate) fn grew_into(&self, now: &Self) -> bool {
+        // dev, inode, mode, uid, gid. The change time moves with every append.
+        #[cfg(unix)]
+        let same_file = match (&self.physical_identity[..], &now.physical_identity[..]) {
+            ([dev, ino, _, _, access @ ..], [now_dev, now_ino, _, _, now_access @ ..]) => {
+                (dev, ino, access) == (now_dev, now_ino, now_access)
+            }
+            _ => false,
+        };
+        #[cfg(not(unix))]
+        let same_file = false;
+        same_file
+            && self.bundle_fingerprint.is_none()
+            && now.bundle_fingerprint.is_none()
+            && now.len > self.len
+    }
+
     #[cfg(unix)]
     fn from_metadata(metadata: &fs::Metadata) -> Self {
         use std::os::unix::fs::MetadataExt;

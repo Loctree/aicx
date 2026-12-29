@@ -13,6 +13,7 @@ pub mod scope_evidence;
 pub mod source;
 pub mod validate;
 
+pub use crate::timeline::MessageOrigin;
 pub use canonical::{CANONICAL_SCHEMA, canonical_bytes, canonical_fingerprint};
 pub use coverage::{
     BoundaryFlags, ConsumedUnit, CoverageReport, CoverageWarning, OrdinalRange, ParseStatus,

@@ -142,6 +142,7 @@ timeout_secs = 30
 # max_doc_bytes = 4096
 # api_key_env = "AICX_RERANK_API_KEY"
 #
+# This model also judges which utterances settle a question.
 # [retrieval.decision]
 # For Intern-Decision use protocol = "systemone" and the /v1/systemone URL.
 # protocol = "responses"

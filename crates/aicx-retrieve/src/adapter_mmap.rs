@@ -347,6 +347,25 @@ impl MmapDenseAdapter {
         Ok(score)
     }
 
+    /// Copy one stored vector, for example to look for its neighbors.
+    pub fn vector(&self, row: usize) -> Result<Vec<f32>> {
+        if row >= self.header.count {
+            bail!("mmap dense vector row out of range: {row}");
+        }
+        let row_bytes = checked_mul(self.header.dim, size_of::<f32>(), "vector row bytes")?;
+        let start = checked_add(
+            self.header.vectors_offset,
+            checked_mul(row, row_bytes, "vector row offset")?,
+            "vector start",
+        )?;
+        let end = checked_add(start, row_bytes, "vector end")?;
+        let (components, _) = self.data[start..end].as_chunks::<4>();
+        Ok(components
+            .iter()
+            .map(|component| f32::from_le_bytes(*component))
+            .collect())
+    }
+
     fn record_query_stats(&self, stats: MmapQueryStats) {
         *self
             .last_query_stats

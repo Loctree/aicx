@@ -41,6 +41,7 @@ fn conversation_message(message: &str) -> ConversationMessage {
         branch: None,
         message_kind: crate::timeline::MessageKind::Conversation,
         collapse_stub_kind: None,
+        utterance_provenance: None,
     }
 }
 
@@ -84,6 +85,7 @@ fn sample_entries() -> Vec<TimelineEntry> {
             source_path: None,
             source_sha256: None,
             source_line_span: None,
+            utterance_provenance: None,
             frame_class: None,
             lineage_origin: None,
             frame_kind: None,
@@ -104,6 +106,7 @@ fn sample_entries() -> Vec<TimelineEntry> {
             source_path: None,
             source_sha256: None,
             source_line_span: None,
+            utterance_provenance: None,
             frame_class: None,
             lineage_origin: None,
             frame_kind: None,
@@ -124,6 +127,7 @@ fn sample_entries() -> Vec<TimelineEntry> {
             source_path: None,
             source_sha256: None,
             source_line_span: None,
+            utterance_provenance: None,
             frame_class: None,
             lineage_origin: None,
             frame_kind: None,

@@ -11,3 +11,10 @@ data and treat a missing field as unavailable.
 
 See [distillation](DISTILLATION.md) for the relationship between the source
 and the derived signals.
+
+The `utterance-register.v1` sidecar is published with each source generation.
+It holds the operator's utterances from the generation's redacted source spans
+with their time, attribution, scope, preceding context and coverage. It does
+not say which of them are decisions. The judge does that when a question is
+asked. `card.v3` remains a browsing and candidate-filter surface. See [decision
+search](DECISION_SEARCH.md) for the public output.

@@ -31,6 +31,7 @@ fn entry(seconds_offset: i64, role: &str, message: &str) -> TimelineEntry {
         source_path: None,
         source_sha256: None,
         source_line_span: None,
+        utterance_provenance: None,
     }
 }
 
