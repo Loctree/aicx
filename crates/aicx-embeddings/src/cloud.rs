@@ -106,11 +106,13 @@ impl CloudEmbeddingConfig {
 #[cfg(feature = "cloud")]
 mod cloud_impl {
     use super::*;
+    use std::fmt;
+    use std::io::Read;
     use std::time::{Duration, Instant};
 
     use anyhow::Context;
-    use reqwest::StatusCode;
-    use reqwest::blocking::Client;
+    use reqwest::blocking::{Client, Response};
+    use reqwest::{StatusCode, Url};
 
     use crate::{
         EmbeddingModelInfo, EmbeddingProfile, LocalEmbeddingProvider, NativeEmbeddingSource,
@@ -178,6 +180,31 @@ mod cloud_impl {
         embedding: Vec<f32>,
     }
 
+    struct HttpRejection {
+        status: StatusCode,
+        response: Option<Response>,
+        api_key: Option<String>,
+        reason: String,
+    }
+
+    impl fmt::Display for HttpRejection {
+        fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(output, "cloud embedder returned HTTP {}", self.status)?;
+            if !self.reason.is_empty() {
+                write!(output, ": {}", self.reason)?;
+            }
+            Ok(())
+        }
+    }
+
+    impl fmt::Debug for HttpRejection {
+        fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Display::fmt(self, output)
+        }
+    }
+
+    impl std::error::Error for HttpRejection {}
+
     impl CloudEmbeddingProvider {
         fn request_batch(
             &self,
@@ -204,7 +231,7 @@ mod cloud_impl {
                 .post(&self.config.url)
                 .header("Content-Type", "application/json")
                 .json(&body);
-            if let Some(key) = api_key {
+            if let Some(key) = &api_key {
                 req = req.header("Authorization", format!("Bearer {key}"));
             }
             for (k, v) in &self.config.headers {
@@ -219,21 +246,15 @@ mod cloud_impl {
                 .context("cloud embedder POST failed")?;
             let status = resp.status();
             if !status.is_success() {
-                if index_timeout.is_some() {
-                    // HTTP status is sufficient for retry classification; in
-                    // particular, a stalled error body must not delay 401.
-                    resp.error_for_status_ref()
-                        .map_err(reqwest::Error::without_url)
-                        .context("cloud embedder rejected index request")?;
-                    return Err(anyhow!("cloud embedder returned HTTP {status}"));
-                }
-                let body = resp.text().unwrap_or_default();
-                let snippet: String = body.chars().take(500).collect();
-                return Err(anyhow!(
-                    "cloud embedder returned HTTP {}: {}",
+                // Decide retries from the status headers. A slow error body
+                // should only be read if we are about to show it to the user.
+                return Err(HttpRejection {
                     status,
-                    snippet
-                ));
+                    response: Some(resp),
+                    api_key,
+                    reason: String::new(),
+                }
+                .into());
             }
             // Read the body separately so an interrupted connection here is
             // distinguishable from a complete but malformed JSON response.
@@ -255,6 +276,110 @@ mod cloud_impl {
             }
             Ok(parsed.data.into_iter().map(|e| e.embedding).collect())
         }
+
+        fn explain_rejection(&self, mut error: anyhow::Error) -> anyhow::Error {
+            if let Some(rejection) = error.downcast_mut::<HttpRejection>()
+                && let Some(response) = rejection.response.take()
+            {
+                rejection.reason =
+                    response_reason(response, rejection.api_key.as_deref(), &self.config);
+                rejection.api_key = None;
+            }
+            error
+        }
+    }
+
+    fn response_reason(
+        response: impl Read,
+        api_key: Option<&str>,
+        config: &CloudEmbeddingConfig,
+    ) -> String {
+        const READ_LIMIT: u64 = 8192;
+        const DISPLAY_LIMIT: usize = 240;
+
+        let mut bytes = Vec::new();
+        let read = response.take(READ_LIMIT).read_to_end(&mut bytes);
+        let truncated = read.is_err() || bytes.len() as u64 == READ_LIMIT;
+        let parsed = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
+        let message = parsed.as_ref().and_then(|value| {
+            ["/error/message", "/message", "/detail", "/reason", "/error"]
+                .iter()
+                .find_map(|path| value.pointer(path).and_then(serde_json::Value::as_str))
+                .or_else(|| value.as_str())
+        });
+        let raw = String::from_utf8_lossy(&bytes);
+        let mut reason = if parsed.is_some() {
+            message.unwrap_or_default().to_owned()
+        } else {
+            raw.into_owned()
+        };
+
+        let url = Url::parse(&config.url).ok();
+        let header_values = config.headers.iter().flat_map(|(name, value)| {
+            let auth = name.eq_ignore_ascii_case("authorization")
+                || name.eq_ignore_ascii_case("proxy-authorization");
+            let credential = value.split_once(' ').map(|(_, credential)| credential);
+            [Some(value.as_str()), credential.filter(|_| auth)]
+                .into_iter()
+                .flatten()
+        });
+        let url_password = url.as_ref().and_then(Url::password);
+        let query_values = url
+            .iter()
+            .flat_map(Url::query_pairs)
+            .map(|(_, value)| value);
+        for secret in api_key
+            .into_iter()
+            .chain(header_values)
+            .chain(url_password)
+            .chain(std::iter::once(config.url.as_str()))
+            .map(std::borrow::Cow::Borrowed)
+            .chain(query_values)
+            .filter(|secret| !secret.is_empty())
+        {
+            // Handle both a normal error message and escaped JSON in a raw
+            // response, including a credential cut off by the read limit.
+            let escaped = serde_json::Value::String(secret.to_string()).to_string();
+            let escaped = &escaped[1..escaped.len() - 1];
+            for value in [secret.as_ref(), escaped] {
+                if truncated
+                    && let Some((offset, _)) = reason
+                        .char_indices()
+                        .find(|(offset, _)| value.starts_with(&reason[*offset..]))
+                {
+                    reason.truncate(offset);
+                }
+                reason = reason.replace(value, "[REDACTED]");
+            }
+        }
+        // Providers can report authorization information we did not send as
+        // well. Preserve the reason before a recognizable credential label.
+        let lowercase = reason.to_ascii_lowercase();
+        if let Some(offset) = [
+            "authorization:",
+            "bearer ",
+            "x-api-key:",
+            "api_key=",
+            "token=",
+            "password=",
+        ]
+        .iter()
+        .filter_map(|label| lowercase.find(label))
+        .min()
+        {
+            reason.truncate(offset);
+        }
+        let one_line = reason
+            .split(|c: char| c.is_whitespace() || c.is_control())
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut chars = one_line.chars();
+        let mut excerpt: String = chars.by_ref().take(DISPLAY_LIMIT).collect();
+        if chars.next().is_some() || truncated {
+            excerpt.push('…');
+        }
+        excerpt
     }
 
     impl LocalEmbeddingProvider for CloudEmbeddingProvider {
@@ -264,6 +389,7 @@ mod cloud_impl {
 
         fn embed_batch(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
             self.request_batch(&self.client, texts, None)
+                .map_err(|error| self.explain_rejection(error))
         }
 
         fn embed_batch_for_index(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
@@ -292,7 +418,7 @@ mod cloud_impl {
                 std::thread::sleep,
             );
             self.index_server_reached |= result.is_ok();
-            result
+            result.map_err(|error| self.explain_rejection(error))
         }
     }
 
@@ -311,11 +437,9 @@ mod cloud_impl {
                 Ok(value) => return Ok(value),
                 Err(error) => error,
             };
-            let Some(http) = error.downcast_ref::<reqwest::Error>() else {
-                return Err(error);
-            };
-            let connect_failure = http.is_connect();
-            if !connect_failure && http.is_timeout() {
+            let http = error.downcast_ref::<reqwest::Error>();
+            let connect_failure = http.is_some_and(reqwest::Error::is_connect);
+            if !connect_failure && http.is_some_and(reqwest::Error::is_timeout) {
                 if request_timeout > timeout {
                     return Err(error.context(format!(
                         "embedding request timed out again; increase [embedder.cloud].timeout_secs (currently {}s)",
@@ -330,7 +454,7 @@ mod cloud_impl {
                 );
                 continue;
             }
-            let Some(reason) = retry_reason(http) else {
+            let Some(reason) = retry_reason(&error) else {
                 return Err(error);
             };
             reached_server |= !connect_failure;
@@ -362,8 +486,9 @@ mod cloud_impl {
         }
     }
 
-    fn retry_reason(http: &reqwest::Error) -> Option<String> {
-        if let Some(status) = http.status() {
+    fn retry_reason(error: &anyhow::Error) -> Option<String> {
+        if let Some(rejection) = error.downcast_ref::<HttpRejection>() {
+            let status = rejection.status;
             return matches!(
                 status,
                 StatusCode::TOO_MANY_REQUESTS
@@ -373,6 +498,7 @@ mod cloud_impl {
             )
             .then(|| format!("HTTP {status}"));
         }
+        let http = error.downcast_ref::<reqwest::Error>()?;
         // reqwest reports socket errors before the headers as request
         // errors, and a truncated response body as a body/decoder error.
         // JSON errors here come from serde_json directly.
@@ -523,6 +649,39 @@ mod cloud_impl {
                 server.join().unwrap();
                 assert!(format!("{error:#}").contains(reason), "{error:#}");
             }
+        }
+
+        #[test]
+        fn rejection_details_are_short_and_do_not_echo_request_credentials() {
+            let config = CloudEmbeddingConfig {
+                url: "https://example.test/embeddings?token=url-secret".into(),
+                headers: HashMap::from([("Authorization".into(), "Basic header-secret".into())]),
+                ..Default::default()
+            };
+            let response = serde_json::json!({
+                "error": {
+                    "message": format!(
+                        "Bad model\nkey request-secret; header header-secret; query url-secret. {}",
+                        "detail ".repeat(100)
+                    )
+                }
+            })
+            .to_string();
+            let reason = response_reason(response.as_bytes(), Some("request-secret"), &config);
+            assert!(
+                reason
+                    .starts_with("Bad model key [REDACTED]; header [REDACTED]; query [REDACTED].")
+            );
+            assert!(reason.ends_with('…'));
+            assert!(reason.chars().count() <= 241);
+            assert!(!reason.chars().any(char::is_control));
+
+            let reason = response_reason(
+                &b"Model rejected\nAuthorization: Bearer server-secret"[..],
+                None,
+                &config,
+            );
+            assert_eq!(reason, "Model rejected");
         }
 
         #[test]
