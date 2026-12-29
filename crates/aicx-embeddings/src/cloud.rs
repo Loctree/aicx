@@ -174,7 +174,7 @@ mod cloud_impl {
         fn request_batch(
             &self,
             texts: &[String],
-            index_time_left: Option<Duration>,
+            index_timeout: Option<Duration>,
         ) -> Result<Vec<Vec<f32>>> {
             if texts.is_empty() {
                 return Ok(Vec::new());
@@ -202,9 +202,8 @@ mod cloud_impl {
             for (k, v) in &self.config.headers {
                 req = req.header(k, v);
             }
-            if let Some(time_left) = index_time_left {
-                let configured_timeout = Duration::from_secs(self.config.effective_timeout_secs());
-                req = req.timeout(configured_timeout.min(time_left));
+            if let Some(timeout) = index_timeout {
+                req = req.timeout(timeout);
             }
             let resp = req
                 .send()
@@ -212,7 +211,7 @@ mod cloud_impl {
                 .context("cloud embedder POST failed")?;
             let status = resp.status();
             if !status.is_success() {
-                if index_time_left.is_some() {
+                if index_timeout.is_some() {
                     // HTTP status is sufficient for retry classification; in
                     // particular, a stalled error body must not delay 401.
                     resp.error_for_status_ref()
@@ -260,8 +259,9 @@ mod cloud_impl {
         }
 
         fn embed_batch_for_index(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+            let timeout = Duration::from_secs(self.config.effective_timeout_secs());
             retry_index_request(
-                |remaining| self.request_batch(texts, Some(remaining)),
+                || self.request_batch(texts, Some(timeout)),
                 Duration::from_secs(180),
                 std::thread::sleep,
             )
@@ -269,22 +269,23 @@ mod cloud_impl {
     }
 
     fn retry_index_request<T>(
-        mut request: impl FnMut(Duration) -> Result<T>,
+        mut request: impl FnMut() -> Result<T>,
         limit: Duration,
         mut wait: impl FnMut(Duration),
     ) -> Result<T> {
         let started = Instant::now();
         let mut pause = Duration::from_secs(1);
-        let mut remaining = limit;
         loop {
-            let error = match request(remaining) {
+            let error = match request() {
                 Ok(value) => return Ok(value),
                 Err(error) => error,
             };
             let Some(reason) = retry_reason(&error) else {
                 return Err(error);
             };
-            remaining = limit.saturating_sub(started.elapsed());
+            // The window decides whether to start another request. A request
+            // already in flight is allowed its full configured timeout.
+            let remaining = limit.saturating_sub(started.elapsed());
             if remaining <= pause {
                 return Err(
                     error.context("embedding server did not recover within the retry window")
@@ -296,8 +297,7 @@ mod cloud_impl {
                 remaining.as_secs()
             );
             wait(pause);
-            remaining = limit.saturating_sub(started.elapsed());
-            if remaining.is_zero() {
+            if started.elapsed() >= limit {
                 return Err(
                     error.context("embedding server did not recover within the retry window")
                 );
@@ -405,7 +405,7 @@ mod cloud_impl {
             let provider = CloudEmbeddingProvider::new(config).unwrap();
             let mut pauses = Vec::new();
             let vectors = retry_index_request(
-                |remaining| provider.request_batch(&["test passage".into()], Some(remaining)),
+                || provider.request_batch(&["test passage".into()], Some(Duration::from_secs(2))),
                 Duration::from_secs(180),
                 |pause| pauses.push(pause.as_secs()),
             )
@@ -434,7 +434,10 @@ mod cloud_impl {
                 let (cloud, server) = serve([response]);
                 let provider = CloudEmbeddingProvider::new(cloud).unwrap();
                 let error = retry_index_request(
-                    |remaining| provider.request_batch(&["test passage".into()], Some(remaining)),
+                    || {
+                        provider
+                            .request_batch(&["test passage".into()], Some(Duration::from_secs(2)))
+                    },
                     Duration::from_secs(180),
                     |_| panic!("a permanent error must not be retried"),
                 )
@@ -470,7 +473,7 @@ mod cloud_impl {
             ]);
             let provider = CloudEmbeddingProvider::new(config).unwrap();
             let error = retry_index_request(
-                |remaining| provider.request_batch(&["test passage".into()], Some(remaining)),
+                || provider.request_batch(&["test passage".into()], Some(Duration::from_secs(2))),
                 Duration::from_secs(1),
                 |_| panic!("there is no time for another retry"),
             )
