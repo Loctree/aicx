@@ -456,6 +456,7 @@ pub(crate) fn prune(root: &Path) -> Result<CleanupReport> {
     let mut entries = Vec::new();
     for entry in fs::read_dir(&dirs)? {
         match entry {
+            Ok(entry) if entry.file_name().to_string_lossy().starts_with('.') => {}
             Ok(entry) if entry.path() != *current => {
                 if entry.file_name().to_str().is_some_and(generated) {
                     // The source writer will resume or reclaim staging after

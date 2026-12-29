@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::os::unix::process::ExitStatusExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -662,6 +662,22 @@ fn a_legacy_header_that_differs_in_one_field_is_not_used() {
     }
 }
 
+#[test]
+fn hidden_files_in_generations_are_ignored_silently() {
+    let mut lab = new_lab();
+    lab.corpus(1, 2);
+    lab.semantic().succeeded();
+    let dir = lab.hybrid().join("generations");
+    let hidden = dir.join(".DS_Store");
+    let foreign = dir.join("operator-notes");
+    fs::write(&hidden, "Finder metadata").unwrap();
+    fs::write(&foreign, "operator-owned").unwrap();
+    let run = lab.semantic().succeeded();
+    assert!(!run.stderr.contains(".DS_Store"));
+    assert!(run.stderr.contains("operator-notes"));
+    assert!(hidden.is_file() && foreign.is_file());
+}
+
 // Promise 4: a build that cannot fit.
 
 #[test]
@@ -789,11 +805,17 @@ mod scarce_space {
         let growth = plan - RESERVE;
         assert!(growth > 100 * MIB, "the invented text was filtered out");
         volume.set_free(plan + MIB);
-        let run = lab.run(&build);
+        let start = free_bytes(&volume.mount);
+        let (run, low) = lowest_free(&volume.mount, || lab.run(&build));
         let refusal = run.stderr.lines().last().unwrap_or_default();
         assert!(
             run.ok,
             "accepted with {growth} bytes planned, then stopped: {refusal}"
+        );
+        assert!(low >= RESERVE);
+        eprintln!(
+            "short unique terms: {growth} bytes planned, {} used at peak, {low} free at low point",
+            start - low
         );
     }
 
@@ -947,7 +969,12 @@ mod scarce_space {
         let catalog = fs::read(lab.home.join("catalog/sessions.jsonl")).unwrap();
         let scheduled = ["maintain", "--scheduled", "--json"];
 
-        for free in [RESERVE - 8 * MIB, RESERVE + 8 * MIB] {
+        // The small refresh now fits in 8 MiB above the reserve. Exercise
+        // both refusals at their actual boundaries with the same corpus.
+        let plan = planned(&volume, &lab);
+        assert!(plan < RESERVE + 8 * MIB);
+        eprintln!("scheduled semantic refresh requires {plan} bytes including the reserve");
+        for free in [RESERVE - 8 * MIB, plan - 512 * 1024] {
             volume.set_free(free);
             let run = lab.run(&scheduled).refused();
             let (needed, available) = run.refusal();
