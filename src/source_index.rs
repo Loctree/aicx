@@ -4731,14 +4731,20 @@ impl BusDeliverySources<'_> {
         sha256_hex(&serde_json::to_vec(&identities).expect("bus source snapshot serializes"))
     }
 
+    /// A live bus gains messages during a long build. Receipts come from the
+    /// first `len` bytes only, so growth leaves them valid, and the next build
+    /// sees a new revision. A removed, replaced, shortened or rewritten ledger
+    /// does not count as current.
     fn is_current(&self, allow: &crate::source_path::SourceAllowlist) -> bool {
         self.ledgers.iter().all(|(path, (expected, _))| {
-            allow
+            let live = allow
                 .resolve_file(path)
                 .ok()
-                .and_then(|path| crate::catalog::live_source_bundle_fingerprint(&path))
-                .as_ref()
-                == expected.as_ref()
+                .and_then(|path| crate::catalog::live_source_bundle_fingerprint(&path));
+            match (expected, &live) {
+                (Some(expected), Some(live)) => expected == live || expected.grew_into(live),
+                (expected, live) => expected.is_none() && live.is_none(),
+            }
         })
     }
 
@@ -4764,7 +4770,9 @@ impl BusDeliverySources<'_> {
                 lookup.require_explicit_delivery_id();
                 continue;
             };
-            if crate::catalog::live_source_bundle_fingerprint(&path).as_ref() != Some(expected) {
+            if !crate::catalog::live_source_bundle_fingerprint(&path)
+                .is_some_and(|live| *expected == live || expected.grew_into(&live))
+            {
                 lookup.require_explicit_delivery_id();
                 continue;
             }
@@ -4777,7 +4785,9 @@ impl BusDeliverySources<'_> {
                 lookup.require_explicit_delivery_id();
                 continue;
             };
-            if crate::catalog::live_source_bundle_fingerprint(&path).as_ref() != Some(expected) {
+            if !crate::catalog::live_source_bundle_fingerprint(&path)
+                .is_some_and(|live| *expected == live || expected.grew_into(&live))
+            {
                 lookup.require_explicit_delivery_id();
                 continue;
             }
