@@ -1,10 +1,12 @@
 //! What the human operator said, one row per utterance, derived from the same
 //! extracts as the published index.
 //!
-//! Admission follows provenance only. Every source-backed human utterance is
-//! kept unless its text is a reference (quote, paste, code, launcher brief).
-//! No wording admits or refuses a row, and an unknown project is stored as
-//! unknown. Whether an utterance decided anything is judged when somebody asks.
+//! Admission follows origin and structure, never wording. References (quotes,
+//! pastes, code), messages a program is recorded to have sent, briefs of
+//! scripted sessions and machine envelopes stay out and are counted. Text that
+//! may or may not be a person's keeps a row of lower standing. An unknown
+//! project is stored as unknown. Whether an utterance decided anything is
+//! judged when somebody asks.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
@@ -23,7 +25,11 @@ use crate::timeline::{AuthorBasis, UtteranceAuthor, UtteranceProvenance, Utteran
 use crate::utterance_classifier::{ClassificationBasis, UtteranceClass, is_commit_record};
 use crate::visibility::VisibilityPolicy;
 
-pub(crate) const VERSION: &str = "utterance-register.v1";
+mod admission;
+
+use admission::{Layout, count, refused_message};
+
+pub(crate) const VERSION: &str = "utterance-register.v2";
 pub(crate) const FILE: &str = "utterance-register.v1.json";
 pub(crate) const VECTORS_FILE: &str = "utterance-vectors.v1.bin";
 /// Written by earlier builds. Only generation cleanup still knows the name.
@@ -134,6 +140,16 @@ pub(crate) struct Context {
     pub(crate) extract_range: Range<usize>,
 }
 
+/// How well it is shown that a person put these words there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Standing {
+    /// Part of a long structured text, a machine-like line or a message
+    /// nobody is shown to have typed. It ranks lower and gives way first.
+    Doubtful,
+    Own,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Utterance {
     pub(crate) id: String,
@@ -152,8 +168,26 @@ pub(crate) struct Utterance {
     /// An explicit phrase was heard. It nudges ranking and decides nothing.
     pub(crate) phrase_hint: bool,
     pub(crate) copies: u32,
+    pub(crate) standing: Standing,
+    /// Pieces of one message share this number.
+    pub(crate) message: u32,
     /// Row of this utterance in the vector file. Equal inputs share one.
     pub(crate) vector_row: u32,
+}
+
+/// Why a passage on the user lane did not enter the register.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LeftOut {
+    SubagentSession,
+    ProgramMessage,
+    ScriptedBrief,
+    /// The inside of a long structured text.
+    Document,
+    Envelope,
+    StatusLine,
+    Heading,
+    TranscriptFrame,
 }
 
 /// Unread or withheld material that an honest answer has to mention.
@@ -171,6 +205,9 @@ pub(crate) struct RegisterCoverage {
     pub(crate) unreadable_messages: usize,
     /// Oldest utterances left out to keep the register bounded.
     pub(crate) omitted_utterances: usize,
+    /// Passages on the user lane that are not a person's words, by reason.
+    #[serde(default)]
+    pub(crate) left_out: BTreeMap<LeftOut, usize>,
     pub(crate) sessions: usize,
 }
 
@@ -321,6 +358,8 @@ pub(crate) struct RegisterDraft {
     pub(crate) vector_inputs: Vec<String>,
     unreadable_messages: usize,
     omitted: usize,
+    left_out: BTreeMap<LeftOut, usize>,
+    messages: u32,
     sessions: usize,
 }
 
@@ -348,35 +387,46 @@ impl RegisterDraft {
             scope_paths,
         } = document;
         // The "user" of a subagent session is the agent that started it.
-        if chunk
+        let subagent = chunk
             .metadata
             .get("session_kind")
             .and_then(serde_json::Value::as_str)
-            .is_some_and(|kind| kind.starts_with("subagent:"))
-        {
-            return;
-        }
+            .is_some_and(|kind| kind == "subagent" || kind.starts_with("subagent:"));
         let Some(projection) =
             SourceUtteranceProjection::from_extract(&chunk.metadata, &chunk.text)
         else {
             self.unreadable_messages += 1;
             return;
         };
-        self.sessions += 1;
-        self.unreadable_messages += projection.unlocated_frames;
+        if !subagent {
+            self.sessions += 1;
+            self.unreadable_messages += projection.unlocated_frames;
+        }
         let mut source = None;
         for (index, view) in projection.views.iter().enumerate() {
             if view.provenance.author != UtteranceAuthor::HumanOperator {
                 continue;
             }
-            if view
-                .classifications
-                .iter()
-                .any(|span| span.basis == ClassificationBasis::ProjectionLoss)
+            if !subagent
+                && view
+                    .classifications
+                    .iter()
+                    .any(|span| span.basis == ClassificationBasis::ProjectionLoss)
             {
                 self.unreadable_messages += 1;
             }
-            let passages = own_passages(&chunk.text, view);
+            let passages = own_passages(&chunk.text, view, &mut self.left_out);
+            let refused = if subagent {
+                Some(LeftOut::SubagentSession)
+            } else {
+                refused_message(&chunk.text, view, &passages)
+            };
+            if let Some(reason) = refused {
+                count(&mut self.left_out, reason, passages.len());
+                continue;
+            }
+            let message = self.messages;
+            self.messages += 1;
             let mut previous: Option<Range<usize>> = None;
             for passage in passages {
                 let context = passage_context(
@@ -399,7 +449,8 @@ impl RegisterDraft {
                     });
                     u32::try_from(self.sources.len() - 1).expect("source count fits u32")
                 });
-                let utterance = utterance(&chunk.text, view, passage, context, source);
+                let mut utterance = utterance(&chunk.text, view, passage, context, source);
+                utterance.message = message;
                 seen.admit(&mut self.utterances, utterance, &view.provenance);
             }
         }
@@ -448,6 +499,7 @@ impl RegisterDraft {
     ) -> Result<()> {
         coverage.unreadable_messages += self.unreadable_messages;
         coverage.omitted_utterances += self.omitted;
+        coverage.left_out = self.left_out.clone();
         coverage.sessions = self.sessions;
         let vector_key = self.vector_key();
         let vectors = match vectors.filter(|_| !self.vector_inputs.is_empty()) {
@@ -586,6 +638,8 @@ fn utterance(
         context,
         phrase_hint: passage.phrase_hint,
         copies: 1,
+        standing: passage.standing,
+        message: 0,
         vector_row: 0,
     }
 }
@@ -649,10 +703,12 @@ impl Copies {
 /// Keep the copy that says most about where and when it was said.
 fn merge(kept: &mut Utterance, mut new: Utterance) {
     let better = (
+        new.standing,
         !new.projects.is_empty(),
         new.said_at.is_some(),
         std::cmp::Reverse(new.said_at),
     ) > (
+        kept.standing,
         !kept.projects.is_empty(),
         kept.said_at.is_some(),
         std::cmp::Reverse(kept.said_at),
@@ -669,7 +725,11 @@ fn merge(kept: &mut Utterance, mut new: Utterance) {
     if let Some(at) = new.said_at {
         kept.said_at = Some(kept.said_at.map_or(at, |kept| kept.min(at)));
     }
-    for project in new.projects {
+    add_projects(kept, new.projects);
+}
+
+fn add_projects(kept: &mut Utterance, projects: Vec<String>) {
+    for project in projects {
         if !kept.projects.contains(&project) && kept.projects.len() < MAX_PROJECTS {
             kept.projects.push(project);
         }
@@ -689,12 +749,19 @@ struct Passage {
     range: Range<usize>,
     spoken: bool,
     phrase_hint: bool,
+    standing: Standing,
     /// Reference text directly above this passage in the same message.
     quoted: Option<Range<usize>>,
 }
 
 /// The speaker's own words in one message, cut into short exact slices.
-fn own_passages(extract: &str, view: &IndexedUtteranceView) -> Vec<Passage> {
+fn own_passages(
+    extract: &str,
+    view: &IndexedUtteranceView,
+    left_out: &mut BTreeMap<LeftOut, usize>,
+) -> Vec<Passage> {
+    let layout = Layout::read(extract, view);
+    let mut foreign_block = None;
     let mut passages = Vec::new();
     let mut run: Option<Range<usize>> = None;
     let mut quoted: Option<Range<usize>> = None;
@@ -711,6 +778,7 @@ fn own_passages(extract: &str, view: &IndexedUtteranceView) -> Vec<Passage> {
                         .iter()
                         .any(|hint| hint.start < range.end && range.start < hint.end),
                     spoken,
+                    standing: Standing::Own,
                     quoted: above.take(),
                     range,
                 });
@@ -731,7 +799,16 @@ fn own_passages(extract: &str, view: &IndexedUtteranceView) -> Vec<Passage> {
             | UtteranceClass::DecisionCandidate
             | UtteranceClass::Other => true,
         };
-        if own {
+        let foreign = own
+            .then(|| layout.foreign(span.range.start))
+            .flatten()
+            .filter(|_| !line.trim().is_empty());
+        if let Some((block, reason)) = foreign
+            && foreign_block.replace(block) != Some(block)
+        {
+            count(left_out, reason, 1);
+        }
+        if own && foreign.is_none() {
             match &mut run {
                 Some(run) => run.end = span.range.end,
                 None if line.trim().is_empty() => {}
@@ -757,6 +834,7 @@ fn own_passages(extract: &str, view: &IndexedUtteranceView) -> Vec<Passage> {
         }
     }
     close(&mut run, &mut quoted, &mut hints);
+    layout.grade(extract, view, &mut passages, left_out);
     passages
 }
 

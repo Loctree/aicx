@@ -8,7 +8,7 @@ use std::io::BufReader;
 
 use crate::importers::operator_markdown::split_operator_frontmatter;
 use crate::timeline::{
-    AuthorBasis, EventTimeBasis, FrameKind, UtteranceAuthor, UtteranceProvenance,
+    AuthorBasis, EventTimeBasis, FrameKind, MessageOrigin, UtteranceAuthor, UtteranceProvenance,
     UtteranceScopeBasis, UtteranceTransport,
 };
 
@@ -505,6 +505,7 @@ fn parse_codescribe_transcript_with_lexicon(
             author_basis: AuthorBasis::TranscriptImport,
             verified_person: None,
             transport: UtteranceTransport::TranscriptVoice,
+            origin: MessageOrigin::Person,
             event_time: filename_time_recorded.then_some(timestamp),
             time_basis: if filename_time_recorded {
                 EventTimeBasis::TranscriptFilenameOffset

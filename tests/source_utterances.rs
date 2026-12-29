@@ -16,8 +16,8 @@ use aicx::catalog::CatalogEntry;
 use aicx::progress::{NoopReporter, Phase, PhaseOutcome, Reporter};
 use aicx::source_index::{SourceIndexMode, SourceIndexReport, SourceUtteranceProjection};
 use aicx::timeline::{
-    AuthorBasis, ExtractionConfig, FrameKind, TimelineEntry, UtteranceAuthor, UtteranceProvenance,
-    UtteranceTransport,
+    AuthorBasis, ExtractionConfig, FrameKind, MessageOrigin, TimelineEntry, UtteranceAuthor,
+    UtteranceProvenance, UtteranceTransport,
 };
 use aicx::utterance_classifier::{
     ClassificationBasis as Basis, SpeechLane, UtteranceClass as Class, classify_spans,
@@ -859,6 +859,57 @@ fn two_delivered_submissions_of_one_text_read_as_two_messages() {
     assert_eq!(read, (2, 2), "two submissions, each delivered");
 }
 
+/// What the provider records about the sender reaches the index.
+#[test]
+fn every_message_carries_the_origin_its_source_records() {
+    let world = World::new(test_home::isolated_home!());
+    let row = |text: &str, seconds, key: &str, value: Value| {
+        let mut row = user_row(text, seconds);
+        row[key] = value;
+        row
+    };
+    let mut delivered = user_row(QUEUED, 10);
+    delivered["origin"] = json!({"kind": "coordinator"});
+    world.claude(
+        ALPHA,
+        &[
+            queue("enqueue", 1),
+            queue("dequeue", 9),
+            delivered,
+            row("Typed at the prompt", 20, "promptSource", json!("typed")),
+            row("Said by a person", 21, "origin", json!({"kind": "human"})),
+            row("Sent by the client", 22, "promptSource", json!("system")),
+            row("Kept as a note", 23, "isMeta", json!(true)),
+            row("Asked on the side", 24, "isSidechain", json!(true)),
+            row("Started by a script", 25, "entrypoint", json!("sdk-cli")),
+            user_row("From an older client", 26),
+        ],
+    );
+    world.scan();
+    world.index();
+    let views = views_in(ALPHA);
+    let mut wrong = Vec::new();
+    for (text, origin) in [
+        (QUEUED, MessageOrigin::Program),
+        ("Typed at the prompt", MessageOrigin::Person),
+        ("Said by a person", MessageOrigin::Person),
+        ("Sent by the client", MessageOrigin::Program),
+        ("Kept as a note", MessageOrigin::Unattended),
+        ("Asked on the side", MessageOrigin::Unattended),
+        ("Started by a script", MessageOrigin::Unattended),
+        ("From an older client", MessageOrigin::Unstated),
+    ] {
+        // The reader may leave a note out altogether.
+        if let Some(view) = views.iter().find(|view| view.text == text)
+            && view.proof.origin != origin
+        {
+            wrong.push((text, view.proof.origin));
+        }
+    }
+    assert_eq!(wrong, []);
+    assert!(views.len() >= 6, "{} views", views.len());
+}
+
 /// The other half of the same promise: withdrawing a text and submitting it
 /// again is two submissions.
 #[test]
@@ -946,6 +997,7 @@ fn addresses(views: &[View]) -> Vec<Value> {
                 proof.author,
                 proof.transport,
                 proof.event_time,
+                proof.origin,
             ])
         })
         .collect()
@@ -998,6 +1050,7 @@ fn claude_rows_keep_their_address_in_the_batched_reader() {
         rows.padding(tool);
         let mut named = own(user_row("Light the synthetic lamp", 60));
         named["uuid"] = json!("synthetic-row-id");
+        named["origin"] = json!({"kind": "task-notification"});
         rows.speech(named, &["Light the synthetic lamp"]);
         let mut blocks = own(user_row("", 61));
         blocks["message"]["content"] = json!([
@@ -1027,7 +1080,8 @@ fn codex_rows_keep_their_address_in_the_batched_reader() {
                    "payload": {"type": "function_call_output", "call_id": "call-1",
                                "output": output}})
         };
-        let meta = json!({"id": BETA, "cwd": world.repo, "timestamp": stamp(0)});
+        let meta = json!({"id": BETA, "cwd": world.repo, "timestamp": stamp(0),
+                          "source": "exec"});
         rows.raw(
             &json!({"timestamp": stamp(0), "type": "session_meta", "payload": meta}).to_string(),
         );

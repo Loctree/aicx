@@ -1020,6 +1020,11 @@ fn coverage_caveats(
             "omitted_utterances",
             "oldest utterance(s) did not fit the register",
         ),
+        (
+            coverage.left_out.values().sum(),
+            "not_a_persons_words",
+            "part(s) of user messages were left out as written by programs or pasted",
+        ),
     ] {
         if count > 0 {
             note(code, format!("{count} {text}"));
@@ -1297,6 +1302,7 @@ fn rendered(name: &str, utterance: &Utterance) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::utterance_register::Standing;
 
     fn reply_after(speaker: ContextSpeaker) -> Utterance {
         Utterance {
@@ -1318,6 +1324,8 @@ mod tests {
             }),
             phrase_hint: false,
             copies: 1,
+            standing: Standing::Own,
+            message: 0,
             vector_row: 0,
         }
     }

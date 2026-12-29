@@ -52,11 +52,12 @@ use crate::engine::frames::{
 use crate::engine::frames_rules::rules_for;
 use crate::engine::{
     AgentKind, BoundaryFlags, ConsumedUnit, ContextEpochRef, CounterSemantics, CoverageReport,
-    CoverageWarning, Known, ParseStatus, Provenance, ProviderConversationRef, RawUnit, RawUnitRef,
-    ReportedCost, ScopeStatus, Segment, SessionModel, SkillInvocation, SkippedReason, SkippedUnit,
-    SourceFraming, SourceHandle, SourceRead, TokenComponents, ToolEvent, ToolEventKind, Turn,
-    TurnKind, TurnRange, TurnRole, UnitBoundary, UnvalidatedParse, UsageEvent, VisibleCompleteness,
-    WarningKind, evidence_event_id_from_hash, ordinal_locator, sha256_hex,
+    CoverageWarning, Known, MessageOrigin, ParseStatus, Provenance, ProviderConversationRef,
+    RawUnit, RawUnitRef, ReportedCost, ScopeStatus, Segment, SessionModel, SkillInvocation,
+    SkippedReason, SkippedUnit, SourceFraming, SourceHandle, SourceRead, TokenComponents,
+    ToolEvent, ToolEventKind, Turn, TurnKind, TurnRange, TurnRole, UnitBoundary, UnvalidatedParse,
+    UsageEvent, VisibleCompleteness, WarningKind, evidence_event_id_from_hash, ordinal_locator,
+    sha256_hex,
 };
 use crate::skill_collapse::detect_skill_marker;
 use chrono::{DateTime, FixedOffset, TimeDelta};
@@ -158,6 +159,7 @@ struct Analysis {
     warnings: Vec<CoverageWarning>,
     turns: Vec<Turn>,
     provider_event_ids: BTreeMap<u64, String>,
+    message_origins: BTreeMap<u64, MessageOrigin>,
     queue_delivery_times: BTreeMap<u64, String>,
     tool_events: Vec<ToolEvent>,
     usage_events: Vec<UsageEvent>,
@@ -251,6 +253,7 @@ fn analyze(source: &SourceHandle, read: &SourceRead) -> Result<Analysis, Adapter
         warnings: Vec::new(),
         turns: Vec::new(),
         provider_event_ids: BTreeMap::new(),
+        message_origins: BTreeMap::new(),
         queue_delivery_times: BTreeMap::new(),
         tool_events: Vec::new(),
         usage_events: Vec::new(),
@@ -440,6 +443,13 @@ fn walk_physical_unit(
             .provider_event_ids
             .insert(raw.physical_ordinal, sha256_hex(id.as_bytes()));
     }
+    if top_type == "user"
+        && let Some(origin) = message_origin(object)
+    {
+        analysis
+            .message_origins
+            .insert(raw.physical_ordinal, origin);
+    }
     match top_type {
         "user" | "assistant" => {
             consume_physical(raw, top_type, ctx, analysis)?;
@@ -503,6 +513,28 @@ fn walk_physical_unit(
         }
     }
     Ok(())
+}
+
+/// What the row itself says about who entered it. Older rows say nothing.
+fn message_origin(object: &Map<String, Value>) -> Option<MessageOrigin> {
+    let flag = |key| object.get(key).and_then(Value::as_bool) == Some(true);
+    let sender = object
+        .get("origin")
+        .and_then(|origin| origin.get("kind"))
+        .and_then(Value::as_str);
+    let prompt = string_field(object, "promptSource");
+    if sender.is_some_and(|kind| kind != "human") || prompt == Some("system") {
+        Some(MessageOrigin::Program)
+    } else if flag("isMeta")
+        || flag("isSidechain")
+        || string_field(object, "entrypoint").is_some_and(|entry| entry.starts_with("sdk"))
+    {
+        Some(MessageOrigin::Unattended)
+    } else if sender.is_some() || prompt.is_some() {
+        Some(MessageOrigin::Person)
+    } else {
+        None
+    }
 }
 
 fn walk_conversational_row(
@@ -1711,6 +1743,7 @@ impl Analysis {
         };
         model.context_epochs = self.context_epochs;
         model.provider_event_ids = self.provider_event_ids;
+        model.message_origins = self.message_origins;
         model.queue_delivery_times = self.queue_delivery_times;
         model.segments = finalize_segments(std::mem::take(&mut self.segments), &self.turns);
         model.turns = self.turns;

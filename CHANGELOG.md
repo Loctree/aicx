@@ -25,6 +25,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   remain separate messages.
 - Indented code, delivered bus copies and pasted text no longer count as the
   operator's own words. Prose typed after a paste marker does.
+- Messages sent by programs, scripted briefs, machine envelopes and the inside of
+  long pasted documents no longer take places from what people said. The next
+  `aicx index` reads all sessions again once to record who sent each message.
 - Phrase suggestions in the setup screen skip fenced and quoted text.
 
 ## [0.17.7] - 2026-12-24

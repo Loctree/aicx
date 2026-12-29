@@ -29,7 +29,18 @@ These are left out:
 - quoted and pasted text, code, diffs and launcher briefs
 - everything an assistant or a tool wrote, including its summaries
 - the prompts of subagent sessions, because an agent wrote them
+- messages that the source records as sent by a program, and the briefs of
+  scripted sessions
+- blocks that a program wrapped in its own tags, headings, status lines and the
+  header fields of transcripts
+- the inside of a long structured text. A sentence typed above or below it stays
 - messages that lost their quote boundaries while they were read
+
+These signs come from the recorded origin and the shape of a message, never from
+its words. When they leave a doubt, the text is kept and ranks lower. That
+applies to the lines of a shorter document, and to prompts of side conversations
+and scripted sessions, where a person sometimes types too. The note
+`not_a_persons_words` counts what was left out.
 
 A reply such as "D2 -> yes" is stored with a short excerpt of the text directly
 before it. The judge reads the excerpt, and the output shows it as "not part of

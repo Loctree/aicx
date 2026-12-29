@@ -159,6 +159,31 @@ pub enum UtteranceTransport {
     Unknown,
 }
 
+/// How a message on the user lane got into its session, as far as the provider
+/// recorded it. The lane alone does not say so: harness notes, prompts of
+/// scripted sessions and messages of other agents arrive on it as well.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageOrigin {
+    /// The source records nothing about it. Most providers never do.
+    #[default]
+    Unstated,
+    /// Entered by somebody at an interactive session.
+    Person,
+    /// Nothing shows that somebody typed it here: the prompt of a scripted
+    /// session, a side conversation, a note marked as metadata. A person's
+    /// words can still be among them.
+    Unattended,
+    /// Recorded as sent by a program or another agent.
+    Program,
+}
+
+impl MessageOrigin {
+    fn is_unstated(&self) -> bool {
+        *self == Self::Unstated
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventTimeBasis {
@@ -201,6 +226,8 @@ pub struct UtteranceProvenance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified_person: Option<String>,
     pub transport: UtteranceTransport,
+    #[serde(default, skip_serializing_if = "MessageOrigin::is_unstated")]
+    pub origin: MessageOrigin,
     pub event_time: Option<DateTime<Utc>>,
     pub time_basis: EventTimeBasis,
     pub scope_basis: UtteranceScopeBasis,
@@ -359,6 +386,7 @@ impl TimelineEntry {
             },
             verified_person: None,
             transport,
+            origin: MessageOrigin::Unstated,
             event_time,
             time_basis: if event_time.is_some() {
                 EventTimeBasis::ProviderRecord

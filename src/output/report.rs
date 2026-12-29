@@ -910,6 +910,14 @@ pub fn timeline_entries_from_model(model: &SessionModel) -> Vec<TimelineEntry> {
                         .cloned(),
                 );
                 *next_part += 1;
+                // A queued message is described by the row that delivered it.
+                let described = native_delivery.unwrap_or(unit);
+                if let (Some(proof), Some(origin)) = (
+                    entry.utterance_provenance.as_mut(),
+                    model.message_origins.get(&described.physical_ordinal),
+                ) {
+                    proof.origin = *origin;
+                }
             }
             if let (Some(proof), Some(unit)) =
                 (entry.utterance_provenance.as_mut(), native_delivery)

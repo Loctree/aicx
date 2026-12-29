@@ -31,8 +31,8 @@ use sha2::{Digest, Sha256};
 use crate::extraction::{MAX_LINE_BYTES, TimelineEntryMeta, build_timeline_entry};
 use crate::sanitize;
 use crate::timeline::{
-    AuthorBasis, EventTimeBasis, FrameKind, TimelineEntry, UtteranceAuthor, UtteranceProvenance,
-    UtteranceScopeBasis, UtteranceTransport,
+    AuthorBasis, EventTimeBasis, FrameKind, MessageOrigin, TimelineEntry, UtteranceAuthor,
+    UtteranceProvenance, UtteranceScopeBasis, UtteranceTransport,
 };
 
 use super::codescribe::CODESCRIBE_AGENT;
@@ -911,6 +911,11 @@ fn message_provenance(
         author_basis: AuthorBasis::LedgerDelivery,
         verified_person: None,
         transport,
+        origin: if author == UtteranceAuthor::HumanOperator {
+            MessageOrigin::Person
+        } else {
+            MessageOrigin::Unstated
+        },
         event_time: Some(message.at),
         time_basis,
         scope_basis: if cwd.is_some() {

@@ -84,7 +84,9 @@ pub(crate) const SIGNAL_FILTER_VERSION: &str = "signal-v11-native-queue-receipts
 const LEGACY_REDACTED_FILTER_VERSION: &str = "signal-v9-secret-redaction";
 const LEGACY_NATIVE_FILTER_VERSION: &str = "signal-v10-native-chat-parity";
 
-pub(crate) const UTTERANCE_PROJECTION_VERSION: &str = "aicx.source_utterances.v2";
+pub(crate) const UTTERANCE_PROJECTION_VERSION: &str = "aicx.source_utterances.v3";
+/// Written before message origins were read. Its quotes stay valid.
+const PRIOR_UTTERANCE_PROJECTION_VERSION: &str = "aicx.source_utterances.v2";
 pub(crate) const UTTERANCE_PROJECTION_METADATA: &str = "utterance_projection";
 
 const PARSE_STATE_SCHEMA: &str = "aicx.source_parse_state.v1";
@@ -3522,6 +3524,31 @@ fn parse_catalog_source_with_budget(
     allow: &crate::source_path::SourceAllowlist,
     full_parse_budget: u64,
 ) -> Result<(ParsedCatalogSource, ConversationCoverage)> {
+    let (mut parsed, coverage) = parse_source_frames(entry, path, allow, full_parse_budget)?;
+    // A rollout says once, in its header, how the whole session was started.
+    // Stamped here, both the full and the bounded reader carry it.
+    if entry.agent == "codex"
+        && let Some(header) =
+            crate::sessions::codex_session_metadata_from_source(&allow.resolve_file(path)?)
+    {
+        for frame in &mut parsed.frames {
+            if let Some(provenance) = &mut frame.utterance_provenance
+                && provenance.author == crate::timeline::UtteranceAuthor::HumanOperator
+                && provenance.author_basis == crate::timeline::AuthorBasis::ProviderFrame
+            {
+                provenance.origin = header.origin;
+            }
+        }
+    }
+    Ok((parsed, coverage))
+}
+
+fn parse_source_frames(
+    entry: &CatalogEntry,
+    path: &Path,
+    allow: &crate::source_path::SourceAllowlist,
+    full_parse_budget: u64,
+) -> Result<(ParsedCatalogSource, ConversationCoverage)> {
     // Canonicalize + prove containment under approved source roots before any open.
     let path = allow
         .resolve_file(path)
@@ -5097,8 +5124,10 @@ impl SourceUtteranceProjection {
     pub fn from_extract(metadata: &serde_json::Value, extract: &str) -> Option<Self> {
         let projection: Self =
             serde_json::from_value(metadata.get(UTTERANCE_PROJECTION_METADATA)?.clone()).ok()?;
-        (projection.version == UTTERANCE_PROJECTION_VERSION
-            && projection.extract_sha256 == sha256_hex(extract.as_bytes())
+        (matches!(
+            projection.version.as_str(),
+            UTTERANCE_PROJECTION_VERSION | PRIOR_UTTERANCE_PROJECTION_VERSION
+        ) && projection.extract_sha256 == sha256_hex(extract.as_bytes())
             && projection.views.iter().all(|view| {
                 extract.get(view.extract_body.clone()).is_some()
                     && view.classifications.iter().all(|span| {
