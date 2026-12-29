@@ -27,18 +27,45 @@ production rebuild or an installed service restart.
 
 ## Incremental operation
 
-Start passage indexing with `aicx index --semantic`. Subsequent `aicx index` runs and MCP auto-refresh maintain the published passage index with the same configured embedder. A model or passage-contract change requires explicit `--semantic` again. The report distinguishes parsed
-and reused sources from reused and newly embedded passages. Successful admission
-keeps the vector cache; interrupting the next run does not remove completed
-batches. A model, endpoint, native weight digest or input-contract change selects
-a different cache. Cloud deployments should use versioned model identities:
-a server replacing weights behind an unchanged alias cannot be detected locally.
+Start passage indexing with `aicx index --semantic`. Subsequent `aicx index`
+runs, MCP auto-refresh and `aicx maintain --scheduled` maintain the published
+passage index with the configured embedder. A model or passage-contract change
+requires explicit `--semantic` again. The report counts reused and newly
+embedded passages separately. Cloud deployments should use versioned model
+identities. AICX cannot detect a server replacing weights behind an unchanged
+alias.
 
-The first migration from the old session-prefix vectors requires new passage
-vectors. That cost is explicit; an embedding of one text cannot represent a
-different text. The existing generation stays usable while its replacement is
-built. Legacy v1 checkpoints, including explicitly preserved copies, are not
-rewritten, deleted or silently relabelled as passage vectors.
+A semantic rebuild first reuses verified rows from the pinned `CURRENT`
+generation. The model, endpoint hash, dimension, distance and input contract
+must match, as must the passage ID and the hash recomputed from the stored
+input text. The published file format is unchanged.
+
+Unpublished vectors go under `dense-checkpoints` as checksummed binary rows,
+with one independently removable file per row. A batch is reported complete
+after syncing its rows and directory entries. A torn or corrupt row is a miss.
+After publication and validation, AICX unlinks superseded rows. When sessions
+are deferred, AICX keeps unpublished work, including any needed rows displaced
+from the previous generation. A lexical-only build leaves these checkpoints
+alone.
+
+Matching v2 `.ndjson` checkpoints are read in place. AICX removes the matching
+file only when a validated semantic generation covers all valid legacy rows,
+or a new publication has no omitted or pending sessions and establishes that
+absent rows are obsolete.
+An unchanged run can verify coverage after an interrupted cleanup. During a partial run, an
+unpublished valid row keeps the entire legacy file in place. An incomplete
+last line and invalid rows are ignored. Checkpoints for other models or input
+contracts and older session-prefix checkpoints are left alone.
+
+Before computing embeddings, AICX checks the space for the whole candidate
+alongside the current generation. It checks again after finding the missing
+vectors, budgeting their checkpoint allocations, dense metadata, the lexical
+index and its staging/merge space, and a 1 GiB reserve. Existing files already
+count against available space. The writer also checks available space during
+embedding and generation writes. If the check refuses, free space on the
+reported volume and retry. Completed batches remain reusable, and a failed
+candidate never replaces `CURRENT`. A space measurement failure is reported
+as an error. Other processes can change free space between measurements.
 
 Passages cover the complete **admitted extract**. Parser/extract bounds and
 `conversation_coverage` remain explicit; this is not a claim that every raw
@@ -49,9 +76,8 @@ ETA and failures remain observable.
 Every new source generation binds its privacy policy. A policy edit blocks
 serving its stored text until a replacement is admitted. The candidate is
 checked against the current source/policy snapshot before CURRENT changes.
-Removed inputs disappear from that generation and its compacted current cache.
-Historical generations, model-specific caches and explicitly preserved legacy
-checkpoints are retention artifacts, not an automatic secure-erasure service.
+Removed inputs disappear from the new generation. Older generations and
+checkpoints for other embedding contracts can still contain that data.
 
 When upgrading an index built with the v4 checkout policy to the v5 matcher,
 `aicx doctor` reports a critical fingerprint mismatch and `aicx search` refuses

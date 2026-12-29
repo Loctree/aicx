@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Semantic indexing reuses verified passage vectors from `CURRENT` and checkpoints only unpublished work in binary. Compatible legacy checkpoints resume in place. Manual and scheduled indexing check free space before embedding and during publication, retaining completed batches for retry.
+
 ## [0.17.7] - 2026-12-24
 
 ### Security
