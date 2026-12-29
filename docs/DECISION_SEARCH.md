@@ -50,6 +50,10 @@ such as a bus message and its delivery into a session, count once. Equal texts
 share one row, which quotes the first time a person said it and lists other
 places. Short replies are equal only when they answer the same words.
 
+The points of a list are separate utterances, each with the lines that introduce
+the list. In `a copied line <- the reply` only the part behind the arrow is the
+operator's. A message that shows a copied terminal screen counts as a document.
+
 An unknown project is shown as unknown. It lowers the rank of the utterance for
 a question scoped with `-p` and does not hide it. Speaker names are printed
 only when a source verifies them.

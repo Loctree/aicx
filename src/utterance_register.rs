@@ -49,6 +49,9 @@ const MAX_CONTEXT_DISTANCE: usize = 8;
 const OWN_CONTEXT_MINUTES: i64 = 30;
 /// Below this length an utterance usually leans on what came before it.
 const SHORT_UTTERANCE_BYTES: usize = 80;
+const STANDALONE_ITEM_BYTES: usize = 40;
+/// People answer a copied line on the same line behind this arrow.
+const REPLY_ARROW: &str = " <- ";
 const VECTOR_CONTEXT_BYTES: usize = 240;
 /// A voice note and its delivery into a session are recorded apart in time.
 const COPY_WINDOW_SECONDS: i64 = 600;
@@ -455,8 +458,11 @@ impl RegisterDraft {
                     &chunk.text,
                     projection.views.split_at(index),
                     &passage,
-                    previous.replace(passage.range.clone()),
+                    previous.clone(),
                 );
+                if !passage.item {
+                    previous = Some(passage.range.clone());
+                }
                 let source = *source.get_or_insert_with(|| {
                     self.sources.push(UtteranceSource {
                         agent: catalog.agent.clone(),
@@ -836,6 +842,8 @@ struct Passage {
     spoken: bool,
     phrase_hint: bool,
     standing: Standing,
+    /// One point of a list. Points answer separately, so each is a passage.
+    item: bool,
     /// Reference text directly above this passage in the same message.
     quoted: Option<Range<usize>>,
 }
@@ -865,6 +873,7 @@ fn own_passages(
                         .any(|hint| hint.start < range.end && range.start < hint.end),
                     spoken,
                     standing: Standing::Own,
+                    item: false,
                     quoted: above.take(),
                     range,
                 });
@@ -922,6 +931,115 @@ fn own_passages(
     close(&mut run, &mut quoted, &mut hints);
     layout.grade(extract, view, &mut passages, left_out);
     passages
+        .into_iter()
+        .flat_map(|passage| split_items(extract, passage))
+        .flat_map(|passage| split_replies(extract, passage))
+        .collect()
+}
+
+/// In `a copied line <- the reply` only the reply is the person's. The copied
+/// line becomes its context, and copied lines above it lose their standing.
+fn split_replies(extract: &str, passage: Passage) -> Vec<Passage> {
+    if passage.standing != Standing::Own || passage.spoken {
+        return vec![passage];
+    }
+    let mut out = Vec::new();
+    let mut quoted = passage.quoted.clone();
+    let mut start = passage.range.start;
+    let mut cursor = start;
+    for line in extract[passage.range.clone()].split_inclusive('\n') {
+        let end = cursor + line.len();
+        if let Some(arrow) = reply_arrow(line) {
+            let reply = trimmed(extract, cursor + arrow + REPLY_ARROW.len()..end);
+            let above = trimmed(extract, start..cursor);
+            if !above.is_empty() {
+                out.push(Passage {
+                    range: above,
+                    standing: Standing::Doubtful,
+                    quoted: quoted.take(),
+                    ..passage
+                });
+            }
+            out.push(Passage {
+                range: reply,
+                quoted: Some(trimmed(extract, cursor..cursor + arrow)),
+                ..passage
+            });
+            quoted = None;
+            start = end;
+        }
+        cursor = end;
+    }
+    let rest = trimmed(extract, start..passage.range.end);
+    if !rest.is_empty() {
+        out.push(Passage {
+            range: rest,
+            quoted,
+            ..passage
+        });
+    }
+    out
+}
+
+/// Where a reply to a copied line starts. `D2 <- yes` stays whole, because a
+/// short label says what the reply is about.
+fn reply_arrow(line: &str) -> Option<usize> {
+    let arrow = line.find(REPLY_ARROW)?;
+    let reply = &line[arrow + REPLY_ARROW.len()..];
+    (line[..arrow].trim().len() >= STANDALONE_ITEM_BYTES
+        && reply.chars().any(char::is_alphanumeric))
+    .then_some(arrow)
+}
+
+/// "D1: keep it" and "D2: drop it" are two decisions. The lines above the
+/// first point stay together and introduce every point.
+fn split_items(extract: &str, passage: Passage) -> Vec<Passage> {
+    if passage.standing != Standing::Own || passage.spoken {
+        return vec![passage];
+    }
+    let text = &extract[passage.range.clone()];
+    let mut starts = Vec::new();
+    let mut cursor = passage.range.start;
+    for line in text.split_inclusive('\n') {
+        if opens_item(line) {
+            starts.push(cursor);
+        }
+        cursor += line.len();
+    }
+    if starts.len() < 2 {
+        return vec![passage];
+    }
+    let first = starts[0];
+    if first > passage.range.start {
+        starts.insert(0, passage.range.start);
+    }
+    let ends = starts.iter().skip(1).copied().chain([passage.range.end]);
+    let mut quoted = passage.quoted;
+    starts
+        .iter()
+        .zip(ends)
+        .map(|(&start, end)| Passage {
+            range: trimmed(extract, start..end),
+            item: start >= first,
+            quoted: quoted.take(),
+            ..passage
+        })
+        .collect()
+}
+
+/// A labelled answer such as "D2 -> yes", or a list point long enough to stand
+/// alone. Short bullets stay with their list.
+fn opens_item(line: &str) -> bool {
+    let line = line.trim();
+    let bare = line.trim_start_matches(['-', '*', '•', ' ']);
+    let word = bare.find(|ch: char| !ch.is_alphanumeric());
+    let labelled = word.is_some_and(|end| {
+        !option_labels(&bare[..end]).is_empty()
+            && bare[end..]
+                .trim_start_matches(['*', ' '])
+                .starts_with([':', '.', ')', '-', '–', '—', '=', '→'])
+    });
+    labelled || bare.len() < line.len() && line.len() >= STANDALONE_ITEM_BYTES
 }
 
 /// Separate dictated text from typed text and leave the envelope out.

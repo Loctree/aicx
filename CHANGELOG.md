@@ -29,6 +29,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   long pasted documents no longer take places from what people said. Equal texts
   share one row, so the utterances of a longer history fit the index. The next
   `aicx index` reads all sessions again once to record who sent each message.
+- Each point of a list and each reply written behind a copied line (`<-`) is an
+  utterance of its own, so one answer no longer mixes several decisions.
 - Phrase suggestions in the setup screen skip fenced and quoted text.
 
 ## [0.17.7] - 2026-12-24

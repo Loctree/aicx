@@ -191,20 +191,23 @@ impl Shape {
     /// Speech is long without being pasted, so only typed passages count.
     fn of(extract: &str, passages: &[Passage]) -> Self {
         let (mut bytes, mut lines, mut marked) = (0, 0, 0);
+        let mut screen = false;
         for passage in passages.iter().filter(|passage| !passage.spoken) {
             let text = &extract[passage.range.clone()];
             bytes += text.len();
             for line in text.lines().filter(|line| !line.trim().is_empty()) {
                 lines += 1;
                 marked += usize::from(is_marked(line));
+                screen |= is_screen(line);
             }
         }
         let structured = lines > DOCUMENT_LINES && marked * 8 >= lines || marked * 4 >= lines;
         match bytes {
+            0..=DOCUMENT_BYTES if screen => Self::Document,
             0..=DOCUMENT_BYTES => Self::Message,
             LONG_TEXT_BYTES.. if structured => Self::LongDocument,
             LONG_TEXT_BYTES.. => Self::Document,
-            _ if structured || lines > DOCUMENT_LINES => Self::Document,
+            _ if screen || structured || lines > DOCUMENT_LINES => Self::Document,
             _ => Self::Message,
         }
     }
@@ -279,6 +282,14 @@ fn is_marked(line: &str) -> bool {
             .chars()
             .next()
             .is_some_and(|ch| ('\u{2500}'..='\u{27bf}').contains(&ch))
+        || is_screen(line)
+}
+
+/// Prompts, bullets and frames that terminal programs draw. Nobody types them,
+/// so one such line shows that a screen was copied.
+fn is_screen(line: &str) -> bool {
+    line.trim_start()
+        .starts_with(|ch| matches!(ch, '⏺' | '⎿' | '⏵' | '❯' | '\u{2500}'..='\u{257f}'))
 }
 
 fn is_plain(line: &str) -> bool {
@@ -421,8 +432,24 @@ mod tests {
 
     #[test]
     fn a_short_list_and_a_long_dictation_are_a_persons_own() {
-        let answers = "- D1: yes, keep it\n- D2: drop the importer\n- D3: ask again in May";
-        assert_eq!(typed(answers).0, [(answers, Standing::Own)]);
+        let answers = "Friday's review:\n- D1: yes, keep it\n- D2 -> drop the importer,\n  and its tests\n\
+                       - D3: ask again in May";
+        assert_eq!(
+            typed(answers).0,
+            [
+                "Friday's review:",
+                "- D1: yes, keep it",
+                "- D2 -> drop the importer,\n  and its tests",
+                "- D3: ask again in May",
+            ]
+            .map(|text| (text, Standing::Own))
+        );
+        for whole in [
+            "buy:\n- milk\n- bread",
+            "I said\n- we keep it for now, and that is all of it",
+        ] {
+            assert_eq!(typed(whole).0, [(whole, Standing::Own)]);
+        }
         let speech = "so we leave the importer alone and look at the export first. ".repeat(150);
         for (transport, standing) in [
             (UtteranceTransport::BusVoice, Standing::Own),
@@ -483,5 +510,54 @@ mod tests {
         assert_eq!(kept[1].1, Standing::Doubtful);
         assert_eq!(left_out, [(LeftOut::Heading, 1)].into());
         assert_eq!(typed("D2 -> 1, D3 -> 2").0[0].1, Standing::Own);
+    }
+
+    #[test]
+    fn a_reply_behind_an_arrow_is_not_the_copied_line() {
+        let text = "The importer could read both formats at once\n\
+                    or we could convert every file before the import <- no, one format only\n\
+                    A second worker would halve the time of the export <- fine\n\
+                    and start on Monday";
+        assert_eq!(
+            typed(text).0,
+            [
+                (
+                    "The importer could read both formats at once",
+                    Standing::Doubtful
+                ),
+                ("no, one format only", Standing::Own),
+                ("fine", Standing::Own),
+                ("and start on Monday", Standing::Own),
+            ]
+        );
+        let view = view(
+            text,
+            UtteranceTransport::NativeMessage,
+            MessageOrigin::Unstated,
+        );
+        let passages = own_passages(text, &view, &mut BTreeMap::new());
+        assert_eq!(
+            passages[2].quoted.clone().map(|range| &text[range]),
+            Some("A second worker would halve the time of the export")
+        );
+        for whole in ["D2 <- keep it", "send the result back through count <- "] {
+            assert_eq!(typed(whole).0, [(whole.trim(), Standing::Own)]);
+        }
+    }
+
+    #[test]
+    fn a_copied_terminal_screen_is_in_doubt() {
+        let text = "why does it say this\n\n\
+                    ⏺ I will remove the importer and keep the export.\n  ⎿  Done\n\n\
+                    we did not agree on that";
+        let standings: Vec<_> = typed(text)
+            .0
+            .iter()
+            .map(|(_, standing)| *standing)
+            .collect();
+        assert_eq!(
+            standings,
+            [Standing::Own, Standing::Doubtful, Standing::Own]
+        );
     }
 }
