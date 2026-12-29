@@ -40,32 +40,34 @@ generation. The model, endpoint hash, dimension, distance and input contract
 must match, as must the passage ID and the hash recomputed from the stored
 input text. The published file format is unchanged.
 
-Unpublished vectors go under `dense-checkpoints` as checksummed binary rows,
-with one independently removable file per row. A batch is reported complete
-after syncing its rows and directory entries. A torn or corrupt row is a miss.
-After publication and validation, AICX unlinks superseded rows. When sessions
-are deferred, AICX keeps unpublished work, including any needed rows displaced
-from the previous generation. A lexical-only build leaves these checkpoints
-alone.
+Unpublished vectors go under `dense-checkpoints` in append-only binary segments.
+Every row binds its key and vector to the model namespace and its segment
+position with a checksum. The writer flushes each embedding batch in groups of
+at most 128 rows. A torn or corrupt row is a miss. After publication AICX
+retires the rows now served by CURRENT and keeps vectors awaiting admission.
+It can also read existing one-file-per-row binary checkpoints.
 
-Matching v2 `.ndjson` checkpoints are read in place. AICX removes the matching
-file only when a validated semantic generation covers all valid legacy rows,
-or a new publication has no omitted or pending sessions and establishes that
-absent rows are obsolete.
-An unchanged run can verify coverage after an interrupted cleanup. During a partial run, an
-unpublished valid row keeps the entire legacy file in place. An incomplete
-last line and invalid rows are ignored. Checkpoints for other models or input
-contracts and older session-prefix checkpoints are left alone.
+Matching v2 `.ndjson` checkpoints are read in place. A settled publication can
+retire the legacy file even if a source is unreadable: matching rows are served
+by CURRENT and AICX moves the remaining valid rows into the binary checkpoint
+first. A pending admission keeps the old file if it still has unpublished work.
+An unchanged run can finish cleanup interrupted after publication. A lexical-only
+build leaves checkpoints alone. Checkpoints for other models or input contracts
+are left alone.
 
-Before computing embeddings, AICX checks the space for the whole candidate
-alongside the current generation. It checks again after finding the missing
-vectors, budgeting their checkpoint allocations, dense metadata, the lexical
-index and its staging/merge space, and a 1 GiB reserve. Existing files already
-count against available space. The writer also checks available space during
-embedding and generation writes. If the check refuses, free space on the
-reported volume and retry. Completed batches remain reusable, and a failed
-candidate never replaces `CURRENT`. A space measurement failure is reported
-as an error. Other processes can change free space between measurements.
+A staging marker distinguishes a candidate from a previous publication. AICX
+can resume a matching candidate after verifying its artifacts and repeating
+admission. It reclaims stale staging before planning another generation. Once
+CURRENT is durable, its generation stops being staging.
+
+Before computing embeddings, AICX finds reusable rows and checks space for the
+new generation, checkpoint growth and a 1 GiB reserve. For text it uses the
+measured lexical allocation of CURRENT for reused documents and estimates new
+documents using stored bytes and the indexed token streams. The refusal gives
+the total, the available bytes and the amount to free. Existing files already
+count against available space. Guards check writes as available space changes.
+Completed batches remain reusable, and a failed candidate leaves CURRENT
+available.
 
 Passages cover the complete **admitted extract**. Parser/extract bounds and
 `conversation_coverage` remain explicit; this is not a claim that every raw

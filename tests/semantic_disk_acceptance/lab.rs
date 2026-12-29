@@ -229,6 +229,13 @@ pub struct PublishedRow {
     pub vector: Vec<f32>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct CheckpointRow {
+    pub segment: PathBuf,
+    pub offset: usize,
+    pub key: String,
+}
+
 pub struct Lab {
     pub home: PathBuf,
     pub embedder: Embedder,
@@ -451,17 +458,27 @@ impl Lab {
         self.hybrid().join("dense-checkpoints")
     }
 
-    /// Binary checkpoint rows of every model, in name order.
-    pub fn checkpoint_rows(&self) -> Vec<PathBuf> {
+    /// Complete checkpoint records, in segment and append order.
+    pub fn checkpoint_rows(&self) -> Vec<CheckpointRow> {
+        let width = 64 + self.dim * 4;
         let mut rows = Vec::new();
         for namespace in entries(&self.checkpoint_dir()) {
-            if namespace.extension().is_some_and(|ext| ext == "bin-v1") {
-                for bucket in entries(&namespace) {
-                    rows.extend(entries(&bucket));
+            if namespace.extension().is_some_and(|ext| ext == "bin-v2") {
+                for segment in entries(&namespace) {
+                    if segment.extension().is_some_and(|ext| ext == "seg") {
+                        let bytes = fs::read(&segment).unwrap();
+                        for (index, record) in bytes.chunks_exact(width).enumerate() {
+                            let key = blake3::Hash::from_bytes(record[..32].try_into().unwrap());
+                            rows.push(CheckpointRow {
+                                segment: segment.clone(),
+                                offset: index * width,
+                                key: key.to_hex().to_string(),
+                            });
+                        }
+                    }
                 }
             }
         }
-        rows.sort();
         rows
     }
 

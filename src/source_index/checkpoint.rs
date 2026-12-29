@@ -6,12 +6,16 @@
 )]
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+
+mod segments;
+pub(super) use segments::ROWS_PER_FLUSH as CHECKPOINT_BATCH_ROWS;
+use segments::Segments;
 
 pub const SOURCE_DENSE_CHECKPOINT_SCHEMA: &str = "aicx.source_dense_checkpoint.v2";
 pub const SOURCE_DENSE_CHECKPOINT_DIR: &str = "dense-checkpoints";
@@ -112,6 +116,7 @@ const OVERHEAD: usize = MAGIC.len() + CHECKSUM_BYTES;
 
 pub(super) struct Checkpoint {
     binary: PathBuf,
+    segments: Segments,
     legacy: PathBuf,
     dimension: usize,
     legacy_offsets: Option<HashMap<CheckpointKey, u64>>,
@@ -128,8 +133,10 @@ impl Checkpoint {
                 && !legacy.is_symlink(),
             "invalid checkpoint path"
         );
+        let segments = Segments::open(legacy.with_extension("bin-v2"), header.dimension)?;
         let mut checkpoint = Self {
             binary,
+            segments,
             legacy,
             dimension: header.dimension,
             legacy_offsets: None,
@@ -152,22 +159,21 @@ impl Checkpoint {
     }
 
     pub(super) fn exists(legacy: &Path) -> bool {
-        legacy.exists() || legacy.with_extension("bin-v1").exists()
+        legacy.exists()
+            || legacy.with_extension("bin-v1").exists()
+            || legacy.with_extension("bin-v2").exists()
     }
 
     fn row_bytes(&self) -> usize {
         OVERHEAD + self.dimension * size_of::<f32>()
     }
 
-    pub(super) fn allocated_row_bytes(&self) -> Result<u64> {
-        let (_, stats) = crate::vector_index::generations::disk_stats(&self.binary)?;
-        let block = stats.allocation_granularity().max(1);
-        // Round each independent row up and budget an extra block for its
-        // directory entry and filesystem metadata.
-        Ok((self.row_bytes() as u64)
-            .div_ceil(block)
-            .saturating_add(1)
-            .saturating_mul(block))
+    pub(super) fn planned_append_bytes(&self, rows: usize) -> Result<u64> {
+        self.segments.planned_append_bytes(rows)
+    }
+
+    pub(super) fn has_binary(&self, key: CheckpointKey) -> Result<bool> {
+        Ok(self.segments.contains(key) || self.read_binary_v1(key)?.is_some())
     }
 
     fn row_path(&self, key: CheckpointKey) -> Result<PathBuf> {
@@ -218,6 +224,13 @@ impl Checkpoint {
     }
 
     pub(super) fn read_binary(&self, key: CheckpointKey) -> Result<Option<Vec<f32>>> {
+        if let Some(vector) = self.segments.read(key)? {
+            return Ok(Some(vector));
+        }
+        self.read_binary_v1(key)
+    }
+
+    fn read_binary_v1(&self, key: CheckpointKey) -> Result<Option<Vec<f32>>> {
         let path = self.row_path(key)?;
         let Some(file) = open_if_present(&path)? else {
             return Ok(None);
@@ -251,56 +264,11 @@ impl Checkpoint {
         Ok(valid_vector(&vector, self.dimension).then_some(vector))
     }
 
-    /// Each row is an independent append unit. Batch durability is reported
-    /// only after syncing the files and their directory entries. Independent
-    /// units let a partial publication unlink exactly the rows it supersedes.
     pub(super) fn append_batch(
-        &self,
+        &mut self,
         rows: impl IntoIterator<Item = (CheckpointKey, Vec<f32>)>,
     ) -> Result<()> {
-        let mut buckets = HashSet::new();
-        let mut body = Vec::with_capacity(self.row_bytes());
-        for (key, vector) in rows {
-            anyhow::ensure!(
-                valid_vector(&vector, self.dimension),
-                "invalid embedding for checkpoint"
-            );
-            let path = self.row_path(key)?;
-            let bucket = path.parent().context("missing checkpoint bucket")?;
-            if buckets.insert(bucket.to_path_buf()) {
-                fs::create_dir_all(crate::sanitize::validate_write_path(bucket)?)?;
-            }
-            // A present file here was already classified as a miss. Unlink it
-            // before create_new to avoid overwriting links or valid old rows.
-            remove_if_present(&path)?;
-            body.clear();
-            body.extend_from_slice(MAGIC);
-            for component in vector {
-                body.extend_from_slice(&component.to_le_bytes());
-            }
-            let checksum = row_checksum(&self.binary, key, &body)?;
-            body.extend_from_slice(checksum.as_bytes());
-            let mut options = OpenOptions::new();
-            options.create_new(true).append(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let mut file = options.open(&path)?;
-            file.write_all(&body)?;
-            file.sync_all()?;
-        }
-        if !buckets.is_empty() {
-            for bucket in buckets {
-                sync_dir(&bucket)?;
-            }
-            sync_dir(&self.binary)?;
-            let parent = self.binary.parent().context("missing checkpoint parent")?;
-            sync_dir(parent)?;
-            sync_dir(parent.parent().context("missing index root")?)?;
-        }
-        Ok(())
+        self.segments.append(rows)
     }
 
     fn migrate_unpublished_legacy(&mut self, published: &HashSet<CheckpointKey>) -> Result<()> {
@@ -314,20 +282,14 @@ impl Checkpoint {
         for group in pending.chunks(64) {
             let mut rows = Vec::new();
             for &(_, key) in group {
-                if self.read_binary(key)?.is_none() {
+                if !self.has_binary(key)? {
                     let vector = self
                         .read_legacy(key)?
                         .context("legacy row changed during migration")?;
                     rows.push((key, vector));
                 }
             }
-            if !rows.is_empty() {
-                let bytes = self
-                    .allocated_row_bytes()?
-                    .saturating_mul(rows.len() as u64);
-                crate::vector_index::generations::require_write_space(&self.binary, bytes)?;
-                self.append_batch(rows)?;
-            }
+            self.append_batch(rows)?;
         }
         Ok(())
     }
@@ -340,6 +302,7 @@ impl Checkpoint {
         complete: bool,
         migrate_unmatched: bool,
     ) -> Result<()> {
+        self.segments.retire(published, complete)?;
         if self.binary.try_exists()? {
             for bucket in fs::read_dir(&self.binary)? {
                 let bucket = bucket?;

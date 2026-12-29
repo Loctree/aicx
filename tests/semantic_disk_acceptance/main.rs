@@ -131,12 +131,12 @@ fn edit_current(lab: &Lab, edit: impl FnOnce(&mut Vec<u8>, &mut aicx_retrieve::M
     manifest.write_to_path(&dir.join("manifest.json")).unwrap();
 }
 
-fn checkpoint_file_name(id: &str, text_hash: &str) -> String {
+fn checkpoint_key(id: &str, text_hash: &str) -> String {
     let mut key = blake3::Hasher::new();
     key.update(&(id.len() as u64).to_le_bytes());
     key.update(id.as_bytes());
     key.update(text_hash.as_bytes());
-    format!("{}.bin", key.finalize().to_hex())
+    key.finalize().to_hex().to_string()
 }
 
 // Promise 1: what may be reused from CURRENT.
@@ -285,7 +285,7 @@ fn a_damaged_checkpoint_row_is_a_miss_and_the_others_are_kept() {
     let text_of: BTreeMap<_, _> = control
         .rows
         .iter()
-        .map(|(id, row)| (checkpoint_file_name(id, &row.text_hash), &row.text_hash))
+        .map(|(id, row)| (checkpoint_key(id, &row.text_hash), &row.text_hash))
         .collect();
     fs::remove_dir_all(lab.home.join("indexed")).unwrap();
 
@@ -297,32 +297,26 @@ fn a_damaged_checkpoint_row_is_a_miss_and_the_others_are_kept() {
     lab.embedder.answer_everything();
     let rows = lab.checkpoint_rows();
     assert_eq!(rows.len(), 12);
-    let size = 8 + 4 * DIM + 32;
+    let size = 64 + 4 * DIM;
+    let segment = &rows[0].segment;
+    assert!(rows.iter().all(|row| row.segment == *segment));
+    let mut bytes = fs::read(segment).unwrap();
+    assert_eq!(bytes.len(), 12 * size);
 
-    let flip = |row: &Path, at: usize| {
-        let mut bytes = fs::read(row).unwrap();
-        assert_eq!(bytes.len(), size);
-        bytes[at] ^= 0x01;
-        fs::write(row, bytes).unwrap();
-    };
-    flip(&rows[0], 0);
-    flip(&rows[1], 8);
-    flip(&rows[2], 8 + 2 * DIM);
-    flip(&rows[3], size - 1);
-    let cut = |row: &Path, len: usize| {
-        let file = fs::OpenOptions::new().write(true).open(row).unwrap();
-        file.set_len(len as u64).unwrap();
-    };
-    cut(&rows[4], size - 1);
-    cut(&rows[5], 0);
-    cut(&rows[6], size + 4);
-    // A complete, valid row filed under the identity of another passage.
-    fs::copy(&rows[11], &rows[7]).unwrap();
+    bytes[rows[0].offset] ^= 0x01;
+    bytes[rows[1].offset + 32] ^= 0x01;
+    bytes[rows[2].offset + 32 + 2 * DIM] ^= 0x01;
+    bytes[rows[3].offset + size - 1] ^= 0x01;
+    bytes[rows[4].offset..rows[4].offset + size].fill(0);
+    // A shifted row inside the segment and a valid row at the wrong offset.
+    bytes.copy_within(rows[5].offset + 1..rows[5].offset + size, rows[5].offset);
+    bytes.copy_within(rows[10].offset..rows[10].offset + size, rows[6].offset);
+    bytes.truncate(rows[11].offset + size - 1);
+    fs::write(segment, bytes).unwrap();
 
-    let name = |row: &PathBuf| row.file_name().unwrap().to_str().unwrap().to_owned();
-    let intact: BTreeSet<_> = rows[8..]
+    let intact: BTreeSet<_> = rows[7..11]
         .iter()
-        .map(|r| text_of[&name(r)].clone())
+        .map(|r| text_of[&r.key].clone())
         .collect();
     let expected: BTreeSet<_> = &all_hashes(&control.rows) - &intact;
     let run = lab.semantic().succeeded();
@@ -346,9 +340,9 @@ fn checkpoint_rows_of_another_model_are_never_trusted() {
     lab.embedder.answer_everything();
     assert_eq!(lab.checkpoint_rows().len(), 10);
 
-    let ours = lab.legacy_path(&manifest).with_extension("bin-v1");
+    let ours = lab.legacy_path(&manifest).with_extension("bin-v2");
     manifest.embedder_model = "other-model".into();
-    let theirs = lab.legacy_path(&manifest).with_extension("bin-v1");
+    let theirs = lab.legacy_path(&manifest).with_extension("bin-v2");
     fs::rename(ours, theirs).unwrap();
     lab.configure("other-model", "v1", DIM, 2);
     let run = lab.semantic().succeeded();

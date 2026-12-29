@@ -5,7 +5,9 @@
     allow(dead_code, unused_imports)
 )]
 
-use super::checkpoint::{Checkpoint, CheckpointKey, cache_header, source_dense_checkpoint_path};
+use super::checkpoint::{
+    CHECKPOINT_BATCH_ROWS, Checkpoint, CheckpointKey, cache_header, source_dense_checkpoint_path,
+};
 use super::*;
 
 pub(super) const PASSAGE_INPUT_VERSION: &str = "signal-passages-v1";
@@ -402,7 +404,7 @@ pub(super) fn embed_chunks_for_semantic<'a>(
                     reusable.insert(key, row);
                 } else if unpublished.contains(&parent)
                     && !checkpoint.has_legacy(key)?
-                    && checkpoint.read_binary(key)?.is_none()
+                    && !checkpoint.has_binary(key)?
                 {
                     preserve.push((key, row));
                 }
@@ -415,7 +417,7 @@ pub(super) fn embed_chunks_for_semantic<'a>(
             let key = chunk.key();
             let location = if let Some(&row) = reusable.get(&key) {
                 Some(VectorLocation::Published(row))
-            } else if checkpoint.read_binary(key)?.is_some() {
+            } else if checkpoint.has_binary(key)? {
                 Some(VectorLocation::Binary)
             } else if checkpoint.has_legacy(key)? {
                 Some(VectorLocation::Legacy)
@@ -433,24 +435,29 @@ pub(super) fn embed_chunks_for_semantic<'a>(
         }
         drop(reusable);
         drop(needed);
-        let row_bytes = checkpoint.allocated_row_bytes()?;
         // Existing files already reduce available space. Count only the new
         // checkpoint rows, and give the whole plan before asking for vectors.
-        let rows = missing.len() + preserve.len();
-        let planned_checkpoint = row_bytes.saturating_mul(rows as u64);
-        require_index_plan(root, generation_bytes, planned_checkpoint, rows)?;
-        let mut remaining = planned_checkpoint;
+        let mut remaining = missing.len() + preserve.len();
+        require_index_plan(
+            root,
+            generation_bytes,
+            checkpoint.planned_append_bytes(remaining)?,
+            remaining,
+        )?;
         if let Some(published) = &published {
             // Deferred or unreadable inputs can disappear from CURRENT. Preserve
             // those newly unpublished vectors before the old CURRENT can retire.
             for batch in preserve.chunks(64) {
-                require_space(root, generation_bytes.saturating_add(remaining))?;
+                require_space(
+                    root,
+                    generation_bytes.saturating_add(checkpoint.planned_append_bytes(remaining)?),
+                )?;
                 let rows = batch
                     .iter()
                     .map(|&(key, row)| Ok((key, published.dense.read_embedding(row)?)))
                     .collect::<Result<Vec<_>>>()?;
                 checkpoint.append_batch(rows)?;
-                remaining = remaining.saturating_sub(row_bytes.saturating_mul(batch.len() as u64));
+                remaining -= batch.len();
             }
         }
         if reused > 0 {
@@ -458,9 +465,11 @@ pub(super) fn embed_chunks_for_semantic<'a>(
         }
         let mut embedded = 0;
         let embedding_start = Instant::now();
-        for batch in missing.chunks(engine.embed_batch_size()) {
-            let batch_bytes = row_bytes.saturating_mul(batch.len() as u64);
-            require_space(root, generation_bytes.saturating_add(remaining))?;
+        for batch in missing.chunks(engine.embed_batch_size().min(CHECKPOINT_BATCH_ROWS)) {
+            require_space(
+                root,
+                generation_bytes.saturating_add(checkpoint.planned_append_bytes(remaining)?),
+            )?;
             let at = Instant::now();
             let texts: Vec<_> = batch.iter().map(|(_, c)| c.text).collect();
             let vectors = engine.embed_batch(&texts)?;
@@ -469,7 +478,7 @@ pub(super) fn embed_chunks_for_semantic<'a>(
                 "embedder returned the wrong number of vectors"
             );
             // Available space can change while the provider computes the batch.
-            require_write_space(root, batch_bytes)?;
+            require_write_space(root, checkpoint.planned_append_bytes(batch.len())?)?;
             checkpoint.append_batch(
                 batch
                     .iter()
@@ -479,7 +488,7 @@ pub(super) fn embed_chunks_for_semantic<'a>(
             for (index, chunk) in batch {
                 indexed(*index, chunk, at.elapsed().as_millis() as u64);
             }
-            remaining = remaining.saturating_sub(batch_bytes);
+            remaining -= batch.len();
             embedded += batch.len();
             phase.tick((reused + embedded) as u64);
             let rate = embedded as f64 / embedding_start.elapsed().as_secs_f64();

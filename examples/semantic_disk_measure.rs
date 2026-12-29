@@ -34,16 +34,11 @@ mod measure {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         match args[..] {
             [
-                kind @ ("binary" | "legacy"),
+                kind @ ("binary" | "legacy" | "segments"),
                 place @ ("image" | "disk"),
                 aicx,
                 rows,
-            ] => stored_rows(
-                aicx,
-                rows.parse().unwrap(),
-                kind == "legacy",
-                place == "image",
-            ),
+            ] => stored_rows(aicx, rows.parse().unwrap(), kind, place == "image"),
             ["embed", aicx, rows] => embed(aicx, rows.parse().unwrap()),
             ["release", old, new] => release_file(old, new),
             ["text", aicx, kind, mebibytes] => text(aicx, kind, mebibytes.parse().unwrap()),
@@ -58,13 +53,9 @@ mod measure {
         }
     }
 
-    /// The planner's lexical budget, restated from its documented parts.
-    fn lexical_plan(chunks: &[aicx_retrieve::ChunkRef]) -> u64 {
-        chunks.iter().fold(16 * MIB, |bytes, chunk| {
-            let metadata = serde_json::to_vec(&chunk.metadata).unwrap().len();
-            let row = chunk.text.len() + metadata + chunk.id.len() + chunk.source_path.len();
-            bytes + row as u64 * 8 + 4096
-        })
+    fn fresh_lexical_plan(chunks: &[aicx_retrieve::ChunkRef]) -> u64 {
+        let bytes = TantivyAdapter::estimate_new_text(chunks).unwrap();
+        4 * MIB + bytes + bytes / 4
     }
 
     fn chunks(lab: &Lab) -> Vec<aicx_retrieve::ChunkRef> {
@@ -104,7 +95,7 @@ mod measure {
 
     fn write_binary_rows(root: &Path, rows: &[(String, String)]) {
         let identity = root.file_stem().unwrap().to_str().unwrap().as_bytes();
-        let threads = 8;
+        let threads = 6;
         std::thread::scope(|scope| {
             for part in rows.chunks(rows.len().div_ceil(threads)) {
                 scope.spawn(move || {
@@ -134,6 +125,40 @@ mod measure {
         });
     }
 
+    fn write_segments(root: &Path, rows: &[(String, String)]) {
+        fs::create_dir_all(root).unwrap();
+        let identity = root.file_stem().unwrap().to_str().unwrap();
+        let mut checksum_base = blake3::Hasher::new();
+        checksum_base.update(b"aicx.semantic-checkpoint.segment.v2\0");
+        checksum_base.update(identity.as_bytes());
+        for (number, batch) in rows.chunks(1024).enumerate() {
+            let path = root.join(format!("{number:016x}.seg"));
+            let mut file = std::io::BufWriter::new(fs::File::create(path).unwrap());
+            for (row, (id, hash)) in batch.iter().enumerate() {
+                let key = blake3::Hasher::new()
+                    .update(&(id.len() as u64).to_le_bytes())
+                    .update(id.as_bytes())
+                    .update(hash.as_bytes())
+                    .finalize();
+                let mut data = Vec::with_capacity(64 + DIM * 4);
+                data.extend_from_slice(key.as_bytes());
+                for value in vector_for(&blake3::Hash::from_hex(hash).unwrap(), DIM) {
+                    data.extend_from_slice(&value.to_le_bytes());
+                }
+                let offset = (row * (64 + DIM * 4)) as u64;
+                let checksum = checksum_base
+                    .clone()
+                    .update(&(number as u64).to_le_bytes())
+                    .update(&offset.to_le_bytes())
+                    .update(&data)
+                    .finalize();
+                data.extend_from_slice(checksum.as_bytes());
+                file.write_all(&data).unwrap();
+            }
+            file.flush().unwrap();
+        }
+    }
+
     /// Phase durations reported by the command itself.
     fn phases(stderr: &str) -> serde_json::Value {
         let mut found = serde_json::Map::new();
@@ -153,7 +178,7 @@ mod measure {
     ///
     /// A disk image shows every allocated byte but flushes several times slower
     /// than the disk below it. Take sizes from an image and times from a disk.
-    fn stored_rows(aicx: &str, rows: usize, legacy: bool, image: bool) {
+    fn stored_rows(aicx: &str, rows: usize, kind: &str, image: bool) {
         let volume = image.then(|| Volume::new(7000));
         let parent = volume
             .as_ref()
@@ -169,12 +194,19 @@ mod measure {
         let known = passages(&text);
         assert_eq!(known.len(), rows);
         let before = free_bytes(&parent);
-        let checkpoint = if legacy {
-            lab.only_legacy(&manifest, known.iter().map(|(id, hash)| (id, hash)))
-        } else {
-            let root = lab.legacy_path(&manifest).with_extension("bin-v1");
-            write_binary_rows(&root, &known);
-            root
+        let checkpoint = match kind {
+            "legacy" => lab.only_legacy(&manifest, known.iter().map(|(id, hash)| (id, hash))),
+            "binary" => {
+                let root = lab.legacy_path(&manifest).with_extension("bin-v1");
+                write_binary_rows(&root, &known);
+                root
+            }
+            "segments" => {
+                let root = lab.legacy_path(&manifest).with_extension("bin-v2");
+                write_segments(&root, &known);
+                root
+            }
+            _ => unreachable!(),
         };
         let checkpoint_bytes = before.saturating_sub(free_bytes(&parent));
         let start = free_bytes(&parent);
@@ -192,12 +224,8 @@ mod measure {
         let payload = fs::metadata(lab.generation().join(MMAP_DENSE_PAYLOAD_FILE_NAME))
             .unwrap()
             .len();
-        let lexical = lexical_plan(&text);
-        let name = if legacy {
-            "publish legacy rows"
-        } else {
-            "publish binary rows"
-        };
+        let lexical = fresh_lexical_plan(&text);
+        let name = format!("publish {kind} rows");
         if !image {
             println!(
                 "{}",
@@ -211,8 +239,7 @@ mod measure {
             json!({"measurement": name, "on": "image", "rows": rows, "dimension": DIM,
                 "checkpoint_disk_bytes": checkpoint_bytes,
                 "checkpoint_bytes_per_row": checkpoint_bytes / rows as u64,
-                "planned_dense_bytes": payload, "planned_lexical_bytes": lexical,
-                "planned_bytes": payload + lexical, "measured_peak_bytes": start - low,
+                "planned_dense_bytes": payload, "fresh_lexical_estimate_bytes": lexical, "measured_peak_bytes": start - low,
                 "final_lexical_bytes": lexical_bytes(&lab),
                 "text_bytes": text.iter().map(|c| c.text.len()).sum::<usize>()})
         );
@@ -306,7 +333,7 @@ mod measure {
             "{}",
             json!({"measurement": "lexical build", "text": kind, "sessions": text.len(),
                 "text_bytes": text.iter().map(|c| c.text.len()).sum::<usize>(),
-                "extract_bytes": extracts, "planned_bytes": lexical_plan(&text),
+                "extract_bytes": extracts, "planned_bytes": fresh_lexical_plan(&text),
                 "measured_peak_bytes": restart - relow,
                 "first_build_peak_with_extracts": start - low,
                 "final_lexical_bytes": lexical_bytes(&lab)})
@@ -351,10 +378,10 @@ mod measure {
         for &rows in steps {
             let clock = Instant::now();
             std::thread::scope(|scope| {
-                for t in 0..8 {
+                for t in 0..6 {
                     let path = &path;
                     scope.spawn(move || {
-                        for n in (have + t..rows).step_by(8) {
+                        for n in (have + t..rows).step_by(6) {
                             fs::write(path(n), [7u8; 104]).unwrap();
                         }
                     });
@@ -371,7 +398,7 @@ mod measure {
             println!(
                 "{}",
                 json!({"measurement": "one file per row", "files": rows,
-                    "created_per_second_8_threads_no_flush":
+                    "created_per_second_6_threads_no_flush":
                         (rows - have) as f64 / create.as_secs_f64(),
                     "open_and_read_us_per_file": ms(read) * 1000.0 / sample as f64})
             );

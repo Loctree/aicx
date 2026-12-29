@@ -83,7 +83,7 @@ scratch=$(cd "$scratch" && pwd -P)
 export AICX_ALLOW_TMP=1
 # Nothing here may reach a real session store, so HOME is the scratch directory.
 measure() {
-  HOME=$scratch TMPDIR=$scratch "$target/examples/semantic_disk_measure" "$@"
+  HOME=$scratch AICX_HOME=$scratch TMPDIR=$scratch "$target/examples/semantic_disk_measure" "$@"
 }
 
 # Timings share one disk, so the measurements run one after another.
@@ -99,5 +99,6 @@ legacy_rows=$((rows * 3 / 10 / 1000 * 1000))
 for place in image disk; do
   measure legacy "$place" "$target/aicx" "$legacy_rows"
   measure binary "$place" "$target/aicx" "$rows"
+  measure segments "$place" "$target/aicx" "$rows"
 done
 measure files "$scratch" 10000 20000 40000 80000

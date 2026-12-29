@@ -208,21 +208,29 @@ fn create_test_session(root: &Path, n: usize) -> (String, PathBuf) {
     (sid, path)
 }
 
-fn checkpoint_rows(root: &Path) -> Vec<PathBuf> {
+const CHECKPOINT_ROW_BYTES: usize = 64 + 2 * 4;
+
+fn checkpoint_rows(root: &Path) -> Vec<(PathBuf, usize)> {
     let checkpoints = root.join("indexed/_all/hybrid/dense-checkpoints");
     let mut rows = Vec::new();
     if let Ok(namespaces) = std::fs::read_dir(checkpoints) {
         for namespace in namespaces {
             let path = namespace.unwrap().path();
-            if path.extension().is_some_and(|ext| ext == "bin-v1") {
-                for bucket in std::fs::read_dir(path).unwrap() {
-                    for row in std::fs::read_dir(bucket.unwrap().path()).unwrap() {
-                        rows.push(row.unwrap().path());
+            if path.extension().is_some_and(|ext| ext == "bin-v2") {
+                for segment in std::fs::read_dir(path).unwrap() {
+                    let segment = segment.unwrap();
+                    if segment.path().extension().is_some_and(|ext| ext == "seg") {
+                        let count =
+                            segment.metadata().unwrap().len() as usize / CHECKPOINT_ROW_BYTES;
+                        rows.extend(
+                            (0..count).map(|row| (segment.path(), row * CHECKPOINT_ROW_BYTES)),
+                        );
                     }
                 }
             }
         }
     }
+    rows.sort();
     rows
 }
 
@@ -287,9 +295,9 @@ fn test_dense_checkpoint_resumes_interrupted_run_and_avoids_reembed() {
 
     let rows = checkpoint_rows(&root);
     assert_eq!(rows.len(), 1, "one completed row must be checkpointed");
-    let row = std::fs::read(&rows[0]).unwrap();
-    assert_eq!(&row[..8], b"AICXVEC1");
-    assert_eq!(row.len(), 8 + 2 * 4 + 32);
+    let row = std::fs::read(&rows[0].0).unwrap();
+    assert_ne!(&row[..32], &[0; 32]);
+    assert_eq!(row.len(), CHECKPOINT_ROW_BYTES);
 
     // Now resume with a working embedder (no failure)
     embedder.fail_after.store(0, Ordering::SeqCst);
@@ -455,9 +463,9 @@ fn test_checkpoint_truncated_tail_repaired() {
     // Simulate a process kill before the last append finished.
     std::fs::OpenOptions::new()
         .write(true)
-        .open(&rows[1])
+        .open(&rows[1].0)
         .unwrap()
-        .set_len(10)
+        .set_len((rows[1].1 + 10) as u64)
         .unwrap();
 
     embedder.fail_after.store(0, Ordering::SeqCst);
@@ -875,9 +883,10 @@ fn semantic_embeds_tail_after_8192_and_detects_cache_vector_mutation() {
     assert!(aicx::source_index::build(root, &[], false, false, true).is_err());
     let checkpoint = checkpoint_rows(root);
     assert_eq!(checkpoint.len(), 3);
-    let mut row = std::fs::read(&checkpoint[0]).unwrap();
-    row[8] ^= 0x01;
-    std::fs::write(&checkpoint[0], row).unwrap();
+    let (segment, offset) = &checkpoint[0];
+    let mut bytes = std::fs::read(segment).unwrap();
+    bytes[offset + 32] ^= 0x01;
+    std::fs::write(segment, bytes).unwrap();
     server.fail_after.store(0, Ordering::SeqCst);
     let report = aicx::source_index::build(root, &[], false, false, true).unwrap();
     assert!(report.dense_docs > report.lexical_docs);
