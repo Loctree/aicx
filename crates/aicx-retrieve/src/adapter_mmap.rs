@@ -596,7 +596,7 @@ impl MmapDenseAdapter {
         let mut blob = Vec::new();
         // Check before buffered writes and again before flushing the table.
         // Both handles can still have outstanding 128 KiB buffers.
-        const WRITE_WINDOW: u64 = 1024 * 1024;
+        const WRITE_WINDOW: u64 = 256 * 1024;
         const BUFFERED: u64 = 256 * 1024;
         let mut unchecked = 0;
         for row in rows {

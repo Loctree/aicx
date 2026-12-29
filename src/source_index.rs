@@ -4775,7 +4775,7 @@ fn write_parse_state(aicx_home: &Path, state: &SourceParseState) -> Result<()> {
     let tmp = path.with_extension("json.tmp");
     let tmp_write = crate::sanitize::validate_write_path(&tmp)
         .with_context(|| format!("validate parse-state tmp {}", tmp.display()))?;
-    crate::vector_index::generations::require_space(&tmp_write, body.len() as u64)?;
+    crate::vector_index::generations::require_write_space(&tmp_write, body.len() as u64)?;
     fs::write(&tmp_write, body)
         .with_context(|| format!("write parse-state tmp {}", tmp_write.display()))?;
     fs::rename(&tmp_write, &write_path).with_context(|| {
@@ -5344,7 +5344,7 @@ fn write_if_changed(aicx_home: &Path, path: &Path, bytes: &[u8]) -> Result<bool>
         .with_context(|| format!("validate extract write path {}", path.display()))?;
     let tmp_write = crate::sanitize::validate_write_path(&tmp)
         .with_context(|| format!("validate extract tmp path {}", tmp.display()))?;
-    crate::vector_index::generations::require_space(&tmp_write, bytes.len() as u64)?;
+    crate::vector_index::generations::require_write_space(&tmp_write, bytes.len() as u64)?;
     fs::write(&tmp_write, bytes)
         .with_context(|| format!("write extract tmp {}", tmp_write.display()))?;
     fs::rename(&tmp_write, &write_path).with_context(|| {

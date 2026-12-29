@@ -628,6 +628,13 @@ pub(crate) fn require_space(path: &Path, growth: u64) -> std::io::Result<()> {
     require_space_with_plan(path, growth, None)
 }
 
+/// Leave room for filesystem allocation beyond the immediate write and
+/// for bounded buffered writes already in flight if available space drops.
+pub(crate) fn require_write_space(path: &Path, growth: u64) -> std::io::Result<()> {
+    const WRITE_HEADROOM: u64 = 2 * 1024 * 1024;
+    require_space(path, growth.saturating_add(WRITE_HEADROOM))
+}
+
 pub(crate) fn require_index_plan(
     path: &Path,
     generation: u64,

@@ -202,6 +202,7 @@ type WriteCheck = Arc<dyn Fn(u64) -> io::Result<()> + Send + Sync>;
 struct CheckedDirectory {
     inner: MmapDirectory,
     check: WriteCheck,
+    allocation: Arc<std::sync::Mutex<()>>,
 }
 
 impl std::fmt::Debug for CheckedDirectory {
@@ -227,6 +228,10 @@ impl Directory for CheckedDirectory {
     }
 
     fn open_write(&self, path: &Path) -> Result<WritePtr, OpenWriteError> {
+        let _allocation = self
+            .allocation
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         (self.check)(4096).map_err(|error| OpenWriteError::wrap_io_error(error, path.into()))?;
         let (writer, _) = self.inner.open_write(path)?.into_parts();
         Ok(io::BufWriter::with_capacity(
@@ -234,6 +239,7 @@ impl Directory for CheckedDirectory {
             Box::new(CheckedWriter {
                 writer,
                 check: self.check.clone(),
+                allocation: self.allocation.clone(),
             }),
         ))
     }
@@ -243,6 +249,10 @@ impl Directory for CheckedDirectory {
     }
 
     fn atomic_write(&self, path: &Path, data: &[u8]) -> io::Result<()> {
+        let _allocation = self
+            .allocation
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         (self.check)(data.len() as u64 + 4096)?;
         self.inner.atomic_write(path, data)
     }
@@ -263,10 +273,17 @@ impl Directory for CheckedDirectory {
 struct CheckedWriter {
     writer: Box<dyn TerminatingWrite + Send + Sync>,
     check: WriteCheck,
+    allocation: Arc<std::sync::Mutex<()>>,
 }
 
 impl Write for CheckedWriter {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let _allocation = self
+            .allocation
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        // BufWriter can bypass its buffer on large writes.
+        let data = &data[..data.len().min(64 * 1024)];
         (self.check)(data.len() as u64 + 4096)?;
         self.writer.write(data)
     }
@@ -1909,6 +1926,7 @@ impl LexicalIndex for TantivyAdapter {
                 let check = check.clone();
                 let directory = CheckedDirectory {
                     inner: MmapDirectory::open(&staging)?,
+                    allocation: Arc::new(std::sync::Mutex::new(())),
                     check: Arc::new(move |bytes| {
                         let mut failure = failure.lock().unwrap_or_else(|error| error.into_inner());
                         if let Some(message) = failure.as_ref() {

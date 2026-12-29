@@ -10,7 +10,9 @@ use super::*;
 
 pub(super) const PASSAGE_INPUT_VERSION: &str = "signal-passages-v1";
 
-use crate::vector_index::generations::{lexical_build_bytes, require_index_plan, require_space};
+use crate::vector_index::generations::{
+    lexical_build_bytes, require_index_plan, require_space, require_write_space,
+};
 use aicx_retrieve::{
     ChunkRef, DenseChunkRef, DenseIndex, EmbedderFingerprint, Manifest, MmapDenseAdapter,
 };
@@ -467,7 +469,7 @@ pub(super) fn embed_chunks_for_semantic<'a>(
                 "embedder returned the wrong number of vectors"
             );
             // Available space can change while the provider computes the batch.
-            require_space(root, batch_bytes)?;
+            require_write_space(root, batch_bytes)?;
             checkpoint.append_batch(
                 batch
                     .iter()

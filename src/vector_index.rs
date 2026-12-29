@@ -845,7 +845,7 @@ fn publish_hybrid_generation(hybrid_root: &Path, generation_dir: &Path) -> Resul
         generations::mark_published(&published_dir)?;
     }
     let pointer = hybrid_root.join(HYBRID_CURRENT_POINTER_FILE_NAME);
-    generations::require_space(hybrid_root, 4096)?;
+    generations::require_write_space(hybrid_root, 4096)?;
     let pointer = crate::sanitize::validate_write_path(&pointer)?;
     crate::legacy_archive::atomic_write::atomic_write_private(
         &pointer,
@@ -957,7 +957,7 @@ fn carry_forward_dense_artifacts(
         if count == 0 {
             break;
         }
-        generations::require_space(dest_dir, count as u64)?;
+        generations::require_write_space(dest_dir, count as u64)?;
         dest.write_all(&buffer[..count])?;
     }
     dest.sync_all()?;
@@ -1141,7 +1141,7 @@ pub(crate) fn publish_source_lexical_generation_checked(
     let started = Manifest::now_utc();
     let mut lexical = TantivyAdapter::new(generation_dir.clone())?;
     let target = generation_dir.clone();
-    lexical.set_write_check(move |bytes| generations::require_space(&target, bytes));
+    lexical.set_write_check(move |bytes| generations::require_write_space(&target, bytes));
     let commit = lexical.build(chunks)?;
     let lexical_docs = lexical.doc_count();
     drop(lexical);
@@ -1261,7 +1261,7 @@ pub(crate) fn publish_source_hybrid_generation_checked<
     let generation_dir = hybrid_root
         .join(HYBRID_GENERATIONS_DIR_NAME)
         .join(generation_dir_name(&Manifest::fresh_generation_id()));
-    generations::require_space(&generation_dir, 1024 * 1024)?;
+    generations::require_write_space(&generation_dir, 1024 * 1024)?;
     let projection = generations::projection_digest(chunks)?;
     let _candidate = generations::Candidate::create(&generation_dir, &projection)?;
     let manifest = (|| -> Result<_> {
@@ -1294,7 +1294,7 @@ pub(crate) fn publish_source_hybrid_generation_checked<
         let distance = distance_from_label(&fingerprint.distance)?;
         let mut lexical = TantivyAdapter::new(generation_dir.clone())?;
         let target = generation_dir.clone();
-        lexical.set_write_check(move |bytes| generations::require_space(&target, bytes));
+        lexical.set_write_check(move |bytes| generations::require_write_space(&target, bytes));
         let mut dense = MmapDenseAdapter::create(
             generation_dir.join(aicx_retrieve::MMAP_DENSE_PAYLOAD_FILE_NAME),
             fingerprint.dim,
@@ -1302,7 +1302,7 @@ pub(crate) fn publish_source_hybrid_generation_checked<
             aicx_retrieve::source_hash_bytes(source_fingerprint),
         );
         dense.build_from_rows_checked(count, dense_rows, |bytes| {
-            Ok(generations::require_space(&generation_dir, bytes)?)
+            Ok(generations::require_write_space(&generation_dir, bytes)?)
         })?;
         anyhow::ensure!(
             covered == lexical_ids,
@@ -1318,7 +1318,7 @@ pub(crate) fn publish_source_hybrid_generation_checked<
         );
         hybrid.set_writer_identity(env!("CARGO_PKG_VERSION"), crate::BUILD_VERSION);
         hybrid.build_with_prebuilt_dense(chunks, source_fingerprint)?;
-        generations::require_space(&generation_dir, 1024 * 1024)?;
+        generations::require_write_space(&generation_dir, 1024 * 1024)?;
         let mut manifest = hybrid.seal()?.clone();
         manifest.build_started_at = started;
         manifest.build_wall_seconds = timer.elapsed().as_secs();

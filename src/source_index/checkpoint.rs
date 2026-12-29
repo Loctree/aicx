@@ -325,7 +325,7 @@ impl Checkpoint {
                 let bytes = self
                     .allocated_row_bytes()?
                     .saturating_mul(rows.len() as u64);
-                crate::vector_index::generations::require_space(&self.binary, bytes)?;
+                crate::vector_index::generations::require_write_space(&self.binary, bytes)?;
                 self.append_batch(rows)?;
             }
         }
