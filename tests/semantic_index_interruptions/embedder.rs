@@ -169,6 +169,108 @@ fn a_rejected_request_still_shows_the_reason_the_server_gave() {
     assert!(run.stderr.contains(reason), "reason lost: {}", run.stderr);
 }
 
+/// A server that repeats its input in the error must not make us print it.
+#[test]
+fn a_rejection_never_shows_the_text_that_was_sent() {
+    type Echo = fn(&str) -> String;
+    let echoes: [(&str, Echo); 5] = [
+        ("whole", |text| format!("cannot embed: {text}")),
+        ("start", |text| {
+            format!("cannot embed: {}...", &text[..text.len() / 2])
+        }),
+        ("middle", |text| {
+            format!("bad token near {}", &text[30..text.len() - 20])
+        }),
+        ("JSON", |text| {
+            serde_json::json!({"error": {"message": "bad input", "input": text}}).to_string()
+        }),
+        ("message in JSON", |text| {
+            serde_json::json!({"error": {"message": format!("bad input {text}")}}).to_string()
+        }),
+    ];
+    for (what, echo) in echoes {
+        let mut lab = new_lab();
+        lab.corpus(1, 30);
+        raw_server(&lab, 30, move |texts| {
+            http("400 Bad Request", &echo(&texts[0]))
+        });
+        let run = lab.semantic().refused();
+        assert!(run.stderr.contains("400"), "{what}: {}", run.stderr);
+        for word in ["harbour", "lantern", "saffron", "granite", "Decision"] {
+            assert!(!run.stderr.contains(word), "{what}: {}", run.stderr);
+        }
+        assert!(!run.stderr.contains("session 1"), "{what}: {}", run.stderr);
+    }
+}
+
+/// A password is encoded in the address, and a server may quote it decoded.
+#[test]
+fn a_rejection_hides_an_encoded_password_in_both_forms() {
+    let mut lab = new_lab();
+    lab.corpus(1, 30);
+    raw_server(&lab, 30, |_| {
+        http(
+            "401 Unauthorized",
+            "no access for some@one with pa:ss@word / pa%3Ass%40word",
+        )
+    });
+    let config = lab.home.join("embedder.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        text.replace("http://", "http://some%40one:pa%3Ass%40word@"),
+    )
+    .unwrap();
+    let run = lab.semantic().refused();
+    assert!(run.stderr.contains("401"), "{}", run.stderr);
+    for secret in ["pa:ss@word", "pa%3Ass%40word"] {
+        assert!(!run.stderr.contains(secret), "{}", run.stderr);
+    }
+}
+
+#[test]
+fn the_pause_a_server_asks_for_is_respected() {
+    for status in ["429 Too Many Requests", "503 Service Unavailable"] {
+        let mut lab = new_lab();
+        lab.session(1, &[message(1, 0)]);
+        let first = Arc::new(Mutex::new(None::<Instant>));
+        let waited = Arc::new(Mutex::new(None::<Duration>));
+        let (begin, end) = (first.clone(), waited.clone());
+        raw_server(&lab, 30, move |texts| {
+            let mut begin = begin.lock().unwrap();
+            if let Some(begin) = *begin {
+                end.lock().unwrap().get_or_insert(begin.elapsed());
+                let data: Vec<_> = texts.iter().enumerate().map(|(n, t)| entry(n, t)).collect();
+                return http("200 OK", &serde_json::json!({ "data": data }).to_string());
+            }
+            *begin = Some(Instant::now());
+            http(&format!("{status}\r\nRetry-After: 5"), "")
+        });
+        lab.semantic().succeeded();
+        let waited = waited.lock().unwrap().unwrap();
+        assert!(
+            waited >= Duration::from_millis(4900),
+            "{status}: {waited:?}"
+        );
+        assert!(waited < Duration::from_secs(15), "{status}: {waited:?}");
+    }
+}
+
+/// Asking again before the time is up only makes the server angrier.
+#[test]
+fn a_pause_longer_than_the_retry_window_ends_the_run_at_once() {
+    let mut lab = new_lab();
+    lab.corpus(1, 30);
+    let calls = raw_server(&lab, 30, |_| {
+        http("429 Too Many Requests\r\nRetry-After: 86400", "")
+    });
+    let started = Instant::now();
+    let run = lab.semantic().refused();
+    assert!(started.elapsed() < Duration::from_secs(20));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(run.stderr.contains("86400"), "{}", run.stderr);
+}
+
 /// `timeout_secs = 600` says that a batch may take that long. 0.17.7 waits.
 #[test]
 fn a_slow_batch_within_the_configured_timeout_is_accepted() {

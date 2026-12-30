@@ -20,6 +20,9 @@ use std::collections::HashMap;
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "cloud")]
+mod retry_after;
+
 /// Default request timeout when not pinned in config.
 pub const DEFAULT_TIMEOUT_SECS: u64 = 30;
 
@@ -76,6 +79,33 @@ pub struct CloudEmbeddingConfig {
 }
 
 impl CloudEmbeddingConfig {
+    /// Display only the endpoint, without URL user info, query or fragment.
+    #[cfg(feature = "cloud")]
+    pub fn destination(&self) -> Result<String> {
+        let mut url =
+            reqwest::Url::parse(&self.url).map_err(|_| anyhow!("invalid cloud embedder URL"))?;
+        anyhow::ensure!(
+            matches!(url.scheme(), "http" | "https") && url.host_str().is_some(),
+            "cloud embedder URL must be an HTTP(S) destination"
+        );
+        let _ = url.set_password(None);
+        let _ = url.set_username("");
+        url.set_query(None);
+        url.set_fragment(None);
+        Ok(url.into())
+    }
+
+    #[cfg(feature = "cloud")]
+    pub(crate) fn model_info(&self) -> crate::EmbeddingModelInfo {
+        crate::EmbeddingModelInfo {
+            model_id: self.model.clone(),
+            dimension: self.effective_dimension(),
+            backend: "cloud".to_string(),
+            profile: crate::EmbeddingProfile::Base,
+            source: crate::NativeEmbeddingSource::CloudEndpoint(self.url.clone()),
+        }
+    }
+
     /// Returns the effective dimension after applying defaults.
     pub fn effective_dimension(&self) -> usize {
         self.dimension.unwrap_or(DEFAULT_CLOUD_DIMENSION)
@@ -115,9 +145,9 @@ mod cloud_impl {
     use reqwest::blocking::{Client, Response};
     use reqwest::{StatusCode, Url};
 
-    use crate::{
-        EmbeddingModelInfo, EmbeddingProfile, LocalEmbeddingProvider, NativeEmbeddingSource,
-    };
+    use crate::{EmbeddingModelInfo, LocalEmbeddingProvider};
+
+    use super::retry_after::retry_after;
 
     const INITIAL_CONNECT_WINDOW: Duration = Duration::from_secs(8);
     const INDEX_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -140,13 +170,7 @@ mod cloud_impl {
                 .timeout(Duration::from_secs(config.effective_timeout_secs()))
                 .build()
                 .context("failed to build cloud embedder HTTP client")?;
-            let info = EmbeddingModelInfo {
-                model_id: config.model.clone(),
-                dimension: config.effective_dimension(),
-                backend: "cloud".to_string(),
-                profile: EmbeddingProfile::Base,
-                source: NativeEmbeddingSource::CloudEndpoint(config.url.clone()),
-            };
+            let info = config.model_info();
             Ok(Self {
                 info,
                 config,
@@ -193,6 +217,7 @@ mod cloud_impl {
     struct HttpRejection {
         status: StatusCode,
         response: Option<Response>,
+        retry_after: Option<Duration>,
         api_key: Option<String>,
         reason: String,
     }
@@ -258,9 +283,21 @@ mod cloud_impl {
             if !status.is_success() {
                 // Decide retries from the status headers. A slow error body
                 // should only be read if we are about to show it to the user.
+                let retry_after = if matches!(
+                    status,
+                    StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+                ) {
+                    resp.headers()
+                        .get(reqwest::header::RETRY_AFTER)
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(retry_after)
+                } else {
+                    None
+                };
                 return Err(HttpRejection {
                     status,
                     response: Some(resp),
+                    retry_after,
                     api_key,
                     reason: String::new(),
                 }
@@ -272,8 +309,13 @@ mod cloud_impl {
                 .bytes()
                 .map_err(reqwest::Error::without_url)
                 .context("failed to read embeddings response")?;
-            let parsed: EmbeddingsResponse = serde_json::from_slice(&body)
-                .context("failed to parse OpenAI-compat embeddings response")?;
+            let parsed: EmbeddingsResponse = serde_json::from_slice(&body).map_err(|error| {
+                anyhow!(
+                    "failed to parse OpenAI-compat embeddings response at line {}, column {}",
+                    error.line(),
+                    error.column()
+                )
+            })?;
             if parsed.data.is_empty() {
                 return Err(anyhow!("cloud embedder returned empty `data` array"));
             }
@@ -311,8 +353,18 @@ mod cloud_impl {
             if let Some(rejection) = error.downcast_mut::<HttpRejection>()
                 && let Some(response) = rejection.response.take()
             {
-                rejection.reason =
-                    response_reason(response, rejection.api_key.as_deref(), &self.config);
+                let reason = response_reason(response, rejection.api_key.as_deref(), &self.config);
+                // Even a short fragment may be private. Map recognized
+                // replies to local messages; never print free-form body text.
+                let model_unloaded = format!("model {} is not loaded", self.config.model);
+                rejection.reason = match reason.as_str() {
+                    reason if reason == model_unloaded => model_unloaded,
+                    "bad input" => "bad input".to_owned(),
+                    "invalid input" => "invalid input".to_owned(),
+                    "model not found" => "model not found".to_owned(),
+                    "Model rejected" => "Model rejected".to_owned(),
+                    _ => String::new(),
+                };
                 rejection.api_key = None;
             }
             error
@@ -355,7 +407,16 @@ mod cloud_impl {
                 .into_iter()
                 .flatten()
         });
-        let url_password = url.as_ref().and_then(Url::password);
+        let userinfo = url
+            .iter()
+            .flat_map(|url| [Some(url.username()), url.password()])
+            .flatten();
+        let userinfo = userinfo.flat_map(|value| {
+            [
+                std::borrow::Cow::Borrowed(value),
+                std::borrow::Cow::Owned(decode_userinfo(value)),
+            ]
+        });
         let query_values = url
             .iter()
             .flat_map(Url::query_pairs)
@@ -363,10 +424,10 @@ mod cloud_impl {
         for secret in api_key
             .into_iter()
             .chain(header_values)
-            .chain(url_password)
             .chain(std::iter::once(config.url.as_str()))
             .map(std::borrow::Cow::Borrowed)
             .chain(query_values)
+            .chain(userinfo)
             .filter(|secret| !secret.is_empty())
         {
             // Handle both a normal error message and escaped JSON in a raw
@@ -412,6 +473,27 @@ mod cloud_impl {
             excerpt.push('…');
         }
         excerpt
+    }
+
+    fn decode_userinfo(value: &str) -> String {
+        let mut bytes = value.bytes().peekable();
+        let mut decoded = Vec::new();
+        while let Some(byte) = bytes.next() {
+            if byte == b'%' {
+                let mut probe = bytes.clone();
+                if let Some((hi, lo)) = probe
+                    .next()
+                    .zip(probe.next())
+                    .and_then(|(hi, lo)| (hi as char).to_digit(16).zip((lo as char).to_digit(16)))
+                {
+                    decoded.push((16 * hi + lo) as u8);
+                    bytes = probe;
+                    continue;
+                }
+            }
+            decoded.push(byte);
+        }
+        String::from_utf8_lossy(&decoded).into_owned()
     }
 
     impl LocalEmbeddingProvider for CloudEmbeddingProvider {
@@ -498,17 +580,27 @@ mod cloud_impl {
             // The window decides whether to start another request. A request
             // already in flight is allowed its full configured timeout.
             let remaining = retry_window.saturating_sub(started.elapsed());
-            if remaining <= pause {
+            let requested = error
+                .downcast_ref::<HttpRejection>()
+                .and_then(|e| e.retry_after);
+            let delay = requested.map_or(pause, |delay| delay.max(pause));
+            if remaining <= delay {
+                if let Some(requested) = requested.filter(|requested| *requested >= remaining) {
+                    return Err(error.context(format!(
+                        "server requested Retry-After of {} seconds, beyond the retry window",
+                        requested.as_secs()
+                    )));
+                }
                 return Err(
                     error.context("embedding server did not recover within the retry window")
                 );
             }
             eprintln!(
                 "aicx index: waiting for embedding server ({reason}); retrying batch in {}s ({}s left)",
-                pause.as_secs(),
+                delay.as_secs(),
                 remaining.as_secs()
             );
-            wait(pause);
+            wait(delay);
             if started.elapsed() >= retry_window {
                 return Err(
                     error.context("embedding server did not recover within the retry window")
@@ -815,7 +907,7 @@ pub fn probe(url: &str, model: &str) -> std::result::Result<String, String> {
         .post(url)
         .json(&body)
         .send()
-        .map_err(|e| e.to_string())?;
+        .map_err(|error| error.without_url().to_string())?;
     let status = resp.status();
     if status.is_client_error() || status.is_server_error() {
         return Err(format!("HTTP {}", status));
@@ -823,7 +915,9 @@ pub fn probe(url: &str, model: &str) -> std::result::Result<String, String> {
 
     // We can't easily parse EmbeddingsResponse without duplicating it or making it pub in cloud_impl.
     // Let's just parse it as serde_json::Value
-    let parsed: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
+    let parsed: serde_json::Value = resp
+        .json()
+        .map_err(|error| error.without_url().to_string())?;
     let data = parsed
         .get("data")
         .and_then(|v| v.as_array())

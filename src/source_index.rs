@@ -30,12 +30,17 @@ use crate::timeline::{FrameKind, TimelineEntry};
 
 mod bounded;
 mod checkpoint;
+mod embedding_pause;
 mod semantic;
 pub use checkpoint::{
     SOURCE_DENSE_CHECKPOINT_DIR, SOURCE_DENSE_CHECKPOINT_SCHEMA, SourceDenseCheckpointHeader,
     SourceDenseCheckpointRow, source_chunk_content_hash, source_dense_checkpoint_path,
 };
-use semantic::embed_chunks_for_semantic;
+pub use embedding_pause::{DenseMissingSession, SemanticPreview};
+pub(crate) use embedding_pause::{
+    EmbeddingPause, current_embedding_pause, current_index_allows_embedding, read_embedding_pause,
+};
+use semantic::{PreparedSemantic, SemanticAction, SemanticBuild, SemanticRun};
 
 type AfterSourceReadHook = Arc<dyn Fn(&Path) + Send + Sync>;
 
@@ -238,6 +243,11 @@ pub struct SourceIndexReport {
     /// Durable embeddings used without a provider call, including after corpus changes.
     pub dense_reused: usize,
     pub dense_embedded: usize,
+    pub dense_missing: usize,
+    pub dense_missing_sessions: Vec<DenseMissingSession>,
+    pub embedding_paused: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub semantic_preview: Option<SemanticPreview>,
     /// `optional_not_built` | `exact_mmap_v1` | …
     #[serde(default)]
     pub dense_kind: String,
@@ -1214,27 +1224,30 @@ pub fn build_with_reporter(
 pub enum SourceIndexMode {
     Lexical,
     Semantic,
+    ReadyOnly,
+    ReEmbed,
     Maintain,
 }
 
 fn current_source_manifest(
+    home: &Path,
+    root: &Path,
     full_rescan: bool,
 ) -> Result<(
     Option<crate::vector_index::BuildPointer>,
     Option<aicx_retrieve::Manifest>,
+    Option<EmbeddingPause>,
 )> {
     use crate::vector_index::BuildPointer;
-    let root = crate::vector_index::hybrid_root_dir(None)?;
-    let (pointer, base) = crate::vector_index::build_base(&root, full_rescan)?;
+    let (pointer, base) = crate::vector_index::build_base(root, full_rescan)?;
     let Some(dir) = base else {
-        return Ok((pointer, None));
+        return Ok((pointer, None, None));
     };
     let path = dir.join("manifest.json");
     if !path.try_exists()? {
-        return Ok((pointer, None));
+        return Ok((pointer, None, None));
     }
-    let bytes =
-        crate::source_path::read_bytes_under_aicx_home(&crate::aicx_home::resolve()?, &path)?;
+    let bytes = crate::source_path::read_bytes_under_aicx_home(home, &path)?;
     let manifest: aicx_retrieve::Manifest = match serde_json::from_slice(&bytes) {
         Ok(manifest) => manifest,
         Err(error) if error.is_eof() => {
@@ -1243,14 +1256,15 @@ fn current_source_manifest(
                 Some(BuildPointer::Name(name)) => Some(name),
                 _ => None,
             };
-            return Ok((Some(BuildPointer::Truncated(name, blake3::hash(&bytes))), None));
+            return Ok((Some(BuildPointer::Truncated(name, blake3::hash(&bytes))), None, None));
         }
         Err(error) => return Err(error).context("unrecognized CURRENT manifest. Check the writer version or restore the hybrid index from a backup"),
     };
     manifest
         .validate_against(&manifest)
         .context("CURRENT uses an unsupported generation contract")?;
-    Ok((pointer, Some(manifest)))
+    let pause = embedding_pause::parse_embedding_pause(&bytes)?;
+    Ok((pointer, Some(manifest), pause))
 }
 
 /// Check the destination reserve before scheduled catalog writes begin.
@@ -1278,18 +1292,56 @@ pub fn build_with_mode(
              <project> --dry-run` only to inspect a project slice)"
         );
     }
-    if mode == SourceIndexMode::Semantic && dry_run {
-        anyhow::bail!(
-            "`aicx index --semantic --dry-run` cannot preview dense embedding without writing; \
-             drop --dry-run to embed, or run lexical `aicx index --dry-run` alone"
+    let semantic_preview = dry_run
+        && matches!(
+            mode,
+            SourceIndexMode::Semantic | SourceIndexMode::ReadyOnly | SourceIndexMode::ReEmbed
+        );
+    let index_root = crate::vector_index::hybrid_root_dir_at(aicx_home, None)?;
+    let (pointer, manifest, current_pause) = if dry_run && !semantic_preview {
+        (None, None, None)
+    } else {
+        current_source_manifest(aicx_home, &index_root, full_rescan)?
+    };
+    let maintaining_pause = !dry_run
+        && matches!(mode, SourceIndexMode::Maintain | SourceIndexMode::Lexical)
+        && current_pause.is_some();
+    let maintain_passages = manifest
+        .as_ref()
+        .filter(|manifest| mode == SourceIndexMode::Maintain && manifest.schema_version == "3.0");
+    let explicitly_semantic = matches!(
+        mode,
+        SourceIndexMode::Semantic | SourceIndexMode::ReadyOnly | SourceIndexMode::ReEmbed
+    );
+    let semantic = explicitly_semantic || maintaining_pause || maintain_passages.is_some();
+    let mut desired = if explicitly_semantic {
+        Some(semantic::prepare_configured(
+            reporter.clone(),
+            semantic_preview || mode == SourceIndexMode::ReadyOnly,
+        )?)
+    } else if maintaining_pause {
+        Some(PreparedSemantic::paused(
+            manifest
+                .as_ref()
+                .context("paused generation lacks a manifest")?,
+            current_pause.as_ref().expect("maintaining a pause"),
+        )?)
+    } else {
+        None
+    };
+    let mut other_embedder = false;
+    if explicitly_semantic && (semantic_preview || mode != SourceIndexMode::ReEmbed) {
+        let fields = desired
+            .as_ref()
+            .expect("explicit embedder identity")
+            .differences(&index_root, manifest.as_ref())?;
+        other_embedder = !fields.is_empty();
+        anyhow::ensure!(
+            semantic_preview || !other_embedder,
+            "configured embedder differs in {}; CURRENT retained. Run `aicx index --semantic --re-embed` to approve embedding with the configured provider",
+            fields.join(", ")
         );
     }
-    let (pointer, manifest) = if dry_run {
-        (None, None)
-    } else {
-        current_source_manifest(full_rescan)?
-    };
-    let index_root = crate::vector_index::hybrid_root_dir_at(aicx_home, None)?;
     let repairing = pointer.is_some() && manifest.is_none();
     if repairing {
         eprintln!("aicx: incomplete CURRENT, rebuilding from sources");
@@ -1315,10 +1367,20 @@ pub fn build_with_mode(
     };
     let initial_rules = sync_rules()?;
     let catalog_path = crate::catalog::sessions_path_for(aicx_home);
-    let catalog_before_read =
-        crate::source_path::read_bytes_under_aicx_home(aicx_home, &catalog_path)?;
+    let read_catalog = || {
+        if semantic_preview && !catalog_path.try_exists()? {
+            Ok(Vec::new())
+        } else {
+            crate::source_path::read_bytes_under_aicx_home(aicx_home, &catalog_path)
+        }
+    };
+    let catalog_before_read = read_catalog()?;
     let entries = crate::catalog::read_entries_at(aicx_home)?;
-    if entries.is_empty() {
+    if entries.is_empty() && !semantic_preview {
+        anyhow::ensure!(
+            mode != SourceIndexMode::ReadyOnly,
+            "no ready vectors; CURRENT retained"
+        );
         anyhow::bail!(
             "session catalog is empty at {}; no agent sessions were discovered under the known \
              roots (see `aicx sources`)",
@@ -1342,8 +1404,7 @@ pub fn build_with_mode(
     let mut source_allow = crate::source_path::SourceAllowlist::for_operator(&user_home, aicx_home);
     // Digest includes LIVE size+mtime so appends without catalog rebuild still
     // move the generation fingerprint (source-change incremental).
-    let catalog_snapshot =
-        crate::source_path::read_bytes_under_aicx_home(aicx_home, &catalog_path)?;
+    let catalog_snapshot = read_catalog()?;
     anyhow::ensure!(
         catalog_snapshot == catalog_before_read,
         "source catalog changed during indexing setup; retry index"
@@ -1396,9 +1457,16 @@ pub fn build_with_mode(
             !observation.0 && source_allow.root_unavailable(&entry.source_path)
         })
         .count();
-    if unavailable > 0 && unavailable == selected.len() && !dry_run {
+    if unavailable > 0
+        && unavailable == selected.len()
+        && !dry_run
+        && mode != SourceIndexMode::ReadyOnly
+    {
         cleanup.require_searchable()?;
-        let (dense_kind, dense_docs) = current_dense_stats();
+        let (dense_kind, dense_docs) = current_dense_stats(&index_root);
+        let dense_missing_sessions = current_pause
+            .as_ref()
+            .map_or_else(Vec::new, |pause| pause.missing_sessions.clone());
         return Ok(SourceIndexReport {
             notice: Some(
                 "Session source roots unavailable. Index unchanged. Reconnect the volume and retry.",
@@ -1409,6 +1477,13 @@ pub fn build_with_mode(
             lexical_docs: manifest.as_ref().map_or(0, |m| m.lexical_doc_count),
             dense_kind,
             dense_docs,
+            dense_missing: dense_missing_sessions
+                .iter()
+                .map(|session| session.passages)
+                .sum(),
+            dense_missing_sessions,
+            embedding_paused: current_pause.is_some(),
+            semantic_requested: semantic,
             freed_bytes,
             wall_ms: started.elapsed().as_millis() as u64,
             ..Default::default()
@@ -1443,13 +1518,9 @@ pub fn build_with_mode(
         load_parse_state(aicx_home, &repo_path_ignore_fingerprint)
     };
     let mut layout = ScopeLayoutProbe::default();
-    let dense_missing = crate::vector_index::current_dense_not_built().unwrap_or(true);
-    #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
-    let mut prepared_engine = None;
-    let maintain_passages = manifest
-        .as_ref()
-        .filter(|m| mode == SourceIndexMode::Maintain && m.schema_version == "3.0");
-    let semantic = mode == SourceIndexMode::Semantic || maintain_passages.is_some();
+    // A zero-vector paused generation is intentional; a missing payload for
+    // a manifest that promises vectors is damage, not a count of skipped passages.
+    let dense_missing = !crate::vector_index::dense_payload_built_at(aicx_home);
     // A failed probe rules out reporting an unchanged index as healthy.
     // New input can still replace it after an independent candidate proof.
     if !full_rescan
@@ -1465,37 +1536,26 @@ pub fn build_with_mode(
         && project_filters.is_empty()
         && !repairing
         && !links_changed
-        && crate::vector_index::source_lexical_generation_matches(&source_fingerprint)?
+        && crate::vector_index::source_lexical_generation_matches_at(
+            &index_root,
+            &source_fingerprint,
+        )?
         && layout.ledger_is_current(&prior_state)
         && prior_state
             .sessions
             .values()
             .all(maintenance_record_settled);
-    if current_matches && !(semantic && dense_missing) && {
-        // An explicit semantic request can migrate models on unchanged input.
-        // A maintenance no-op neither embeds nor selects a new model.
-        #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
-        {
-            if mode == SourceIndexMode::Semantic {
-                let engine = crate::embedder::EmbeddingEngine::new()?;
-                let matches =
-                    crate::vector_index::hybrid_manifest_matches_embedder(None, engine.info())
-                        && current_source_manifest(full_rescan)?
-                            .1
-                            .and_then(|m| m.semantic_input_contract)
-                            .as_deref()
-                            == Some(semantic::input_contract(&engine)?.as_str());
-                prepared_engine = Some(engine);
-                matches
-            } else {
-                true
-            }
-        }
-        #[cfg(not(any(feature = "native-embedder", feature = "cloud-embedder")))]
-        {
-            mode != SourceIndexMode::Semantic
-        }
-    } {
+    let complete_current = current_matches && !dense_missing && current_pause.is_none();
+    let unchanged_pause = maintaining_pause
+        && manifest.as_ref().is_some_and(|manifest| {
+            (!dense_missing || manifest.dense_count == 0)
+                && !semantic::has_pending_checkpoint(&index_root, manifest)
+        });
+    if current_matches
+        && !semantic_preview
+        && (!semantic || complete_current || unchanged_pause)
+        && !matches!(mode, SourceIndexMode::ReadyOnly | SourceIndexMode::ReEmbed)
+    {
         if !dry_run && crate::vector_index::generations::has_staged_generations(&index_root) {
             crate::vector_index::discard_staged_generations(&index_root)?;
         }
@@ -1506,11 +1566,23 @@ pub fn build_with_mode(
         {
             eprintln!("aicx: could not retire published checkpoint rows: {error:#}");
         }
-        let (dense_kind, dense_docs) = current_dense_stats();
-        let lexical_docs = crate::vector_index::current_lexical_doc_count()?.unwrap_or(0);
+        let (dense_kind, dense_docs) = current_dense_stats(&index_root);
+        let lexical_docs = if dry_run {
+            aicx_retrieve::Manifest::read_from_path(
+                &crate::vector_index::pin_current(&index_root)?.join("manifest.json"),
+            )?
+            .lexical_doc_count
+        } else {
+            manifest
+                .as_ref()
+                .map_or(0, |manifest| manifest.lexical_doc_count)
+        };
         if !dry_run {
             crate::onboarding::index_succeeded(aicx_home, false);
         }
+        let dense_missing_sessions = current_pause
+            .as_ref()
+            .map_or_else(Vec::new, |pause| pause.missing_sessions.clone());
         return Ok(SourceIndexReport {
             waiting: None,
             notice,
@@ -1533,6 +1605,12 @@ pub fn build_with_mode(
             dense_docs,
             dense_reused: dense_docs,
             dense_embedded: 0,
+            dense_missing: dense_missing_sessions
+                .iter()
+                .map(|session| session.passages)
+                .sum(),
+            dense_missing_sessions,
+            embedding_paused: current_pause.is_some(),
             dense_kind,
             semantic_requested: semantic,
             unchanged: true,
@@ -1540,7 +1618,7 @@ pub fn build_with_mode(
             manifest_path: crate::vector_index::hybrid_manifest_path(None)
                 .ok()
                 .map(|path| path.display().to_string()),
-            skipped_by_agent: BTreeMap::new(),
+            ..Default::default()
         });
     }
 
@@ -1567,24 +1645,19 @@ pub fn build_with_mode(
             largest_source_growth,
         )?;
     }
-    if let Some(_published) = maintain_passages {
+    if maintain_passages.is_some() && !maintaining_pause {
         anyhow::ensure!(
             !dense_missing,
             "published semantic payload failed validation. Repair with `aicx index --semantic --full-rescan`"
         );
-        #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
-        {
-            let engine = crate::embedder::EmbeddingEngine::new()?;
-            anyhow::ensure!(
-                crate::vector_index::hybrid_manifest_matches_embedder(None, engine.info())
-                    && _published.semantic_input_contract.as_deref()
-                        == Some(semantic::input_contract(&engine)?.as_str()),
-                "configured embedder or passage contract changed; run aicx index --semantic to select it explicitly; CURRENT retained"
-            );
-            prepared_engine = Some(engine);
-        }
-        #[cfg(not(any(feature = "native-embedder", feature = "cloud-embedder")))]
-        anyhow::bail!("refreshing the published semantic index requires an embedder-enabled build");
+        let configured = semantic::prepare_configured(reporter.clone(), false)?;
+        let fields = configured.differences(&index_root, manifest.as_ref())?;
+        anyhow::ensure!(
+            fields.is_empty(),
+            "configured embedder differs in {}; CURRENT retained. Run `aicx index --semantic --re-embed` to approve the change",
+            fields.join(", ")
+        );
+        desired = Some(configured);
     }
 
     let mut deferred = BTreeSet::new();
@@ -1787,7 +1860,9 @@ pub fn build_with_mode(
                         continue;
                     }
                 };
-            notify_after_source_read(&source_path);
+            if !semantic_preview {
+                notify_after_source_read(&source_path);
+            }
             let unstable_scope = layout
                 .fingerprint(entry.cwd.as_deref(), &parsed_source.recorded_workdirs)
                 != ScopeLayoutProbe::default()
@@ -1868,7 +1943,7 @@ pub fn build_with_mode(
                 (&source_path, observed.1.clone()),
                 (parsed_source, coverage),
                 visibility.repo_matcher(),
-                dry_run,
+                dry_run && !semantic_preview,
                 &mut layout,
             )?;
             coverage_receipt.previews.insert(
@@ -1878,7 +1953,7 @@ pub fn build_with_mode(
             raw_frames += indexed.raw_frames;
             signal_frames += indexed.signal_frames;
             filtered_frames += indexed.filtered_frames;
-            if !dry_run && indexed.chunk.is_some() {
+            if (!dry_run || semantic_preview) && indexed.chunk.is_some() {
                 extract_paths.insert(
                     session_key.clone(),
                     extract_path_for(aicx_home, &entry.agent, &entry.session_id),
@@ -1940,6 +2015,7 @@ pub fn build_with_mode(
 
     if chunks.is_empty()
         && !coverage_receipt.unfinished_tails.is_empty()
+        && mode != SourceIndexMode::ReadyOnly
         && manifest.is_none()
         && !dry_run
     {
@@ -1988,7 +2064,11 @@ pub fn build_with_mode(
             ..Default::default()
         });
     }
-    if chunks.is_empty() {
+    if chunks.is_empty() && !semantic_preview {
+        anyhow::ensure!(
+            mode != SourceIndexMode::ReadyOnly,
+            "no ready vectors; CURRENT retained"
+        );
         anyhow::bail!(
             "source-driven index produced zero signal extracts from {} cataloged source(s)",
             selected.len()
@@ -2006,9 +2086,11 @@ pub fn build_with_mode(
     let mut pending_census_ms = 0;
     let mut publication_lock = None;
     let check_contract = || -> Result<()> {
-        let (current_pointer, current) = current_source_manifest(full_rescan)?;
+        let (current_pointer, current, pause) =
+            current_source_manifest(aicx_home, &index_root, full_rescan)?;
         anyhow::ensure!(
             pointer == current_pointer
+                && current_pause == pause
                 && manifest.as_ref().map(|m| &m.generation_id)
                     == current.as_ref().map(|m| &m.generation_id),
             "CURRENT changed during maintenance; retaining the newer generation; retry index"
@@ -2038,28 +2120,76 @@ pub fn build_with_mode(
         &chunks,
         &extract_paths,
         &deferred,
-        (!dry_run).then_some((&next_state, &coverage_receipt)),
+        (!dry_run || semantic_preview).then_some((&next_state, &coverage_receipt)),
     )?;
-    let mut semantic_payload = if semantic && !dry_run {
+    let mut semantic_payload = if let Some(desired) = desired {
         let unpublished = deferred
             .iter()
             .chain(coverage_receipt.omitted.keys())
             .cloned()
             .collect();
-        Some(embed_chunks_for_semantic(
-            &index_root,
-            &chunks,
-            &unpublished,
-            &lexical_reused,
-            &mut source_output,
-            (!repairing).then_some((
+        let action = if semantic_preview {
+            SemanticAction::Preview {
+                other_embedder,
+                unchanged: complete_current && !other_embedder && mode != SourceIndexMode::ReEmbed,
+                reuse_current: mode != SourceIndexMode::ReEmbed,
+            }
+        } else if mode == SourceIndexMode::ReadyOnly {
+            SemanticAction::ReadyOnly
+        } else if maintaining_pause {
+            SemanticAction::MaintainPaused
+        } else if mode == SourceIndexMode::ReEmbed {
+            SemanticAction::ReEmbed
+        } else {
+            SemanticAction::Embed
+        };
+        let request = SemanticBuild {
+            root: &index_root,
+            parents: &chunks,
+            unpublished: &unpublished,
+            lexical_reused: &lexical_reused,
+            resume: (!repairing).then_some((
                 published_fingerprint.as_str(),
                 repo_path_ignore_fingerprint.as_str(),
             )),
+            action,
+        };
+        match semantic::run(
+            request,
+            &mut source_output,
             reporter.clone(),
-            #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
-            prepared_engine,
-        )?)
+            desired,
+            check_contract,
+        )? {
+            SemanticRun::Preview(preview, missing) => {
+                return Ok(SourceIndexReport {
+                    catalog_path: catalog_path.display().to_string(),
+                    sources_total: selected.len(),
+                    sources_parsed,
+                    sources_reused,
+                    sources_skipped,
+                    sources_deferred: deferred.len(),
+                    pending_count_known: true,
+                    sources_carried_forward: carried.len(),
+                    raw_frames,
+                    signal_frames,
+                    filtered_frames,
+                    lexical_docs: chunks.len(),
+                    dense_docs: preview.ready,
+                    dense_reused: preview.ready,
+                    dense_missing: preview.passages - preview.ready,
+                    dense_missing_sessions: missing,
+                    embedding_paused: current_pause.is_some(),
+                    dense_kind: "would_build_semantic".to_owned(),
+                    semantic_preview: Some(preview),
+                    semantic_requested: true,
+                    wall_ms: started.elapsed().as_millis() as u64,
+                    skipped_by_agent,
+                    ..Default::default()
+                });
+            }
+            SemanticRun::Build(payload) => Some(payload),
+        }
     } else {
         None
     };
@@ -2228,13 +2358,15 @@ pub fn build_with_mode(
                 )?;
                 let fingerprint = payload.fingerprint.clone();
                 let contract = payload.contract.clone();
-                crate::vector_index::publish_source_hybrid_generation_checked(
+                let pause = payload.pause.clone();
+                crate::vector_index::publish_source_hybrid_generation_with_pause(
                     &chunks,
                     payload.dense_rows(),
                     &published_fingerprint,
                     &fingerprint,
                     Some(&contract),
                     Some(&repo_path_ignore_fingerprint),
+                    pause.as_ref(),
                     validate_admission,
                 )
             }
@@ -2308,6 +2440,11 @@ pub fn build_with_mode(
         if dry_run { " (dry run)" } else { "" }
     ));
 
+    let pause = semantic_payload
+        .as_mut()
+        .and_then(|payload| payload.pause.take());
+    let embedding_paused = pause.is_some();
+    let dense_missing_sessions = pause.map_or_else(Vec::new, |pause| pause.missing_sessions);
     Ok(SourceIndexReport {
         waiting: None,
         notice,
@@ -2330,6 +2467,13 @@ pub fn build_with_mode(
         dense_docs,
         dense_reused: semantic_payload.as_ref().map_or(0, |p| p.reused),
         dense_embedded: semantic_payload.as_ref().map_or(0, |p| p.embedded),
+        dense_missing: dense_missing_sessions
+            .iter()
+            .map(|session| session.passages)
+            .sum(),
+        dense_missing_sessions,
+        embedding_paused,
+        semantic_preview: None,
         dense_kind,
         semantic_requested: semantic,
         unchanged: false,
@@ -2554,8 +2698,8 @@ fn chunk_date(
         .to_string()
 }
 
-fn current_dense_stats() -> (String, usize) {
-    let Ok(generation) = crate::vector_index::pin_project(None) else {
+fn current_dense_stats(root: &Path) -> (String, usize) {
+    let Ok(generation) = crate::vector_index::pin_current(root) else {
         return ("missing".to_string(), 0);
     };
     let path = generation.join("manifest.json");
@@ -4846,6 +4990,24 @@ impl<'a> SourceOutput<'a> {
         self.metadata_bytes
     }
 
+    pub(crate) fn plan_space(
+        &self,
+        root: &Path,
+        generation: u64,
+        checkpoint: u64,
+    ) -> Result<(u64, u64)> {
+        Ok(crate::vector_index::generations::index_plan_space(
+            root,
+            generation,
+            checkpoint,
+            self.estimated_bytes(),
+        )?)
+    }
+
+    fn estimated_bytes(&self) -> u64 {
+        self.extract_bytes.saturating_add(self.metadata_bytes())
+    }
+
     pub(crate) fn admit(
         &mut self,
         root: &Path,
@@ -4858,7 +5020,7 @@ impl<'a> SourceOutput<'a> {
             generation,
             checkpoint,
             rows,
-            self.extract_bytes.saturating_add(self.metadata_bytes()),
+            self.estimated_bytes(),
         )?;
         for &(path, text) in &self.extracts {
             self.written += usize::from(write_if_changed(self.home, path, text.as_bytes())?);
@@ -5365,7 +5527,7 @@ pub(crate) fn current_policy_fingerprint(home: &Path) -> Result<String> {
 
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
 pub(crate) fn semantic_input_contract(engine: &crate::embedder::EmbeddingEngine) -> Result<String> {
-    semantic::input_contract(engine)
+    semantic::input_contract(engine.info(), engine.input_byte_budget())
 }
 
 /// Prefer live size+mtime; fall back to catalog-admitted values when the file

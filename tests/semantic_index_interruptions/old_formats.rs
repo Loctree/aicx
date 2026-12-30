@@ -92,6 +92,18 @@ fn damaged_lines_do_not_stop_the_migration_of_the_others() {
     assert_eq!(published_hashes(&lab).len(), 110);
 }
 
+/// The operator has to be able to find the file the message is about.
+#[test]
+fn a_damaged_header_names_the_file() {
+    let (lab, legacy) = old_file_with_unpublished_rows(50);
+    let text = fs::read_to_string(&legacy).unwrap();
+    fs::write(&legacy, text.replacen("{\"schema\"", "#\"schema\"", 1)).unwrap();
+    let run = lab.semantic().refused();
+    let name = legacy.file_name().unwrap().to_str().unwrap();
+    assert!(run.stderr.contains(name), "{}", run.stderr);
+    assert!(legacy.exists());
+}
+
 /// An operator goes back to 0.17.7 for a while and then forward again.
 #[test]
 #[ignore = "set AICX_OLD_BINARY to an installed 0.17.7 aicx"]

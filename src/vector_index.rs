@@ -8,8 +8,7 @@
 //! endpoint.
 //!
 //! Two surfaces:
-//! - [`dry_run_index`]: probe the embedder, sample N chunks, embed them,
-//!   return stats. Used for ETA estimation before a full rebuild.
+//! - `warm_up_embedder`: load the embedder with a fixed probe text.
 //! - [`write_index`] / [`query_index`] (Iter 3): persistent NDJSON-backed
 //!   index per project at `~/.aicx/indexed/<bucket>/embeddings.ndjson`,
 //!   queryable via in-process cosine similarity.
@@ -108,7 +107,7 @@ impl<R: BufRead> Iterator for CappedIndexLines<R> {
     }
 }
 
-/// Aggregate report emitted by [`dry_run_index`].
+/// Aggregate report emitted by [`write_index`].
 ///
 /// All fields are JSON-serializable so the same struct backs both the
 /// human stderr output and the `--json` machine output.
@@ -137,11 +136,10 @@ pub struct IndexStats {
     pub fallback_reason: Option<String>,
     /// Wall-clock time of the dry-run pass (excluding store scan).
     pub elapsed_ms: u128,
-    /// `true` for [`dry_run_index`] (probe-only). `false` for
-    /// [`write_index`] (persistent build).
+    /// `false` for [`write_index`] (persistent build).
     pub dry_run: bool,
     /// Filesystem path of the materialized index, when [`write_index`]
-    /// produced one. `None` for `dry_run_index`. Public so callers can
+    /// produced one. Public so callers can
     /// echo it back to the operator after a build.
     pub index_path: Option<PathBuf>,
     /// Number of already-materialized embeddings reused from a surviving
@@ -381,104 +379,18 @@ impl IndexStats {
     }
 }
 
-/// Sample the legacy card archive, embed up to `sample` chunks, return stats.
-///
-/// `sample == 0` means "embed every discovered chunk" (the operator
-/// signals they want a full ETA, not a quick smoke test).
-pub fn dry_run_index(project: Option<&str>, sample: usize) -> Result<IndexStats> {
-    let started = Instant::now();
-    let mut stats = IndexStats {
-        chunks_total: 0,
-        chunks_sampled: 0,
-        embeddings_computed: 0,
-        embed_errors: 0,
-        dimension: None,
-        model_id: None,
-        model_profile: None,
-        fallback_reason: None,
-        elapsed_ms: 0,
-        dry_run: true,
-        index_path: None,
-        resumed_embeddings: 0,
-        resume_tmp_path: None,
-    };
-
-    let root = crate::aicx_home::ensure()?;
-    let files = live_index_files(&root, project)?;
-    stats.chunks_total = files.len();
-
-    // `sample` is consumed inside the embedder-enabled cfg branch below;
-    // bind it to `_` here so the no-embedder build does not warn about an
-    // unused argument while keeping the public signature stable.
-    let _ = sample;
-
-    if files.is_empty() {
-        stats.elapsed_ms = started.elapsed().as_millis();
-        Ok(stats)
-    } else {
-        #[cfg(not(any(feature = "native-embedder", feature = "cloud-embedder")))]
-        {
-            stats.fallback_reason =
-                Some("native-embedder feature not compiled in this binary".to_string());
-            stats.elapsed_ms = started.elapsed().as_millis();
-            Ok(stats)
-        }
-
-        #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
-        {
-            run_native_pass(&files, sample, &mut stats);
-            stats.elapsed_ms = started.elapsed().as_millis();
-            Ok(stats)
-        }
-    }
-}
-
+/// Load the configured embedder and ask it for one vector. The text is fixed,
+/// because a probe has no reason to carry somebody's session. `None` while
+/// embedding is paused: the embedder is then not contacted.
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
-fn run_native_pass(
-    files: &[crate::legacy_archive::StoredContextFile],
-    sample: usize,
-    stats: &mut IndexStats,
-) {
-    let mut engine = match crate::embedder::EmbeddingEngine::new() {
-        Ok(engine) => engine,
-        Err(err) => {
-            stats.fallback_reason =
-                Some(format!("semantic embedder unavailable (optional): {err}"));
-            return;
-        }
-    };
-
-    let info = engine.info().clone();
-    stats.dimension = Some(info.dimension);
-    stats.model_id = Some(info.model_id.clone());
-    stats.model_profile = Some(info.profile.to_string());
-
-    let cap = if sample == 0 {
-        files.len()
-    } else {
-        sample.min(files.len())
-    };
-
-    let batch_size = engine.embed_batch_size();
-    for (start, end) in embed_batch_spans(cap, batch_size) {
-        let mut prefixes = Vec::with_capacity(end - start);
-        for stored in &files[start..end] {
-            stats.chunks_sampled += 1;
-            match crate::sanitize::read_to_string_validated(&stored.path) {
-                Ok(content) => {
-                    prefixes.push(take_prefix_bytes(&content, DEFAULT_EMBED_PREFIX_BYTES));
-                }
-                Err(_) => stats.embed_errors += 1,
-            }
-        }
-
-        for result in embed_batch_with_fallback(&mut engine, &prefixes) {
-            match result {
-                Ok(_) => stats.embeddings_computed += 1,
-                Err(_) => stats.embed_errors += 1,
-            }
-        }
+pub fn warm_up_embedder() -> Result<Option<crate::embedder::EmbeddingModelInfo>> {
+    let home = crate::aicx_home::ensure()?;
+    if crate::source_index::current_embedding_pause(&home)?.is_some() {
+        return Ok(None);
     }
+    let mut engine = crate::embedder::EmbeddingEngine::new()?;
+    engine.embed("aicx warmup probe")?;
+    Ok(Some(engine.info().clone()))
 }
 
 // ============================================================================
@@ -801,7 +713,10 @@ fn publish_hybrid_generation(hybrid_root: &Path, generation_dir: &Path) -> Resul
                 .into());
             }
         }
-        if generation_has_dense(&published_dir) && !generation_has_dense(generation_dir) {
+        if generation_has_dense(&published_dir)
+            && !generation_has_dense(generation_dir)
+            && crate::source_index::read_embedding_pause(&incoming_manifest_path)?.is_none()
+        {
             let published =
                 aicx_retrieve::Manifest::read_from_path(&published_dir.join("manifest.json"))?;
             return Err(aicx_retrieve::RetrieveError::SemanticGenerationDowngrade {
@@ -877,13 +792,51 @@ pub(crate) fn resume_source_candidate(
 ) -> Result<Option<(generations::Candidate, aicx_retrieve::Manifest)>> {
     let _publication = crate::locks::acquire_exclusive(crate::locks::lance_lock_path()?)?;
     let projection = generations::projection_digest(chunks)?;
+    generations::resume_candidate(
+        root,
+        Some(&projection),
+        source_candidate_matches(
+            chunks.len(),
+            source_fingerprint,
+            policy_fingerprint,
+            semantic,
+        ),
+    )
+}
+
+pub(crate) fn has_matching_source_candidate(
+    root: &Path,
+    chunks: &[aicx_retrieve::ChunkRef],
+    source_fingerprint: &str,
+    policy_fingerprint: &str,
+    semantic: (&aicx_retrieve::EmbedderFingerprint, &str, usize),
+) -> Result<bool> {
+    let projection = generations::projection_digest(chunks)?;
+    generations::find_candidate(
+        root,
+        &projection,
+        source_candidate_matches(
+            chunks.len(),
+            source_fingerprint,
+            Some(policy_fingerprint),
+            Some(semantic),
+        ),
+    )
+}
+
+fn source_candidate_matches<'a>(
+    lexical_count: usize,
+    source_fingerprint: &str,
+    policy_fingerprint: Option<&'a str>,
+    semantic: Option<(&'a aicx_retrieve::EmbedderFingerprint, &'a str, usize)>,
+) -> impl Fn(&aicx_retrieve::Manifest) -> bool + 'a {
     let source_hash = aicx_retrieve::source_hash_blake3(source_fingerprint);
-    generations::resume_candidate(root, Some(&projection), |manifest| {
+    move |manifest| {
         manifest.build_id == crate::BUILD_VERSION
             && manifest.source_hash_blake3 == source_hash
             && manifest.source_policy_fingerprint.as_deref() == policy_fingerprint
-            && manifest.source_chunk_count == chunks.len()
-            && manifest.lexical_doc_count == chunks.len()
+            && manifest.source_chunk_count == lexical_count
+            && manifest.lexical_doc_count == lexical_count
             && match semantic {
                 Some((fp, contract, dense_count)) => {
                     manifest.semantic_input_contract.as_deref() == Some(contract)
@@ -895,7 +848,7 @@ pub(crate) fn resume_source_candidate(
                 }
                 None => manifest.semantic_input_contract.is_none() && manifest.dense_count == 0,
             }
-    })
+    }
 }
 
 pub(crate) fn discard_staged_generations(root: &Path) -> Result<()> {
@@ -979,9 +932,16 @@ fn carry_forward_dense_artifacts(
 /// A matching source hash plus a readable current lexical schema is enough.
 /// Carried dense from a previous generation does not force a republish.
 pub fn source_lexical_generation_matches(source_fingerprint: &str) -> Result<bool> {
+    source_lexical_generation_matches_at(&hybrid_root_dir(None)?, source_fingerprint)
+}
+
+pub(crate) fn source_lexical_generation_matches_at(
+    root: &Path,
+    source_fingerprint: &str,
+) -> Result<bool> {
     use aicx_retrieve::LexicalIndex;
 
-    let generation = pin_project(None)?;
+    let generation = pin_current(root)?;
     let path = generation.join("manifest.json");
     if !path.is_file() {
         return Ok(false);
@@ -1034,7 +994,11 @@ pub fn current_lexical_doc_count() -> Result<Option<usize>> {
 
 /// Read all committed lexical chunks directly from the CURRENT generation.
 pub fn current_lexical_chunks() -> Result<Vec<aicx_retrieve::ChunkRef>> {
-    let generation = pin_project(None)?;
+    current_lexical_chunks_at(&hybrid_root_dir(None)?)
+}
+
+pub(crate) fn current_lexical_chunks_at(root: &Path) -> Result<Vec<aicx_retrieve::ChunkRef>> {
+    let generation = pin_current(root)?;
     let path = generation.join("manifest.json");
     let Some(generation_dir) = path.parent() else {
         anyhow::bail!("no generation dir for manifest at {}", path.display());
@@ -1252,6 +1216,31 @@ pub(crate) fn publish_source_hybrid_generation_checked<
     policy_fingerprint: Option<&str>,
     validate: impl FnOnce((&aicx_retrieve::Manifest, &Path)) -> Result<()>,
 ) -> Result<(aicx_retrieve::Manifest, u64)> {
+    publish_source_hybrid_generation_with_pause(
+        chunks,
+        dense_rows,
+        source_fingerprint,
+        fingerprint,
+        input_contract,
+        policy_fingerprint,
+        None,
+        validate,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn publish_source_hybrid_generation_with_pause<
+    T: std::borrow::Borrow<aicx_retrieve::DenseChunkRef>,
+>(
+    chunks: &[aicx_retrieve::ChunkRef],
+    dense_rows: impl ExactSizeIterator<Item = Result<T>>,
+    source_fingerprint: &str,
+    fingerprint: &aicx_retrieve::EmbedderFingerprint,
+    input_contract: Option<&str>,
+    policy_fingerprint: Option<&str>,
+    pause: Option<&crate::source_index::EmbeddingPause>,
+    validate: impl FnOnce((&aicx_retrieve::Manifest, &Path)) -> Result<()>,
+) -> Result<(aicx_retrieve::Manifest, u64)> {
     use aicx_retrieve::{
         HybridIndex, Manifest, MmapDenseAdapter, ReciprocalRankFusion, TantivyAdapter,
     };
@@ -1315,7 +1304,7 @@ pub(crate) fn publish_source_hybrid_generation_checked<
             Ok(generations::require_write_space(&generation_dir, bytes)?)
         })?;
         anyhow::ensure!(
-            covered == lexical_ids,
+            pause.is_some() || covered == lexical_ids,
             "hybrid publish requires dense coverage of every lexical session"
         );
         let fusion = Box::new(ReciprocalRankFusion::default());
@@ -1337,7 +1326,17 @@ pub(crate) fn publish_source_hybrid_generation_checked<
         if input_contract.is_some() {
             manifest.schema_version = "3.0".into();
         }
-        manifest.write_to_path(&generation_dir.join("manifest.json"))?;
+        let path = generation_dir.join("manifest.json");
+        if let Some(pause) = pause {
+            generations::require_write_space(&generation_dir, pause.estimated_manifest_bytes()?)?;
+            let extensions = serde_json::Map::from_iter([(
+                "embedding_pause".to_owned(),
+                serde_json::to_value(pause)?,
+            )]);
+            manifest.write_extended_to_path(&path, &extensions)?;
+        } else {
+            manifest.write_to_path(&path)?;
+        }
         validate((&manifest, &generation_dir))?;
         Ok(manifest)
     })();

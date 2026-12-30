@@ -39,7 +39,8 @@ By default, `aicx overlay --repo <path> --format json` writes beneath:
 incremental runs. Each `ov1:<revision>.json` is a complete
 `loctree.overlay.intent.v1` document. The revision binds the exact repository
 identity, legacy archive revision when present, Loctree snapshot and anchor-catalog
-revision, attribution/dedup algorithms, and configured embedding model.
+revision, attribution/dedup algorithms, configured embedding model, and whether
+new claims could be embedded.
 
 The v1 directory and JSON semantics are stable consumer contracts. Additive
 fields must remain serde-backward-tolerant. An incompatible format change must

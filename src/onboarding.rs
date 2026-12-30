@@ -3555,22 +3555,28 @@ fn build_index_for_action(
     action: DashboardIndexAction,
 ) -> Result<()> {
     refresh_dashboard_catalog(home, user_home)?;
+    use crate::source_index::SourceIndexMode;
+    let paused = crate::source_index::current_embedding_pause(home)?.is_some();
     let has_vectors = crate::vector_index::current_has_semantic_index();
     // Saving a provider in Setup does not authorize sending sessions to it.
     // Only Build index may start a new semantic index.
     let semantic = has_vectors || matches!(action, DashboardIndexAction::BuildIndex);
-    let missing = semantic.then(missing_model_notice).flatten();
-
-    // A hybrid generation requires a vector for every lexical session. Stop
-    // before publication if new sessions cannot meet that contract.
+    let missing = (semantic && !paused).then(missing_model_notice).flatten();
     let preserve = has_vectors && missing.is_some();
     if !preserve {
-        let report = crate::source_index::build_with_reporter(
+        let mode = if paused {
+            SourceIndexMode::Maintain
+        } else if semantic && missing.is_none() {
+            SourceIndexMode::Semantic
+        } else {
+            SourceIndexMode::Lexical
+        };
+        let report = crate::source_index::build_with_mode(
             home,
             &[],
             false,
             false,
-            semantic && missing.is_none(),
+            mode,
             crate::progress::select_reporter(true),
         )?;
         if let Some(reason) = report.waiting.or(report.notice) {

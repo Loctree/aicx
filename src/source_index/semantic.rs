@@ -10,6 +10,13 @@ use super::checkpoint::{
 };
 use super::*;
 
+#[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
+mod planning;
+#[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
+use planning::{MissingReason, PassageStatus, VectorPlan};
+#[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
+pub(super) use planning::{PreparedSemantic, input_contract};
+
 pub(super) const PASSAGE_INPUT_VERSION: &str = "signal-passages-v1";
 
 use crate::vector_index::generations::{lexical_build_bytes, require_space, require_write_space};
@@ -29,11 +36,13 @@ impl PublishedRows {
         contract: &str,
     ) -> Result<Option<Self>> {
         let pin = crate::vector_index::pin_current(root)?;
-        if *pin == *root {
+        let path = pin.join("manifest.json");
+        if !path.try_exists()? {
             return Ok(None);
         }
-        let manifest = Manifest::read_from_path(&pin.join("manifest.json"))?;
-        if manifest.semantic_input_contract.as_deref() != Some(contract)
+        let manifest = Manifest::read_from_path(&path)?;
+        if manifest.dense_count == 0
+            || manifest.semantic_input_contract.as_deref() != Some(contract)
             || manifest.embedder_model != fingerprint.model
             || manifest.embedder_url_hash != fingerprint.url_hash
             || manifest.embedder_dim != fingerprint.dim
@@ -59,6 +68,7 @@ pub(super) struct SemanticPayload<'a> {
     pub reused: usize,
     pub embedded: usize,
     pub generation_bytes: u64,
+    pub pause: Option<EmbeddingPause>,
     pub candidate: Option<(crate::vector_index::generations::Candidate, Manifest)>,
     checkpoint: Checkpoint,
     published: Option<PublishedRows>,
@@ -100,8 +110,57 @@ impl SemanticPayload<'_> {
 
     pub(super) fn retire(&mut self, complete: bool) -> Result<()> {
         let keys = self.passages.iter().map(SemanticPassage::key).collect();
-        self.checkpoint.retire(&keys, complete)
+        self.checkpoint
+            .retire(&keys, complete && self.pause.is_none())
     }
+}
+
+fn checkpoint_for_manifest(
+    root: &Path,
+    manifest: &Manifest,
+    contract: &str,
+) -> (EmbedderFingerprint, PathBuf) {
+    let fingerprint = EmbedderFingerprint {
+        model: manifest.embedder_model.clone(),
+        url_hash: manifest.embedder_url_hash.clone(),
+        dim: manifest.embedder_dim,
+        distance: manifest.embedder_distance.clone(),
+    };
+    let path = source_dense_checkpoint_path(root, contract, &fingerprint);
+    (fingerprint, path)
+}
+
+pub(super) fn has_pending_checkpoint(root: &Path, manifest: &Manifest) -> bool {
+    manifest
+        .semantic_input_contract
+        .as_ref()
+        .is_some_and(|contract| {
+            let (_, path) = checkpoint_for_manifest(root, manifest, contract);
+            Checkpoint::exists(&path)
+        })
+}
+
+pub(super) fn prepare_configured(
+    reporter: Arc<dyn Reporter>,
+    offline: bool,
+) -> Result<PreparedSemantic> {
+    let phase = Phase::start(reporter, "index_embed_prepare", None);
+    let heartbeat = Heartbeat::spawn_with_backoff(
+        phase.clone(),
+        Duration::from_secs(2),
+        Duration::from_secs(15),
+    );
+    let prepared = PreparedSemantic::configured(offline);
+    heartbeat.stop();
+    match &prepared {
+        Ok(_) => {
+            phase.finish_ok("configured embedder identity prepared");
+        }
+        Err(error) => {
+            phase.finish_err(error, Some("check embedder configuration"));
+        }
+    }
+    prepared
 }
 
 /// Recover retirement interrupted after the durable pointer switch. A no-op
@@ -110,13 +169,7 @@ pub(super) fn retire_published_checkpoint(root: &Path, manifest: &Manifest) -> R
     let Some(contract) = &manifest.semantic_input_contract else {
         return Ok(());
     };
-    let fingerprint = EmbedderFingerprint {
-        model: manifest.embedder_model.clone(),
-        url_hash: manifest.embedder_url_hash.clone(),
-        dim: manifest.embedder_dim,
-        distance: manifest.embedder_distance.clone(),
-    };
-    let path = source_dense_checkpoint_path(root, contract, &fingerprint);
+    let (fingerprint, path) = checkpoint_for_manifest(root, manifest, contract);
     if !Checkpoint::exists(&path) {
         return Ok(());
     }
@@ -252,67 +305,141 @@ fn semantic_passages(
     out
 }
 
-#[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
-pub(super) fn input_contract(engine: &crate::embedder::EmbeddingEngine) -> Result<String> {
-    let mut h = blake3::Hasher::new();
-    h.update(PASSAGE_INPUT_VERSION.as_bytes());
-    h.update(&engine.input_byte_budget().to_le_bytes());
-    // Native identity includes actual weights, not merely a mutable file name.
-    let path = match engine.source() {
-        crate::embedder::NativeEmbeddingSource::HfCache { path, .. }
-        | crate::embedder::NativeEmbeddingSource::ExplicitPath(path) => Some(path),
-        crate::embedder::NativeEmbeddingSource::CloudEndpoint(_) => None,
-    };
-    if let Some(path) = path {
-        h.update(b"native-weights-blake3");
-        h.update(&aicx_retrieve::verified_file_digest(path)?);
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SemanticAction {
+    Preview {
+        other_embedder: bool,
+        unchanged: bool,
+        reuse_current: bool,
+    },
+    ReadyOnly,
+    MaintainPaused,
+    Embed,
+    ReEmbed,
+}
+
+impl SemanticAction {
+    fn paused(self) -> bool {
+        matches!(self, Self::ReadyOnly | Self::MaintainPaused)
     }
-    Ok(format!("{PASSAGE_INPUT_VERSION}:{}", h.finalize().to_hex()))
+}
+
+pub(super) struct SemanticBuild<'a, 'b> {
+    pub root: &'b Path,
+    pub parents: &'a [ChunkRef],
+    pub unpublished: &'b BTreeSet<String>,
+    pub lexical_reused: &'b BTreeSet<String>,
+    pub resume: Option<(&'b str, &'b str)>,
+    pub action: SemanticAction,
+}
+
+pub(super) enum SemanticRun<'a> {
+    Preview(SemanticPreview, Vec<DenseMissingSession>),
+    Build(Box<SemanticPayload<'a>>),
 }
 
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
-#[allow(clippy::too_many_arguments)]
-pub(super) fn embed_chunks_for_semantic<'a>(
-    root: &Path,
-    parents: &'a [ChunkRef],
-    unpublished: &BTreeSet<String>,
-    lexical_reused: &BTreeSet<String>,
-    source_output: &mut super::SourceOutput<'_>,
-    resume: Option<(&str, &str)>,
+pub(super) fn run<'a>(
+    request: SemanticBuild<'a, '_>,
+    source_output: &mut SourceOutput<'_>,
     reporter: Arc<dyn Reporter>,
-    prepared_engine: Option<crate::embedder::EmbeddingEngine>,
-) -> Result<SemanticPayload<'a>> {
+    mut desired: PreparedSemantic,
+    check_contract: impl Fn() -> Result<()>,
+) -> Result<SemanticRun<'a>> {
     use aicx_progress_contracts::{EventSink, IndexEvent};
-    let prepare = Phase::start(reporter.clone(), "index_embed_prepare", None);
-    let prepare_hb = Heartbeat::spawn_with_backoff(
-        prepare.clone(),
-        Duration::from_secs(2),
-        Duration::from_secs(15),
+
+    let SemanticBuild {
+        root,
+        parents,
+        unpublished,
+        lexical_reused,
+        resume,
+        action,
+    } = request;
+    let chunks = semantic_passages(parents, desired.budget);
+    let path = source_dense_checkpoint_path(root, &desired.contract, &desired.fingerprint);
+    let header = cache_header(&desired.contract, &desired.fingerprint);
+
+    if let SemanticAction::Preview {
+        other_embedder,
+        unchanged,
+        reuse_current,
+    } = action
+    {
+        let mut checkpoint = Checkpoint::read_only(path, &header)?;
+        let plan = VectorPlan::inspect(
+            root,
+            &desired,
+            &chunks,
+            unpublished,
+            &mut checkpoint,
+            other_embedder,
+            reuse_current,
+        )?;
+        let recoverable = if !unchanged && let Some((source, policy)) = resume {
+            crate::vector_index::has_matching_source_candidate(
+                root,
+                parents,
+                source,
+                policy,
+                (&desired.fingerprint, &desired.contract, chunks.len()),
+            )?
+        } else {
+            false
+        };
+        let mut preview = SemanticPreview {
+            passages: chunks.len(),
+            ready: 0,
+            missing_new: 0,
+            missing_changed: 0,
+            missing_other_embedder: 0,
+            missing_text_bytes: 0,
+            bytes_required: 0,
+            bytes_available: 0,
+            model: desired.fingerprint.model.clone(),
+            dimension: desired.fingerprint.dim,
+            destination: desired.destination,
+        };
+        if recoverable {
+            preview.ready = chunks.len();
+            (preview.bytes_required, preview.bytes_available) =
+                source_output.plan_space(root, 0, 0)?;
+            return Ok(SemanticRun::Preview(preview, Vec::new()));
+        }
+        for (chunk, status) in chunks.iter().zip(&plan.passages) {
+            match status {
+                PassageStatus::Ready(_) => {
+                    preview.ready += 1;
+                    continue;
+                }
+                PassageStatus::Missing(MissingReason::New) => preview.missing_new += 1,
+                PassageStatus::Missing(MissingReason::Changed) => preview.missing_changed += 1,
+                PassageStatus::Missing(MissingReason::OtherEmbedder) => {
+                    preview.missing_other_embedder += 1
+                }
+            }
+            preview.missing_text_bytes += chunk.text.len() as u64;
+        }
+        let missing = plan.missing_sessions(&chunks);
+        if unchanged && preview.ready == preview.passages {
+            preview.bytes_available = crate::vector_index::generations::disk_stats(root)?
+                .1
+                .available_space();
+        } else {
+            let generation_bytes =
+                generation_bytes(root, parents, lexical_reused, &chunks, preview.dimension)?;
+            let append_bytes = checkpoint
+                .planned_append_bytes(chunks.len() - preview.ready + plan.preserve.len())?;
+            (preview.bytes_required, preview.bytes_available) =
+                source_output.plan_space(root, generation_bytes, append_bytes)?;
+        }
+        return Ok(SemanticRun::Preview(preview, missing));
+    }
+
+    anyhow::ensure!(
+        !chunks.is_empty(),
+        "semantic projection produced no passages"
     );
-    let prepared: Result<_> = (|| {
-        let engine = prepared_engine
-            .map_or_else(crate::embedder::EmbeddingEngine::new, Ok)
-            .context("initialize embedder for aicx index --semantic")?;
-        let contract = input_contract(&engine)?;
-        let fingerprint = crate::vector_index::hybrid_embedder_fingerprint(engine.info());
-        let chunks = semantic_passages(parents, engine.input_byte_budget());
-        anyhow::ensure!(
-            !chunks.is_empty(),
-            "semantic projection produced no passages"
-        );
-        Ok((engine, contract, fingerprint, chunks))
-    })();
-    prepare_hb.stop();
-    let (mut engine, contract, fingerprint, chunks) = match prepared {
-        Ok(value) => {
-            prepare.finish_ok("model identity and complete passage projection prepared");
-            value
-        }
-        Err(error) => {
-            prepare.finish_err(&error, Some("check embedder configuration and retry"));
-            return Err(error);
-        }
-    };
     let phase = Phase::start(reporter, "index_embed", Some(chunks.len() as u64));
     let heartbeat = Heartbeat::spawn_with_backoff(
         phase.clone(),
@@ -345,22 +472,23 @@ pub(super) fn embed_chunks_for_semantic<'a>(
     };
     let result: Result<_> = (|| {
         let lock = crate::locks::acquire_exclusive(root.join("semantic-cache.lock"))?;
-        let path = source_dense_checkpoint_path(root, &contract, &fingerprint);
-        let mut checkpoint = Checkpoint::open(path, &cache_header(&contract, &fingerprint))?;
-        if let Some((source_fingerprint, policy)) = resume
+        check_contract()?;
+        let mut checkpoint = Checkpoint::open(path, &header)?;
+        if !action.paused()
+            && let Some((source_fingerprint, policy)) = resume
             && let Some(candidate) = crate::vector_index::resume_source_candidate(
                 root,
                 parents,
                 source_fingerprint,
                 Some(policy),
-                Some((&fingerprint, &contract, chunks.len())),
+                Some((&desired.fingerprint, &desired.contract, chunks.len())),
             )?
         {
             source_output.admit(root, 0, 0, 0)?;
             phase.tick(chunks.len() as u64);
             return Ok(SemanticPayload {
-                fingerprint,
-                contract,
+                fingerprint: desired.fingerprint,
+                contract: desired.contract,
                 reused: chunks.len(),
                 embedded: 0,
                 generation_bytes: 0,
@@ -369,73 +497,73 @@ pub(super) fn embed_chunks_for_semantic<'a>(
                 published: None,
                 passages: chunks,
                 locations: Vec::new(),
+                pause: None,
                 _lock: lock,
             });
         }
-        let lexical_bytes = lexical_build_bytes(root, parents, Some(lexical_reused))?;
-        // The mmap staging file is renamed into place. It is the only new
-        // copy of the vectors, metadata and its row-reference table.
-        let dense_bytes = chunks.iter().try_fold(
-            aicx_retrieve::MMAP_DENSE_HEADER_LEN as u64,
-            |bytes, passage| -> Result<u64> {
-                Ok(bytes.saturating_add(MmapDenseAdapter::encoded_row_bytes(
-                    &passage.to_chunk(),
-                    fingerprint.dim,
-                )?))
-            },
+        let plan = VectorPlan::inspect(
+            root,
+            &desired,
+            &chunks,
+            unpublished,
+            &mut checkpoint,
+            false,
+            action != SemanticAction::ReEmbed,
         )?;
-        let generation_bytes = dense_bytes.saturating_add(lexical_bytes);
-        let published = match PublishedRows::open(root, &fingerprint, &contract) {
-            Ok(published) => published,
-            Err(error) => {
-                eprintln!("aicx: cannot reuse CURRENT vectors: {error:#}");
-                None
-            }
-        };
-        let needed: HashSet<_> = chunks.iter().map(SemanticPassage::key).collect();
-        let mut reusable = HashMap::new();
-        let mut preserve = Vec::new();
-        if let Some(published) = &published {
-            for row in 0..published.dense.count() {
-                let Some((id, parent, hash)) = published.dense.semantic_row_identity(row)? else {
-                    continue;
-                };
-                let key = CheckpointKey::new(&id, hash.to_hex().as_str());
-                if needed.contains(&key) {
-                    reusable.insert(key, row);
-                } else if unpublished.contains(&parent)
-                    && !checkpoint.has_legacy(key)?
-                    && !checkpoint.has_binary(key)?
-                {
-                    preserve.push((key, row));
-                }
-            }
-        }
+        let pause = action.paused().then(|| EmbeddingPause {
+            input_byte_budget: desired.budget,
+            missing_sessions: plan.missing_sessions(&chunks),
+        });
+        let VectorPlan {
+            published,
+            passages: statuses,
+            preserve,
+        } = plan;
         let mut reused = 0;
         let mut missing = Vec::new();
         let mut locations = Vec::with_capacity(chunks.len());
-        for (index, chunk) in chunks.iter().enumerate() {
-            let key = chunk.key();
-            let location = if let Some(&row) = reusable.get(&key) {
-                Some(VectorLocation::Published(row))
-            } else if checkpoint.has_binary(key)? {
-                Some(VectorLocation::Binary)
-            } else if checkpoint.has_legacy(key)? {
-                Some(VectorLocation::Legacy)
-            } else {
-                None
-            };
-            if let Some(location) = location {
-                locations.push(location);
-                reused += 1;
-                indexed(index, chunk, 0);
-            } else {
-                locations.push(VectorLocation::Binary);
-                missing.push((index, chunk));
-            }
+        let published_passages = chunks
+            .into_iter()
+            .zip(statuses)
+            .enumerate()
+            .filter_map(|(index, (chunk, status))| {
+                match status {
+                    PassageStatus::Ready(location) => {
+                        locations.push(location);
+                        reused += 1;
+                        indexed(index, &chunk, 0);
+                    }
+                    PassageStatus::Missing(_) if action.paused() => return None,
+                    PassageStatus::Missing(_) => {
+                        locations.push(VectorLocation::Binary);
+                        missing.push((index, locations.len() - 1));
+                    }
+                }
+                Some(chunk)
+            })
+            .collect::<Vec<_>>();
+        anyhow::ensure!(
+            action != SemanticAction::ReadyOnly || reused > 0,
+            "no ready vectors; CURRENT retained"
+        );
+        if action.paused()
+            && resume.is_some()
+            && crate::vector_index::generations::has_staged_generations(root)
+        {
+            crate::vector_index::discard_staged_generations(root)?;
         }
-        drop(reusable);
-        drop(needed);
+        let generation_bytes = generation_bytes(
+            root,
+            parents,
+            lexical_reused,
+            &published_passages,
+            desired.fingerprint.dim,
+        )?;
+        let generation_bytes = if let Some(pause) = &pause {
+            generation_bytes.saturating_add(pause.estimated_manifest_bytes()?)
+        } else {
+            generation_bytes
+        };
         // Existing files already reduce available space. Count only the new
         // checkpoint rows, and give the whole plan before asking for vectors.
         let mut remaining = missing.len() + preserve.len();
@@ -467,14 +595,29 @@ pub(super) fn embed_chunks_for_semantic<'a>(
         }
         let mut embedded = 0;
         let embedding_start = Instant::now();
-        for batch in missing.chunks(engine.embed_batch_size().min(CHECKPOINT_BATCH_ROWS)) {
+        let mut engine = if missing.is_empty() {
+            None
+        } else {
+            Some(desired.engine()?)
+        };
+        let batch_size = engine.as_ref().map_or(1, |engine| {
+            engine.embed_batch_size().min(CHECKPOINT_BATCH_ROWS)
+        });
+        let passage_total = published_passages.len();
+        for batch in missing.chunks(batch_size) {
             require_space(
                 root,
                 generation_bytes.saturating_add(checkpoint.planned_append_bytes(remaining)?),
             )?;
             let at = Instant::now();
-            let texts: Vec<_> = batch.iter().map(|(_, c)| c.text).collect();
-            let vectors = engine.embed_batch_for_index(&texts)?;
+            let texts: Vec<_> = batch
+                .iter()
+                .map(|&(_, row)| published_passages[row].text)
+                .collect();
+            let vectors = engine
+                .as_mut()
+                .expect("prepared for missing passages")
+                .embed_batch_for_index(&texts)?;
             anyhow::ensure!(
                 vectors.len() == batch.len(),
                 "embedder returned the wrong number of vectors"
@@ -485,33 +628,38 @@ pub(super) fn embed_chunks_for_semantic<'a>(
                 batch
                     .iter()
                     .zip(vectors)
-                    .map(|((_, passage), vector)| (passage.key(), vector)),
+                    .map(|(&(_, row), vector)| (published_passages[row].key(), vector)),
             )?;
-            for (index, chunk) in batch {
-                indexed(*index, chunk, at.elapsed().as_millis() as u64);
+            for &(index, row) in batch {
+                indexed(
+                    index,
+                    &published_passages[row],
+                    at.elapsed().as_millis() as u64,
+                );
             }
             remaining -= batch.len();
             embedded += batch.len();
             phase.tick((reused + embedded) as u64);
             let rate = embedded as f64 / embedding_start.elapsed().as_secs_f64();
-            let eta = chunks.len().saturating_sub(reused + embedded) as f64 / rate;
+            let eta = passage_total.saturating_sub(reused + embedded) as f64 / rate;
             eprintln!(
                 "aicx index --semantic · passages {}/{} · reused={reused} embedded={embedded} · {rate:.2} passages/s · ETA {eta:.0}s",
                 reused + embedded,
-                chunks.len(),
+                passage_total,
             );
         }
         Ok(SemanticPayload {
-            fingerprint,
-            contract,
+            fingerprint: desired.fingerprint,
+            contract: desired.contract,
             reused,
             embedded,
             generation_bytes,
             candidate: None,
             checkpoint,
             published,
-            passages: chunks,
+            passages: published_passages,
             locations,
+            pause,
             _lock: lock,
         })
     })();
@@ -544,19 +692,63 @@ pub(super) fn embed_chunks_for_semantic<'a>(
             );
         }
     }
-    result
+    result.map(|payload| SemanticRun::Build(Box::new(payload)))
+}
+
+#[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
+fn generation_bytes(
+    root: &Path,
+    parents: &[ChunkRef],
+    reused: &BTreeSet<String>,
+    passages: &[SemanticPassage<'_>],
+    dimension: usize,
+) -> Result<u64> {
+    let lexical = lexical_build_bytes(root, parents, Some(reused))?;
+    // The staging mmap is renamed into place. Only one new copy of its
+    // vectors, metadata and row-reference table is needed.
+    passages.iter().try_fold(
+        lexical.saturating_add(aicx_retrieve::MMAP_DENSE_HEADER_LEN as u64),
+        |bytes, passage| {
+            Ok(bytes.saturating_add(MmapDenseAdapter::encoded_row_bytes(
+                &passage.to_chunk(),
+                dimension,
+            )?))
+        },
+    )
 }
 
 #[cfg(not(any(feature = "native-embedder", feature = "cloud-embedder")))]
-pub(super) fn embed_chunks_for_semantic<'a>(
-    _root: &Path,
-    _parents: &'a [ChunkRef],
-    _unpublished: &BTreeSet<String>,
-    _lexical_reused: &BTreeSet<String>,
-    _source_output: &mut super::SourceOutput<'_>,
-    _resume: Option<(&str, &str)>,
+pub(super) struct PreparedSemantic;
+
+#[cfg(not(any(feature = "native-embedder", feature = "cloud-embedder")))]
+impl PreparedSemantic {
+    pub fn configured(_offline: bool) -> Result<Self> {
+        anyhow::bail!(
+            "aicx index --semantic requires cloud-embedder and/or native-embedder features"
+        )
+    }
+
+    pub fn paused(_manifest: &Manifest, _pause: &EmbeddingPause) -> Result<Self> {
+        Self::configured(true)
+    }
+
+    pub fn differences(
+        &self,
+        _root: &Path,
+        _manifest: Option<&Manifest>,
+    ) -> Result<Vec<&'static str>> {
+        Ok(Vec::new())
+    }
+}
+
+#[cfg(not(any(feature = "native-embedder", feature = "cloud-embedder")))]
+pub(super) fn run<'a>(
+    _request: SemanticBuild<'a, '_>,
+    _source_output: &mut SourceOutput<'_>,
     _reporter: Arc<dyn Reporter>,
-) -> Result<SemanticPayload<'a>> {
+    _desired: PreparedSemantic,
+    _check_contract: impl Fn() -> Result<()>,
+) -> Result<SemanticRun<'a>> {
     anyhow::bail!("aicx index --semantic requires cloud-embedder and/or native-embedder features")
 }
 

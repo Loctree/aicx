@@ -655,7 +655,8 @@ fn build_index_without_the_local_model_says_what_it_did() {
     assert!(notice.contains("hf download"), "{notice}");
     assert!(server.finds("zanzibar"));
 
-    home.embedder(local_embedder());
+    let embedder = local_embedder();
+    home.embedder(embedder);
     assert_eq!(build(4, "an embedder answers"), Value::Null);
 
     fs::write(&config, LOCAL_MODEL).unwrap();
@@ -675,7 +676,13 @@ fn build_index_without_the_local_model_says_what_it_did() {
     assert!(!home.cli(&["maintain"]).status.success());
     assert_eq!(server.state()["index"]["notice"].to_string(), kept);
 
+    // Another address would need the operator's consent.
     home.embedder(local_embedder());
+    let error = home.cli(&["index", "--semantic"]);
+    assert!(!error.status.success());
+    assert!(String::from_utf8_lossy(&error.stderr).contains("--re-embed"));
+
+    home.embedder(embedder);
     assert_eq!(build(5, "an embedder answers again"), Value::Null);
     assert!(server.finds("kilimanjaro"));
 }

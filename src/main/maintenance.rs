@@ -35,6 +35,9 @@ struct MaintainReport {
     catalog_sessions: usize,
     index_lexical_docs: Option<usize>,
     index_unchanged: Option<bool>,
+    embedding_paused: bool,
+    dense_missing: usize,
+    dense_missing_sessions: Vec<aicx::source_index::DenseMissingSession>,
     sources_deferred: Option<usize>,
     pending_count_known: bool,
     pending_census_ms: u64,
@@ -83,6 +86,9 @@ fn maintain(scheduled: bool, json: bool) -> Result<()> {
                     catalog_sessions: 0,
                     index_lexical_docs: None,
                     index_unchanged: None,
+                    embedding_paused: false,
+                    dense_missing: 0,
+                    dense_missing_sessions: Vec::new(),
                     sources_deferred: None,
                     pending_count_known: false,
                     pending_census_ms: 0,
@@ -128,6 +134,22 @@ fn maintain(scheduled: bool, json: bool) -> Result<()> {
     drop(lock);
 
     let wall_ms = started.elapsed().as_millis() as u64;
+    let mut pause_summary = String::new();
+    if !json && index.embedding_paused {
+        use std::fmt::Write as _;
+        let _ = write!(
+            pause_summary,
+            " · embedding paused · missing passages={}",
+            index.dense_missing
+        );
+        for session in &index.dense_missing_sessions {
+            let _ = write!(
+                pause_summary,
+                "\n  {} {} — {} missing passage(s)",
+                session.agent, session.session_id, session.passages
+            );
+        }
+    }
     emit(
         json,
         &MaintainReport {
@@ -137,6 +159,9 @@ fn maintain(scheduled: bool, json: bool) -> Result<()> {
             catalog_sessions,
             index_lexical_docs: Some(index.lexical_docs),
             index_unchanged: Some(index.unchanged),
+            embedding_paused: index.embedding_paused,
+            dense_missing: index.dense_missing,
+            dense_missing_sessions: index.dense_missing_sessions,
             sources_deferred: Some(index.sources_deferred),
             pending_count_known: index.pending_count_known,
             pending_census_ms: index.pending_census_ms,
@@ -144,7 +169,7 @@ fn maintain(scheduled: bool, json: bool) -> Result<()> {
             wall_ms,
         },
         &format!(
-            "aicx maintain: catalog {catalog_sessions} session(s){} · index {} lexical doc(s){} · deferred={} freed_bytes={} · {wall_ms} ms {}",
+            "aicx maintain: catalog {catalog_sessions} session(s){} · index {} lexical doc(s){} · deferred={} freed_bytes={} · {wall_ms} ms {}{pause_summary}",
             if catalog_rebuilt { " (rebuilt)" } else { "" },
             index.lexical_docs,
             if index.waiting.is_some() {

@@ -50,10 +50,14 @@ pub fn source_dense_checkpoint_path(
     fingerprint: &aicx_retrieve::EmbedderFingerprint,
 ) -> PathBuf {
     let header = cache_header(input_contract, fingerprint);
-    let identity = serde_json::to_vec(&header).expect("serialize cache identity");
     hybrid_root
         .join(SOURCE_DENSE_CHECKPOINT_DIR)
-        .join(format!("{}.ndjson", blake3::hash(&identity).to_hex()))
+        .join(format!("{}.ndjson", namespace(&header)))
+}
+
+fn namespace(header: &SourceDenseCheckpointHeader) -> blake3::Hash {
+    let identity = serde_json::to_vec(header).expect("serialize cache identity");
+    blake3::hash(&identity)
 }
 
 pub(super) fn cache_header(
@@ -114,18 +118,140 @@ const MAGIC: &[u8; 8] = b"AICXVEC1";
 const CHECKSUM_BYTES: usize = 32;
 const OVERHEAD: usize = MAGIC.len() + CHECKSUM_BYTES;
 
+/// A pre-existing binary namespace has no reversible identity. New writers
+/// leave a header in the namespace so a future mismatch can name its fields.
+pub(super) enum StoredIdentity {
+    Known(SourceDenseCheckpointHeader),
+    Opaque,
+}
+
+/// Identities that would be left behind. Vectors of the expected identity
+/// make older checkpoints beside them irrelevant.
+pub(super) fn other_identities(
+    root: &Path,
+    expected: &SourceDenseCheckpointHeader,
+) -> Result<Vec<StoredIdentity>> {
+    let parent = root.join(SOURCE_DENSE_CHECKPOINT_DIR);
+    anyhow::ensure!(!parent.is_symlink(), "invalid checkpoint directory");
+    if !parent.try_exists()? {
+        return Ok(Vec::new());
+    }
+    let expected = namespace(expected).to_hex();
+    let mut identities = Vec::new();
+    for entry in fs::read_dir(parent)? {
+        let entry = entry?;
+        let path = entry.path();
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !is_hex(stem, 64) {
+            continue;
+        }
+        let ours = stem == expected.as_str();
+        let kind = entry.file_type()?;
+        let header = match path.extension().and_then(|s| s.to_str()) {
+            Some("ndjson") => {
+                anyhow::ensure!(
+                    kind.is_file(),
+                    "invalid checkpoint file: {}",
+                    path.display()
+                );
+                if ours {
+                    return Ok(Vec::new());
+                }
+                let (header, _) = read_legacy_header(&path)?.context("checkpoint disappeared")?;
+                Some(header)
+            }
+            Some("bin-v1" | "bin-v2") => {
+                anyhow::ensure!(
+                    kind.is_dir(),
+                    "invalid checkpoint directory: {}",
+                    path.display()
+                );
+                // An identity alone can be left by an interrupted first append.
+                if !fs::read_dir(&path)?.any(|entry| {
+                    entry.is_ok_and(|entry| {
+                        let path = entry.path();
+                        matches!(path.extension().and_then(|s| s.to_str()), Some("seg"))
+                            || (path.extension().is_none() && path.is_dir())
+                    })
+                }) {
+                    continue;
+                }
+                if ours {
+                    return Ok(Vec::new());
+                }
+                let identity = path.join("identity.json");
+                open_if_present(&identity)?
+                    .map(|file| {
+                        serde_json::from_reader(file).with_context(|| {
+                            format!("invalid checkpoint identity at {}", identity.display())
+                        })
+                    })
+                    .transpose()?
+            }
+            _ => continue,
+        };
+        match header {
+            Some(header) if namespace(&header).to_hex().as_str() == stem => {
+                identities.push(StoredIdentity::Known(header));
+            }
+            // A relocated header cannot authenticate its namespace.
+            Some(_) => {}
+            None => identities.push(StoredIdentity::Opaque),
+        }
+    }
+    Ok(identities)
+}
+
+fn read_legacy_header(
+    path: &Path,
+) -> Result<Option<(SourceDenseCheckpointHeader, BufReader<File>)>> {
+    let Some(file) = open_if_present(path)? else {
+        return Ok(None);
+    };
+    let mut reader = BufReader::with_capacity(128 * 1024, file);
+    let mut line = Vec::new();
+    reader.read_until(b'\n', &mut line)?;
+    let header = serde_json::from_slice(&line).with_context(|| {
+        format!(
+            "invalid legacy semantic checkpoint header at {}; file retained",
+            path.display()
+        )
+    })?;
+    anyhow::ensure!(
+        line.ends_with(b"\n"),
+        "incomplete legacy semantic checkpoint header at {}; file retained",
+        path.display()
+    );
+    Ok(Some((header, reader)))
+}
+
 pub(super) struct Checkpoint {
     binary: PathBuf,
     segments: Segments,
     legacy: PathBuf,
-    dimension: usize,
+    header: SourceDenseCheckpointHeader,
     legacy_offsets: Option<HashMap<CheckpointKey, u64>>,
     legacy_reader: Option<BufReader<File>>,
     legacy_line: Vec<u8>,
+    legacy_parents: HashSet<String>,
 }
 
 impl Checkpoint {
     pub(super) fn open(legacy: PathBuf, header: &SourceDenseCheckpointHeader) -> Result<Self> {
+        Self::open_with_cleanup(legacy, header, true)
+    }
+
+    pub(super) fn read_only(legacy: PathBuf, header: &SourceDenseCheckpointHeader) -> Result<Self> {
+        Self::open_with_cleanup(legacy, header, false)
+    }
+
+    fn open_with_cleanup(
+        legacy: PathBuf,
+        header: &SourceDenseCheckpointHeader,
+        cleanup: bool,
+    ) -> Result<Self> {
         let binary = legacy.with_extension("bin-v1");
         anyhow::ensure!(
             !legacy.parent().is_some_and(Path::is_symlink)
@@ -133,25 +259,22 @@ impl Checkpoint {
                 && !legacy.is_symlink(),
             "invalid checkpoint path"
         );
-        let segments = Segments::open(legacy.with_extension("bin-v2"), header.dimension)?;
+        let segments = Segments::open(legacy.with_extension("bin-v2"), header.dimension, cleanup)?;
         let mut checkpoint = Self {
             binary,
             segments,
             legacy,
-            dimension: header.dimension,
+            header: header.clone(),
             legacy_offsets: None,
             legacy_reader: None,
             legacy_line: Vec::new(),
+            legacy_parents: HashSet::new(),
         };
-        if let Some(file) = open_if_present(&checkpoint.legacy)? {
-            let mut reader = BufReader::with_capacity(128 * 1024, file);
-            let mut line = Vec::new();
-            reader.read_until(b'\n', &mut line)?;
-            let observed: SourceDenseCheckpointHeader = serde_json::from_slice(&line)
-                .context("invalid legacy semantic checkpoint header; file retained")?;
+        if let Some((observed, reader)) = read_legacy_header(&checkpoint.legacy)? {
             anyhow::ensure!(
-                line.ends_with(b"\n") && &observed == header,
-                "legacy semantic checkpoint identity mismatch; file retained"
+                &observed == header,
+                "legacy semantic checkpoint identity mismatch at {}; file retained",
+                checkpoint.legacy.display()
             );
             checkpoint.legacy_reader = Some(reader);
         }
@@ -165,7 +288,7 @@ impl Checkpoint {
     }
 
     fn row_bytes(&self) -> usize {
-        OVERHEAD + self.dimension * size_of::<f32>()
+        OVERHEAD + self.header.dimension * size_of::<f32>()
     }
 
     pub(super) fn planned_append_bytes(&self, rows: usize) -> Result<u64> {
@@ -199,7 +322,10 @@ impl Checkpoint {
                         // The old file is read-only. Ignore an unfinished suffix.
                         break;
                     }
-                    if let Some(row) = decode_legacy_row(&self.legacy_line, self.dimension) {
+                    if let Some(row) = decode_legacy_row(&self.legacy_line, self.header.dimension) {
+                        if let Some((parent, _)) = row.chunk_id.rsplit_once(":passage:") {
+                            self.legacy_parents.insert(parent.to_owned());
+                        }
                         offsets.insert(row.key(), offset);
                     }
                     offset += size;
@@ -210,6 +336,11 @@ impl Checkpoint {
         Ok(self.legacy_offsets.as_ref().expect("legacy scan finished"))
     }
 
+    pub(super) fn has_legacy_parent(&mut self, parent: &str) -> Result<bool> {
+        self.legacy_offsets()?;
+        Ok(self.legacy_parents.contains(parent))
+    }
+
     pub(super) fn read_legacy(&mut self, key: CheckpointKey) -> Result<Option<Vec<f32>>> {
         let Some(&offset) = self.legacy_offsets()?.get(&key) else {
             return Ok(None);
@@ -218,7 +349,7 @@ impl Checkpoint {
         reader.seek(SeekFrom::Start(offset))?;
         self.legacy_line.clear();
         reader.read_until(b'\n', &mut self.legacy_line)?;
-        Ok(decode_legacy_row(&self.legacy_line, self.dimension)
+        Ok(decode_legacy_row(&self.legacy_line, self.header.dimension)
             .filter(|row| row.key() == key)
             .map(|row| row.embedding))
     }
@@ -237,9 +368,8 @@ impl Checkpoint {
         };
         let len = file.metadata()?.len();
         if len < self.row_bytes() as u64 {
-            // An interrupted append can only truncate this one row.
-            drop(file);
-            fs::remove_file(path)?;
+            // Ignore the short row here. Publication-time retirement handles
+            // old files, so inventory can use the same read without writes.
             return Ok(None);
         }
         if len != self.row_bytes() as u64 {
@@ -261,14 +391,14 @@ impl Checkpoint {
             .copied()
             .map(f32::from_le_bytes)
             .collect();
-        Ok(valid_vector(&vector, self.dimension).then_some(vector))
+        Ok(valid_vector(&vector, self.header.dimension).then_some(vector))
     }
 
     pub(super) fn append_batch(
         &mut self,
         rows: impl IntoIterator<Item = (CheckpointKey, Vec<f32>)>,
     ) -> Result<()> {
-        self.segments.append(rows)
+        self.segments.append(rows, &self.header)
     }
 
     fn migrate_unpublished_legacy(&mut self, published: &HashSet<CheckpointKey>) -> Result<()> {
@@ -349,11 +479,38 @@ impl Checkpoint {
             self.migrate_unpublished_legacy(published).context(
                 "could not move unpublished vectors; the old checkpoint is kept for the next run",
             )?;
+            let parent = self.legacy.parent().context("missing checkpoint parent")?;
+            sync_dir(parent)?;
+            #[cfg(windows)]
+            if !self.legacy_retirement_confirmed()? {
+                return Ok(());
+            }
             self.legacy_reader = None;
             remove_if_present(&self.legacy)?;
+            #[cfg(windows)]
+            remove_if_present(&self.legacy.with_extension("retired"))?;
         }
         sync_dir(self.binary.parent().context("missing checkpoint parent")?)?;
         Ok(())
+    }
+    #[cfg(windows)]
+    fn legacy_retirement_confirmed(&self) -> Result<bool> {
+        // Windows cannot reliably fsync a directory. Only a later successful
+        // run may unlink the old file, after revalidating its binary copies.
+        let marker = self.legacy.with_extension("retired");
+        let digest = aicx_retrieve::verified_file_digest(&self.legacy)?;
+        if let Some(mut file) = open_if_present(&marker)? {
+            let mut observed = [0; 32];
+            if file.metadata()?.len() == observed.len() as u64
+                && file.read_exact(&mut observed).is_ok()
+                && observed == digest
+            {
+                return Ok(true);
+            }
+        }
+        let marker = crate::sanitize::validate_write_path(&marker)?;
+        crate::legacy_archive::atomic_write::atomic_write_private(&marker, &digest)?;
+        Ok(false)
     }
 }
 

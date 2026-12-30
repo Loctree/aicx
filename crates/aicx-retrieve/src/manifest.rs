@@ -286,6 +286,33 @@ impl Manifest {
     }
 
     pub fn write_to_path(&self, path: &Path) -> Result<()> {
+        Self::write_manifest(path, self)
+    }
+
+    /// Write source-writer metadata alongside the stable retrieval contract.
+    pub fn write_extended_to_path(
+        &self,
+        path: &Path,
+        extensions: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<()> {
+        #[derive(Serialize)]
+        struct Extended<'a> {
+            #[serde(flatten)]
+            manifest: &'a Manifest,
+            #[serde(flatten)]
+            extensions: &'a serde_json::Map<String, serde_json::Value>,
+        }
+
+        Self::write_manifest(
+            path,
+            &Extended {
+                manifest: self,
+                extensions,
+            },
+        )
+    }
+
+    fn write_manifest(path: &Path, body: &impl Serialize) -> Result<()> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
                 .with_context(|| format!("create manifest parent {}", parent.display()))?;
@@ -300,7 +327,7 @@ impl Manifest {
 
         let mut file = create_validated(&tmp_path)
             .with_context(|| format!("create tmp manifest {}", tmp_path.display()))?;
-        serde_json::to_writer_pretty(&mut file, self).context("serialize retrieval manifest")?;
+        serde_json::to_writer_pretty(&mut file, body).context("serialize retrieval manifest")?;
         file.write_all(b"\n")
             .with_context(|| format!("finish tmp manifest {}", tmp_path.display()))?;
         file.sync_all()
