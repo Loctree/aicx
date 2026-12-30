@@ -92,7 +92,9 @@ fn a_write_cut_at_an_exact_byte_costs_only_the_rows_it_did_not_finish() {
             .arg(format!("{trap}ulimit -f {blocks}; exec \"$0\" \"$@\""))
             .arg(inner.get_program())
             .args(inner.get_args())
-            .envs(inner.get_envs().filter_map(|(k, v)| Some((k, v?))));
+            .envs(inner.get_envs().filter_map(|(k, v)| Some((k, v?))))
+            // The limit would cut the coverage profile as well.
+            .env("LLVM_PROFILE_FILE", "/dev/null");
         let output = limited.output().unwrap();
         assert!(!output.status.success(), "the limit was never reached");
         let files = segment_files(&lab);
