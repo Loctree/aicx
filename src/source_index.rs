@@ -2157,7 +2157,7 @@ pub fn build_with_mode(
             &mut source_output,
             reporter.clone(),
             desired,
-            &check_contract,
+            check_contract,
         )? {
             SemanticRun::Preview(preview, missing) => {
                 return Ok(SourceIndexReport {

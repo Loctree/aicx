@@ -135,7 +135,7 @@ fn a_preview_counts_what_is_ready_and_why_the_rest_is_missing() {
         missing(&run),
         [(session_id(1), 1), (session_id(3), 30)].into()
     );
-    let new: usize = (0..5).map(|n| message(3, n).len()).sum();
+    let new: usize = (0..30).map(|n| message(3, n).len()).sum();
     let changed = message(1, 20).len() + "Correction".len() - "Decision".len();
     let bytes = plan(&run, "missing_text_bytes");
     assert!(bytes >= (new + changed) as u64, "{bytes}");
