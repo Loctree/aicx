@@ -208,8 +208,22 @@ fn heartbeat_with_known_total_repeats_real_completed_count() {
 fn heartbeat_without_total_keeps_incrementing_liveness_counter() {
     let reporter = Arc::new(TestReporter::default());
     let phase = Phase::start(reporter.clone(), "index_embed_prepare", None);
-    let hb = Heartbeat::spawn(phase.clone(), Duration::from_millis(250));
-    std::thread::sleep(Duration::from_millis(620));
+    let hb = Heartbeat::spawn(phase.clone(), Duration::from_millis(50));
+    // Wait for the tick itself: a busy machine can delay it.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !reporter
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|e| e == "tick:index_embed_prepare:2")
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no second tick within a minute"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
     hb.stop();
     phase.finish_ok("done");
 

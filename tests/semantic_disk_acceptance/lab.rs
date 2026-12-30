@@ -668,6 +668,11 @@ impl Volume {
             .find(|word| word.starts_with("/dev/disk"))
             .expect("attached device")
             .into();
+        // Spotlight and the file event log write to a new volume at any time,
+        // which would take space from the index under test.
+        fs::write(volume.mount.join(".metadata_never_index"), "").unwrap();
+        fs::create_dir_all(volume.mount.join(".fseventsd")).unwrap();
+        fs::write(volume.mount.join(".fseventsd/no_log"), "").unwrap();
         volume
     }
 
