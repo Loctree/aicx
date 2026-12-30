@@ -636,6 +636,17 @@ pub fn free_bytes(path: &Path) -> u64 {
     fs4::available_space(path).unwrap()
 }
 
+/// Sets the flag when it goes out of scope, also when a test fails. A scope
+/// waits for its threads, so a watcher that never sees the flag would hang the
+/// test and hide why it failed.
+pub struct StopOnDrop<'a>(pub &'a AtomicBool);
+
+impl Drop for StopOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
 /// Lowest free space seen while a closure runs.
 pub fn lowest_free<T>(path: &Path, work: impl FnOnce() -> T) -> (T, u64) {
     let done = AtomicBool::new(false);
@@ -648,8 +659,9 @@ pub fn lowest_free<T>(path: &Path, work: impl FnOnce() -> T) -> (T, u64) {
             }
             low
         });
+        let stop = StopOnDrop(&done);
         let result = work();
-        done.store(true, Ordering::SeqCst);
+        drop(stop);
         (result, sampler.join().unwrap())
     })
 }

@@ -188,6 +188,17 @@ fn publish_vectors(source: &str) {
         .unwrap();
 }
 
+/// Sets the flag when it goes out of scope, also when a test fails. A scope
+/// waits for its threads, so a watcher that never sees the flag would hang the
+/// test and hide why it failed.
+struct StopOnDrop<'a>(&'a AtomicBool);
+
+impl Drop for StopOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
 /// Hidden text must not be published by a build that began before the rule.
 #[test]
 fn a_rule_added_during_a_build_publishes_nothing() {
@@ -415,11 +426,12 @@ fn readers_follow_publications_without_an_error_or_an_empty_answer() {
                 })
             })
             .collect();
+        let stop = StopOnDrop(&done);
         for n in 0..60 {
             let source = format!("publication {n}");
             aicx::vector_index::publish_source_lexical_generation(&chunks, &source).unwrap();
         }
-        done.store(true, Ordering::SeqCst);
+        drop(stop);
         readers
             .into_iter()
             .map(|reader| reader.join().unwrap())
@@ -491,13 +503,14 @@ fn a_reader_follows_current_when_its_first_choice_is_retired() {
                 })
             })
             .collect();
+        let stop = StopOnDrop(&done);
         for n in 1..40 {
             drop(retired.remove(0));
             publish(&dirs[n % dirs.len()]);
             retired.push(retire(&dirs[(n - 1) % dirs.len()]));
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        done.store(true, Ordering::SeqCst);
+        drop(stop);
         for reader in readers {
             assert_eq!(reader.join().unwrap(), None);
         }
