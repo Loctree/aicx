@@ -84,6 +84,8 @@ fn from_scratch(fill: impl Fn(&mut Lab)) -> Answers {
 fn kill_when(lab: &Lab, what: &str, ready: impl FnMut() -> bool) {
     let mut child = lab
         .command(&["index", "--semantic", "--json"])
+        // A killed program leaves a broken coverage profile behind.
+        .env("LLVM_PROFILE_FILE", "/dev/null")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
