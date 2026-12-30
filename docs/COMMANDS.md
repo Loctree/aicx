@@ -709,6 +709,10 @@ and reusing ready vectors. Run `aicx doctor` to check the pause or
 query to the configured embedder. Preview and ready-only stop if the local model's
 identity cannot be determined without loading its weights.
 
+The pause also covers `aicx warmup` and `aicx overlay`. See
+[Intent overlay](#intent-overlay). `aicx doctor` can still send a fixed probe text
+to the embedder, never session text.
+
 Upgrade all writers before relying on the pause. AICX 0.17.7 does not recognize it
 and can send the missing passages during a later refresh. New generations bind privacy policy and payload integrity,
 and searches expose `index_snapshot.freshness` as `current`, `stale` or `unknown`.
@@ -828,6 +832,15 @@ concurrent producers serialize through an advisory lock. Stderr reports
 `source_sessions_parsed`, `source_sessions_reused`, and `feed_cache_hit` without
 polluting stdout JSON. This command does not rebuild or publish the search
 index. See [OVERLAY.md](./OVERLAY.md) for the complete cache contract.
+
+To group similar claims, the command sends the text of new claims to the
+configured embedder. A cloud embedder receives it only when the published index
+has semantic vectors from that embedder and embedding is not paused. Without a
+semantic index, after `aicx index --semantic --ready-only`, after a change of the
+model or address, or when the index cannot be read, the command sends nothing. It
+then uses stored vectors and groups new claims only when their text is identical.
+Loctree can start this command in the background when its copy of the overlay is
+out of date.
 
 ## Status and diagnostics
 

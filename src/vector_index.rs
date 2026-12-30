@@ -8,8 +8,7 @@
 //! endpoint.
 //!
 //! Two surfaces:
-//! - [`dry_run_index`]: probe the embedder, sample N chunks, embed them,
-//!   return stats. Used for ETA estimation before a full rebuild.
+//! - `warm_up_embedder`: load the embedder with a fixed probe text.
 //! - [`write_index`] / [`query_index`] (Iter 3): persistent NDJSON-backed
 //!   index per project at `~/.aicx/indexed/<bucket>/embeddings.ndjson`,
 //!   queryable via in-process cosine similarity.
@@ -108,7 +107,7 @@ impl<R: BufRead> Iterator for CappedIndexLines<R> {
     }
 }
 
-/// Aggregate report emitted by [`dry_run_index`].
+/// Aggregate report emitted by [`write_index`].
 ///
 /// All fields are JSON-serializable so the same struct backs both the
 /// human stderr output and the `--json` machine output.
@@ -137,11 +136,10 @@ pub struct IndexStats {
     pub fallback_reason: Option<String>,
     /// Wall-clock time of the dry-run pass (excluding store scan).
     pub elapsed_ms: u128,
-    /// `true` for [`dry_run_index`] (probe-only). `false` for
-    /// [`write_index`] (persistent build).
+    /// `false` for [`write_index`] (persistent build).
     pub dry_run: bool,
     /// Filesystem path of the materialized index, when [`write_index`]
-    /// produced one. `None` for `dry_run_index`. Public so callers can
+    /// produced one. Public so callers can
     /// echo it back to the operator after a build.
     pub index_path: Option<PathBuf>,
     /// Number of already-materialized embeddings reused from a surviving
@@ -381,104 +379,18 @@ impl IndexStats {
     }
 }
 
-/// Sample the legacy card archive, embed up to `sample` chunks, return stats.
-///
-/// `sample == 0` means "embed every discovered chunk" (the operator
-/// signals they want a full ETA, not a quick smoke test).
-pub fn dry_run_index(project: Option<&str>, sample: usize) -> Result<IndexStats> {
-    let started = Instant::now();
-    let mut stats = IndexStats {
-        chunks_total: 0,
-        chunks_sampled: 0,
-        embeddings_computed: 0,
-        embed_errors: 0,
-        dimension: None,
-        model_id: None,
-        model_profile: None,
-        fallback_reason: None,
-        elapsed_ms: 0,
-        dry_run: true,
-        index_path: None,
-        resumed_embeddings: 0,
-        resume_tmp_path: None,
-    };
-
-    let root = crate::aicx_home::ensure()?;
-    let files = live_index_files(&root, project)?;
-    stats.chunks_total = files.len();
-
-    // `sample` is consumed inside the embedder-enabled cfg branch below;
-    // bind it to `_` here so the no-embedder build does not warn about an
-    // unused argument while keeping the public signature stable.
-    let _ = sample;
-
-    if files.is_empty() {
-        stats.elapsed_ms = started.elapsed().as_millis();
-        Ok(stats)
-    } else {
-        #[cfg(not(any(feature = "native-embedder", feature = "cloud-embedder")))]
-        {
-            stats.fallback_reason =
-                Some("native-embedder feature not compiled in this binary".to_string());
-            stats.elapsed_ms = started.elapsed().as_millis();
-            Ok(stats)
-        }
-
-        #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
-        {
-            run_native_pass(&files, sample, &mut stats);
-            stats.elapsed_ms = started.elapsed().as_millis();
-            Ok(stats)
-        }
-    }
-}
-
+/// Load the configured embedder and ask it for one vector. The text is fixed,
+/// because a probe has no reason to carry somebody's session. `None` while
+/// embedding is paused: the embedder is then not contacted.
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
-fn run_native_pass(
-    files: &[crate::legacy_archive::StoredContextFile],
-    sample: usize,
-    stats: &mut IndexStats,
-) {
-    let mut engine = match crate::embedder::EmbeddingEngine::new() {
-        Ok(engine) => engine,
-        Err(err) => {
-            stats.fallback_reason =
-                Some(format!("semantic embedder unavailable (optional): {err}"));
-            return;
-        }
-    };
-
-    let info = engine.info().clone();
-    stats.dimension = Some(info.dimension);
-    stats.model_id = Some(info.model_id.clone());
-    stats.model_profile = Some(info.profile.to_string());
-
-    let cap = if sample == 0 {
-        files.len()
-    } else {
-        sample.min(files.len())
-    };
-
-    let batch_size = engine.embed_batch_size();
-    for (start, end) in embed_batch_spans(cap, batch_size) {
-        let mut prefixes = Vec::with_capacity(end - start);
-        for stored in &files[start..end] {
-            stats.chunks_sampled += 1;
-            match crate::sanitize::read_to_string_validated(&stored.path) {
-                Ok(content) => {
-                    prefixes.push(take_prefix_bytes(&content, DEFAULT_EMBED_PREFIX_BYTES));
-                }
-                Err(_) => stats.embed_errors += 1,
-            }
-        }
-
-        for result in embed_batch_with_fallback(&mut engine, &prefixes) {
-            match result {
-                Ok(_) => stats.embeddings_computed += 1,
-                Err(_) => stats.embed_errors += 1,
-            }
-        }
+pub fn warm_up_embedder() -> Result<Option<crate::embedder::EmbeddingModelInfo>> {
+    let home = crate::aicx_home::ensure()?;
+    if crate::source_index::current_embedding_pause(&home)?.is_some() {
+        return Ok(None);
     }
+    let mut engine = crate::embedder::EmbeddingEngine::new()?;
+    engine.embed("aicx warmup probe")?;
+    Ok(Some(engine.info().clone()))
 }
 
 // ============================================================================

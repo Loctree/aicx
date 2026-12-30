@@ -51,6 +51,40 @@ pub(crate) fn current_embedding_pause(home: &Path) -> Result<Option<EmbeddingPau
     }
 }
 
+/// Whether session text may go to the embedder outside an index build: the
+/// published index has vectors, nobody paused embedding, and a cloud embedder
+/// is the one that index was built with. A model on this computer may differ,
+/// because its text stays here. An index that cannot be read gives no
+/// permission.
+#[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
+pub(crate) fn current_index_allows_embedding(home: &Path) -> bool {
+    let allowed = || -> Result<bool> {
+        let root = crate::vector_index::hybrid_root_dir_at(home, None)?;
+        let (_, manifest, pause) = current_source_manifest(home, &root, false)?;
+        let Some(manifest) = manifest.filter(|manifest| manifest.dense_count > 0) else {
+            return Ok(false);
+        };
+        if pause.is_some() {
+            return Ok(false);
+        }
+        let config = crate::embedder::EmbeddingConfig::from_env();
+        if crate::embedder::EmbeddingEngine::offline_cloud_identity(&config)?.is_none() {
+            return Ok(true);
+        }
+        let configured = PreparedSemantic::configured(true)?;
+        Ok(configured.differences(&root, Some(&manifest))?.is_empty())
+    };
+    allowed().unwrap_or_else(|error| {
+        tracing::warn!(error = %format!("{error:#}"), "embedding stays off: cannot read the published index");
+        false
+    })
+}
+
+#[cfg(not(any(feature = "native-embedder", feature = "cloud-embedder")))]
+pub(crate) fn current_index_allows_embedding(_home: &Path) -> bool {
+    false
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SemanticPreview {
     pub passages: usize,

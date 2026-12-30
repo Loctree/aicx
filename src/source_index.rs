@@ -37,7 +37,9 @@ pub use checkpoint::{
     SourceDenseCheckpointRow, source_chunk_content_hash, source_dense_checkpoint_path,
 };
 pub use embedding_pause::{DenseMissingSession, SemanticPreview};
-pub(crate) use embedding_pause::{EmbeddingPause, current_embedding_pause, read_embedding_pause};
+pub(crate) use embedding_pause::{
+    EmbeddingPause, current_embedding_pause, current_index_allows_embedding, read_embedding_pause,
+};
 use semantic::{PreparedSemantic, SemanticAction, SemanticBuild, SemanticRun};
 
 type AfterSourceReadHook = Arc<dyn Fn(&Path) + Send + Sync>;

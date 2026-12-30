@@ -486,3 +486,137 @@ fn an_agreed_change_resumes_where_it_stopped() {
     lab.embedder.answer_everything();
     assert_eq!(lab.re_embed().succeeded().asked.len(), 20);
 }
+
+// The intent overlay.
+
+/// `aicx overlay` for this repository, with an invented list of its files.
+fn overlay(lab: &Lab, rebuild: bool) -> Run {
+    use std::os::unix::fs::PermissionsExt;
+
+    let loct = lab.home.join("loct");
+    let anchors = serde_json::json!({
+        "repo_id": "loctree/aicx", "snapshot_commit": "deadbeef",
+        "anchor_catalog_revision": "acr1:fixture", "producer_version": "fixture",
+        "anchors": [{"anchor_id": "anc1:fixture", "normalized_path": "src/overlay.rs",
+            "language": "rs", "qualified_symbol": null, "signature_hash": null}]
+    });
+    fs::write(&loct, format!("#!/bin/sh\ncat <<'END'\n{anchors}\nEND\n")).unwrap();
+    fs::set_permissions(&loct, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut args = vec!["overlay", "--repo", env!("CARGO_MANIFEST_DIR")];
+    args.extend(["--format", "json"]);
+    args.extend(rebuild.then_some("--rebuild"));
+    lab.embedder.take_inputs();
+    let output = lab.command(&args).env("LOCT_BIN", &loct).output().unwrap();
+    Run {
+        ok: output.status.success(),
+        report: serde_json::from_slice(&output.stdout).unwrap_or_default(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        asked: lab.embedder.take_inputs(),
+    }
+    .succeeded()
+}
+
+fn claim(what: &str) -> String {
+    format!("Decision: {what} in src/overlay.rs, so the history stays readable.")
+}
+
+/// Whether a claim about `what` is in the document.
+fn shows(run: &Run, what: &str) -> bool {
+    let entries = run.report["entries"].as_array().unwrap();
+    let mut theses = entries.iter().filter_map(|entry| entry["thesis"].as_str());
+    theses.any(|thesis| thesis.contains(what))
+}
+
+fn sent(run: &Run, what: &str) -> bool {
+    run.asked.iter().any(|text| text.contains(what))
+}
+
+/// Loctree starts `aicx overlay` by itself, so the pause has to hold there
+/// too. The claims stay visible, and the next approved run sends the rest.
+#[test]
+fn a_paused_index_keeps_overlay_claims_at_home() {
+    let mut lab = new_lab();
+    lab.session(1, &[claim("keep every lantern")]);
+    lab.semantic().succeeded();
+    let run = overlay(&lab, false);
+    assert!(sent(&run, "lantern") && shows(&run, "lantern"));
+
+    lab.session(2, &[claim("store the copper timber")]);
+    offline(&lab, &READY_ONLY).succeeded();
+    for rebuild in [false, false, true] {
+        lab.embedder.take_connections();
+        let run = overlay(&lab, rebuild);
+        assert_eq!(lab.embedder.take_connections(), 0, "sent {:?}", run.asked);
+        assert!(shows(&run, "lantern") && shows(&run, "copper timber"));
+        assert!(run.stderr.contains("nothing was sent"), "{}", run.stderr);
+    }
+
+    // The document built from stored vectors does not answer for this one.
+    lab.semantic().succeeded();
+    let run = overlay(&lab, false);
+    assert!(sent(&run, "copper timber"), "{:?}", run.asked);
+    assert!(!sent(&run, "lantern"), "sent again: {:?}", run.asked);
+    assert!(!run.stderr.contains("nothing was sent"), "{}", run.stderr);
+}
+
+/// A configured embedder is not a request to use it.
+#[test]
+fn an_overlay_without_a_semantic_index_sends_nothing() {
+    let mut lab = new_lab();
+    for n in [1, 2] {
+        lab.session(n, &[claim("keep every lantern")]);
+    }
+    for index in [None, Some(&ORDINARY)] {
+        if let Some(args) = index {
+            offline(&lab, args).succeeded();
+        }
+        lab.embedder.take_connections();
+        let run = overlay(&lab, false);
+        assert_eq!(lab.embedder.take_connections(), 0, "sent {:?}", run.asked);
+        // Two sessions with the same words are still one claim.
+        let entries = run.report["entries"].as_array().unwrap();
+        let theses: Vec<_> = entries.iter().map(|entry| &entry["thesis"]).collect();
+        assert!(shows(&run, "lantern"), "{}", run.report);
+        assert!(
+            (1..theses.len()).all(|n| !theses[..n].contains(&theses[n])),
+            "{theses:?}"
+        );
+    }
+}
+
+/// Another address is another recipient. The index asks before it sends there,
+/// and so must a command that nobody typed.
+#[test]
+fn an_overlay_sends_nothing_to_an_embedder_the_index_was_not_built_with() {
+    for (what, change) in CHANGES {
+        let mut lab = new_lab();
+        lab.session(1, &[claim("keep every lantern")]);
+        lab.semantic().succeeded();
+        change(&mut lab);
+        lab.embedder.take_connections();
+        let run = overlay(&lab, false);
+        let connections = lab.embedder.take_connections();
+        assert_eq!(connections, 0, "{what}: sent {:?}", run.asked);
+        assert!(shows(&run, "lantern"), "{what}: {}", run.report);
+
+        lab.re_embed().succeeded();
+        assert!(sent(&overlay(&lab, false), "lantern"), "{what}");
+    }
+}
+
+/// Warming up needs one vector, not somebody's words, and none during a pause.
+#[test]
+fn warming_up_sends_no_session_text_and_respects_the_pause() {
+    const WARMUP: [&str; 2] = ["warmup", "--json"];
+    let mut lab = new_lab();
+    lab.session(1, &[claim("keep every lantern")]);
+    lab.semantic().succeeded();
+    let run = lab.run(&WARMUP).succeeded();
+    assert_eq!(run.asked, ["aicx warmup probe"]);
+    assert_eq!(run.report["skipped"], false);
+
+    offline(&lab, &READY_ONLY).succeeded();
+    let run = offline(&lab, &WARMUP).succeeded();
+    assert_eq!(run.report["skipped"], true);
+}

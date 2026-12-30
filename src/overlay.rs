@@ -245,6 +245,8 @@ pub struct OverlayBuildStats {
     pub source_sessions_parsed: usize,
     pub source_sessions_reused: usize,
     pub feed_cache_hit: bool,
+    /// False when claims without a vector were kept away from the embedder.
+    pub embedding_allowed: bool,
 }
 
 /// Normalized claim seed for the side-index (catalog intents or legacy projections).
@@ -353,7 +355,14 @@ pub fn build_overlay(options: &OverlayOptions) -> Result<(OverlayDocument, Overl
     }
 
     let embedding_model = configured_embedding_model_key();
-    let overlay_revision = overlay_revision(&catalog, &store_revision, &embedding_model);
+    let embedding_allowed = crate::source_index::current_index_allows_embedding(&aicx_home);
+    // A document grouped without new vectors must not answer for a complete one.
+    let grouping = if embedding_allowed {
+        embedding_model.clone()
+    } else {
+        format!("{embedding_model}\0stored vectors only")
+    };
+    let overlay_revision = overlay_revision(&catalog, &store_revision, &grouping);
     let output_path = index_root.join(format!("{overlay_revision}.json"));
     // Identity registry integrity is a prerequisite even for a materialized
     // output hit. A corrupt side-index must never be bypassed as disposable.
@@ -375,6 +384,7 @@ pub fn build_overlay(options: &OverlayOptions) -> Result<(OverlayDocument, Overl
             OverlayBuildStats {
                 canonical_cards_seen: feed.len(),
                 files_opened: files_opened + 2,
+                embedding_allowed,
                 ..feed_stats
             },
         ));
@@ -402,6 +412,7 @@ pub fn build_overlay(options: &OverlayOptions) -> Result<(OverlayDocument, Overl
         &feed,
         feed_source,
         options.rebuild,
+        embedding_allowed,
     )?;
     atomic_write_json(&side_index_path, &index)?;
     files_opened += usize::from(side_index_path.exists()) + 1;
@@ -416,6 +427,7 @@ pub fn build_overlay(options: &OverlayOptions) -> Result<(OverlayDocument, Overl
         unresolved_attributions: unresolved.len(),
         files_opened,
         raw_session_files_opened: 0,
+        embedding_allowed,
         ..feed_stats
     };
     let output = OverlayDocument {
@@ -1111,6 +1123,7 @@ fn materialize_side_index(
     feed: &[OverlayFeedItem],
     feed_source: OverlayFeedSource,
     rebuild: bool,
+    embedding_allowed: bool,
 ) -> Result<()> {
     let active = active_side_index_entries(index, feed, feed_source, rebuild);
     let (entries, unresolved) = resolve_entries(&active, catalog, repo);
@@ -1122,7 +1135,9 @@ fn materialize_side_index(
         .iter()
         .map(|entry| entry.intent_id.clone())
         .collect();
-    ensure_embeddings(&mut index.entries, &emitted_ids)?;
+    if embedding_allowed {
+        ensure_embeddings(&mut index.entries, &emitted_ids)?;
+    }
     let embeddings_by_id: BTreeMap<_, _> = index
         .entries
         .iter()
@@ -1371,7 +1386,12 @@ fn consolidate_entries(
     for indices in by_target.values() {
         for (offset, &left) in indices.iter().enumerate() {
             for &right in &indices[offset + 1..] {
-                let similarity = intent_candidate_similarity(&embeddings[left], &embeddings[right]);
+                // The same words need no model, so they group without vectors too.
+                let similarity = if entries[left].thesis == entries[right].thesis {
+                    1.0
+                } else {
+                    intent_candidate_similarity(&embeddings[left], &embeddings[right])
+                };
                 if similarity < SEMANTIC_INTENT_CANDIDATE_THRESHOLD {
                     continue;
                 }

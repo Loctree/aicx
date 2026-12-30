@@ -9,6 +9,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - `aicx index --semantic` now stops before sending text when the configured embedder differs from the stored vectors. Add `--re-embed` to approve embedding with the new configuration.
+- `aicx overlay` sends claims to the embedder only when the published index has semantic vectors from the configured embedder and embedding is not paused. Loctree can start this command in the background. Otherwise it uses stored vectors and groups new claims only when their text is identical.
+- `aicx warmup` sends a fixed probe text instead of a stored card, does nothing while embedding is paused, and reports an error when the embedder does not answer.
 
 ### Added
 

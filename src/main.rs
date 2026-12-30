@@ -416,6 +416,11 @@ fn run_command(command: Option<Commands>, project_fuzzy: bool) -> Result<()> {
                 stats.source_sessions_reused,
                 stats.feed_cache_hit,
             );
+            if !stats.embedding_allowed {
+                eprintln!(
+                    "overlay: nothing was sent to the embedder; new claims are grouped only when their text is identical. Run `aicx index --semantic` to allow it."
+                );
+            }
         }
         Some(Commands::Claude {
             redaction,
@@ -8933,23 +8938,31 @@ fn run_warmup(json: bool) -> Result<()> {
     }
 
     let start = std::time::Instant::now();
-    let stats = aicx::vector_index::dry_run_index(None, 1)?;
+    let Some(info) = aicx::vector_index::warm_up_embedder()? else {
+        if json {
+            let payload = serde_json::json!({
+                "skipped": true,
+                "reason": "embedding is paused",
+                "time_to_first_vector_ms": null,
+            });
+            println!("{}", serde_json::to_string_pretty(&payload)?);
+        } else {
+            eprintln!("aicx warmup skipped: embedding is paused");
+        }
+        return Ok(());
+    };
     let elapsed = start.elapsed();
-    let payload = serde_json::json!({
-        "skipped": false,
-        "time_to_first_vector_ms": elapsed.as_millis(),
-        "embedded_chunks": stats.embeddings_computed,
-        "model_id": stats.model_id,
-        "model_profile": stats.model_profile,
-    });
     if json {
+        let payload = serde_json::json!({
+            "skipped": false,
+            "time_to_first_vector_ms": elapsed.as_millis(),
+            "embedded_chunks": 1,
+            "model_id": info.model_id,
+            "model_profile": info.profile.to_string(),
+        });
         println!("{}", serde_json::to_string_pretty(&payload)?);
     } else {
-        eprintln!(
-            "aicx warmup: first vector in {} ms ({} chunk probe)",
-            elapsed.as_millis(),
-            stats.embeddings_computed
-        );
+        eprintln!("aicx warmup: first vector in {} ms", elapsed.as_millis());
     }
     Ok(())
 }
