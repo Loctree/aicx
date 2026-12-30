@@ -439,6 +439,38 @@ fn an_old_checkpoint_of_another_embedder_stops_the_run_too() {
     }
 }
 
+/// Somebody used a local server for a while and changed to another address.
+/// Vectors of the present address are there, so nothing is mixed up.
+#[test]
+fn an_older_checkpoint_beside_the_matching_one_does_not_matter() {
+    let mut lab = new_lab();
+    lab.corpus(1, 30);
+    lab.configure("test-model", "v2", DIM, 2);
+    lab.semantic().succeeded();
+    let (known, manifest) = (lab.published(), lab.manifest());
+    let other = lab.only_legacy(&manifest, known.iter().map(|(id, r)| (id, &r.text_hash)));
+    let kept = lab.home.join("kept.ndjson");
+    fs::copy(&other, &kept).unwrap();
+
+    lab.corpus(2, 30);
+    lab.configure("test-model", "v1", DIM, 2);
+    lab.re_embed().succeeded();
+    let (known, manifest) = (lab.published(), lab.manifest());
+    let ours = lab.only_legacy(&manifest, known.iter().map(|(id, r)| (id, &r.text_hash)));
+    assert_ne!(ours, other);
+    fs::copy(&kept, &other).unwrap();
+    lab.session(3, &[message(3, 0)]);
+
+    let run = preview(&lab);
+    assert_eq!((plan(&run, "ready"), plan(&run, "missing_new")), (60, 1));
+    assert_eq!(plan(&run, "missing_other_embedder"), 0);
+    let run = offline(&lab, &READY_ONLY).succeeded();
+    assert_eq!(run.count("dense_docs"), 60);
+    assert!(!ours.exists(), "the published copy still takes space");
+    assert!(fs::read(&kept).unwrap() == fs::read(&other).unwrap());
+    assert_eq!(lab.semantic().succeeded().asked.len(), 1);
+}
+
 /// An interrupted change of the embedder keeps what was already paid for.
 #[test]
 fn an_agreed_change_resumes_where_it_stopped() {

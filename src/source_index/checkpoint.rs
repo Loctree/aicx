@@ -125,6 +125,8 @@ pub(super) enum StoredIdentity {
     Opaque,
 }
 
+/// Identities that would be left behind. Vectors of the expected identity
+/// make older checkpoints beside them irrelevant.
 pub(super) fn other_identities(
     root: &Path,
     expected: &SourceDenseCheckpointHeader,
@@ -142,9 +144,10 @@ pub(super) fn other_identities(
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
-        if !is_hex(stem, 64) || stem == expected.as_str() {
+        if !is_hex(stem, 64) {
             continue;
         }
+        let ours = stem == expected.as_str();
         let kind = entry.file_type()?;
         let header = match path.extension().and_then(|s| s.to_str()) {
             Some("ndjson") => {
@@ -153,6 +156,9 @@ pub(super) fn other_identities(
                     "invalid checkpoint file: {}",
                     path.display()
                 );
+                if ours {
+                    return Ok(Vec::new());
+                }
                 let (header, _) = read_legacy_header(&path)?.context("checkpoint disappeared")?;
                 Some(header)
             }
@@ -171,6 +177,9 @@ pub(super) fn other_identities(
                     })
                 }) {
                     continue;
+                }
+                if ours {
+                    return Ok(Vec::new());
                 }
                 let identity = path.join("identity.json");
                 open_if_present(&identity)?
