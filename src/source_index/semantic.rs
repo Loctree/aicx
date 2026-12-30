@@ -13,7 +13,7 @@ use super::*;
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
 mod planning;
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
-pub(super) use planning::PreparedSemantic;
+pub(super) use planning::{PreparedSemantic, input_contract};
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
 use planning::{MissingReason, PassageStatus, VectorPlan};
 

@@ -103,7 +103,7 @@ fn published_and_changed() -> Lab {
     let mut rows: Vec<_> = (0..30).map(|n| message(1, n)).collect();
     rows[20] = rows[20].replacen("Decision", "Correction", 1);
     lab.session(1, &rows);
-    lab.session(3, &(0..5).map(|n| message(3, n)).collect::<Vec<_>>());
+    lab.session(3, &(0..30).map(|n| message(3, n)).collect::<Vec<_>>());
     lab
 }
 
@@ -115,7 +115,7 @@ fn interrupted_first_build() -> Lab {
     lab.semantic().succeeded();
     let (known, manifest) = (lab.published(), lab.manifest());
     lab.only_legacy(&manifest, known.iter().map(|(id, r)| (id, &r.text_hash)));
-    lab.session(3, &(0..5).map(|n| message(3, n)).collect::<Vec<_>>());
+    lab.session(3, &(0..30).map(|n| message(3, n)).collect::<Vec<_>>());
     lab
 }
 
@@ -125,15 +125,15 @@ fn interrupted_first_build() -> Lab {
 fn a_preview_counts_what_is_ready_and_why_the_rest_is_missing() {
     let lab = published_and_changed();
     let run = preview(&lab);
-    assert_eq!(plan(&run, "passages"), 65);
+    assert_eq!(plan(&run, "passages"), 90);
     assert_eq!(plan(&run, "ready"), 59);
-    assert_eq!(plan(&run, "missing_new"), 5);
+    assert_eq!(plan(&run, "missing_new"), 30);
     assert_eq!(plan(&run, "missing_changed"), 1);
     assert_eq!(plan(&run, "missing_other_embedder"), 0);
-    assert_eq!(run.count("dense_missing"), 6);
+    assert_eq!(run.count("dense_missing"), 31);
     assert_eq!(
         missing(&run),
-        [(session_id(1), 1), (session_id(3), 5)].into()
+        [(session_id(1), 1), (session_id(3), 30)].into()
     );
     let new: usize = (0..5).map(|n| message(3, n).len()).sum();
     let changed = message(1, 20).len() + "Correction".len() - "Decision".len();
@@ -144,10 +144,10 @@ fn a_preview_counts_what_is_ready_and_why_the_rest_is_missing() {
 
     // The build then asks for exactly those passages.
     let run = lab.semantic().succeeded();
-    assert_eq!(run.asked.len(), 6);
+    assert_eq!(run.asked.len(), 31);
     assert_eq!(run.count("dense_missing"), 0);
     let run = preview(&lab);
-    assert_eq!((plan(&run, "ready"), plan(&run, "passages")), (65, 65));
+    assert_eq!((plan(&run, "ready"), plan(&run, "passages")), (90, 90));
     assert!(missing(&run).is_empty());
 }
 
@@ -155,8 +155,8 @@ fn a_preview_counts_what_is_ready_and_why_the_rest_is_missing() {
 fn a_preview_reads_the_old_checkpoint_and_leaves_it_alone() {
     let lab = interrupted_first_build();
     let run = preview(&lab);
-    assert_eq!((plan(&run, "ready"), plan(&run, "passages")), (60, 65));
-    assert_eq!(missing(&run), [(session_id(3), 5)].into());
+    assert_eq!((plan(&run, "ready"), plan(&run, "passages")), (60, 90));
+    assert_eq!(missing(&run), [(session_id(3), 30)].into());
 }
 
 #[test]
@@ -249,7 +249,7 @@ fn ready_only_publishes_the_old_checkpoint_and_lists_the_rest() {
     assert_eq!(run.count("dense_reused"), 60);
     assert_eq!(run.count("dense_embedded"), 0);
     assert_eq!(run.count("lexical_docs"), 3);
-    assert_eq!(missing(&run), [(session_id(3), 5)].into());
+    assert_eq!(missing(&run), [(session_id(3), 30)].into());
     assert_eq!(run.report["embedding_paused"], true);
     says_nothing_private(&run);
     assert_eq!(published_hashes(&lab).len(), 60);
@@ -282,7 +282,7 @@ fn ready_only_needs_no_key_for_the_embedder() {
 fn nothing_is_sent_after_ready_only_until_someone_asks_for_it() {
     let mut lab = published_and_changed();
     let run = offline(&lab, &READY_ONLY).succeeded();
-    assert_eq!(run.count("dense_missing"), 6);
+    assert_eq!(run.count("dense_missing"), 31);
     for args in [&ORDINARY[..], &SCHEDULED[..], &READY_ONLY[..]] {
         offline(&lab, args).succeeded();
     }
@@ -303,7 +303,7 @@ fn nothing_is_sent_after_ready_only_until_someone_asks_for_it() {
     let run = offline(&lab, &ORDINARY).succeeded();
     assert_eq!(run.report["embedding_paused"], true);
     let run = offline(&lab, &ORDINARY).succeeded();
-    assert_eq!(run.count("dense_missing"), 9);
+    assert_eq!(run.count("dense_missing"), 34);
 
     // Rebuilding everything is not a request to send anything either.
     offline(&lab, &["index", "--full-rescan", "--json"]).succeeded();
@@ -311,9 +311,9 @@ fn nothing_is_sent_after_ready_only_until_someone_asks_for_it() {
 
     // The sources have not changed. The command still has work to do.
     let run = lab.semantic().succeeded();
-    assert_eq!(run.asked.len(), 9);
+    assert_eq!(run.asked.len(), 34);
     assert_eq!(run.report["embedding_paused"], false);
-    assert_eq!(published_hashes(&lab).len(), 68);
+    assert_eq!(published_hashes(&lab).len(), 93);
     lab.session(7, &[message(7, 0)]);
     assert_eq!(lab.run(&SCHEDULED).succeeded().asked.len(), 1);
 }
@@ -348,7 +348,7 @@ fn ready_only_keeps_vectors_of_a_missing_source() {
     let run = offline(&lab, &READY_ONLY).succeeded();
     assert_eq!(
         missing(&run),
-        [(session_id(1), 1), (session_id(3), 5)].into()
+        [(session_id(1), 1), (session_id(3), 30)].into()
     );
     assert_eq!(published_hashes(&lab).len(), 59);
 }
@@ -364,8 +364,8 @@ fn a_killed_ready_only_run_does_not_pass_for_a_complete_one() {
         let _ = child.kill();
         child.wait().unwrap();
         let run = lab.semantic().succeeded();
-        assert_eq!(run.asked.len(), 5);
-        assert_eq!(published_hashes(&lab).len(), 65);
+        assert_eq!(run.asked.len(), 30);
+        assert_eq!(published_hashes(&lab).len(), 90);
     }
 }
 
@@ -434,7 +434,7 @@ fn an_old_checkpoint_of_another_embedder_stops_the_run_too() {
         }
         preview(&lab);
         assert!(fs::read(&legacy).unwrap() == original, "{what}");
-        assert_eq!(lab.re_embed().succeeded().asked.len(), 65, "{what}");
+        assert_eq!(lab.re_embed().succeeded().asked.len(), 90, "{what}");
         assert!(fs::read(&legacy).unwrap() == original, "{what}");
     }
 }

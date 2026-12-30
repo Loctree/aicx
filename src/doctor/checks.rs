@@ -1703,7 +1703,22 @@ pub(crate) fn check_context_corpus(base: &Path) -> CheckResult {
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
 pub(crate) fn check_semantic_health(opts: &DoctorOptions, home: &Path, deep: bool) -> CheckResult {
     let cfg = crate::embedder::EmbeddingConfig::from_env();
-    semantic_health_with(&cfg, opts, home, deep, native_embedder_ping)
+    let mut result = semantic_health_with(&cfg, opts, home, deep, native_embedder_ping);
+    // Reads one manifest, so an ordinary doctor run can afford it.
+    if let Ok(Some(pause)) = crate::source_index::current_embedding_pause(home) {
+        let missing: usize = pause
+            .missing_sessions
+            .iter()
+            .map(|session| session.passages)
+            .sum();
+        result.detail.push_str(&format!(
+            ". Embedding is paused ({missing} missing passages). Run `aicx index --semantic` to resume embedding"
+        ));
+        if result.severity == Severity::Green {
+            result.severity = Severity::Warning;
+        }
+    }
+    result
 }
 
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
@@ -2054,24 +2069,6 @@ fn unix_ns_at_or_after(mtime_ns: u64, cutoff: SystemTime) -> bool {
 }
 
 pub(crate) fn check_index_freshness(base: &Path) -> CheckResult {
-    let mut result = check_index_freshness_inner(base);
-    if let Ok(Some(pause)) = crate::source_index::current_embedding_pause(base) {
-        let missing: usize = pause
-            .missing_sessions
-            .iter()
-            .map(|session| session.passages)
-            .sum();
-        result.detail.push_str(&format!(
-            ". Embedding is paused ({missing} missing passages). Run `aicx index --semantic` to resume embedding"
-        ));
-        if result.severity == Severity::Green {
-            result.severity = Severity::Warning;
-        }
-    }
-    result
-}
-
-fn check_index_freshness_inner(base: &Path) -> CheckResult {
     let indexed_root = base.join("indexed");
     let newest_chunk = newest_mtime(&base.join("store"))
         .into_iter()

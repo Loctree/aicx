@@ -5525,7 +5525,7 @@ pub(crate) fn current_policy_fingerprint(home: &Path) -> Result<String> {
 
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
 pub(crate) fn semantic_input_contract(engine: &crate::embedder::EmbeddingEngine) -> Result<String> {
-    semantic::input_contract(engine)
+    semantic::input_contract(engine.info(), engine.input_byte_budget())
 }
 
 /// Prefer live size+mtime; fall back to catalog-admitted values when the file

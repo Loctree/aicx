@@ -1070,7 +1070,15 @@ fn maintenance_cannot_overwrite_a_model_switch_during_embedding() {
     let config = root.join("embedder.toml");
     let model_a = std::fs::read_to_string(&config).unwrap();
     std::fs::write(&config, model_a.replace("test-model", "second-model")).unwrap();
-    aicx::source_index::build(root, &[], false, false, true).unwrap();
+    aicx::source_index::build_with_mode(
+        root,
+        &[],
+        false,
+        false,
+        aicx::source_index::SourceIndexMode::ReEmbed,
+        Arc::new(aicx::progress::NoopReporter),
+    )
+    .unwrap();
     let second = std::fs::read_to_string(&pointer).unwrap();
     // Keep this target live while the fixture switches CURRENT between models.
     let _second_reader = aicx_retrieve::TantivyAdapter::open_existing(

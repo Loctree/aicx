@@ -13,6 +13,28 @@ pub(in crate::source_index) struct PreparedSemantic {
     setup: Option<EngineSetup>,
 }
 
+/// Text partition and model identity a stored vector depends on.
+pub(in crate::source_index) fn input_contract(
+    info: &EmbeddingModelInfo,
+    budget: usize,
+) -> Result<String> {
+    let mut hash = blake3::Hasher::new();
+    hash.update(PASSAGE_INPUT_VERSION.as_bytes());
+    hash.update(&budget.to_le_bytes());
+    if !matches!(
+        &info.source,
+        crate::embedder::NativeEmbeddingSource::CloudEndpoint(_)
+    ) {
+        // The weights count, not merely a mutable file name.
+        hash.update(b"native-weights-blake3");
+        hash.update(&aicx_retrieve::verified_file_digest(info.source.path())?);
+    }
+    Ok(format!(
+        "{PASSAGE_INPUT_VERSION}:{}",
+        hash.finalize().to_hex()
+    ))
+}
+
 enum EngineSetup {
     Config(Box<EmbeddingConfig>),
     Loaded(EmbeddingEngine),
@@ -51,19 +73,9 @@ impl PreparedSemantic {
         destination: String,
         setup: Option<EngineSetup>,
     ) -> Result<Self> {
-        let mut hash = blake3::Hasher::new();
-        hash.update(PASSAGE_INPUT_VERSION.as_bytes());
-        hash.update(&budget.to_le_bytes());
-        if !matches!(
-            &info.source,
-            crate::embedder::NativeEmbeddingSource::CloudEndpoint(_)
-        ) {
-            hash.update(b"native-weights-blake3");
-            hash.update(&aicx_retrieve::verified_file_digest(info.source.path())?);
-        }
         Ok(Self {
             fingerprint: crate::vector_index::hybrid_embedder_fingerprint(info),
-            contract: format!("{PASSAGE_INPUT_VERSION}:{}", hash.finalize().to_hex()),
+            contract: input_contract(info, budget)?,
             budget,
             destination,
             setup,
