@@ -200,7 +200,7 @@ fn a_preview_names_the_destination_without_its_credentials() {
         assert!(text.contains(&address.to_string()), "{text}");
         assert!(text.contains("test-model"), "{text}");
         for secret in ["someone", "pass%40word", "pass@word", "querysecret"] {
-            assert!(!text.contains(secret), "{secret} was printed");
+            assert!(!text.contains(secret), "part of the address was printed");
         }
     }
     let run = preview(&lab);

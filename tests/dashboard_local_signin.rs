@@ -801,7 +801,13 @@ impl Server {
 
     fn spawn(home: &Path) -> Self {
         let port = free_port("127.0.0.1");
-        let log = home.join(format!("server-{port}.log"));
+        // Two servers can draw the same port. In a shared file the loser's
+        // error would overwrite the line the winner is waiting for.
+        static STARTED: AtomicUsize = AtomicUsize::new(0);
+        let log = home.join(format!(
+            "server-{}.log",
+            STARTED.fetch_add(1, Ordering::Relaxed)
+        ));
         let output = fs::File::create(&log).unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_aicx-mcp"))
             .args(["--transport", "http", "--port", &port.to_string()])
