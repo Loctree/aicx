@@ -27,18 +27,56 @@ production rebuild or an installed service restart.
 
 ## Incremental operation
 
-Start passage indexing with `aicx index --semantic`. Subsequent `aicx index` runs and MCP auto-refresh maintain the published passage index with the same configured embedder. A model or passage-contract change requires explicit `--semantic` again. The report distinguishes parsed
-and reused sources from reused and newly embedded passages. Successful admission
-keeps the vector cache; interrupting the next run does not remove completed
-batches. A model, endpoint, native weight digest or input-contract change selects
-a different cache. Cloud deployments should use versioned model identities:
-a server replacing weights behind an unchanged alias cannot be detected locally.
+Start passage indexing with `aicx index --semantic`. Subsequent `aicx index`
+runs, MCP auto-refresh and `aicx maintain --scheduled` maintain the published
+passage index with the configured embedder. A model or passage-contract change
+requires explicit `--semantic` again. The report counts reused and newly
+embedded passages separately. Cloud deployments should use versioned model
+identities. AICX cannot detect a server replacing weights behind an unchanged
+alias.
 
-The first migration from the old session-prefix vectors requires new passage
-vectors. That cost is explicit; an embedding of one text cannot represent a
-different text. The existing generation stays usable while its replacement is
-built. Legacy v1 checkpoints, including explicitly preserved copies, are not
-rewritten, deleted or silently relabelled as passage vectors.
+A semantic rebuild first reuses verified rows from the pinned `CURRENT`
+generation. The model, endpoint hash, dimension, distance and input contract
+must match, as must the passage ID and the hash recomputed from the stored
+input text. The published file format is unchanged.
+
+Unpublished vectors go under `dense-checkpoints` in append-only binary segments.
+Every row binds its key and vector to the model namespace and its segment
+position with a checksum. The writer flushes each embedding batch in groups of
+at most 128 rows. A torn or corrupt row is a miss. After publication AICX
+retires the rows now served by CURRENT and keeps vectors awaiting admission.
+It can also read existing one-file-per-row binary checkpoints.
+
+Matching v2 `.ndjson` checkpoints are read in place. After a durable publication,
+AICX copies valid rows that CURRENT does not serve into binary checkpoints and
+removes the old file. This also applies when sessions are deferred, growing or
+unreadable. If space runs short during the copy, the old file stays in place and
+the next run can reuse it along with rows already copied.
+An unchanged run can finish cleanup interrupted after publication. A lexical-only
+build leaves checkpoints alone. Checkpoints for other models or input contracts
+are left alone.
+
+A staging marker distinguishes a candidate from a previous publication. AICX
+can resume a matching candidate after verifying its artifacts and repeating
+admission. It reclaims stale staging before planning another generation. Once
+CURRENT is durable, its generation stops being staging.
+
+Before writing new extracts or computing embeddings, AICX checks space for the
+extracts, new generation, checkpoint growth and a 1 GiB reserve. The text plan
+allows room for unmerged segments and their merge output. It uses the measured
+lexical allocation of CURRENT for reused documents and estimates new documents
+from stored bytes and indexed token streams. The refusal gives the total,
+available bytes and the amount to free. Existing files already count against
+available space. Guards check writes as available space changes. Completed
+batches remain reusable, and a failed candidate leaves CURRENT available.
+
+Cloud embedding batches wait up to three minutes to retry interrupted
+connections or HTTP 429, 502, 503 and 504. A connection failure before the
+server has responded gets a shorter window. Each request can use the full
+`[embedder.cloud].timeout_secs`. A request timeout gets one retry with a longer
+limit before indexing reports which setting to increase. Other HTTP errors
+stop the run and show a short server reason when available. Responses that
+provide an index for each vector must match every input exactly once.
 
 Passages cover the complete **admitted extract**. Parser/extract bounds and
 `conversation_coverage` remain explicit; this is not a claim that every raw
@@ -49,9 +87,8 @@ ETA and failures remain observable.
 Every new source generation binds its privacy policy. A policy edit blocks
 serving its stored text until a replacement is admitted. The candidate is
 checked against the current source/policy snapshot before CURRENT changes.
-Removed inputs disappear from that generation and its compacted current cache.
-Historical generations, model-specific caches and explicitly preserved legacy
-checkpoints are retention artifacts, not an automatic secure-erasure service.
+Removed inputs disappear from the new generation. Older generations and
+checkpoints for other embedding contracts can still contain that data.
 
 When upgrading an index built with the v4 checkout policy to the v5 matcher,
 `aicx doctor` reports a critical fingerprint mismatch and `aicx search` refuses

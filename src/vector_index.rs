@@ -767,8 +767,6 @@ fn generation_dir_name(generation_id: &str) -> String {
 /// generation without a valid dense payload. Reject the entire publication;
 /// retaining an old generation must not claim the new corpus was admitted.
 fn publish_hybrid_generation(hybrid_root: &Path, generation_dir: &Path) -> Result<u64> {
-    use std::io::Write;
-
     let incoming_manifest_path = generation_dir.join("manifest.json");
     let incoming =
         aicx_retrieve::Manifest::read_from_path(&incoming_manifest_path).with_context(|| {
@@ -841,22 +839,19 @@ fn publish_hybrid_generation(hybrid_root: &Path, generation_dir: &Path) -> Resul
                 generation_dir.display()
             )
         })?;
+    // A prior crash may have switched CURRENT before removing its staging
+    // marker. Promote that directory before it becomes a recovery copy.
+    if published_dir != hybrid_root && published_dir != generation_dir {
+        generations::mark_published(&published_dir)?;
+    }
     let pointer = hybrid_root.join(HYBRID_CURRENT_POINTER_FILE_NAME);
-    let tmp = hybrid_root.join(format!("{HYBRID_CURRENT_POINTER_FILE_NAME}.tmp"));
-    let mut file = crate::sanitize::create_file_validated(&tmp)
-        .with_context(|| format!("create generation pointer tmp: {}", tmp.display()))?;
-    writeln!(file, "{name}")
-        .with_context(|| format!("write generation pointer tmp: {}", tmp.display()))?;
-    file.sync_all()
-        .with_context(|| format!("sync generation pointer tmp: {}", tmp.display()))?;
-    drop(file);
-    std::fs::rename(&tmp, &pointer).with_context(|| {
-        format!(
-            "publish generation pointer: {} -> {}",
-            tmp.display(),
-            pointer.display()
-        )
-    })?;
+    generations::require_write_space(hybrid_root, 4096)?;
+    let pointer = crate::sanitize::validate_write_path(&pointer)?;
+    crate::legacy_archive::atomic_write::atomic_write_private(
+        &pointer,
+        format!("{name}\n").as_bytes(),
+    )
+    .with_context(|| format!("publish generation pointer: {}", pointer.display()))?;
     #[cfg(unix)]
     {
         let root = crate::sanitize::validate_dir_path(hybrid_root)?;
@@ -865,11 +860,59 @@ fn publish_hybrid_generation(hybrid_root: &Path, generation_dir: &Path) -> Resul
             .open(root)?
             .sync_all()?;
     }
+    generations::mark_published(generation_dir)?;
     // Pointer is durable. Prune is best-effort: a leftover dir is disk waste,
     // not a search-correctness failure.
     let cleanup = generations::report_cleanup(generations::prune(hybrid_root));
     cleanup.require_searchable()?;
     Ok(cleanup.freed_bytes)
+}
+
+pub(crate) fn resume_source_candidate(
+    root: &Path,
+    chunks: &[aicx_retrieve::ChunkRef],
+    source_fingerprint: &str,
+    policy_fingerprint: Option<&str>,
+    semantic: Option<(&aicx_retrieve::EmbedderFingerprint, &str, usize)>,
+) -> Result<Option<(generations::Candidate, aicx_retrieve::Manifest)>> {
+    let _publication = crate::locks::acquire_exclusive(crate::locks::lance_lock_path()?)?;
+    let projection = generations::projection_digest(chunks)?;
+    let source_hash = aicx_retrieve::source_hash_blake3(source_fingerprint);
+    generations::resume_candidate(root, Some(&projection), |manifest| {
+        manifest.build_id == crate::BUILD_VERSION
+            && manifest.source_hash_blake3 == source_hash
+            && manifest.source_policy_fingerprint.as_deref() == policy_fingerprint
+            && manifest.source_chunk_count == chunks.len()
+            && manifest.lexical_doc_count == chunks.len()
+            && match semantic {
+                Some((fp, contract, dense_count)) => {
+                    manifest.semantic_input_contract.as_deref() == Some(contract)
+                        && manifest.dense_count == dense_count
+                        && manifest.embedder_model == fp.model
+                        && manifest.embedder_url_hash == fp.url_hash
+                        && manifest.embedder_dim == fp.dim
+                        && manifest.embedder_distance == fp.distance
+                }
+                None => manifest.semantic_input_contract.is_none() && manifest.dense_count == 0,
+            }
+    })
+}
+
+pub(crate) fn discard_staged_generations(root: &Path) -> Result<()> {
+    let _publication = crate::locks::acquire_exclusive(crate::locks::lance_lock_path()?)?;
+    generations::resume_candidate(root, None, |_| false)?;
+    Ok(())
+}
+
+pub(crate) fn publish_resumed_generation(
+    root: &Path,
+    (candidate, manifest): (generations::Candidate, aicx_retrieve::Manifest),
+    validate: impl FnOnce((&aicx_retrieve::Manifest, &Path)) -> Result<()>,
+) -> Result<(aicx_retrieve::Manifest, u64)> {
+    validate((&manifest, &candidate))?;
+    let freed = publish_hybrid_generation(root, &candidate)?;
+    eprintln!("aicx: resumed verified generation {}", candidate.display());
+    Ok((manifest, freed))
 }
 
 fn generation_has_dense(dir: &Path) -> bool {
@@ -886,13 +929,13 @@ fn carry_forward_dense_artifacts(
     previous_dir: &Path,
     dest_dir: &Path,
     manifest: &mut aicx_retrieve::Manifest,
-) {
+) -> Result<()> {
     if previous_dir == dest_dir || !generation_has_dense(previous_dir) {
-        return;
+        return Ok(());
     }
     let Ok(previous) = aicx_retrieve::Manifest::read_from_path(&previous_dir.join("manifest.json"))
     else {
-        return;
+        return Ok(());
     };
     // Retention protects the old dense generation independently. Only carry
     // it into CURRENT when its corpus binding matches the new lexical build.
@@ -901,13 +944,23 @@ fn carry_forward_dense_artifacts(
         || previous.lexical_doc_count != manifest.lexical_doc_count
         || previous.open_dense_payload(previous_dir).is_err()
     {
-        return;
+        return Ok(());
     }
     let src = previous_dir.join(aicx_retrieve::MMAP_DENSE_PAYLOAD_FILE_NAME);
     let dst = dest_dir.join(aicx_retrieve::MMAP_DENSE_PAYLOAD_FILE_NAME);
-    if std::fs::copy(&src, &dst).is_err() {
-        return;
+    use std::io::{Read, Write};
+    let mut source = crate::sanitize::open_file_validated(&src)?;
+    let mut dest = crate::sanitize::create_file_validated(&dst)?;
+    let mut buffer = vec![0; 1024 * 1024];
+    loop {
+        let count = source.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        generations::require_write_space(dest_dir, count as u64)?;
+        dest.write_all(&buffer[..count])?;
     }
+    dest.sync_all()?;
     manifest.dense_count = previous.dense_count;
     manifest.schema_version.clone_from(&previous.schema_version);
     manifest.dense_payload_blake3 = previous.dense_payload_blake3.clone();
@@ -918,6 +971,7 @@ fn carry_forward_dense_artifacts(
     manifest.embedder_url_hash = previous.embedder_url_hash;
     manifest.embedder_dim = previous.embedder_dim;
     manifest.embedder_distance = previous.embedder_distance;
+    Ok(())
 }
 
 /// Whether CURRENT already represents the same catalog/source fingerprint.
@@ -1014,6 +1068,8 @@ pub fn publish_source_lexical_generation_with_policy(
         source_fingerprint,
         policy_fingerprint,
         false,
+        None,
+        None,
         |(manifest, _)| {
             if policy_fingerprint.is_some() {
                 anyhow::ensure!(
@@ -1031,6 +1087,8 @@ pub(crate) fn publish_source_lexical_generation_checked(
     source_fingerprint: &str,
     policy_fingerprint: Option<&str>,
     full_rescan: bool,
+    reused: Option<&std::collections::BTreeSet<String>>,
+    source_output: Option<&mut crate::source_index::SourceOutput<'_>>,
     validate: impl FnOnce((&aicx_retrieve::Manifest, &Path)) -> Result<()>,
 ) -> Result<(aicx_retrieve::Manifest, u64)> {
     use aicx_retrieve::{LexicalIndex, Manifest, TantivyAdapter};
@@ -1039,7 +1097,7 @@ pub(crate) fn publish_source_lexical_generation_checked(
         anyhow::bail!("cannot publish an empty source lexical generation");
     }
     let hybrid_root = hybrid_root_dir(None)?;
-    let (_, previous_dir) = build_base(&hybrid_root, full_rescan)?;
+    let (pointer, previous_dir) = build_base(&hybrid_root, full_rescan)?;
     if let Some(dir) = &previous_dir
         && let Ok(previous) = Manifest::read_from_path(&dir.join("manifest.json"))
         && previous.open_dense_payload(dir).is_ok()
@@ -1056,13 +1114,44 @@ pub(crate) fn publish_source_lexical_generation_checked(
         }
         .into());
     }
+    if policy_fingerprint.is_some()
+        && (pointer.is_none() || previous_dir.is_some())
+        && let Some(candidate) = resume_source_candidate(
+            &hybrid_root,
+            chunks,
+            source_fingerprint,
+            policy_fingerprint,
+            None,
+        )?
+    {
+        if let Some(output) = source_output {
+            output.admit(&hybrid_root, 0, 0, 0)?;
+        }
+        return publish_resumed_generation(&hybrid_root, candidate, validate);
+    }
+    let lexical_bytes = generations::lexical_build_bytes(&hybrid_root, chunks, reused)?;
+    let copied_dense = previous_dir
+        .as_ref()
+        .and_then(|dir| {
+            std::fs::metadata(dir.join(aicx_retrieve::MMAP_DENSE_PAYLOAD_FILE_NAME)).ok()
+        })
+        .map_or(0, |metadata| metadata.len());
+    let generation_bytes = lexical_bytes.saturating_add(copied_dense);
+    if let Some(output) = source_output {
+        output.admit(&hybrid_root, generation_bytes, 0, 0)?;
+    } else {
+        generations::require_space(&hybrid_root, generation_bytes)?;
+    }
     let generation_dir = hybrid_root
         .join(HYBRID_GENERATIONS_DIR_NAME)
         .join(generation_dir_name(&Manifest::fresh_generation_id()));
-    let _candidate = generations::Candidate::create(&generation_dir)?;
+    let projection = generations::projection_digest(chunks)?;
+    let _candidate = generations::Candidate::create(&generation_dir, &projection)?;
 
     let started = Manifest::now_utc();
     let mut lexical = TantivyAdapter::new(generation_dir.clone())?;
+    let target = generation_dir.clone();
+    lexical.set_write_check(move |bytes| generations::require_write_space(&target, bytes));
     let commit = lexical.build(chunks)?;
     let lexical_docs = lexical.doc_count();
     drop(lexical);
@@ -1096,7 +1185,8 @@ pub(crate) fn publish_source_lexical_generation_checked(
         fusion_k: aicx_retrieve::RRF_K_DEFAULT,
     };
     if let Some(dir) = previous_dir {
-        carry_forward_dense_artifacts(&dir, &generation_dir, &mut manifest);
+        generations::require_space(&generation_dir, copied_dense)?;
+        carry_forward_dense_artifacts(&dir, &generation_dir, &mut manifest)?;
     }
     manifest.write_to_path(&generation_dir.join("manifest.json"))?;
     validate((&manifest, &generation_dir))?;
@@ -1181,7 +1271,9 @@ pub(crate) fn publish_source_hybrid_generation_checked<
     let generation_dir = hybrid_root
         .join(HYBRID_GENERATIONS_DIR_NAME)
         .join(generation_dir_name(&Manifest::fresh_generation_id()));
-    let _candidate = generations::Candidate::create(&generation_dir)?;
+    generations::require_write_space(&generation_dir, 1024 * 1024)?;
+    let projection = generations::projection_digest(chunks)?;
+    let _candidate = generations::Candidate::create(&generation_dir, &projection)?;
     let manifest = (|| -> Result<_> {
         let mut covered = std::collections::HashSet::new();
         let mut dense_ids = std::collections::HashSet::new();
@@ -1210,21 +1302,25 @@ pub(crate) fn publish_source_hybrid_generation_checked<
         });
 
         let distance = distance_from_label(&fingerprint.distance)?;
-        let lexical = Box::new(TantivyAdapter::new(generation_dir.clone())?);
+        let mut lexical = TantivyAdapter::new(generation_dir.clone())?;
+        let target = generation_dir.clone();
+        lexical.set_write_check(move |bytes| generations::require_write_space(&target, bytes));
         let mut dense = MmapDenseAdapter::create(
             generation_dir.join(aicx_retrieve::MMAP_DENSE_PAYLOAD_FILE_NAME),
             fingerprint.dim,
             distance,
             aicx_retrieve::source_hash_bytes(source_fingerprint),
         );
-        dense.build_from_rows(count, dense_rows)?;
+        dense.build_from_rows_checked(count, dense_rows, |bytes| {
+            Ok(generations::require_write_space(&generation_dir, bytes)?)
+        })?;
         anyhow::ensure!(
             covered == lexical_ids,
             "hybrid publish requires dense coverage of every lexical session"
         );
         let fusion = Box::new(ReciprocalRankFusion::default());
         let mut hybrid = HybridIndex::new(
-            lexical,
+            Box::new(lexical),
             Box::new(dense),
             fusion,
             generation_dir.clone(),
@@ -1232,7 +1328,8 @@ pub(crate) fn publish_source_hybrid_generation_checked<
         );
         hybrid.set_writer_identity(env!("CARGO_PKG_VERSION"), crate::BUILD_VERSION);
         hybrid.build_with_prebuilt_dense(chunks, source_fingerprint)?;
-        let mut manifest = hybrid.commit()?.clone();
+        generations::require_write_space(&generation_dir, 1024 * 1024)?;
+        let mut manifest = hybrid.seal()?.clone();
         manifest.build_started_at = started;
         manifest.build_wall_seconds = timer.elapsed().as_secs();
         manifest.semantic_input_contract = input_contract.map(str::to_string);
@@ -2303,7 +2400,7 @@ pub fn materialize_hybrid_generation(
     let generation_dir = hybrid_root
         .join(HYBRID_GENERATIONS_DIR_NAME)
         .join(generation_dir_name(&Manifest::fresh_generation_id()));
-    let _candidate = generations::Candidate::create(&generation_dir)?;
+    let _candidate = generations::Candidate::create(&generation_dir, "")?;
 
     let lexical = Box::new(TantivyAdapter::new(generation_dir.clone())?);
     let dense = Box::new(MmapDenseAdapter::create(

@@ -871,6 +871,9 @@ fn a_broken_model_or_a_silent_service_is_still_an_error() {
         let index = &server.settled()["index"];
         let error = index["refresh_error"].as_str().expect(what);
         assert!(error.contains(what), "{error}");
+        if !broken {
+            assert!(error.contains("within the retry window"), "{error}");
+        }
         assert_eq!(index["last_error"], Value::Null, "{what}");
         assert_eq!(index["notice"], Value::Null, "{what}");
         assert_eq!(index["indexed_documents"], 3, "{what}");

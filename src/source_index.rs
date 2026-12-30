@@ -29,12 +29,13 @@ use crate::progress::{Heartbeat, NoopReporter, Phase, Reporter};
 use crate::timeline::{FrameKind, TimelineEntry};
 
 mod bounded;
+mod checkpoint;
 mod semantic;
-use semantic::embed_chunks_for_semantic;
-pub use semantic::{
+pub use checkpoint::{
     SOURCE_DENSE_CHECKPOINT_DIR, SOURCE_DENSE_CHECKPOINT_SCHEMA, SourceDenseCheckpointHeader,
     SourceDenseCheckpointRow, source_chunk_content_hash, source_dense_checkpoint_path,
 };
+use semantic::embed_chunks_for_semantic;
 
 type AfterSourceReadHook = Arc<dyn Fn(&Path) + Send + Sync>;
 
@@ -1252,6 +1253,15 @@ fn current_source_manifest(
     Ok((pointer, Some(manifest)))
 }
 
+/// Check the destination reserve before scheduled catalog writes begin.
+pub fn check_index_disk_reserve(aicx_home: &Path) -> Result<()> {
+    let root = crate::vector_index::hybrid_root_dir_at(aicx_home, None)?;
+    if !crate::vector_index::generations::has_staged_generations(&root) {
+        crate::vector_index::generations::require_scheduled_reserve(&root)?;
+    }
+    Ok(())
+}
+
 pub fn build_with_mode(
     aicx_home: &Path,
     project_filters: &[String],
@@ -1486,6 +1496,16 @@ pub fn build_with_mode(
             mode != SourceIndexMode::Semantic
         }
     } {
+        if !dry_run && crate::vector_index::generations::has_staged_generations(&index_root) {
+            crate::vector_index::discard_staged_generations(&index_root)?;
+        }
+        if !dry_run
+            && semantic
+            && let Some(manifest) = &manifest
+            && let Err(error) = semantic::retire_published_checkpoint(&index_root, manifest)
+        {
+            eprintln!("aicx: could not retire published checkpoint rows: {error:#}");
+        }
         let (dense_kind, dense_docs) = current_dense_stats();
         let lexical_docs = crate::vector_index::current_lexical_doc_count()?.unwrap_or(0);
         if !dry_run {
@@ -1529,20 +1549,23 @@ pub fn build_with_mode(
     // still has a previous extract on disk to publish.
     let carry_ledger = load_parse_state(aicx_home, &repo_path_ignore_fingerprint);
     if !dry_run {
-        let bytes = source_snapshot
-            .iter()
-            .fold(0u64, |total, (_, fp)| total.saturating_add(fp.len));
-        let growth = selected
+        let largest_source_growth = selected
             .iter()
             .zip(&source_snapshot)
-            .fold(0u64, |total, (entry, (_, fp))| {
+            .filter(|(_, (live, _))| *live)
+            .map(|(entry, (_, fingerprint))| {
                 let previous = carry_ledger
                     .sessions
                     .get(&session_state_key(&entry.agent, &entry.session_id))
                     .map_or(0, |row| row.source_len);
-                total.saturating_add(fp.len.saturating_sub(previous))
-            });
-        crate::vector_index::generations::check_space(&index_root, bytes, growth)?;
+                fingerprint.len.saturating_sub(previous)
+            })
+            .max()
+            .unwrap_or_default();
+        crate::vector_index::generations::require_source_capacity(
+            &index_root,
+            largest_source_growth,
+        )?;
     }
     if let Some(_published) = maintain_passages {
         anyhow::ensure!(
@@ -1567,13 +1590,14 @@ pub fn build_with_mode(
     let mut deferred = BTreeSet::new();
     let mut carried: BTreeSet<String> = BTreeSet::new();
     let mut chunks = Vec::with_capacity(selected.len());
+    let mut lexical_reused = BTreeSet::new();
     let mut sources_parsed = 0usize;
     let mut sources_reused = 0usize;
     let mut sources_skipped = 0usize;
     let mut raw_frames = 0usize;
     let mut signal_frames = 0usize;
     let mut filtered_frames = 0usize;
-    let mut extracts_written = 0usize;
+    let mut extract_paths = BTreeMap::new();
     let mut distill_docs = 0usize;
     let mut skipped_by_agent = BTreeMap::new();
     let mut previous_tails = None;
@@ -1606,6 +1630,7 @@ pub fn build_with_mode(
     };
 
     if let Some(loaded) = reused_from_current {
+        lexical_reused.extend(loaded.iter().map(|chunk| chunk.id.clone()));
         chunks = loaded;
         let generation = crate::vector_index::pin_current(&index_root)?;
         coverage_receipt = read_coverage_receipt(aicx_home, &generation).unwrap_or_default();
@@ -1684,6 +1709,9 @@ pub fn build_with_mode(
                 filtered_frames += record.filtered_frames;
                 sources_reused += 1;
                 next_state.sessions.insert(session_key, record);
+                if let Some(chunk) = &chunk {
+                    lexical_reused.insert(chunk.id.clone());
+                }
                 chunks.extend(chunk);
                 continue;
             }
@@ -1850,7 +1878,12 @@ pub fn build_with_mode(
             raw_frames += indexed.raw_frames;
             signal_frames += indexed.signal_frames;
             filtered_frames += indexed.filtered_frames;
-            extracts_written += usize::from(indexed.extract_written);
+            if !dry_run && indexed.chunk.is_some() {
+                extract_paths.insert(
+                    session_key.clone(),
+                    extract_path_for(aicx_home, &entry.agent, &entry.session_id),
+                );
+            }
             distill_docs += usize::from(indexed.distilled);
             chunks.extend(indexed.chunk);
             if let Some(record) = indexed.record {
@@ -1946,7 +1979,7 @@ pub fn build_with_mode(
             raw_frames,
             signal_frames,
             filtered_frames,
-            extracts_written,
+            extracts_written: 0,
             distill_docs,
             dense_kind: "optional_not_built".into(),
             semantic_requested: semantic,
@@ -1991,11 +2024,38 @@ pub fn build_with_mode(
     if !dry_run {
         check_contract()?;
     }
-    let semantic_payload = if semantic && !dry_run {
+    let published_fingerprint = if deferred.is_empty() {
+        source_fingerprint.clone()
+    } else {
+        // A partial generation must not match the live corpus digest.
+        format!("deferred:{}", source_fingerprint)
+    };
+    // The projected text is already in memory. Keep the existing extracts
+    // until admission can price all new output, including missing vectors.
+    let mut source_output = SourceOutput::new(
+        &index_root,
+        aicx_home,
+        &chunks,
+        &extract_paths,
+        &deferred,
+        (!dry_run).then_some((&next_state, &coverage_receipt)),
+    )?;
+    let mut semantic_payload = if semantic && !dry_run {
+        let unpublished = deferred
+            .iter()
+            .chain(coverage_receipt.omitted.keys())
+            .cloned()
+            .collect();
         Some(embed_chunks_for_semantic(
-            aicx_home,
-            &source_fingerprint,
+            &index_root,
             &chunks,
+            &unpublished,
+            &lexical_reused,
+            &mut source_output,
+            (!repairing).then_some((
+                published_fingerprint.as_str(),
+                repo_path_ignore_fingerprint.as_str(),
+            )),
             reporter.clone(),
             #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
             prepared_engine,
@@ -2022,12 +2082,9 @@ pub fn build_with_mode(
             ));
         }
         check_contract()?;
-        let published_fingerprint = if deferred.is_empty() {
-            source_fingerprint.clone()
-        } else {
-            // A partial generation must not match the live corpus digest.
-            format!("deferred:{}", source_fingerprint)
-        };
+        let resumed = semantic_payload
+            .as_ref()
+            .is_some_and(|payload| payload.candidate.is_some());
         let validate_admission =
             |(_, generation): (&aicx_retrieve::Manifest, &Path)| -> Result<()> {
                 // Also exposes this final boundary to progress consumers.
@@ -2132,7 +2189,8 @@ pub fn build_with_mode(
                         &generation.join(COVERAGE_RECEIPT),
                         &serde_json::to_vec(&receipt)?,
                     )?;
-                    if cleanup.damaged_current || repairing || full_rescan {
+                    if !resumed && (semantic || cleanup.damaged_current || repairing || full_rescan)
+                    {
                         crate::vector_index::generations::usable_generation(generation)
                             .context("replacement failed search validation, CURRENT retained")?;
                     }
@@ -2155,44 +2213,55 @@ pub fn build_with_mode(
             };
         let candidate = if semantic {
             let payload = semantic_payload
-                .as_ref()
+                .as_mut()
                 .expect("semantic payload prepared");
-            crate::vector_index::publish_source_hybrid_generation_checked(
-                &chunks,
-                payload.dense_rows(&chunks)?,
-                &published_fingerprint,
-                &payload.fingerprint,
-                Some(&payload.contract),
-                Some(&repo_path_ignore_fingerprint),
-                validate_admission,
-            )
+            if let Some(candidate) = payload.candidate.take() {
+                crate::vector_index::publish_resumed_generation(
+                    &index_root,
+                    candidate,
+                    validate_admission,
+                )
+            } else {
+                crate::vector_index::generations::require_space(
+                    &index_root,
+                    payload.generation_bytes,
+                )?;
+                let fingerprint = payload.fingerprint.clone();
+                let contract = payload.contract.clone();
+                crate::vector_index::publish_source_hybrid_generation_checked(
+                    &chunks,
+                    payload.dense_rows(),
+                    &published_fingerprint,
+                    &fingerprint,
+                    Some(&contract),
+                    Some(&repo_path_ignore_fingerprint),
+                    validate_admission,
+                )
+            }
         } else {
             crate::vector_index::publish_source_lexical_generation_checked(
                 &chunks,
                 &published_fingerprint,
                 Some(&repo_path_ignore_fingerprint),
                 full_rescan,
+                Some(&lexical_reused),
+                Some(&mut source_output),
                 validate_admission,
             )
         };
         let (manifest, reclaimed) = candidate?;
         freed_bytes = freed_bytes.saturating_add(reclaimed);
-        // Compaction is an optimization. Only an admitted complete run
-        // can prove that omitted checkpoint rows are obsolete; a partial
-        // run retains both previous and newly appended embedding work.
-        // Later appends and discovery hints do not omit any checkpoint
-        // rows from this verified read. Only actual deferrals do.
-        if deferred.is_empty()
-            && let Some(payload) = semantic_payload.as_ref()
-            && let Err(error) = payload.compact(&chunks)
-        {
-            crate::diagnostics::log_describe(&format!(
-                "source_index_checkpoint_compaction_failed error={error:#}"
-            ));
-        }
-        // A ledger never leads CURRENT: failed candidates do not update it.
+        // A ledger never leads CURRENT. Write it before optional retirement,
+        // which may use the remaining space to carry unpublished vectors.
         if project_filters.is_empty() {
-            write_parse_state(aicx_home, &next_state)?;
+            write_parse_state_bytes(aicx_home, &source_output.ledger)?;
+        }
+        if let Some(payload) = semantic_payload.as_mut() {
+            let complete =
+                pending_count_known && pending.is_empty() && coverage_receipt.omitted.is_empty();
+            if let Err(error) = payload.retire(complete) {
+                eprintln!("aicx: could not retire published checkpoint rows: {error:#}");
+            }
         }
         let path = crate::vector_index::hybrid_manifest_path(None)?
             .display()
@@ -2255,7 +2324,7 @@ pub fn build_with_mode(
         raw_frames,
         signal_frames,
         filtered_frames,
-        extracts_written,
+        extracts_written: source_output.written,
         distill_docs,
         lexical_docs: chunks.len(),
         dense_docs,
@@ -2281,15 +2350,13 @@ struct IndexedSession {
     raw_frames: usize,
     signal_frames: usize,
     filtered_frames: usize,
-    /// The extract on disk changed.
-    extract_written: bool,
     /// The chunk carries the card.v3 distill block.
     distilled: bool,
     empty_details: CoverageDetails,
 }
 
-/// Reduce one freshly parsed catalog session to its signal frames, write its
-/// extract, and build the chunk and the ledger row that publish it.
+/// Reduce one freshly parsed catalog session to its signal frames and build
+/// the chunk and ledger row used to publish its extract.
 ///
 /// A session `.aicxignore` emptied keeps a ledger row and gets no chunk.
 /// Dropping both took the hidden scopes it had just counted with them: the
@@ -2330,7 +2397,6 @@ fn index_parsed_session(
         raw_frames,
         signal_frames: frames.len(),
         filtered_frames: raw_frames.saturating_sub(frames.len()),
-        extract_written: false,
         distilled: false,
         empty_details: CoverageDetails::default(),
     };
@@ -2368,8 +2434,6 @@ fn index_parsed_session(
             return Ok(indexed);
         }
         let extract_path = extract_path_for(aicx_home, &entry.agent, &entry.session_id);
-        indexed.extract_written =
-            !dry_run && write_if_changed(aicx_home, &extract_path, extract.as_bytes())?;
         let indexed_path = if !dry_run {
             extract_path.clone()
         } else {
@@ -4718,18 +4782,109 @@ fn load_parse_state(aicx_home: &Path, repo_path_ignore_fingerprint: &str) -> Sou
     state
 }
 
+/// Existing source extracts remain reusable until the disk check admits the
+/// projection. Borrow the chunk text rather than keeping a second corpus in RAM.
+pub(crate) struct SourceOutput<'a> {
+    home: &'a Path,
+    extracts: Vec<(&'a Path, &'a str)>,
+    extract_bytes: u64,
+    metadata_bytes: u64,
+    ledger: Vec<u8>,
+    written: usize,
+}
+
+impl<'a> SourceOutput<'a> {
+    fn new(
+        root: &Path,
+        home: &'a Path,
+        chunks: &'a [aicx_retrieve::ChunkRef],
+        paths: &'a BTreeMap<String, PathBuf>,
+        deferred: &BTreeSet<String>,
+        metadata: Option<(&SourceParseState, &SourceCoverageReceipt)>,
+    ) -> Result<Self> {
+        let mut output = Self {
+            home,
+            extracts: Vec::new(),
+            extract_bytes: 0,
+            metadata_bytes: 0,
+            ledger: Vec::new(),
+            written: 0,
+        };
+        let Some((state, receipt)) = metadata else {
+            return Ok(output);
+        };
+        let (_, stats) = crate::vector_index::generations::disk_stats(root)?;
+        let block = stats.allocation_granularity().max(1);
+        let allocation = |bytes: usize| (bytes as u64).div_ceil(block).saturating_mul(block);
+        let allow = crate::source_path::SourceAllowlist::from_roots([home.to_path_buf()]);
+        for chunk in chunks {
+            let Some(path) = paths
+                .get(&chunk.id)
+                .filter(|_| !deferred.contains(&chunk.id))
+            else {
+                continue;
+            };
+            if allow.read_bytes(path).ok().as_deref() != Some(chunk.text.as_bytes()) {
+                output.extracts.push((path, &chunk.text));
+                output.extract_bytes = output
+                    .extract_bytes
+                    .saturating_add(allocation(chunk.text.len()))
+                    .saturating_add(block);
+            }
+        }
+        output.ledger = serde_json::to_vec_pretty(state).context("serialize source parse state")?;
+        // The coverage receipt later adds per-session details already
+        // represented in the ledger, plus any changes seen at admission.
+        output.metadata_bytes = allocation(output.ledger.len())
+            .saturating_mul(2)
+            .saturating_add(allocation(serde_json::to_vec(receipt)?.len()))
+            .saturating_add(block.saturating_mul(4));
+        Ok(output)
+    }
+
+    pub(crate) fn metadata_bytes(&self) -> u64 {
+        self.metadata_bytes
+    }
+
+    pub(crate) fn admit(
+        &mut self,
+        root: &Path,
+        generation: u64,
+        checkpoint: u64,
+        rows: usize,
+    ) -> Result<()> {
+        crate::vector_index::generations::require_index_plan(
+            root,
+            generation,
+            checkpoint,
+            rows,
+            self.extract_bytes.saturating_add(self.metadata_bytes()),
+        )?;
+        for &(path, text) in &self.extracts {
+            self.written += usize::from(write_if_changed(self.home, path, text.as_bytes())?);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
 fn write_parse_state(aicx_home: &Path, state: &SourceParseState) -> Result<()> {
+    let body = serde_json::to_vec_pretty(state).context("serialize source parse state")?;
+    write_parse_state_bytes(aicx_home, &body)
+}
+
+fn write_parse_state_bytes(aicx_home: &Path, body: &[u8]) -> Result<()> {
     let path = parse_state_path(aicx_home);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .with_context(|| format!("create parse-state dir {}", parent.display()))?;
     }
-    let body = serde_json::to_vec_pretty(state).context("serialize source parse state")?;
     let write_path = crate::sanitize::validate_write_path(&path)
         .with_context(|| format!("validate parse-state path {}", path.display()))?;
     let tmp = path.with_extension("json.tmp");
     let tmp_write = crate::sanitize::validate_write_path(&tmp)
         .with_context(|| format!("validate parse-state tmp {}", tmp.display()))?;
+    crate::vector_index::generations::require_write_space(&tmp_write, body.len() as u64)?;
     fs::write(&tmp_write, body)
         .with_context(|| format!("write parse-state tmp {}", tmp_write.display()))?;
     fs::rename(&tmp_write, &write_path).with_context(|| {
@@ -5298,6 +5453,7 @@ fn write_if_changed(aicx_home: &Path, path: &Path, bytes: &[u8]) -> Result<bool>
         .with_context(|| format!("validate extract write path {}", path.display()))?;
     let tmp_write = crate::sanitize::validate_write_path(&tmp)
         .with_context(|| format!("validate extract tmp path {}", tmp.display()))?;
+    crate::vector_index::generations::require_write_space(&tmp_write, bytes.len() as u64)?;
     fs::write(&tmp_write, bytes)
         .with_context(|| format!("write extract tmp {}", tmp_write.display()))?;
     fs::rename(&tmp_write, &write_path).with_context(|| {

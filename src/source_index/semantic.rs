@@ -5,271 +5,137 @@
     allow(dead_code, unused_imports)
 )]
 
+use super::checkpoint::{
+    CHECKPOINT_BATCH_ROWS, Checkpoint, CheckpointKey, cache_header, source_dense_checkpoint_path,
+};
 use super::*;
-use std::io::{BufRead, BufWriter, Seek, SeekFrom, Write};
 
-pub const SOURCE_DENSE_CHECKPOINT_SCHEMA: &str = "aicx.source_dense_checkpoint.v2";
-pub const SOURCE_DENSE_CHECKPOINT_DIR: &str = "dense-checkpoints";
 pub(super) const PASSAGE_INPUT_VERSION: &str = "signal-passages-v1";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SourceDenseCheckpointHeader {
-    pub schema: String,
-    pub input_contract: String,
-    pub embedder_model: String,
-    pub embedder_url_hash: String,
-    pub dimension: usize,
-    pub distance: String,
+use crate::vector_index::generations::{lexical_build_bytes, require_space, require_write_space};
+use aicx_retrieve::{
+    ChunkRef, DenseChunkRef, DenseIndex, EmbedderFingerprint, Manifest, MmapDenseAdapter,
+};
+
+struct PublishedRows {
+    dense: MmapDenseAdapter,
+    _pin: crate::vector_index::PinnedGeneration,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SourceDenseCheckpointRow {
-    pub chunk_id: String,
-    pub content_hash_blake3: String,
-    pub embedding: Vec<f32>,
-    pub checksum_blake3: String,
-}
-
-pub fn source_chunk_content_hash(chunk: &aicx_retrieve::ChunkRef) -> String {
-    blake3::hash(chunk.text.as_bytes()).to_hex().to_string()
-}
-
-/// Corpus membership is deliberately absent. The model and the complete input
-/// contract identify reusable work, both before and after successful admission.
-pub fn source_dense_checkpoint_path(
-    hybrid_root: &Path,
-    input_contract: &str,
-    fingerprint: &aicx_retrieve::EmbedderFingerprint,
-) -> PathBuf {
-    let header = cache_header(input_contract, fingerprint);
-    let identity = serde_json::to_vec(&header).expect("serialize cache identity");
-    hybrid_root
-        .join(SOURCE_DENSE_CHECKPOINT_DIR)
-        .join(format!("{}.ndjson", blake3::hash(&identity).to_hex()))
-}
-
-fn cache_header(
-    contract: &str,
-    fp: &aicx_retrieve::EmbedderFingerprint,
-) -> SourceDenseCheckpointHeader {
-    SourceDenseCheckpointHeader {
-        schema: SOURCE_DENSE_CHECKPOINT_SCHEMA.into(),
-        input_contract: contract.into(),
-        embedder_model: fp.model.clone(),
-        embedder_url_hash: fp.url_hash.clone(),
-        dimension: fp.dim,
-        distance: fp.distance.clone(),
-    }
-}
-
-impl SourceDenseCheckpointRow {
-    fn new(passage: &SemanticPassage<'_>, embedding: Vec<f32>) -> Self {
-        let mut row = Self {
-            chunk_id: passage.id.clone(),
-            content_hash_blake3: passage.content_hash.clone(),
-            embedding,
-            checksum_blake3: String::new(),
-        };
-        row.checksum_blake3 = row.checksum();
-        row
-    }
-    fn checksum(&self) -> String {
-        let mut h = blake3::Hasher::new();
-        h.update(self.chunk_id.as_bytes());
-        h.update(&[0]);
-        h.update(self.content_hash_blake3.as_bytes());
-        h.update(&[0]);
-        for v in &self.embedding {
-            h.update(&v.to_le_bytes());
+impl PublishedRows {
+    fn open(
+        root: &Path,
+        fingerprint: &EmbedderFingerprint,
+        contract: &str,
+    ) -> Result<Option<Self>> {
+        let pin = crate::vector_index::pin_current(root)?;
+        if *pin == *root {
+            return Ok(None);
         }
-        h.finalize().to_hex().to_string()
-    }
-    fn valid(&self, dim: usize) -> bool {
-        self.embedding.len() == dim
-            && self.embedding.iter().all(|v| v.is_finite())
-            && self.embedding.iter().any(|v| *v != 0.0)
-            && self.checksum() == self.checksum_blake3
-    }
-}
-
-struct CheckpointLocation {
-    offset: u64,
-    content_hash: String,
-}
-
-fn load_cache(
-    path: &Path,
-    header: &SourceDenseCheckpointHeader,
-) -> Result<HashMap<String, CheckpointLocation>> {
-    if !path.exists() {
-        return Ok(HashMap::new());
-    }
-    let mut reader = BufReader::with_capacity(128 * 1024, fs::File::open(path)?);
-    let mut line = String::new();
-    let mut offset = reader.read_line(&mut line)? as u64;
-    let observed: SourceDenseCheckpointHeader = serde_json::from_str(&line).with_context(|| {
-        format!(
-            "invalid semantic cache header: {}; cache retained",
-            path.display()
-        )
-    })?;
-    anyhow::ensure!(
-        &observed == header,
-        "semantic cache identity mismatch; cache retained"
-    );
-    let mut rows = HashMap::new();
-    loop {
-        line.clear();
-        let bytes = reader.read_line(&mut line)?;
-        if bytes == 0 {
-            break;
-        }
-        if !line.ends_with('\n') {
-            // Only the unfinished final write is repaired. Complete corrupt
-            // rows are cache misses, never trusted vectors or a fresh header.
-            drop(reader);
-            let file = fs::OpenOptions::new().write(true).open(path)?;
-            file.set_len(offset)?;
-            file.sync_all()?;
-            break;
-        }
-        if let Ok(row) = serde_json::from_str::<SourceDenseCheckpointRow>(&line)
-            && row.valid(header.dimension)
+        let manifest = Manifest::read_from_path(&pin.join("manifest.json"))?;
+        if manifest.semantic_input_contract.as_deref() != Some(contract)
+            || manifest.embedder_model != fingerprint.model
+            || manifest.embedder_url_hash != fingerprint.url_hash
+            || manifest.embedder_dim != fingerprint.dim
+            || manifest.embedder_distance != fingerprint.distance
         {
-            rows.insert(
-                row.chunk_id,
-                CheckpointLocation {
-                    offset,
-                    content_hash: row.content_hash_blake3,
-                },
-            );
+            return Ok(None);
         }
-        offset += bytes as u64;
+        let dense = manifest.open_dense_payload(&pin)?;
+        Ok(Some(Self { dense, _pin: pin }))
     }
-    Ok(rows)
 }
 
-fn append_rows(path: &Path, rows: &[SourceDenseCheckpointRow]) -> Result<Vec<u64>> {
-    let file = fs::OpenOptions::new().append(true).open(path)?;
-    let mut position = file.metadata()?.len();
-    let mut writer = BufWriter::with_capacity(128 * 1024, file);
-    let mut line = Vec::new();
-    let mut offsets = Vec::with_capacity(rows.len());
-    for row in rows {
-        line.clear();
-        serde_json::to_writer(&mut line, row)?;
-        line.push(b'\n');
-        writer.write_all(&line)?;
-        offsets.push(position);
-        position += line.len() as u64;
-    }
-    writer.flush()?;
-    writer.get_ref().sync_all()?;
-    Ok(offsets)
+#[derive(Clone, Copy)]
+enum VectorLocation {
+    Published(usize),
+    Legacy,
+    Binary,
 }
 
-pub(super) struct SemanticPayload {
-    pub fingerprint: aicx_retrieve::EmbedderFingerprint,
+pub(super) struct SemanticPayload<'a> {
+    pub fingerprint: EmbedderFingerprint,
     pub contract: String,
     pub reused: usize,
     pub embedded: usize,
-    path: PathBuf,
-    header: SourceDenseCheckpointHeader,
-    locations: HashMap<String, CheckpointLocation>,
-    input_byte_budget: usize,
+    pub generation_bytes: u64,
+    pub candidate: Option<(crate::vector_index::generations::Candidate, Manifest)>,
+    checkpoint: Checkpoint,
+    published: Option<PublishedRows>,
+    passages: Vec<SemanticPassage<'a>>,
+    locations: Vec<VectorLocation>,
     _lock: crate::locks::LockHandle,
 }
 
-impl SemanticPayload {
-    fn checkpoint_rows<'a>(
-        &'a self,
-        parents: &'a [aicx_retrieve::ChunkRef],
-    ) -> Result<
-        impl ExactSizeIterator<Item = Result<(SemanticPassage<'a>, SourceDenseCheckpointRow)>> + 'a,
-    > {
-        let mut reader = BufReader::with_capacity(128 * 1024, fs::File::open(&self.path)?);
-        let mut line = String::new();
-        let mut position = 0;
-        Ok(semantic_passages(parents, self.input_byte_budget)
-            .into_iter()
-            .map(move |passage| {
-                let location = self
-                    .locations
-                    .get(&passage.id)
-                    .context("dense passage is missing from checkpoint")?;
-                if position != location.offset {
-                    reader.seek(SeekFrom::Start(location.offset))?;
-                    position = location.offset;
-                }
-                line.clear();
-                position += reader.read_line(&mut line)? as u64;
-                let row: SourceDenseCheckpointRow = serde_json::from_str(&line)?;
-                anyhow::ensure!(
-                    line.ends_with('\n')
-                        && row.chunk_id == passage.id
-                        && row.content_hash_blake3 == passage.content_hash
-                        && row.valid(self.header.dimension),
-                    "dense passage checkpoint changed before publication"
-                );
-                Ok((passage, row))
-            }))
-    }
-
-    pub(super) fn dense_rows<'a>(
-        &'a self,
-        parents: &'a [aicx_retrieve::ChunkRef],
-    ) -> Result<impl ExactSizeIterator<Item = Result<aicx_retrieve::DenseChunkRef>> + 'a> {
-        Ok(self.checkpoint_rows(parents)?.map(|row| {
-            let (passage, row) = row?;
-            Ok(aicx_retrieve::DenseChunkRef {
-                chunk: passage.into_chunk(),
-                embedding: row.embedding,
+impl SemanticPayload<'_> {
+    pub(super) fn dense_rows(
+        &mut self,
+    ) -> impl ExactSizeIterator<Item = Result<DenseChunkRef>> + '_ {
+        let published = self.published.take();
+        let checkpoint = &mut self.checkpoint;
+        self.passages
+            .iter()
+            .zip(&self.locations)
+            .map(move |(passage, location)| {
+                let key = passage.key();
+                let embedding = match *location {
+                    VectorLocation::Published(row) => published
+                        .as_ref()
+                        .expect("pinned vector source")
+                        .dense
+                        .read_embedding(row)?,
+                    VectorLocation::Legacy => checkpoint
+                        .read_legacy(key)?
+                        .context("legacy checkpoint row changed before publication")?,
+                    VectorLocation::Binary => checkpoint
+                        .read_binary(key)?
+                        .context("binary checkpoint row changed before publication")?,
+                };
+                Ok(DenseChunkRef {
+                    chunk: passage.to_chunk(),
+                    embedding,
+                })
             })
-        }))
     }
 
-    /// Prune deleted/changed inputs only after the current source/privacy
-    /// snapshot was checked. It is safe to retain this work if publication fails.
-    pub fn compact(&self, parents: &[aicx_retrieve::ChunkRef]) -> Result<()> {
-        write_snapshot(
-            &self.path,
-            &self.header,
-            self.checkpoint_rows(parents)?
-                .map(|row| row.map(|(_, value)| value)),
-        )
+    pub(super) fn retire(&mut self, complete: bool) -> Result<()> {
+        let keys = self.passages.iter().map(SemanticPassage::key).collect();
+        self.checkpoint.retire(&keys, complete)
     }
 }
 
-fn write_snapshot(
-    path: &Path,
-    header: &SourceDenseCheckpointHeader,
-    rows: impl IntoIterator<Item = Result<SourceDenseCheckpointRow>>,
-) -> Result<()> {
-    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let result: Result<()> = (|| {
-        let file = fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&tmp)?;
-        let mut writer = BufWriter::with_capacity(128 * 1024, file);
-        serde_json::to_writer(&mut writer, header)?;
-        writer.write_all(b"\n")?;
-        for row in rows {
-            serde_json::to_writer(&mut writer, &row?)?;
-            writer.write_all(b"\n")?;
-        }
-        writer.flush()?;
-        writer.get_ref().sync_all()?;
-        drop(writer);
-        fs::rename(&tmp, path)?;
-        #[cfg(unix)]
-        fs::File::open(path.parent().expect("cache parent"))?.sync_all()?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
+/// Recover retirement interrupted after the durable pointer switch. A no-op
+/// can prove coverage from CURRENT without initializing the embedding model.
+pub(super) fn retire_published_checkpoint(root: &Path, manifest: &Manifest) -> Result<()> {
+    let Some(contract) = &manifest.semantic_input_contract else {
+        return Ok(());
+    };
+    let fingerprint = EmbedderFingerprint {
+        model: manifest.embedder_model.clone(),
+        url_hash: manifest.embedder_url_hash.clone(),
+        dim: manifest.embedder_dim,
+        distance: manifest.embedder_distance.clone(),
+    };
+    let path = source_dense_checkpoint_path(root, contract, &fingerprint);
+    if !Checkpoint::exists(&path) {
+        return Ok(());
     }
-    result
+    let _lock = crate::locks::acquire_exclusive(root.join("semantic-cache.lock"))?;
+    let _publication = crate::locks::acquire_exclusive(crate::locks::lance_lock_path()?)?;
+    let Some(published) = PublishedRows::open(root, &fingerprint, contract)? else {
+        return Ok(());
+    };
+    let pinned_manifest = Manifest::read_from_path(&published._pin.join("manifest.json"))?;
+    if pinned_manifest.generation_id != manifest.generation_id {
+        return Ok(());
+    }
+    let mut keys = HashSet::new();
+    for row in 0..published.dense.count() {
+        if let Some((id, _, hash)) = published.dense.semantic_row_identity(row)? {
+            keys.insert(CheckpointKey::new(&id, hash.to_hex().as_str()));
+        }
+    }
+    Checkpoint::open(path, &cache_header(contract, &fingerprint))?.retire(&keys, false)
 }
 
 /// Partition every admitted byte, on message and whitespace boundaries. Byte
@@ -284,7 +150,11 @@ struct SemanticPassage<'a> {
 }
 
 impl SemanticPassage<'_> {
-    fn into_chunk(self) -> aicx_retrieve::ChunkRef {
+    fn key(&self) -> CheckpointKey {
+        CheckpointKey::new(&self.id, &self.content_hash)
+    }
+
+    fn to_chunk(&self) -> aicx_retrieve::ChunkRef {
         let mut metadata = serde_json::Map::new();
         if let Some(parent) = self.parent.metadata.as_object() {
             for (key, value) in parent {
@@ -312,7 +182,7 @@ impl SemanticPassage<'_> {
         metadata.insert("passage_start_line".into(), self.start_line.into());
         metadata.insert("passage_end_line".into(), self.end_line.into());
         aicx_retrieve::ChunkRef {
-            id: self.id,
+            id: self.id.clone(),
             source_path: self.parent.source_path.clone(),
             text: self.text.to_string(),
             metadata: metadata.into(),
@@ -401,13 +271,17 @@ pub(super) fn input_contract(engine: &crate::embedder::EmbeddingEngine) -> Resul
 }
 
 #[cfg(any(feature = "native-embedder", feature = "cloud-embedder"))]
-pub(super) fn embed_chunks_for_semantic(
-    _aicx_home: &Path,
-    _source_fingerprint: &str,
-    chunks: &[aicx_retrieve::ChunkRef],
+#[allow(clippy::too_many_arguments)]
+pub(super) fn embed_chunks_for_semantic<'a>(
+    root: &Path,
+    parents: &'a [ChunkRef],
+    unpublished: &BTreeSet<String>,
+    lexical_reused: &BTreeSet<String>,
+    source_output: &mut super::SourceOutput<'_>,
+    resume: Option<(&str, &str)>,
     reporter: Arc<dyn Reporter>,
     prepared_engine: Option<crate::embedder::EmbeddingEngine>,
-) -> Result<SemanticPayload> {
+) -> Result<SemanticPayload<'a>> {
     use aicx_progress_contracts::{EventSink, IndexEvent};
     let prepare = Phase::start(reporter.clone(), "index_embed_prepare", None);
     let prepare_hb = Heartbeat::spawn_with_backoff(
@@ -421,7 +295,7 @@ pub(super) fn embed_chunks_for_semantic(
             .context("initialize embedder for aicx index --semantic")?;
         let contract = input_contract(&engine)?;
         let fingerprint = crate::vector_index::hybrid_embedder_fingerprint(engine.info());
-        let chunks = semantic_passages(chunks, engine.input_byte_budget());
+        let chunks = semantic_passages(parents, engine.input_byte_budget());
         anyhow::ensure!(
             !chunks.is_empty(),
             "semantic projection produced no passages"
@@ -470,26 +344,122 @@ pub(super) fn embed_chunks_for_semantic(
         });
     };
     let result: Result<_> = (|| {
-        let root = crate::vector_index::hybrid_root_dir(None)?;
-        let path = source_dense_checkpoint_path(&root, &contract, &fingerprint);
-        fs::create_dir_all(path.parent().expect("cache parent"))?;
         let lock = crate::locks::acquire_exclusive(root.join("semantic-cache.lock"))?;
-        let header = cache_header(&contract, &fingerprint);
-        let mut locations = load_cache(&path, &header)?;
-        if !path.exists() {
-            write_snapshot(&path, &header, [])?;
+        let path = source_dense_checkpoint_path(root, &contract, &fingerprint);
+        let mut checkpoint = Checkpoint::open(path, &cache_header(&contract, &fingerprint))?;
+        if let Some((source_fingerprint, policy)) = resume
+            && let Some(candidate) = crate::vector_index::resume_source_candidate(
+                root,
+                parents,
+                source_fingerprint,
+                Some(policy),
+                Some((&fingerprint, &contract, chunks.len())),
+            )?
+        {
+            source_output.admit(root, 0, 0, 0)?;
+            phase.tick(chunks.len() as u64);
+            return Ok(SemanticPayload {
+                fingerprint,
+                contract,
+                reused: chunks.len(),
+                embedded: 0,
+                generation_bytes: 0,
+                candidate: Some(candidate),
+                checkpoint,
+                published: None,
+                passages: chunks,
+                locations: Vec::new(),
+                _lock: lock,
+            });
+        }
+        let lexical_bytes = lexical_build_bytes(root, parents, Some(lexical_reused))?;
+        // The mmap staging file is renamed into place. It is the only new
+        // copy of the vectors, metadata and its row-reference table.
+        let dense_bytes = chunks.iter().try_fold(
+            aicx_retrieve::MMAP_DENSE_HEADER_LEN as u64,
+            |bytes, passage| -> Result<u64> {
+                Ok(bytes.saturating_add(MmapDenseAdapter::encoded_row_bytes(
+                    &passage.to_chunk(),
+                    fingerprint.dim,
+                )?))
+            },
+        )?;
+        let generation_bytes = dense_bytes.saturating_add(lexical_bytes);
+        let published = match PublishedRows::open(root, &fingerprint, &contract) {
+            Ok(published) => published,
+            Err(error) => {
+                eprintln!("aicx: cannot reuse CURRENT vectors: {error:#}");
+                None
+            }
+        };
+        let needed: HashSet<_> = chunks.iter().map(SemanticPassage::key).collect();
+        let mut reusable = HashMap::new();
+        let mut preserve = Vec::new();
+        if let Some(published) = &published {
+            for row in 0..published.dense.count() {
+                let Some((id, parent, hash)) = published.dense.semantic_row_identity(row)? else {
+                    continue;
+                };
+                let key = CheckpointKey::new(&id, hash.to_hex().as_str());
+                if needed.contains(&key) {
+                    reusable.insert(key, row);
+                } else if unpublished.contains(&parent)
+                    && !checkpoint.has_legacy(key)?
+                    && !checkpoint.has_binary(key)?
+                {
+                    preserve.push((key, row));
+                }
+            }
         }
         let mut reused = 0;
         let mut missing = Vec::new();
+        let mut locations = Vec::with_capacity(chunks.len());
         for (index, chunk) in chunks.iter().enumerate() {
-            if locations
-                .get(&chunk.id)
-                .is_some_and(|row| row.content_hash == chunk.content_hash)
-            {
+            let key = chunk.key();
+            let location = if let Some(&row) = reusable.get(&key) {
+                Some(VectorLocation::Published(row))
+            } else if checkpoint.has_binary(key)? {
+                Some(VectorLocation::Binary)
+            } else if checkpoint.has_legacy(key)? {
+                Some(VectorLocation::Legacy)
+            } else {
+                None
+            };
+            if let Some(location) = location {
+                locations.push(location);
                 reused += 1;
                 indexed(index, chunk, 0);
             } else {
+                locations.push(VectorLocation::Binary);
                 missing.push((index, chunk));
+            }
+        }
+        drop(reusable);
+        drop(needed);
+        // Existing files already reduce available space. Count only the new
+        // checkpoint rows, and give the whole plan before asking for vectors.
+        let mut remaining = missing.len() + preserve.len();
+        source_output.admit(
+            root,
+            generation_bytes,
+            checkpoint.planned_append_bytes(remaining)?,
+            remaining,
+        )?;
+        let generation_bytes = generation_bytes.saturating_add(source_output.metadata_bytes());
+        if let Some(published) = &published {
+            // Deferred or unreadable inputs can disappear from CURRENT. Preserve
+            // those newly unpublished vectors before the old CURRENT can retire.
+            for batch in preserve.chunks(64) {
+                require_space(
+                    root,
+                    generation_bytes.saturating_add(checkpoint.planned_append_bytes(remaining)?),
+                )?;
+                let rows = batch
+                    .iter()
+                    .map(|&(key, row)| Ok((key, published.dense.read_embedding(row)?)))
+                    .collect::<Result<Vec<_>>>()?;
+                checkpoint.append_batch(rows)?;
+                remaining -= batch.len();
             }
         }
         if reused > 0 {
@@ -497,34 +467,31 @@ pub(super) fn embed_chunks_for_semantic(
         }
         let mut embedded = 0;
         let embedding_start = Instant::now();
-        for batch in missing.chunks(engine.embed_batch_size()) {
+        for batch in missing.chunks(engine.embed_batch_size().min(CHECKPOINT_BATCH_ROWS)) {
+            require_space(
+                root,
+                generation_bytes.saturating_add(checkpoint.planned_append_bytes(remaining)?),
+            )?;
             let at = Instant::now();
             let texts: Vec<_> = batch.iter().map(|(_, c)| c.text).collect();
-            let vectors = engine.embed_batch(&texts)?;
+            let vectors = engine.embed_batch_for_index(&texts)?;
             anyhow::ensure!(
                 vectors.len() == batch.len(),
                 "embedder returned the wrong number of vectors"
             );
-            let rows: Vec<_> = batch
-                .iter()
-                .zip(vectors)
-                .map(|((_, c), v)| SourceDenseCheckpointRow::new(c, v))
-                .collect();
-            // fsync before progress claims the batch can be resumed.
-            let offsets = append_rows(&path, &rows)?;
+            // Available space can change while the provider computes the batch.
+            require_write_space(root, checkpoint.planned_append_bytes(batch.len())?)?;
+            checkpoint.append_batch(
+                batch
+                    .iter()
+                    .zip(vectors)
+                    .map(|((_, passage), vector)| (passage.key(), vector)),
+            )?;
             for (index, chunk) in batch {
                 indexed(*index, chunk, at.elapsed().as_millis() as u64);
             }
-            for (row, offset) in rows.into_iter().zip(offsets) {
-                locations.insert(
-                    row.chunk_id,
-                    CheckpointLocation {
-                        offset,
-                        content_hash: row.content_hash_blake3,
-                    },
-                );
-                embedded += 1;
-            }
+            remaining -= batch.len();
+            embedded += batch.len();
             phase.tick((reused + embedded) as u64);
             let rate = embedded as f64 / embedding_start.elapsed().as_secs_f64();
             let eta = chunks.len().saturating_sub(reused + embedded) as f64 / rate;
@@ -539,10 +506,12 @@ pub(super) fn embed_chunks_for_semantic(
             contract,
             reused,
             embedded,
-            path,
-            header,
+            generation_bytes,
+            candidate: None,
+            checkpoint,
+            published,
+            passages: chunks,
             locations,
-            input_byte_budget: engine.input_byte_budget(),
             _lock: lock,
         })
     })();
@@ -579,12 +548,15 @@ pub(super) fn embed_chunks_for_semantic(
 }
 
 #[cfg(not(any(feature = "native-embedder", feature = "cloud-embedder")))]
-pub(super) fn embed_chunks_for_semantic(
-    _home: &Path,
-    _source: &str,
-    _chunks: &[aicx_retrieve::ChunkRef],
+pub(super) fn embed_chunks_for_semantic<'a>(
+    _root: &Path,
+    _parents: &'a [ChunkRef],
+    _unpublished: &BTreeSet<String>,
+    _lexical_reused: &BTreeSet<String>,
+    _source_output: &mut super::SourceOutput<'_>,
+    _resume: Option<(&str, &str)>,
     _reporter: Arc<dyn Reporter>,
-) -> Result<SemanticPayload> {
+) -> Result<SemanticPayload<'a>> {
     anyhow::bail!("aicx index --semantic requires cloud-embedder and/or native-embedder features")
 }
 
@@ -608,7 +580,7 @@ mod tests {
             passages.iter().map(|c| c.text).collect::<String>(),
             parent.text
         );
-        for passage in passages.into_iter().map(SemanticPassage::into_chunk) {
+        for passage in passages.iter().map(SemanticPassage::to_chunk) {
             let preview = passage.metadata["preview_lines"].as_array().unwrap();
             assert!(preview.len() <= 6);
             assert!(

@@ -149,10 +149,30 @@ fn heartbeat_stop_joins_thread_without_panic() {
 fn heartbeat_with_known_total_repeats_real_completed_count() {
     let reporter = Arc::new(TestReporter::default());
     let phase = Phase::start(reporter.clone(), "index_embed", Some(2));
-    let hb = Heartbeat::spawn(phase.clone(), Duration::from_millis(250));
-    std::thread::sleep(Duration::from_millis(620));
+    // Wait for the ticks themselves: a busy machine can delay any of them.
+    let wait_for_ticks = |value: u64, count: usize| {
+        let event = format!("tick:index_embed:{value}");
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while reporter
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| **e == event)
+            .count()
+            < count
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no {count} ticks of {value} within a minute"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let hb = Heartbeat::spawn(phase.clone(), Duration::from_millis(50));
+    wait_for_ticks(0, 2);
     phase.tick(1);
-    std::thread::sleep(Duration::from_millis(350));
+    wait_for_ticks(1, 2);
     phase.tick(2);
     hb.stop();
     phase.finish_ok("done");
@@ -188,8 +208,22 @@ fn heartbeat_with_known_total_repeats_real_completed_count() {
 fn heartbeat_without_total_keeps_incrementing_liveness_counter() {
     let reporter = Arc::new(TestReporter::default());
     let phase = Phase::start(reporter.clone(), "index_embed_prepare", None);
-    let hb = Heartbeat::spawn(phase.clone(), Duration::from_millis(250));
-    std::thread::sleep(Duration::from_millis(620));
+    let hb = Heartbeat::spawn(phase.clone(), Duration::from_millis(50));
+    // Wait for the tick itself: a busy machine can delay it.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !reporter
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|e| e == "tick:index_embed_prepare:2")
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no second tick within a minute"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
     hb.stop();
     phase.finish_ok("done");
 

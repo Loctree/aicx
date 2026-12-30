@@ -336,6 +336,12 @@ pub trait LocalEmbeddingProvider: Send {
 
     fn embed_batch(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>>;
 
+    /// Index builders can wait for an unavailable remote embedder. Local
+    /// providers do not have a transport to retry.
+    fn embed_batch_for_index(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        self.embed_batch(texts)
+    }
+
     fn embed(&mut self, text: &str) -> Result<Vec<f32>> {
         self.embed_batch(&[text.to_string()])?
             .into_iter()
@@ -501,8 +507,25 @@ impl EmbeddingEngine {
     }
 
     pub fn embed_batch<T: AsRef<str>>(&mut self, texts: &[T]) -> Result<Vec<Vec<f32>>> {
+        self.embed_batch_checked(texts, false)
+    }
+
+    /// Embed the current index batch, waiting for transient cloud outages.
+    pub fn embed_batch_for_index<T: AsRef<str>>(&mut self, texts: &[T]) -> Result<Vec<Vec<f32>>> {
+        self.embed_batch_checked(texts, true)
+    }
+
+    fn embed_batch_checked<T: AsRef<str>>(
+        &mut self,
+        texts: &[T],
+        for_index: bool,
+    ) -> Result<Vec<Vec<f32>>> {
         let owned: Vec<String> = texts.iter().map(|text| text.as_ref().to_string()).collect();
-        let vectors = self.inner.embed_batch(&owned)?;
+        let vectors = if for_index {
+            self.inner.embed_batch_for_index(&owned)?
+        } else {
+            self.inner.embed_batch(&owned)?
+        };
         validate_embedding_batch(&vectors, owned.len(), self.dimension())?;
         Ok(vectors)
     }

@@ -134,6 +134,7 @@ impl Drop for Embedder {
 
 #[test]
 fn semantic_progress_model_drift_and_failed_rebuild_preserve_current() {
+    test_home::isolated_home!();
     let root = std::env::temp_dir().join(format!(
         "aicx-semantic-progress-{}-{}",
         std::process::id(),
@@ -231,9 +232,7 @@ fn semantic_progress_model_drift_and_failed_rebuild_preserve_current() {
     let status = aicx::api::index_status_at(&root, None).unwrap();
     assert_eq!(status.dense_status, "invalid");
     let pointer = std::fs::read(hybrid.join("CURRENT")).unwrap();
-    // The retained cache can repair a damaged payload without calling the
-    // provider. Select a new model to actually exercise invalid provider output.
-    write_config("fixture-v3");
+    // A published vector with a damaged payload must be requested again.
     embedder.bad.store(true, Ordering::SeqCst);
     assert!(
         build().is_err(),
@@ -251,3 +250,6 @@ fn semantic_progress_model_drift_and_failed_rebuild_preserve_current() {
     drop(embedder);
     drop(fixture);
 }
+
+#[path = "../src/test_home.rs"]
+mod test_home;

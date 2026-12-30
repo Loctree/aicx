@@ -198,6 +198,16 @@ impl HybridIndex {
     }
 
     pub fn commit(&mut self) -> Result<&Manifest> {
+        self.seal()?;
+        std::fs::create_dir_all(&self.manifest_dir)?;
+        let manifest = self.manifest.as_ref().expect("sealed manifest");
+        manifest.write_to_path(&self.manifest_path())?;
+        Ok(manifest)
+    }
+
+    /// Finalize artifact bindings for a caller that supplies the manifest
+    /// contract and writes the manifest itself.
+    pub fn seal(&mut self) -> Result<&Manifest> {
         let prior = self
             .manifest
             .as_ref()
@@ -243,8 +253,6 @@ impl HybridIndex {
             .manifest
             .as_ref()
             .ok_or_else(|| anyhow!("cannot commit hybrid index before build_hybrid"))?;
-        std::fs::create_dir_all(&self.manifest_dir)?;
-        manifest.write_to_path(&self.manifest_path())?;
         Ok(manifest)
     }
 

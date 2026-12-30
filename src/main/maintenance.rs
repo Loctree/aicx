@@ -96,6 +96,9 @@ fn maintain(scheduled: bool, json: bool) -> Result<()> {
         Err(error) => return Err(error),
     };
 
+    if scheduled {
+        aicx::source_index::check_index_disk_reserve(&aicx_home)?;
+    }
     let user_home = aicx::source_path::discovery_home().context("No source home")?;
     let cutoff_ns = super::lookback_cutoff(super::INDEX_CENSUS_HOURS)
         .timestamp_nanos_opt()

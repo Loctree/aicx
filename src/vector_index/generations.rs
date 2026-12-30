@@ -52,13 +52,16 @@ pub(crate) fn pin(dir: &Path) -> Result<File> {
     Ok(file)
 }
 
-pub(super) struct Candidate {
+const STAGING_MARKER: &str = ".aicx-candidate";
+
+pub(crate) struct Candidate {
     dir: PathBuf,
     lease: Option<File>,
+    remove_on_drop: bool,
 }
 
 impl Candidate {
-    pub(super) fn create(dir: &Path) -> Result<Self> {
+    pub(super) fn create(dir: &Path, projection: &str) -> Result<Self> {
         check_path(dir)?;
         let parent = dir.parent().context("missing generations directory")?;
         check_path(parent)?;
@@ -69,19 +72,141 @@ impl Candidate {
             let path = crate::sanitize::validate_write_path(&dir.join(".lease"))?;
             crate::legacy_archive::atomic_write::atomic_write_private(&path, b"")?;
         }
-        Ok(Self {
+        let candidate = Self {
             dir: dir.into(),
             lease: Some(pin(dir)?),
-        })
+            remove_on_drop: true,
+        };
+        let marker = crate::sanitize::validate_write_path(&dir.join(STAGING_MARKER))?;
+        crate::legacy_archive::atomic_write::atomic_write_private(&marker, projection.as_bytes())?;
+        Ok(candidate)
     }
+}
+
+impl std::ops::Deref for Candidate {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.dir
+    }
+}
+
+pub(super) fn projection_digest(chunks: &[aicx_retrieve::ChunkRef]) -> Result<String> {
+    let mut hash = blake3::Hasher::new();
+    serde_json::to_writer(&mut hash, chunks)?;
+    Ok(hash.finalize().to_hex().to_string())
+}
+
+pub(super) fn mark_published(dir: &Path) -> Result<()> {
+    check_path(dir)?;
+    let marker = dir.join(STAGING_MARKER);
+    match marker.symlink_metadata() {
+        Ok(meta) if meta.is_file() => {
+            fs::remove_file(marker)?;
+            #[cfg(unix)]
+            crate::sanitize::open_file_validated(dir)?.sync_all()?;
+        }
+        Ok(_) => anyhow::bail!("invalid generation staging marker"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+
+fn is_staging(dir: &Path) -> bool {
+    dir.join(STAGING_MARKER)
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.is_file())
+}
+
+pub(crate) fn has_staged_generations(root: &Path) -> bool {
+    let dir = root.join(HYBRID_GENERATIONS_DIR_NAME);
+    !dir.is_symlink()
+        && fs::read_dir(dir).is_ok_and(|mut entries| {
+            entries.any(|entry| {
+                entry.is_ok_and(|entry| {
+                    entry.file_type().is_ok_and(|ty| ty.is_dir()) && is_staging(&entry.path())
+                })
+            })
+        })
+}
+
+/// Scan only writer-owned staging directories. A former CURRENT loses its
+/// staging marker before it can become eligible for removal here.
+pub(super) fn resume_candidate(
+    root: &Path,
+    projection: Option<&str>,
+    matches: impl Fn(&aicx_retrieve::Manifest) -> bool,
+) -> Result<Option<(Candidate, aicx_retrieve::Manifest)>> {
+    let parent = root.join(HYBRID_GENERATIONS_DIR_NAME);
+    check_path(&parent)?;
+    if !parent.try_exists()? {
+        return Ok(None);
+    }
+    let current = super::current_target(root)?;
+    let mut recovered = None;
+    for entry in fs::read_dir(&parent)? {
+        let entry = entry?;
+        let dir = entry.path();
+        if current.as_ref() == Some(&dir)
+            || !entry.file_type()?.is_dir()
+            || !entry.file_name().to_str().is_some_and(generated)
+            || !is_staging(&dir)
+        {
+            continue;
+        }
+        let lock = lock_file(&dir)?;
+        if lock.try_lock().is_err() {
+            continue;
+        }
+        // The publication lock excludes other recovery attempts; Tantivy
+        // needs a shared generation lease while verifying the artifacts.
+        drop(lock);
+        let manifest = projection
+            .filter(|_| recovered.is_none())
+            .filter(|expected| {
+                let marker = dir.join(STAGING_MARKER);
+                fs::symlink_metadata(&marker).is_ok_and(|meta| meta.len() == 64)
+                    && crate::sanitize::read_to_string_validated(&marker)
+                        .is_ok_and(|value| &value == expected)
+            })
+            .and_then(|_| {
+                let manifest =
+                    aicx_retrieve::Manifest::read_from_path(&dir.join("manifest.json")).ok()?;
+                if !matches(&manifest) {
+                    return None;
+                }
+                inspect(&dir, false).ok()?;
+                usable_generation(&dir).ok()
+            });
+        if let Some(manifest) = manifest {
+            recovered = Some((
+                Candidate {
+                    lease: Some(pin(&dir)?),
+                    // A verified candidate can be retried if publication refuses it.
+                    remove_on_drop: false,
+                    dir,
+                },
+                manifest,
+            ));
+        } else if let Err(error) = remove(root, &dir, false) {
+            if error.is::<UnrecognizedGenerationEntry>() {
+                eprintln!("aicx: abandoned generation kept {}: {error}", dir.display());
+            } else {
+                return Err(error);
+            }
+        }
+    }
+    Ok(recovered)
 }
 
 impl Drop for Candidate {
     fn drop(&mut self) {
         self.lease.take();
         // A pointer rename may succeed even if the following directory sync failed.
-        if let Some(root) = self.dir.parent().and_then(Path::parent)
-            && let Err(error) = remove(root, &self.dir)
+        if self.remove_on_drop
+            && let Some(root) = self.dir.parent().and_then(Path::parent)
+            && let Err(error) = remove(root, &self.dir, true)
         {
             eprintln!("aicx: generation kept {}: {error:#}", self.dir.display());
         }
@@ -106,7 +231,11 @@ fn atomic_temporary(name: &str) -> bool {
     };
     if !matches!(
         target,
-        "..lease" | ".manifest.json" | ".source-coverage.v1.json" | ".dense.exact_mmap_v1.bin"
+        "..lease"
+            | "..aicx-candidate"
+            | ".manifest.json"
+            | ".source-coverage.v1.json"
+            | ".dense.exact_mmap_v1.bin"
     ) {
         return false;
     }
@@ -118,6 +247,17 @@ fn atomic_temporary(name: &str) -> bool {
     }) && fields.next().is_none()
 }
 
+#[derive(Debug)]
+struct UnrecognizedGenerationEntry(String);
+
+impl std::fmt::Display for UnrecognizedGenerationEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "unrecognized generation entry {}", self.0)
+    }
+}
+
+impl std::error::Error for UnrecognizedGenerationEntry {}
+
 fn inspect(dir: &Path, lexical: bool) -> Result<u64> {
     let mut bytes = 0u64;
     for entry in fs::read_dir(dir)? {
@@ -126,10 +266,16 @@ fn inspect(dir: &Path, lexical: bool) -> Result<u64> {
         let name = entry
             .file_name()
             .into_string()
-            .map_err(|_| anyhow::anyhow!("unknown filename"))?;
+            .map_err(|name| UnrecognizedGenerationEntry(format!("{name:?}")))?;
+        if kind.is_file() && (name == ".DS_Store" || name.starts_with("._")) {
+            continue;
+        }
         if !lexical
             && kind.is_dir()
-            && matches!(name.as_str(), "tantivy_lex" | "tantivy_lex.building")
+            && matches!(
+                name.as_str(),
+                "tantivy_lex" | "tantivy_lex.building" | "tantivy_lex.old"
+            )
         {
             bytes = bytes.saturating_add(inspect(&entry.path(), true)?);
             continue;
@@ -157,20 +303,20 @@ fn inspect(dir: &Path, lexical: bool) -> Result<u64> {
                     | "source-coverage.v1.json"
                     | "source-coverage.v1.md.tmp"
                     | ".lease"
+                    | STAGING_MARKER
                     | aicx_retrieve::MMAP_DENSE_PAYLOAD_FILE_NAME
             ) || name.strip_suffix(".tmp") == Some(aicx_retrieve::MMAP_DENSE_PAYLOAD_FILE_NAME)
                 || atomic_temporary(&name)
         };
-        ensure!(
-            kind.is_file() && (known || name == ".DS_Store"),
-            "unrecognized generation entry {name}"
-        );
+        if !kind.is_file() || !known {
+            return Err(UnrecognizedGenerationEntry(name.escape_debug().to_string()).into());
+        }
         bytes = bytes.saturating_add(entry.metadata()?.len());
     }
     Ok(bytes)
 }
 
-fn remove(root: &Path, dir: &Path) -> Result<u64> {
+fn remove(root: &Path, dir: &Path, own_candidate: bool) -> Result<u64> {
     check_path(dir)?;
     ensure!(
         dir.parent() == Some(root.join(HYBRID_GENERATIONS_DIR_NAME).as_path())
@@ -182,6 +328,19 @@ fn remove(root: &Path, dir: &Path) -> Result<u64> {
     );
     let pointer = root.join("CURRENT");
     let current = || -> Result<bool> {
+        if own_candidate {
+            // A failed writer owns this directory. A missing or unreadable
+            // target elsewhere must not strand the failed staging files.
+            return match pointer.symlink_metadata() {
+                Ok(metadata) if metadata.is_file() && metadata.len() <= 129 => {
+                    let name = crate::sanitize::read_to_string_validated(&pointer)?;
+                    Ok(dir.file_name().and_then(|n| n.to_str()) == Some(name.trim()))
+                }
+                Ok(_) => Ok(false),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(error) => Err(error.into()),
+            };
+        }
         ensure!(!pointer.is_symlink(), "unsafe CURRENT");
         if !pointer.try_exists()? {
             return Ok(false);
@@ -313,12 +472,20 @@ pub(crate) fn prune(root: &Path) -> Result<CleanupReport> {
         return Ok(CleanupReport::default());
     }
     let current = super::pin_current(root)?;
+    if &*current != root {
+        mark_published(&current)?;
+    }
     let mut entries = Vec::new();
     for entry in fs::read_dir(&dirs)? {
         match entry {
+            Ok(entry) if entry.file_name().to_string_lossy().starts_with('.') => {}
             Ok(entry) if entry.path() != *current => {
                 if entry.file_name().to_str().is_some_and(generated) {
-                    entries.push(entry.path());
+                    // The source writer will resume or reclaim staging after
+                    // it identifies the desired source and embedder contract.
+                    if !is_staging(&entry.path()) {
+                        entries.push(entry.path());
+                    }
                 } else {
                     eprintln!(
                         "aicx: unrecognized generation kept {}",
@@ -426,7 +593,7 @@ pub(crate) fn prune(root: &Path) -> Result<CleanupReport> {
             eprintln!("aicx: keeping recovery generation {}", dir.display());
             continue;
         }
-        match remove(root, &dir) {
+        match remove(root, &dir, false) {
             Ok(bytes) => freed = freed.saturating_add(bytes),
             Err(error) => eprintln!("aicx: generation kept {}: {error:#}", dir.display()),
         }
@@ -447,44 +614,159 @@ pub(crate) fn report_cleanup(result: Result<CleanupReport>) -> CleanupReport {
     })
 }
 
-// 40,000 synthetic Codex sessions: 16,120,717 lexical generation bytes
-// from 129,388,890 source bytes (12.46%). This is a planning estimate,
-// not a bound on compression or the cost of a new embedding model.
-const SOURCE_RATIO_DENOMINATOR: u64 = 8;
+/// Keep headroom for filesystem metadata, delayed allocation, and other writers.
+const INDEX_RESERVE: u64 = 1024 * 1024 * 1024;
+const WRITE_HEADROOM: u64 = 2 * 1024 * 1024;
 
-fn estimate_space(root: &Path, source_bytes: u64, growth: u64) -> Result<(u64, u64)> {
-    let current = super::pin_current(root)?;
-    let expected = if &*current != root {
-        inspect(&current, false)?.saturating_add(growth / SOURCE_RATIO_DENOMINATOR)
-    } else {
-        source_bytes / SOURCE_RATIO_DENOMINATOR
-    };
-    let volume = root
-        .ancestors()
-        .find(|p| p.is_dir())
-        .context("cannot locate index volume")?;
-    let available = fs4::available_space(volume)?;
-    Ok((expected, available))
+pub(crate) fn disk_stats(path: &Path) -> std::io::Result<(PathBuf, fs4::FsStats)> {
+    let mut volume = None;
+    for ancestor in path.ancestors() {
+        match fs::metadata(ancestor) {
+            Ok(metadata) if metadata.is_dir() => {
+                volume = Some(ancestor);
+                break;
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(std::io::Error::other(format!(
+                    "cannot locate index volume for {}: {error}",
+                    path.display()
+                )));
+            }
+        }
+    }
+    let volume = volume.ok_or_else(|| {
+        std::io::Error::other(format!("cannot locate index volume for {}", path.display()))
+    })?;
+    let stats = fs4::statvfs(volume).map_err(|error| {
+        std::io::Error::other(format!(
+            "cannot measure available disk space on the volume containing {}: {error}",
+            volume.display()
+        ))
+    })?;
+    Ok((volume.to_path_buf(), stats))
 }
 
-pub(crate) fn check_space(root: &Path, source_bytes: u64, growth: u64) -> Result<()> {
-    let (expected, available) = match estimate_space(root, source_bytes, growth) {
-        Ok(values) => values,
-        Err(error) => {
-            eprintln!("aicx: index size estimate unavailable: {error:#}");
-            return Ok(());
-        }
-    };
-    // Give uncertain projections a factor of two before refusing.
-    if available < expected {
-        eprintln!(
-            "aicx: low space, estimated {expected} bytes (source growth ratio 1/8), available {available}"
-        );
+/// Keep an exceptionally large new or grown source from triggering a
+/// runaway read. Ordinary runs use the projected output to plan writes.
+pub(crate) fn require_source_capacity(path: &Path, source_growth: u64) -> std::io::Result<()> {
+    if source_growth == 0 {
+        return Ok(());
     }
-    ensure!(
-        available > 0 && available >= expected / 2,
-        "insufficient disk space for index: estimated {expected} bytes, available {available} bytes on {}",
-        root.display()
-    );
+    let (volume, stats) = disk_stats(path)?;
+    if source_growth > stats.total_space() {
+        return Err(std::io::Error::other(format!(
+            "insufficient disk space to start reading sources: one source grew by {source_growth} bytes, above the {}-byte capacity of the volume containing {}. The build needs at least the {INDEX_RESERVE}-byte reserve plus space for extracts, the generation and any new checkpoints. Check the source size before retrying.",
+            stats.total_space(),
+            volume.display()
+        )));
+    }
     Ok(())
+}
+
+pub(crate) fn require_space(path: &Path, growth: u64) -> std::io::Result<()> {
+    require_space_with_plan(path, growth, None)
+}
+
+/// Leave room for filesystem allocation beyond the immediate write and
+/// for bounded buffered writes already in flight if available space drops.
+pub(crate) fn require_write_space(path: &Path, growth: u64) -> std::io::Result<()> {
+    require_space(path, growth.saturating_add(WRITE_HEADROOM))
+}
+
+pub(crate) fn require_index_plan(
+    path: &Path,
+    generation: u64,
+    checkpoint: u64,
+    rows: usize,
+    source_output: u64,
+) -> std::io::Result<()> {
+    // A resumed candidate has no segment writes left, but its final
+    // receipt and pointer writes still need room above the reserve.
+    let write_headroom = WRITE_HEADROOM.saturating_sub(generation);
+    require_space_with_plan(
+        path,
+        generation
+            .saturating_add(checkpoint)
+            .saturating_add(source_output)
+            .saturating_add(write_headroom),
+        Some(&format!(
+            "generation {generation} bytes, checkpoint {checkpoint} bytes for {rows} missing or retained vectors, extracts and source metadata {source_output} bytes, extra write headroom {write_headroom} bytes, "
+        )),
+    )
+}
+
+fn require_space_with_plan(path: &Path, growth: u64, plan: Option<&str>) -> std::io::Result<()> {
+    let (volume, stats) = disk_stats(path)?;
+    let available = stats.available_space();
+    let needed = growth.saturating_add(INDEX_RESERVE);
+    if available < needed {
+        let detail = plan.unwrap_or_default();
+        let shortfall = needed - available;
+        return Err(std::io::Error::other(format!(
+            "insufficient disk space for index: need {needed} bytes ({detail}{INDEX_RESERVE}-byte reserve), available {available} bytes on the volume containing {}; free at least {shortfall} bytes and retry",
+            volume.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Keep the reserve available before scheduled catalog writes. The growth
+/// of the refreshed catalog and index cannot be known at this point.
+pub(crate) fn require_scheduled_reserve(root: &Path) -> std::io::Result<()> {
+    let (volume, stats) = disk_stats(root)?;
+    let available = stats.available_space();
+    if available < INDEX_RESERVE {
+        let shortfall = INDEX_RESERVE - available;
+        return Err(std::io::Error::other(format!(
+            "insufficient disk space for scheduled maintenance: need {INDEX_RESERVE} bytes for the reserve alone plus space for any new catalog, extracts, generation and checkpoint files, available {available} bytes on the volume containing {}; free at least {shortfall} bytes before maintenance can calculate the full plan",
+            volume.display()
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn lexical_build_bytes(
+    root: &Path,
+    chunks: &[aicx_retrieve::ChunkRef],
+    reused: Option<&std::collections::BTreeSet<String>>,
+) -> Result<u64> {
+    use aicx_retrieve::{TANTIVY_INDEX_DIR, TantivyAdapter};
+
+    let baseline = reused
+        .filter(|ids| !ids.is_empty())
+        .and_then(|_| super::pin_current(root).ok())
+        .and_then(|current| {
+            let dir = current.join(TANTIVY_INDEX_DIR);
+            check_path(&dir).ok()?;
+            inspect(&dir, true).ok()?;
+            let (_, stats) = disk_stats(&dir).ok()?;
+            let block = stats.allocation_granularity().max(1);
+            let mut bytes = 0u64;
+            for entry in fs::read_dir(dir).ok()? {
+                let metadata = entry.ok()?.metadata().ok()?;
+                let rounded = metadata.len().div_ceil(block).saturating_mul(block);
+                #[cfg(unix)]
+                let rounded = {
+                    use std::os::unix::fs::MetadataExt;
+                    rounded.max(metadata.blocks().saturating_mul(512))
+                };
+                bytes = bytes.saturating_add(rounded.saturating_add(block));
+            }
+            Some(bytes)
+        });
+    let new =
+        TantivyAdapter::estimate_new_text(chunks.iter().filter(|chunk| {
+            baseline.is_none() || !reused.is_some_and(|ids| ids.contains(&chunk.id))
+        }))?;
+    // CURRENT prices unchanged documents at their committed size. While
+    // rebuilding, unmerged segments can repeat dictionaries and store blocks
+    // that CURRENT already compacted. Budget one committed-size copy for the
+    // merge output and two for the unmerged segments and their temporary files.
+    // Fresh documents already include the analyzer fields and novel terms.
+    Ok((4 * 1024 * 1024u64)
+        .saturating_add(baseline.unwrap_or(0).saturating_mul(3))
+        .saturating_add(new)
+        .saturating_add(new / 4))
 }
