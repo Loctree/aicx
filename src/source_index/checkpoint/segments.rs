@@ -10,7 +10,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 
-use super::{CheckpointKey, is_hex, open_if_present, remove_empty_dir, sync_dir, valid_vector};
+use super::{
+    CheckpointKey, SourceDenseCheckpointHeader, is_hex, open_if_present, remove_empty_dir,
+    sync_dir, valid_vector,
+};
 use crate::vector_index::generations::{disk_stats, require_write_space};
 
 const HASH_BYTES: usize = 32;
@@ -37,7 +40,7 @@ pub(super) struct Segments {
 }
 
 impl Segments {
-    pub(super) fn open(dir: PathBuf, dimension: usize) -> Result<Self> {
+    pub(super) fn open(dir: PathBuf, dimension: usize, cleanup: bool) -> Result<Self> {
         let row_bytes = dimension
             .checked_mul(size_of::<f32>())
             .and_then(|bytes| bytes.checked_add(2 * HASH_BYTES))
@@ -78,7 +81,7 @@ impl Segments {
                         entry.path().display()
                     );
                     numbers.push(number);
-                } else if compaction_temporary(name) && entry.file_type()?.is_file() {
+                } else if cleanup && compaction_temporary(name) && entry.file_type()?.is_file() {
                     // A crash before a compaction rename leaves its original
                     // segment intact. Reclaim only this writer's temp files.
                     fs::remove_file(entry.path())?;
@@ -244,6 +247,7 @@ impl Segments {
     pub(super) fn append(
         &mut self,
         rows: impl IntoIterator<Item = (CheckpointKey, Vec<f32>)>,
+        header: &SourceDenseCheckpointHeader,
     ) -> Result<()> {
         let mut rows = rows.into_iter().peekable();
         let mut body = Vec::new();
@@ -287,6 +291,14 @@ impl Segments {
             self.check_directory()?;
             if !self.dir.try_exists()? {
                 fs::create_dir_all(crate::sanitize::validate_write_path(&self.dir)?)?;
+            }
+            let identity = self.dir.join("identity.json");
+            if open_if_present(&identity)?.is_none() {
+                let identity = crate::sanitize::validate_write_path(&identity)?;
+                crate::legacy_archive::atomic_write::atomic_write_private(
+                    &identity,
+                    &serde_json::to_vec(header)?,
+                )?;
             }
             let path = self.path(segment);
             ensure!(!path.is_symlink(), "invalid checkpoint segment path");
@@ -401,6 +413,9 @@ impl Segments {
         if self.dir.is_dir() {
             sync_dir(&self.dir)?;
             if self.lengths.is_empty() {
+                if open_if_present(&self.dir.join("identity.json"))?.is_some() {
+                    fs::remove_file(self.dir.join("identity.json"))?;
+                }
                 remove_empty_dir(&self.dir)?;
                 sync_dir(self.dir.parent().context("missing checkpoint parent")?)?;
             }

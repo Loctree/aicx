@@ -147,6 +147,9 @@ fn refresh_catalog_and_index(hours: u64) -> anyhow::Result<()> {
         unchanged = report.unchanged,
         wall_ms = report.wall_ms,
         dense_docs = report.dense_docs,
+        dense_missing = report.dense_missing,
+        dense_missing_sessions = ?report.dense_missing_sessions,
+        embedding_paused = report.embedding_paused,
         "MCP auto-refresh completed"
     );
     Ok(())

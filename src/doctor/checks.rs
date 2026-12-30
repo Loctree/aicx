@@ -1800,6 +1800,12 @@ fn semantic_health_with(
                     ),
                 };
             };
+            #[cfg(feature = "cloud-embedder")]
+            let destination = cloud
+                .destination()
+                .unwrap_or_else(|_| "<invalid endpoint>".to_owned());
+            #[cfg(not(feature = "cloud-embedder"))]
+            let destination = "<configured endpoint>";
             let key = cloud_key_report(home, cloud.api_key_env.as_deref());
             if key.blocks {
                 return CheckResult {
@@ -1807,7 +1813,7 @@ fn semantic_health_with(
                     severity: Severity::Warning,
                     detail: format!(
                         "cloud backend configured for {}, but{}{inventory}",
-                        cloud.url, key.note
+                        destination, key.note
                     ),
                     recommendation: key.recommendation,
                 };
@@ -1818,7 +1824,7 @@ fn semantic_health_with(
                     severity: Severity::Green,
                     detail: format!(
                         "cloud backend configured for {} (pass --smoke for real HTTP probe){}{inventory}",
-                        cloud.url, key.note
+                        destination, key.note
                     ),
                     recommendation: None,
                 };
@@ -1829,7 +1835,7 @@ fn semantic_health_with(
                     severity: Severity::Green,
                     detail: format!(
                         "cloud backend reachable: {} ({}) - {detail}{}{inventory}",
-                        cloud.url, cloud.model, key.note
+                        destination, cloud.model, key.note
                     ),
                     recommendation: None,
                 },
@@ -1838,7 +1844,7 @@ fn semantic_health_with(
                     severity: Severity::Critical,
                     detail: format!(
                         "cloud backend URL probe failed for {}: {}{}{inventory}",
-                        cloud.url, failure, key.note
+                        destination, failure, key.note
                     ),
                     recommendation: Some(
                         "Start the embedder service or correct [embedder.cloud].url".to_string(),
@@ -2048,6 +2054,24 @@ fn unix_ns_at_or_after(mtime_ns: u64, cutoff: SystemTime) -> bool {
 }
 
 pub(crate) fn check_index_freshness(base: &Path) -> CheckResult {
+    let mut result = check_index_freshness_inner(base);
+    if let Ok(Some(pause)) = crate::source_index::current_embedding_pause(base) {
+        let missing: usize = pause
+            .missing_sessions
+            .iter()
+            .map(|session| session.passages)
+            .sum();
+        result.detail.push_str(&format!(
+            ". Embedding is paused ({missing} missing passages). Run `aicx index --semantic` to resume embedding"
+        ));
+        if result.severity == Severity::Green {
+            result.severity = Severity::Warning;
+        }
+    }
+    result
+}
+
+fn check_index_freshness_inner(base: &Path) -> CheckResult {
     let indexed_root = base.join("indexed");
     let newest_chunk = newest_mtime(&base.join("store"))
         .into_iter()

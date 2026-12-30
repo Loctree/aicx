@@ -31,6 +31,7 @@ pub use cloud::{
 /// enough for any sane prefix slice yet small enough to keep cloud POSTs
 /// snappy and prevent runaway local tokenization.
 pub const MAX_EMBED_INPUT_BYTES: usize = 32 * 1024;
+const MAX_INDEX_PASSAGE_BYTES: usize = 4_096;
 
 /// Caller input rejected before backend execution; this is not a backend outage.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -411,7 +412,40 @@ impl EmbeddingEngine {
     /// providers reserve room for special tokens; no backend may silently
     /// discard the end of a passage supplied by the indexer.
     pub fn input_byte_budget(&self) -> usize {
-        self.inner.input_byte_budget().min(4_096)
+        self.inner.input_byte_budget().min(MAX_INDEX_PASSAGE_BYTES)
+    }
+
+    /// Describe a cloud backend without looking up a key, opening an HTTP
+    /// client or loading a GGUF model. Auto may still choose a local model.
+    pub fn offline_cloud_identity(
+        config: &EmbeddingConfig,
+    ) -> Result<Option<(EmbeddingModelInfo, usize, String)>> {
+        #[cfg(feature = "cloud")]
+        {
+            if !matches!(
+                config.backend,
+                BackendPreference::Cloud | BackendPreference::Auto
+            ) {
+                return Ok(None);
+            }
+            #[cfg(feature = "gguf")]
+            if config.backend == BackendPreference::Auto
+                && gguf::resolve_model_path(config, &config.resolved_model()).is_ok()
+            {
+                return Ok(None);
+            }
+            if let Some(cloud) = &config.cloud {
+                cloud.validate()?;
+                return Ok(Some((
+                    cloud.model_info(),
+                    MAX_INDEX_PASSAGE_BYTES.min(MAX_EMBED_INPUT_BYTES),
+                    cloud.destination()?,
+                )));
+            }
+        }
+        #[cfg(not(feature = "cloud"))]
+        let _ = config;
+        Ok(None)
     }
 
     fn build_backend(config: EmbeddingConfig) -> Result<Self> {

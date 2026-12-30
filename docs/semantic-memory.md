@@ -29,11 +29,20 @@ production rebuild or an installed service restart.
 
 Start passage indexing with `aicx index --semantic`. Subsequent `aicx index`
 runs, MCP auto-refresh and `aicx maintain --scheduled` maintain the published
-passage index with the configured embedder. A model or passage-contract change
-requires explicit `--semantic` again. The report counts reused and newly
-embedded passages separately. Cloud deployments should use versioned model
+passage index with the configured embedder. A change to the model, endpoint,
+dimension, distance, or input contract requires `aicx index --semantic --re-embed`.
+The report counts reused and newly embedded passages separately. Cloud deployments should use versioned model
 identities. AICX cannot detect a server replacing weights behind an unchanged
 alias.
+
+Use `aicx index --semantic --dry-run` to preview what a build would send and
+how much disk space it needs. It reads the existing session catalog, published
+index, and checkpoints without changing them. Use `aicx index --semantic --ready-only`
+to publish from vectors already on disk and pause embedding during later
+refreshes. Keyword search continues to receive new passages. An explicit
+`aicx index --semantic` resumes embedding. Semantic search still sends query
+text to the configured embedder. AICX 0.17.7 ignores the pause, so upgrade all
+writers before relying on it.
 
 A semantic rebuild first reuses verified rows from the pinned `CURRENT`
 generation. The model, endpoint hash, dimension, distance and input contract
@@ -49,7 +58,8 @@ It can also read existing one-file-per-row binary checkpoints.
 
 Matching v2 `.ndjson` checkpoints are read in place. After a durable publication,
 AICX copies valid rows that CURRENT does not serve into binary checkpoints and
-removes the old file. This also applies when sessions are deferred, growing or
+removes the old file. On Windows the old file stays for one more successful run.
+This also applies when sessions are deferred, growing or
 unreadable. If space runs short during the copy, the old file stays in place and
 the next run can reuse it along with rows already copied.
 An unchanged run can finish cleanup interrupted after publication. A lexical-only
@@ -58,7 +68,8 @@ are left alone.
 
 A staging marker distinguishes a candidate from a previous publication. AICX
 can resume a matching candidate after verifying its artifacts and repeating
-admission. It reclaims stale staging before planning another generation. Once
+admission. A paused candidate cannot complete a full build. Stale candidates
+that are busy or cannot be removed are kept with a warning. Once
 CURRENT is durable, its generation stops being staging.
 
 Before writing new extracts or computing embeddings, AICX checks space for the

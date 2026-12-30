@@ -663,7 +663,10 @@ not card-mill files.
 ```bash
 aicx index --dry-run
 aicx index                    # refresh the index, preserving its embedding configuration
-aicx index --semantic         # opt-in dense mmap (owner workstation)
+aicx index --semantic                         # build semantic passages or resume embedding
+aicx index --semantic --dry-run               # review passage counts, destination, and disk space
+aicx index --semantic --ready-only            # publish vectors already on disk and pause embedding
+aicx index --semantic --re-embed              # approve embedding with a different embedder
 aicx index --full-rescan
 aicx index status             # lexical_status + dense_status planes
 ```
@@ -678,6 +681,7 @@ global catalog metadata.
 |---|---|
 | `aicx index` | Tantivy on first use. After passage indexing is enabled, refreshes lexical and semantic data together with the same embedder |
 | `aicx index --semantic` | Lexical + `dense.exact_mmap_v1.bin` via configured embedder |
+| `aicx index --semantic --ready-only` | Lexical + ready vectors from `CURRENT` and checkpoints. Lists missing passages by session ID and count. |
 
 Default search uses the published semantic vectors automatically when available.
 
@@ -687,14 +691,26 @@ session reparses on the next run even when no catalog rebuild happened.
 already matches.
 
 Once passage indexing is enabled, ordinary and scheduled index runs reuse
-vectors by content and model/input contract. They embed only missing or changed
-passages and publish additions, edits, removals and privacy changes together.
-Switching models or migrating legacy session-prefix vectors requires an
-explicit `aicx index --semantic`. On a failed refresh, `CURRENT` keeps its
-previous generation and its reported freshness reflects that generation.
+vectors by content and embedder identity. They embed only missing passages.
+If the model, endpoint, dimension, distance, or input contract changes, run
+`aicx index --semantic --re-embed` to approve the change. On a failed refresh,
+`CURRENT` stays on the previous generation.
 
-Upgrade all writers before the first schema 3.0 generation; keep old schedules
-paused until verified. New generations bind privacy policy and payload integrity,
+The semantic dry run reads the existing catalog without refreshing it. It reports
+ready and missing passages, missing text bytes, the model and destination, and
+required and available disk space. The preview needs no provider connection or
+API key and leaves the index and checkpoints untouched.
+
+Ready-only indexing needs no provider connection or API key. It refuses to publish
+if no ready vector exists. The published index keeps new embedding paused across
+ordinary, scheduled, and MCP refreshes, while continuing to update keyword search
+and reusing ready vectors. Run `aicx doctor` to check the pause or
+`aicx index --semantic` to resume it. Semantic search still sends the text of the
+query to the configured embedder. Preview and ready-only stop if the local model's
+identity cannot be determined without loading its weights.
+
+Upgrade all writers before relying on the pause. AICX 0.17.7 does not recognize it
+and can send the missing passages during a later refresh. New generations bind privacy policy and payload integrity,
 and searches expose `index_snapshot.freshness` as `current`, `stale` or `unknown`.
 See [Durable semantic memory](semantic-memory.md) for migration and retention.
 MCP callers can use `aicx_search` with `{"query":"question"}` for automatic retrieval.

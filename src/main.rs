@@ -351,7 +351,18 @@ fn main() -> Result<()> {
         }
         return Err(error);
     }
-    let diagnostics_state_dir = aicx::aicx_home::ensure().ok().map(|d| d.join("state"));
+    let diagnostics_state_dir = if matches!(
+        &cli.command,
+        Some(Commands::Index {
+            action: None,
+            dry_run: true,
+            ..
+        })
+    ) {
+        None
+    } else {
+        aicx::aicx_home::ensure().ok().map(|d| d.join("state"))
+    };
     let _ = aicx::diagnostics::init(cli.verbose, diagnostics_state_dir);
 
     if let Ok(home) = aicx::aicx_home::resolve()
@@ -1188,6 +1199,8 @@ fn run_command(command: Option<Commands>, project_fuzzy: bool) -> Result<()> {
             full_rescan,
             cache_extracts: _always_on,
             semantic,
+            ready_only,
+            re_embed,
         }) => match action {
             Some(IndexAction::Status { project, json }) => {
                 run_index_status(&project, json)?;
@@ -1207,7 +1220,17 @@ fn run_command(command: Option<Commands>, project_fuzzy: bool) -> Result<()> {
                         "index"
                     });
                 }
-                run_index(&project, sample, json, dry_run, full_rescan, semantic)?
+                use aicx::source_index::SourceIndexMode;
+                let mode = if re_embed {
+                    SourceIndexMode::ReEmbed
+                } else if ready_only {
+                    SourceIndexMode::ReadyOnly
+                } else if semantic {
+                    SourceIndexMode::Semantic
+                } else {
+                    SourceIndexMode::Maintain
+                };
+                run_index(&project, sample, json, dry_run, full_rescan, mode)?
             }
         },
         Some(Commands::Maintain { scheduled, json }) => {
@@ -7392,7 +7415,14 @@ fn run_catalog_rebuild(json: bool, with_chunks: bool) -> Result<()> {
             "aicx catalog rebuild: draining {} pending chunk(s) via `aicx index`",
             report.pending_chunks
         );
-        run_index(&[], 0, json, false, false, false)?;
+        run_index(
+            &[],
+            0,
+            json,
+            false,
+            false,
+            aicx::source_index::SourceIndexMode::Maintain,
+        )?;
         report.pending_chunks = aicx::api::index_status_at(&aicx_home_for_status, None)
             .map(|status| status.pending_chunks)
             .unwrap_or(report.pending_chunks);
@@ -7661,7 +7691,7 @@ fn resolve_project_filters_or_error(
             match_mode,
         });
     }
-    let aicx_home = aicx::aicx_home::ensure()?;
+    let aicx_home = aicx::aicx_home::resolve()?;
     // Never stream retired multi-GB embeddings.ndjson for
     // `-p` resolution. Exact `owner/repo` forms pass through; bare names use
     // shallow store dirs + indexed bucket names + durable catalog.
@@ -8506,7 +8536,7 @@ fn run_index(
     json: bool,
     dry_run: bool,
     full_rescan: bool,
-    semantic: bool,
+    mode: aicx::source_index::SourceIndexMode,
 ) -> Result<()> {
     let resolved_scopes = resolve_index_scopes(projects)?;
     let filters: Vec<String> = resolved_scopes.into_iter().flatten().collect();
@@ -8529,11 +8559,7 @@ fn run_index(
         &filters,
         dry_run,
         full_rescan,
-        if semantic {
-            aicx::source_index::SourceIndexMode::Semantic
-        } else {
-            aicx::source_index::SourceIndexMode::Maintain
-        },
+        mode,
         reporter,
     )?;
     if json {
@@ -8588,6 +8614,38 @@ fn run_index(
             "  dense: kind={} passages={} reused={} embedded={}",
             report.dense_kind, report.dense_docs, report.dense_reused, report.dense_embedded
         );
+        if report.semantic_requested {
+            eprintln!(
+                "  embedding_paused={} dense_missing={}",
+                report.embedding_paused, report.dense_missing
+            );
+            for session in &report.dense_missing_sessions {
+                eprintln!(
+                    "    {} {} — {} missing passage(s)",
+                    session.agent, session.session_id, session.passages
+                );
+            }
+        }
+        if let Some(preview) = &report.semantic_preview {
+            eprintln!(
+                "  semantic preview: passages={} ready={} missing_new={} missing_changed={} missing_other_embedder={} missing_text_bytes={}",
+                preview.passages,
+                preview.ready,
+                preview.missing_new,
+                preview.missing_changed,
+                preview.missing_other_embedder,
+                preview.missing_text_bytes,
+            );
+            eprintln!(
+                "  embedder: model={} dimension={} destination={}",
+                preview.model, preview.dimension, preview.destination,
+            );
+            eprintln!(
+                "  disk: bytes_required={} bytes_available={}",
+                preview.bytes_required, preview.bytes_available,
+            );
+            eprintln!("  This preview leaves the existing session catalog unrefreshed.");
+        }
         if let Some(path) = &report.manifest_path {
             eprintln!("  manifest: {path}");
         }

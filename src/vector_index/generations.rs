@@ -131,6 +131,81 @@ pub(crate) fn has_staged_generations(root: &Path) -> bool {
         })
 }
 
+/// Discover a complete staging generation without repairing or removing anything.
+pub(super) fn find_candidate(
+    root: &Path,
+    projection: &str,
+    matches: impl Fn(&aicx_retrieve::Manifest) -> bool,
+) -> Result<bool> {
+    for dir in staging_dirs(root)? {
+        let Ok(lock) = lock_file(&dir) else {
+            continue;
+        };
+        if lock.try_lock().is_err() {
+            continue;
+        }
+        drop(lock);
+        let _lease = match pin(&dir) {
+            Ok(lease) => lease,
+            Err(_) => continue,
+        };
+        if verified_candidate(&dir, projection, &matches).is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn staging_dirs(root: &Path) -> Result<Vec<PathBuf>> {
+    let parent = root.join(HYBRID_GENERATIONS_DIR_NAME);
+    check_path(&parent)?;
+    if !parent.try_exists()? {
+        return Ok(Vec::new());
+    }
+    let current = super::current_target(root)?;
+    let mut dirs = Vec::new();
+    for entry in fs::read_dir(parent)? {
+        let entry = entry?;
+        let dir = entry.path();
+        if current.as_ref() != Some(&dir)
+            && entry.file_type()?.is_dir()
+            && entry.file_name().to_str().is_some_and(generated)
+            && is_staging(&dir)
+        {
+            dirs.push(dir);
+        }
+    }
+    dirs.sort_unstable();
+    Ok(dirs)
+}
+
+fn verified_candidate(
+    dir: &Path,
+    projection: &str,
+    matches: &impl Fn(&aicx_retrieve::Manifest) -> bool,
+) -> Option<aicx_retrieve::Manifest> {
+    let marker = dir.join(STAGING_MARKER);
+    if !fs::symlink_metadata(&marker).is_ok_and(|meta| meta.len() == 64)
+        || !crate::sanitize::read_to_string_validated(&marker)
+            .is_ok_and(|value| value == projection)
+    {
+        return None;
+    }
+    inspect(dir, false).ok()?;
+    let path = dir.join("manifest.json");
+    // A paused candidate cannot complete an embedding request, even if it
+    // happened to contain a vector for every passage in that snapshot.
+    if crate::source_index::read_embedding_pause(&path)
+        .ok()?
+        .is_some()
+    {
+        return None;
+    }
+    let manifest = aicx_retrieve::Manifest::read_from_path(&path).ok()?;
+    matches(&manifest).then_some(())?;
+    usable_generation(dir).ok()
+}
+
 /// Scan only writer-owned staging directories. A former CURRENT loses its
 /// staging marker before it can become eligible for removal here.
 pub(super) fn resume_candidate(
@@ -138,25 +213,14 @@ pub(super) fn resume_candidate(
     projection: Option<&str>,
     matches: impl Fn(&aicx_retrieve::Manifest) -> bool,
 ) -> Result<Option<(Candidate, aicx_retrieve::Manifest)>> {
-    let parent = root.join(HYBRID_GENERATIONS_DIR_NAME);
-    check_path(&parent)?;
-    if !parent.try_exists()? {
-        return Ok(None);
-    }
-    let current = super::current_target(root)?;
     let mut recovered = None;
-    for entry in fs::read_dir(&parent)? {
-        let entry = entry?;
-        let dir = entry.path();
-        if current.as_ref() == Some(&dir)
-            || !entry.file_type()?.is_dir()
-            || !entry.file_name().to_str().is_some_and(generated)
-            || !is_staging(&dir)
-        {
-            continue;
-        }
+    for dir in staging_dirs(root)? {
         let lock = lock_file(&dir)?;
-        if lock.try_lock().is_err() {
+        if let Err(error) = lock.try_lock() {
+            eprintln!(
+                "aicx: abandoned generation kept {}: {error:#}",
+                dir.display()
+            );
             continue;
         }
         // The publication lock excludes other recovery attempts; Tantivy
@@ -164,21 +228,7 @@ pub(super) fn resume_candidate(
         drop(lock);
         let manifest = projection
             .filter(|_| recovered.is_none())
-            .filter(|expected| {
-                let marker = dir.join(STAGING_MARKER);
-                fs::symlink_metadata(&marker).is_ok_and(|meta| meta.len() == 64)
-                    && crate::sanitize::read_to_string_validated(&marker)
-                        .is_ok_and(|value| &value == expected)
-            })
-            .and_then(|_| {
-                let manifest =
-                    aicx_retrieve::Manifest::read_from_path(&dir.join("manifest.json")).ok()?;
-                if !matches(&manifest) {
-                    return None;
-                }
-                inspect(&dir, false).ok()?;
-                usable_generation(&dir).ok()
-            });
+            .and_then(|expected| verified_candidate(&dir, expected, &matches));
         if let Some(manifest) = manifest {
             recovered = Some((
                 Candidate {
@@ -190,8 +240,11 @@ pub(super) fn resume_candidate(
                 manifest,
             ));
         } else if let Err(error) = remove(root, &dir, false) {
-            if error.is::<UnrecognizedGenerationEntry>() {
-                eprintln!("aicx: abandoned generation kept {}: {error}", dir.display());
+            if error.is::<UnrecognizedGenerationEntry>() || error.is::<GenerationRemoval>() {
+                eprintln!(
+                    "aicx: abandoned generation kept {}: {error:#}",
+                    dir.display()
+                );
             } else {
                 return Err(error);
             }
@@ -199,6 +252,17 @@ pub(super) fn resume_candidate(
     }
     Ok(recovered)
 }
+
+#[derive(Debug)]
+struct GenerationRemoval(String);
+
+impl std::fmt::Display for GenerationRemoval {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "could not remove generation: {}", self.0)
+    }
+}
+
+impl std::error::Error for GenerationRemoval {}
 
 impl Drop for Candidate {
     fn drop(&mut self) {
@@ -356,7 +420,8 @@ fn remove(root: &Path, dir: &Path, own_candidate: bool) -> Result<u64> {
         return Ok(0);
     }
     let file = lock_file(dir)?;
-    file.try_lock().context("generation busy")?;
+    file.try_lock()
+        .map_err(|error| GenerationRemoval(error.to_string()))?;
     check_path(dir)?;
     let validated = crate::sanitize::validate_dir_path(dir)?;
     let parent = root.join(HYBRID_GENERATIONS_DIR_NAME);
@@ -388,7 +453,7 @@ fn remove(root: &Path, dir: &Path, own_candidate: bool) -> Result<u64> {
                 inspect(dir, false)?;
                 ensure!(!current()?, "generation became CURRENT");
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(GenerationRemoval(e.to_string()).into()),
         }
     }
     unreachable!()
@@ -687,20 +752,41 @@ pub(crate) fn require_index_plan(
     let write_headroom = WRITE_HEADROOM.saturating_sub(generation);
     require_space_with_plan(
         path,
-        generation
-            .saturating_add(checkpoint)
-            .saturating_add(source_output)
-            .saturating_add(write_headroom),
+        index_plan_growth(generation, checkpoint, source_output),
         Some(&format!(
             "generation {generation} bytes, checkpoint {checkpoint} bytes for {rows} missing or retained vectors, extracts and source metadata {source_output} bytes, extra write headroom {write_headroom} bytes, "
         )),
     )
 }
 
+fn index_plan_growth(generation: u64, checkpoint: u64, source_output: u64) -> u64 {
+    generation
+        .max(WRITE_HEADROOM)
+        .saturating_add(checkpoint)
+        .saturating_add(source_output)
+}
+
+pub(crate) fn index_plan_space(
+    path: &Path,
+    generation: u64,
+    checkpoint: u64,
+    source_output: u64,
+) -> std::io::Result<(u64, u64)> {
+    let (_, stats) = disk_stats(path)?;
+    Ok((
+        required_bytes(index_plan_growth(generation, checkpoint, source_output)),
+        stats.available_space(),
+    ))
+}
+
+fn required_bytes(growth: u64) -> u64 {
+    growth.saturating_add(INDEX_RESERVE)
+}
+
 fn require_space_with_plan(path: &Path, growth: u64, plan: Option<&str>) -> std::io::Result<()> {
     let (volume, stats) = disk_stats(path)?;
     let available = stats.available_space();
-    let needed = growth.saturating_add(INDEX_RESERVE);
+    let needed = required_bytes(growth);
     if available < needed {
         let detail = plan.unwrap_or_default();
         let shortfall = needed - available;

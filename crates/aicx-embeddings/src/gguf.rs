@@ -202,7 +202,7 @@ fn global_backend() -> Result<&'static LlamaBackend> {
         .map_err(|err| anyhow!("failed to initialise llama.cpp backend: {err}"))
 }
 
-fn resolve_model_path(
+pub(super) fn resolve_model_path(
     config: &EmbeddingConfig,
     resolved: &ResolvedEmbeddingModel,
 ) -> Result<PathBuf> {

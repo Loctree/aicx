@@ -2077,7 +2077,7 @@ pub(crate) enum Commands {
         json: bool,
 
         /// Preview only. Omit this flag to materialize the persistent
-        /// lexical CURRENT used by `aicx search`. Incompatible with `--semantic`.
+        /// lexical CURRENT used by `aicx search`. With `--semantic`, show the embedding plan.
         #[arg(
             long,
             default_value_t = false,
@@ -2098,10 +2098,18 @@ pub(crate) enum Commands {
         #[arg(long, hide = true)]
         cache_extracts: bool,
 
-        /// Start semantic passage indexing or change its embedder. Later ordinary
-        /// index runs maintain the published passages with the same embedder.
+        /// Build semantic passages with the configured embedder and resume embedding if paused.
         #[arg(long)]
         semantic: bool,
+
+        /// Publish using only ready vectors and pause embedding new passages.
+        /// Semantic search still sends the text of the query to the configured embedder.
+        #[arg(long, requires = "semantic")]
+        ready_only: bool,
+
+        /// Approve embedding the corpus again, including after an embedder change.
+        #[arg(long, requires = "semantic", conflicts_with = "ready_only")]
+        re_embed: bool,
     },
 
     /// Run one maintenance pass: hot catalog refresh (full census only when the
