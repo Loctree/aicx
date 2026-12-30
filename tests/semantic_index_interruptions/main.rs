@@ -45,6 +45,8 @@ fn published_hashes(lab: &Lab) -> BTreeSet<String> {
 
 fn start(lab: &Lab, args: &[&str]) -> Child {
     lab.command(args)
+        // A program killed while it exits leaves a broken coverage profile.
+        .env("LLVM_PROFILE_FILE", "/dev/null")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
