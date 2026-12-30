@@ -844,7 +844,18 @@ fn semantic_reuses_after_publish_add_edit_delete_and_model_change() {
             .contains("configured embedder")
     );
     assert_eq!(before, std::fs::read(&pointer).unwrap());
-    let model = aicx::source_index::build(root, &[], false, false, true).unwrap();
+    assert!(aicx::source_index::build(root, &[], false, false, true).is_err());
+    assert_eq!(before, std::fs::read(&pointer).unwrap());
+    assert_eq!(server.calls.load(Ordering::SeqCst), 4);
+    let model = aicx::source_index::build_with_mode(
+        root,
+        &[],
+        false,
+        false,
+        aicx::source_index::SourceIndexMode::ReEmbed,
+        std::sync::Arc::new(aicx::progress::NoopReporter),
+    )
+    .unwrap();
     assert_eq!((model.dense_embedded, model.dense_reused), (2, 0));
     assert_eq!(server.calls.load(Ordering::SeqCst), 6);
 }

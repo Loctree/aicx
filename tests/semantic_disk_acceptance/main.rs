@@ -178,7 +178,15 @@ fn each_generation_identity_field_alone_prevents_reuse() {
         assert!(same.asked.is_empty(), "{field}: baseline must reuse all");
 
         change(&mut lab);
-        let run = lab.semantic_rescan().succeeded();
+        let (current, before) = (lab.current(), lab.published());
+        lab.embedder.take_connections();
+        lab.semantic_rescan().refused();
+        lab.semantic().refused();
+        assert_eq!(lab.embedder.take_connections(), 0, "{field}: not agreed");
+        assert_eq!(lab.current(), current, "{field}");
+        assert_eq!(lab.published(), before, "{field}");
+
+        let run = lab.re_embed().succeeded();
         assert_eq!(run.count("dense_reused"), 0, "{field}");
         assert_eq!(hashes(&run.asked), all, "{field}");
         assert_eq!(all_hashes(&lab.published()), all, "{field}");
@@ -699,7 +707,7 @@ fn a_build_that_cannot_fit_is_refused_before_embedding() {
     let current = lab.current();
 
     lab.configure("huge-model", "v1", 1 << 40, 2);
-    let run = lab.semantic().refused();
+    let run = lab.re_embed().refused();
     let (needed, available) = run.refusal();
     assert!(needed > available, "{}", run.stderr);
     assert!(needed >= 30 * 4 * (1 << 40), "{}", run.stderr);

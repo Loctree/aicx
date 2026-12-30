@@ -53,6 +53,9 @@ type Hook = Box<dyn FnMut(usize, &[String]) -> Reply + Send>;
 struct Shared {
     dim: AtomicUsize,
     calls: AtomicUsize,
+    /// Every accepted socket, also one that never sends a request.
+    connections: AtomicUsize,
+    barriers: AtomicUsize,
     inputs: Mutex<Vec<String>>,
     hook: Mutex<Option<Hook>>,
     stop: AtomicBool,
@@ -78,6 +81,7 @@ impl Embedder {
                 }
                 // A killed client closes its socket. That is not our failure.
                 if let Ok(stream) = stream {
+                    state.connections.fetch_add(1, Ordering::SeqCst);
                     let _ = answer(stream, &state);
                 }
             }
@@ -97,6 +101,19 @@ impl Embedder {
 
     pub fn answer_everything(&self) {
         *self.shared.hook.lock().unwrap() = None;
+    }
+
+    /// Connections since the last call. Sockets are accepted in order, so our
+    /// own last one proves that all earlier ones have been counted.
+    pub fn take_connections(&self) -> usize {
+        let before = self.shared.barriers.load(Ordering::SeqCst);
+        let mut stream = TcpStream::connect(self.address).unwrap();
+        stream.write_all(b"BARRIER\r\n\r\n").unwrap();
+        drop(stream);
+        wait_until("the barrier", || {
+            self.shared.barriers.load(Ordering::SeqCst) > before
+        });
+        self.shared.connections.swap(0, Ordering::SeqCst)
     }
 
     pub fn take_inputs(&self) -> Vec<String> {
@@ -122,6 +139,11 @@ fn answer(stream: TcpStream, state: &Shared) -> std::io::Result<()> {
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 || line == "\r\n" {
             break;
+        }
+        if line == "BARRIER\r\n" {
+            state.connections.fetch_sub(1, Ordering::SeqCst);
+            state.barriers.fetch_add(1, Ordering::SeqCst);
+            return Ok(());
         }
         if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
             length = value.trim().parse().unwrap_or(0);
@@ -401,6 +423,17 @@ impl Lab {
     /// Rebuild even if CURRENT already describes these sources.
     pub fn semantic_rescan(&self) -> Run {
         self.run(&["index", "--semantic", "--full-rescan", "--json"])
+    }
+
+    /// Agree to pay for every vector again after a change of the embedder.
+    pub fn re_embed(&self) -> Run {
+        self.run(&[
+            "index",
+            "--semantic",
+            "--re-embed",
+            "--full-rescan",
+            "--json",
+        ])
     }
 
     pub fn hybrid(&self) -> PathBuf {

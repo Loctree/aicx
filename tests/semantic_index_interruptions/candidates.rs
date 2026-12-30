@@ -265,3 +265,25 @@ fn a_stray_file_in_a_stale_candidate_does_not_fail_an_unchanged_run() {
     assert!(!candidate.exists(), "metadata prevented cleanup");
     assert!(!run.stderr.contains("unrecognized generation entry"));
 }
+
+/// An old candidate that cannot be removed right now, for example because a
+/// search still reads it, costs space. It must not cost the new index.
+#[test]
+fn an_old_candidate_that_cannot_be_removed_does_not_stop_the_build() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut lab = new_lab();
+    lab.corpus(1, 30);
+    let candidate = abandon_a_finished_candidate(&lab);
+    lab.session(2, &[message(2, 0)]);
+    let mode = |mode| fs::set_permissions(&candidate, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o555);
+    let run = lab.semantic();
+    mode(0o755);
+    let run = run.succeeded();
+    let name = candidate.file_name().unwrap().to_str().unwrap();
+    assert!(run.stderr.contains(name), "no warning: {}", run.stderr);
+    assert_eq!(published_hashes(&lab).len(), 31);
+    lab.session(2, &[message(2, 1)]);
+    lab.semantic().succeeded();
+    assert_eq!(lab.generations(), [lab.generation()]);
+}

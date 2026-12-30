@@ -217,9 +217,20 @@ fn semantic_progress_model_drift_and_failed_rebuild_preserve_current() {
     assert_eq!(embedder.calls.load(Ordering::SeqCst), 2);
     write_config("fixture-v2");
     assert!(
-        !build().unwrap().unchanged,
+        build().is_err(),
         "same dimension cannot hide a model change"
     );
+    assert_eq!(embedder.calls.load(Ordering::SeqCst), 2);
+    let changed = aicx::source_index::build_with_mode(
+        &root,
+        &[],
+        false,
+        false,
+        aicx::source_index::SourceIndexMode::ReEmbed,
+        capture.clone(),
+    )
+    .unwrap();
+    assert!(!changed.unchanged);
     assert_eq!(embedder.calls.load(Ordering::SeqCst), 4);
     let hybrid = root.join("indexed/_all/hybrid");
     let dir = aicx::vector_index::resolve_hybrid_generation_dir(&hybrid);

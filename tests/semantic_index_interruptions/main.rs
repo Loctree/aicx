@@ -12,6 +12,7 @@ mod candidates;
 mod disk;
 mod embedder;
 mod old_formats;
+mod ready_vectors;
 mod segments;
 
 use std::collections::BTreeSet;
