@@ -116,6 +116,7 @@ fn current_stays_readable_while_builds_are_killed_around_the_switch() {
                 reads.fetch_add(1, Ordering::SeqCst);
             }
         });
+        let stop_watching = StopOnDrop(&stop);
         let mut switched = 0;
         for round in 0..16 {
             if watcher.is_finished() {
@@ -141,7 +142,7 @@ fn current_stays_readable_while_builds_are_killed_around_the_switch() {
             published_hashes(&lab);
             assert!(!searches(&lab)[0].is_empty());
         }
-        stop.store(true, Ordering::SeqCst);
+        drop(stop_watching);
         watcher.join().unwrap();
         eprintln!("{switched} of 16 builds switched CURRENT before the kill");
     });

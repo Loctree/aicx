@@ -958,8 +958,9 @@ mod scarce_space {
                     }
                     low
                 });
+                let stop = StopOnDrop(&done);
                 let run = lab.semantic_rescan();
-                done.store(true, Ordering::SeqCst);
+                drop(stop);
                 (run, squeeze.join().unwrap())
             });
             if run.ok {

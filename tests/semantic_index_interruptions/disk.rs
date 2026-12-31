@@ -7,13 +7,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::*;
 
 const REAL_DIM: usize = 4096;
+/// Space beyond the plan. `set_free` is exact to 128 KiB, so a test that adds
+/// no more than that can get less than the plan.
+const SPARE: u64 = 256 * 1024;
 const LEXICAL: [&str; 2] = ["index", "--json"];
 
 fn lab_on(volume: &Volume, dim: usize) -> Lab {
     Lab::inside(&volume.mount, env!("CARGO_BIN_EXE_aicx"), dim)
 }
 
-/// Give the command exactly what it asks for, plus 128 KiB. Once it has been
+/// Give the command exactly what it asks for, plus `SPARE`. Once it has been
 /// given that, it has to finish and leave the reserve alone. Returns the
 /// growth it asked for and the growth that was seen.
 #[track_caller]
@@ -28,7 +31,7 @@ fn finishes_in_the_space_it_asks_for(volume: &Volume, lab: &Lab, args: &[&str]) 
             return (free - RESERVE, start - low);
         }
         let (needed, available) = run.refusal();
-        if needed + 128 * 1024 <= free {
+        if needed + SPARE <= free {
             // It was accepted. Learn what it would really have taken.
             volume.set_free(RESERVE + 400 * MIB);
             let start = free_bytes(&volume.mount);
@@ -42,7 +45,7 @@ fn finishes_in_the_space_it_asks_for(volume: &Volume, lab: &Lab, args: &[&str]) 
                 start - low
             );
         }
-        free = needed + 128 * 1024;
+        free = needed + SPARE;
     }
     panic!("the requirement kept growing");
 }
@@ -261,7 +264,7 @@ fn the_first_semantic_refusal_prices_extracts_and_vectors() {
     assert!(lab.current().is_none());
     assert!(!lab.home.join("extracts").exists(), "{}", run.stderr);
 
-    volume.set_free(plan + 128 * 1024);
+    volume.set_free(plan + SPARE);
     let (_, low) = lowest_free(&volume.mount, || lab.semantic().succeeded());
     assert!(low >= RESERVE);
     assert_eq!(lab.published().len(), 120);
@@ -283,7 +286,7 @@ fn a_resumed_candidate_waits_for_write_headroom() {
     assert!(lab.current().is_none());
     assert_eq!(lab.generations(), std::slice::from_ref(&candidate));
 
-    volume.set_free(plan + 128 * 1024);
+    volume.set_free(plan + SPARE);
     let run = lab.semantic().succeeded();
     assert!(run.asked.is_empty());
     assert_eq!(lab.generation(), candidate);
