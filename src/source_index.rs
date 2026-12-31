@@ -5432,10 +5432,10 @@ fn source_observation(
     entry: &CatalogEntry,
     allow: &crate::source_path::SourceAllowlist,
 ) -> (bool, crate::session_catalog::SourceFingerprint) {
-    (
-        allow.resolve_file(entry.source_path.as_str()).is_ok(),
-        live_or_catalog_fingerprint(entry, allow),
-    )
+    match allow.resolve_file(entry.source_path.as_str()) {
+        Ok(path) => (true, live_or_catalog_fingerprint(entry, Some(&path))),
+        Err(_) => (false, live_or_catalog_fingerprint(entry, None)),
+    }
 }
 
 fn fingerprint_snapshot(
@@ -5534,10 +5534,10 @@ pub(crate) fn semantic_input_contract(engine: &crate::embedder::EmbeddingEngine)
 /// is temporarily unreadable (quarantine races, transient IO).
 fn live_or_catalog_fingerprint(
     entry: &CatalogEntry,
-    source_allow: &crate::source_path::SourceAllowlist,
+    resolved_path: Option<&Path>,
 ) -> crate::session_catalog::SourceFingerprint {
-    if let Ok(path) = source_allow.resolve_file(entry.source_path.as_str())
-        && let Some(live) = crate::catalog::live_source_bundle_fingerprint(&path)
+    if let Some(path) = resolved_path
+        && let Some(live) = crate::catalog::live_source_bundle_fingerprint(path)
     {
         return live;
     }

@@ -727,15 +727,14 @@ impl SourceAllowlist {
     pub fn resolve_file<P: AsRef<Path>>(&self, candidate: P) -> Result<PathBuf> {
         let candidate = candidate.as_ref();
         reject_traversal(candidate)?;
-        if !candidate.exists() {
-            return Err(anyhow!(
-                "source path does not exist: {}",
-                candidate.display()
-            ));
-        }
-        let canonical = candidate
-            .canonicalize()
-            .with_context(|| format!("canonicalize source path {}", candidate.display()))?;
+        let canonical = candidate.canonicalize().map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                anyhow!("source path does not exist: {}", candidate.display())
+            } else {
+                anyhow::Error::new(err)
+                    .context(format!("canonicalize source path {}", candidate.display()))
+            }
+        })?;
         if !canonical.is_file() {
             return Err(anyhow!(
                 "source path is not a regular file: {}",
