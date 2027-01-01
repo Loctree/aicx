@@ -32,6 +32,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Indexing continues when a session directory is unavailable and tells you where sessions were skipped.
 - The MCP server answers 404 instead of 500 when a session closes while a request is arriving, so clients can start a new session.
 - Cloud embedding batches match vectors to passages by response index. Index builds honor long request timeouts, retry slow batches once with more time, identify unreachable endpoints sooner at startup, respect server retry delays, and show recognized rejection reasons without echoing request text.
 - Semantic indexing reuses verified passage vectors from `CURRENT` and checkpoints only unpublished work in binary. Compatible legacy checkpoints resume in place. Manual and scheduled indexing check free space before embedding and during publication, retaining completed batches for retry.

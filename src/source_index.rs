@@ -208,7 +208,7 @@ pub struct SourceIndexReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waiting: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub notice: Option<&'static str>,
+    pub notice: Option<String>,
     pub catalog_path: String,
     pub sources_total: usize,
     pub sources_parsed: usize,
@@ -592,6 +592,48 @@ fn record_activity(
 const AFTER_READ: &str = "source_changed_after_read";
 const CHANGED: &str = "source_changed_during_read";
 const CARRIED: &str = "source_changed_using_prior_extract";
+const ROOT_UNAVAILABLE: &str = "source_root_unavailable";
+
+fn unavailable_source_notice(
+    sessions: &BTreeMap<String, &Path>,
+    provider_links: &BTreeMap<PathBuf, PathBuf>,
+    receipt: Option<&SourceCoverageReceipt>,
+    dry_run: bool,
+) -> Option<String> {
+    if sessions.is_empty() {
+        return None;
+    }
+    let mut counts = BTreeMap::new();
+    for (key, root) in sessions {
+        let directory = provider_links.get(*root).map_or(*root, PathBuf::as_path);
+        let skipped = receipt.is_none_or(|receipt| {
+            receipt
+                .omitted
+                .get(key)
+                .is_some_and(|reason| reason == ROOT_UNAVAILABLE)
+        });
+        *counts.entry(directory).or_insert(0usize) += usize::from(skipped);
+    }
+    let count_label = if receipt.is_some() { "left out" } else { "unavailable" };
+    let directories = counts
+        .into_iter()
+        .map(|(directory, count)| {
+            let noun = if count == 1 { "session" } else { "sessions" };
+            format!("{} ({count} {noun} {count_label})", directory.display())
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let outcome = if receipt.is_none() {
+        "so the index stayed unchanged"
+    } else if dry_run {
+        "and the remaining sessions can be indexed"
+    } else {
+        "and the remaining readable sessions are indexed"
+    };
+    Some(format!(
+        "Session directories are unavailable ({directories}), {outcome}. Reconnect them and run aicx index again."
+    ))
+}
 
 impl SourceCoverageReceipt {
     // These are two outcomes of the same retryable source drift. An older
@@ -649,6 +691,7 @@ pub(crate) fn source_coverage_warning(home: &Path, generation: &Path) -> Option<
     for reason in receipt.omitted.values() {
         let category = match reason.as_str() {
             CHANGED => continue,
+            ROOT_UNAVAILABLE => "source root unavailable",
             "source_reader_limit" => "size limit",
             "branch_topology_limit" => "branch topology limit",
             "source_unreadable" => "unreadable",
@@ -1314,34 +1357,6 @@ pub fn build_with_mode(
         SourceIndexMode::Semantic | SourceIndexMode::ReadyOnly | SourceIndexMode::ReEmbed
     );
     let semantic = explicitly_semantic || maintaining_pause || maintain_passages.is_some();
-    let mut desired = if explicitly_semantic {
-        Some(semantic::prepare_configured(
-            reporter.clone(),
-            semantic_preview || mode == SourceIndexMode::ReadyOnly,
-        )?)
-    } else if maintaining_pause {
-        Some(PreparedSemantic::paused(
-            manifest
-                .as_ref()
-                .context("paused generation lacks a manifest")?,
-            current_pause.as_ref().expect("maintaining a pause"),
-        )?)
-    } else {
-        None
-    };
-    let mut other_embedder = false;
-    if explicitly_semantic && (semantic_preview || mode != SourceIndexMode::ReEmbed) {
-        let fields = desired
-            .as_ref()
-            .expect("explicit embedder identity")
-            .differences(&index_root, manifest.as_ref())?;
-        other_embedder = !fields.is_empty();
-        anyhow::ensure!(
-            semantic_preview || !other_embedder,
-            "configured embedder differs in {}; CURRENT retained. Run `aicx index --semantic --re-embed` to approve embedding with the configured provider",
-            fields.join(", ")
-        );
-    }
     let repairing = pointer.is_some() && manifest.is_none();
     if repairing {
         eprintln!("aicx: incomplete CURRENT, rebuilding from sources");
@@ -1427,50 +1442,60 @@ pub fn build_with_mode(
             provider_links.insert(root.clone(), target);
         }
     }
-    let mut links_changed = false;
-    if !provider_links.is_empty() || source_snapshot.iter().any(|(live, _)| !live) {
-        let previous = crate::vector_index::pin_current(&index_root)
+    let has_links_or_missing_sources =
+        !provider_links.is_empty() || source_snapshot.iter().any(|(live, _)| !live);
+    let previous_coverage = if has_links_or_missing_sources {
+        crate::vector_index::pin_current(&index_root)
             .ok()
             .and_then(|dir| read_coverage_receipt(aicx_home, &dir))
-            .unwrap_or_default();
+    } else {
+        None
+    };
+    if has_links_or_missing_sources {
         for root in source_allow.roots().to_vec() {
             if root == aicx_home || !crate::source_path::provider_unavailable(&root) {
                 continue;
             }
             // Prefer the last confirmed destination if the link itself moved.
-            if let Some(target) = previous
-                .provider_links
-                .get(&root)
+            if let Some(target) = previous_coverage
+                .as_ref()
+                .and_then(|receipt| receipt.provider_links.get(&root))
                 .or_else(|| provider_links.get(&root))
             {
                 source_allow.remember_unavailable_target(target.clone());
                 provider_links.insert(root, target.clone());
             }
         }
-        // Upgrade earlier receipts even if all session bytes are unchanged.
-        links_changed = provider_links != previous.provider_links;
     }
-    let unavailable = selected
+    // Upgrade earlier receipts even if all session bytes are unchanged.
+    let links_changed = previous_coverage.as_ref().map_or_else(
+        || !provider_links.is_empty(),
+        |receipt| provider_links != receipt.provider_links,
+    );
+    let mut unavailable = selected
         .iter()
         .zip(&source_snapshot)
-        .filter(|(entry, observation)| {
-            !observation.0 && source_allow.root_unavailable(&entry.source_path)
+        .filter(|(_, observed)| !observed.0)
+        .filter_map(|(entry, _)| {
+            let root = source_allow.unavailable_root(&entry.source_path)?;
+            Some((session_state_key(&entry.agent, &entry.session_id), root))
         })
-        .count();
-    if unavailable > 0
-        && unavailable == selected.len()
-        && !dry_run
-        && mode != SourceIndexMode::ReadyOnly
-    {
+        .collect::<BTreeMap<_, _>>();
+    if !unavailable.is_empty() && unavailable.len() == selected.len() && !dry_run {
         cleanup.require_searchable()?;
+        let notice = unavailable_source_notice(&unavailable, &provider_links, None, false);
         let (dense_kind, dense_docs) = current_dense_stats(&index_root);
+        anyhow::ensure!(
+            mode != SourceIndexMode::ReadyOnly || dense_docs > 0,
+            "no ready vectors; CURRENT retained. {}",
+            notice.as_deref().unwrap_or_default()
+        );
+        crate::onboarding::index_succeeded(aicx_home, false, notice.as_deref());
         let dense_missing_sessions = current_pause
             .as_ref()
             .map_or_else(Vec::new, |pause| pause.missing_sessions.clone());
         return Ok(SourceIndexReport {
-            notice: Some(
-                "Session source roots unavailable. Index unchanged. Reconnect the volume and retry.",
-            ),
+            notice,
             unchanged: true,
             catalog_path: catalog_path.display().to_string(),
             sources_total: selected.len(),
@@ -1489,8 +1514,34 @@ pub fn build_with_mode(
             ..Default::default()
         });
     }
-    let notice = (unavailable > 0)
-        .then_some("Some session roots are unavailable. Using verified extracts where possible.");
+    let mut desired = if explicitly_semantic {
+        Some(semantic::prepare_configured(
+            reporter.clone(),
+            semantic_preview || mode == SourceIndexMode::ReadyOnly,
+        )?)
+    } else if maintaining_pause {
+        Some(PreparedSemantic::paused(
+            manifest
+                .as_ref()
+                .context("paused generation lacks a manifest")?,
+            current_pause.as_ref().expect("maintaining a pause"),
+        )?)
+    } else {
+        None
+    };
+    let mut other_embedder = false;
+    if explicitly_semantic && (semantic_preview || mode != SourceIndexMode::ReEmbed) {
+        let fields = desired
+            .as_ref()
+            .expect("explicit embedder identity")
+            .differences(&index_root, manifest.as_ref())?;
+        other_embedder = !fields.is_empty();
+        anyhow::ensure!(
+            semantic_preview || !other_embedder,
+            "configured embedder differs in {}; CURRENT retained. Run `aicx index --semantic --re-embed` to approve embedding with the configured provider",
+            fields.join(", ")
+        );
+    }
     let source_fingerprint = fingerprint_snapshot(
         &catalog_snapshot,
         &selected,
@@ -1531,11 +1582,22 @@ pub fn build_with_mode(
     {
         cleanup.require_searchable()?;
     }
+    // An individually missing file and a file on an unavailable root have
+    // the same absent fingerprint. Check the receipt before reusing its reason.
+    let omission_reasons_current = previous_coverage.as_ref().map_or_else(
+        || unavailable.is_empty(),
+        |receipt| {
+            receipt.omitted.iter().all(|(key, reason)| {
+                (reason == ROOT_UNAVAILABLE) == unavailable.contains_key(key)
+            })
+        },
+    );
     let current_matches = !cleanup.damaged_current
         && !full_rescan
         && project_filters.is_empty()
         && !repairing
         && !links_changed
+        && omission_reasons_current
         && crate::vector_index::source_lexical_generation_matches_at(
             &index_root,
             &source_fingerprint,
@@ -1577,8 +1639,11 @@ pub fn build_with_mode(
                 .as_ref()
                 .map_or(0, |manifest| manifest.lexical_doc_count)
         };
+        let notice = previous_coverage.as_ref().and_then(|receipt| {
+            unavailable_source_notice(&unavailable, &provider_links, Some(receipt), dry_run)
+        });
         if !dry_run {
-            crate::onboarding::index_succeeded(aicx_home, false);
+            crate::onboarding::index_succeeded(aicx_home, false, notice.as_deref());
         }
         let dense_missing_sessions = current_pause
             .as_ref()
@@ -1707,7 +1772,14 @@ pub fn build_with_mode(
         chunks = loaded;
         let generation = crate::vector_index::pin_current(&index_root)?;
         coverage_receipt = read_coverage_receipt(aicx_home, &generation).unwrap_or_default();
-        sources_reused = selected.len();
+        sources_skipped = coverage_receipt.omitted.len();
+        sources_reused = selected.len().saturating_sub(sources_skipped);
+        for entry in &selected {
+            let key = session_state_key(&entry.agent, &entry.session_id);
+            if coverage_receipt.omitted.contains_key(&key) {
+                *skipped_by_agent.entry(entry.agent.clone()).or_default() += 1;
+            }
+        }
         next_state = prior_state;
         for record in next_state.sessions.values() {
             raw_frames += record.raw_frames;
@@ -1717,7 +1789,7 @@ pub fn build_with_mode(
         parse_hb.stop();
         parse_phase.tick(selected.len() as u64);
         parse_phase.finish_ok(format!(
-            "parsed=0 reused={sources_reused} skipped=0 (reused matching lexical generation)"
+            "parsed=0 reused={sources_reused} skipped={sources_skipped} (reused matching lexical generation)"
         ));
     } else {
         for (entry, observed) in selected.iter().zip(&mut source_snapshot) {
@@ -1727,7 +1799,17 @@ pub fn build_with_mode(
             // A busy source may already have grown since the no-op probe.
             // Start the read window here so it can still make progress.
             let initial = std::mem::replace(observed, source_observation(entry, &source_allow));
-            if initial.0 && !observed.0 {
+            let unavailable_root = if observed.0 {
+                None
+            } else {
+                source_allow.unavailable_root(&entry.source_path)
+            };
+            if let Some(root) = unavailable_root {
+                unavailable.insert(session_key.clone(), root);
+            } else {
+                unavailable.remove(&session_key);
+            }
+            if initial.0 && !observed.0 && unavailable_root.is_none() {
                 deferred.insert(session_key);
                 continue;
             }
@@ -1789,16 +1871,15 @@ pub fn build_with_mode(
                 continue;
             }
 
-            // Never replace a published session with an omission just because
-            // its volume is away and its saved extract cannot be verified.
-            if !observed.0
-                && source_allow.root_unavailable(&entry.source_path)
-                && carry_ledger.sessions.contains_key(&session_key)
-                && !dry_run
-            {
-                anyhow::bail!(
-                    "source root unavailable and prior extract could not be verified. CURRENT retained"
-                );
+            if unavailable_root.is_some() {
+                // Keep the saved extract on disk without publishing it or
+                // recording it as a valid ledger row.
+                coverage_receipt
+                    .omitted
+                    .insert(session_key, ROOT_UNAVAILABLE.into());
+                sources_skipped += 1;
+                *skipped_by_agent.entry(entry.agent.clone()).or_default() += 1;
+                continue;
             }
 
             // Resolve under approved roots before any parse/open.
@@ -2112,6 +2193,12 @@ pub fn build_with_mode(
         // A partial generation must not match the live corpus digest.
         format!("deferred:{}", source_fingerprint)
     };
+    let notice = unavailable_source_notice(
+        &unavailable,
+        &coverage_receipt.provider_links,
+        Some(&coverage_receipt),
+        dry_run,
+    );
     // The projected text is already in memory. Keep the existing extracts
     // until admission can price all new output, including missing vectors.
     let mut source_output = SourceOutput::new(
@@ -2125,7 +2212,14 @@ pub fn build_with_mode(
     let mut semantic_payload = if let Some(desired) = desired {
         let unpublished = deferred
             .iter()
-            .chain(coverage_receipt.omitted.keys())
+            // Offline omissions settle until their sources return. They
+            // do not need a new checkpoint copy of their old vectors.
+            .chain(
+                coverage_receipt
+                    .omitted
+                    .iter()
+                    .filter_map(|(key, reason)| (reason != ROOT_UNAVAILABLE).then_some(key)),
+            )
             .cloned()
             .collect();
         let action = if semantic_preview {
@@ -2163,6 +2257,7 @@ pub fn build_with_mode(
         )? {
             SemanticRun::Preview(preview, missing) => {
                 return Ok(SourceIndexReport {
+                    notice,
                     catalog_path: catalog_path.display().to_string(),
                     sources_total: selected.len(),
                     sources_parsed,
@@ -2422,16 +2517,14 @@ pub fn build_with_mode(
         }
     };
     let keyword_recovery = repairing || (pointer.is_none() && cleanup.retained_vectors);
-    let notice = if keyword_recovery && dense_docs == 0 && manifest_path.is_some() {
-        Some(
-            "Repaired the keyword index only. Semantic search is unavailable. Run `aicx index --semantic` to rebuild vectors.",
-        )
-    } else {
-        notice
-    };
     if !dry_run {
-        crate::onboarding::index_succeeded(aicx_home, semantic);
+        crate::onboarding::index_succeeded(aicx_home, semantic, notice.as_deref());
     }
+    let notice = notice.or_else(|| {
+        (keyword_recovery && dense_docs == 0 && manifest_path.is_some()).then(|| {
+            "Repaired the keyword index only. Semantic search is unavailable. Run `aicx index --semantic` to rebuild vectors.".into()
+        })
+    });
     publish_phase.finish_ok(format!(
         "lexical_docs={} dense_docs={dense_docs} deferred={} carried_forward={}{}",
         chunks.len(),
@@ -5188,7 +5281,7 @@ fn live_source_matches_record(
         // and scope. cached_chunk still verifies the actual extract checksum.
         // The absent observation in the digest forces a reread on reappearance.
         entry.project == record.project
-            && (source_allow.root_unavailable(&entry.source_path)
+            && (source_allow.unavailable_root(&entry.source_path).is_some()
                 || source_allow.missing_under_root(Path::new(&entry.source_path)))
             && (!record.source_physical_identity.is_empty()
                 || (entry.source_len == Some(record.source_len)

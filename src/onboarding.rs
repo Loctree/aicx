@@ -2579,8 +2579,14 @@ fn count_catalog_rows(home: &Path) -> usize {
 
 /// All writers, including successful no-op runs, settle earlier dashboard errors.
 /// Called under the index writer lock, never from a state read or dry run.
-pub(crate) fn index_succeeded(home: &Path, built_semantic: bool) {
+pub(crate) fn index_succeeded(home: &Path, built_semantic: bool, notice: Option<&str>) {
     for marker in [INDEX_ERROR_REL, INDEX_PENDING_REL, INDEX_NOTICE_REL] {
+        if marker == INDEX_PENDING_REL && let Some(notice) = notice {
+            if let Err(error) = write_state_line(home, INDEX_PENDING_REL, notice) {
+                tracing::warn!(%error, marker, "could not save the dashboard index notice");
+            }
+            continue;
+        }
         // A lexical publication or no-op proves nothing about model availability.
         if marker == INDEX_NOTICE_REL
             && !built_semantic
@@ -3579,7 +3585,7 @@ fn build_index_for_action(
             mode,
             crate::progress::select_reporter(true),
         )?;
-        if let Some(reason) = report.waiting.or(report.notice) {
+        if let Some(reason) = report.waiting.or(report.notice.as_deref()) {
             let _ = std::fs::remove_file(home.join(INDEX_ERROR_REL));
             return write_state_line(home, INDEX_PENDING_REL, reason);
         }
