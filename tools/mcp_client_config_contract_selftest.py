@@ -77,6 +77,13 @@ class ExistingConnection(unittest.TestCase):
                     self.assertEqual(after, {"url": URL, **tomllib.loads(own)})
                     self.unchanged(".codex/config.toml", raw)
 
+    def test_empty_credential_source_does_not_count(self):
+        after = tomllib.loads(self.wire(
+            ".codex/config.toml",
+            f'[mcp_servers.aicx]\nurl = "{URL}"\nenv_http_headers = {{ Authorization = " " }}\n'))
+        self.assertEqual(after["mcp_servers"]["aicx"].get("http_headers"),
+                         {"Authorization": f"Bearer {TOKEN}"})
+
     def test_credential_for_another_server_is_not_reused(self):
         entry = {"type": "http", "url": "https://memory.example.test/mcp",
                  "headersHelper": "/opt/helper"}

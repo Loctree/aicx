@@ -5139,6 +5139,47 @@ mod tests {
         }
     }
 
+    /// An empty name leads to no credential, so the client is not connected.
+    #[test]
+    fn an_empty_credential_source_does_not_count() {
+        let user_home = scratch_dir("wire-empty-source");
+        let codex = user_home.join(".codex/config.toml");
+        write_file(
+            &codex,
+            "[mcp_servers.aicx]\nurl = \"http://127.0.0.1:18044/mcp\"\nenv_http_headers = { Authorization = \" \" }\n",
+        );
+        let clients = ["codex".to_string()];
+        wire_mcp_clients_with_token(&user_home, 18044, &clients, Some("unit-test-token"));
+        let entry = read_toml(&codex)["mcp_servers"]["aicx"].clone();
+        assert_eq!(
+            entry["http_headers"]["Authorization"].as_str(),
+            Some("Bearer unit-test-token")
+        );
+        let _ = std::fs::remove_dir_all(&user_home);
+    }
+
+    /// Saving the same choice again must work in every valid layout.
+    #[test]
+    fn saving_the_same_embedder_accepts_inline_tables() {
+        let home = scratch_dir("embedder-inline");
+        let path = home.join("config.toml");
+        let same = EmbedderOnboardingSelection {
+            backend: "cloud".into(),
+            cloud_url: "https://embed.example.test".into(),
+            cloud_model: "m".into(),
+            ..Default::default()
+        };
+        for body in [
+            "[embedder]\nbackend = \"cloud\"\ncloud = { url = \"https://embed.example.test\", model = \"m\" }\n",
+            "[embedder]\nbackend = \"cloud\"\ncloud.url = \"https://embed.example.test\"\ncloud.model = \"m\"\n",
+        ] {
+            write_file(&path, body);
+            write_embedder_config(&home, &same).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// A credential meant for another server must never reach this one.
     #[test]
     fn replacing_a_remote_entry_drops_its_credential() {
