@@ -271,7 +271,7 @@ def http_connection(
         return None
     if kind != "codex" and entry.get("disabled") is True:
         return None
-    if kind == "claude" and entry.get("type") != "http":
+    if kind == "claude" and entry.get("type") not in ("http", "streamable-http"):
         return None
     current_url = entry.get(HTTP_URL_KEYS[kind])
     if not isinstance(current_url, str) or normalized_endpoint(current_url) != normalized_endpoint(url):
@@ -396,7 +396,7 @@ def apply_entry(path: Path, desired: dict[str, Any], kind: str = "json") -> str:
             keep_credential = (
                 "command" not in entry
                 and is_local_http_url(entry.get(HTTP_URL_KEYS[kind]))
-                and accepts_http_credential(entry, kind, None)
+                and (authorization is None or accepts_http_credential(entry, kind, None))
             )
             if not keep_credential:
                 for key in CODEX_STDIO_KEYS:
@@ -946,7 +946,7 @@ def apply_toml_entry(path: Path, fields: list[tuple[str, Any]], drop: set[str]) 
                 keep_credential = (
                     "command" not in entry
                     and is_local_http_url(entry.get("url"))
-                    and accepts_http_credential(entry, "codex", None)
+                    and (authorization is None or accepts_http_credential(entry, "codex", None))
                 )
                 if entry.get("enabled") is False:
                     fields = [*fields, ("enabled", True)]

@@ -46,6 +46,8 @@ class ExistingConnection(unittest.TestCase):
                       {"headers": {"Authorization": "Bearer ${AICX_TOKEN}"}}):
             entry = {"type": "http", "url": URL, **extra}
             self.unchanged(".claude.json", json.dumps({"mcpServers": {"aicx": entry}}))
+        entry = {"type": "streamable-http", "url": URL, "headersHelper": "/opt/helper"}
+        self.unchanged(".claude.json", json.dumps({"mcpServers": {"memory": entry}}))
         for extra in ('bearer_token_env_var = "AICX_TOKEN"',
                       'env_http_headers = { Authorization = "AICX_HEADER" }'):
             self.unchanged(".codex/config.toml",

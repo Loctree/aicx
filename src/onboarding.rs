@@ -1593,9 +1593,12 @@ fn json_http_connection(
     if entry.get("disabled").and_then(serde_json::Value::as_bool) == Some(true)
         || entry.get("enabled").and_then(serde_json::Value::as_bool) == Some(false)
         || entry.get("command").is_some()
-        // Claude Code requires an explicit HTTP type.
+        // Claude Code requires an explicit HTTP type. It accepts two names for it.
         || (spec.id == "claude"
-            && entry.get("type").and_then(serde_json::Value::as_str) != Some("http"))
+            && !matches!(
+                entry.get("type").and_then(serde_json::Value::as_str),
+                Some("http" | "streamable-http")
+            ))
         || !spec.accepted_url_keys.iter().any(|key| {
             entry
                 .get(*key)
@@ -1687,7 +1690,8 @@ fn convert_json_entry(
                 .and_then(serde_json::Value::as_str)
                 .is_some_and(is_local_http_url)
         })
-        && json_accepts_http_credential(entry, None);
+        // Without a new token, a literal one is the only credential there is.
+        && (token.is_none() || json_accepts_http_credential(entry, None));
     if !keep_credential {
         for stale in CODEX_STDIO_KEYS {
             entry.remove(stale);
@@ -1934,7 +1938,7 @@ fn wire_toml_entry(
                     .get("url")
                     .and_then(toml::Value::as_str)
                     .is_some_and(is_local_http_url)
-                && codex_accepts_http_credential(entry, None)
+                && (token.is_none() || codex_accepts_http_credential(entry, None))
         });
         if entry
             .and_then(|entry| entry.get("enabled"))
@@ -1979,8 +1983,9 @@ fn wire_toml_entry(
         if token.is_some() && has_authorization("env_http_headers") {
             // A matching entry reached this refresh because its source was empty.
             let refreshed = parse_edited(&updated)?;
-            updated = edit_codex_authorization(&updated, &refreshed, name, "env_http_headers", None)
-                .ok_or_else(edit_error)?;
+            updated =
+                edit_codex_authorization(&updated, &refreshed, name, "env_http_headers", None)
+                    .ok_or_else(edit_error)?;
         }
     }
     // A valid but unsupported layout must never become an invalid config.
@@ -2065,9 +2070,7 @@ fn edit_codex_authorization(
                     ));
                 }
                 if full.starts_with(&path[..2]) && scope.len() <= 2 {
-                    if !inserted
-                        && let Some(authorization) = authorization
-                    {
+                    if !inserted && let Some(authorization) = authorization {
                         let key = path[scope.len()..]
                             .iter()
                             .map(|part| toml_key(part))
@@ -2097,7 +2100,9 @@ fn edit_codex_authorization(
         }
         if authorization.is_some()
             || !toml_path_starts_with(scope, &path)
-            || !scope.get(path.len()).is_some_and(|key| is_authorization(key))
+            || !scope
+                .get(path.len())
+                .is_some_and(|key| is_authorization(key))
             || infos[index] == TomlLine::Other
         {
             edited.push_str(lines[index]);
@@ -5124,6 +5129,13 @@ mod tests {
                 ".claude.json",
                 format!(
                     r#"{{"mcpServers":{{"aicx":{{"type":"http","url":"{url}","headersHelper":"/opt/helper"}}}}}}"#
+                ),
+            ),
+            (
+                "claude",
+                ".claude.json",
+                format!(
+                    r#"{{"mcpServers":{{"memory":{{"type":"streamable-http","url":"{url}","headersHelper":"/opt/helper"}}}}}}"#
                 ),
             ),
             (
