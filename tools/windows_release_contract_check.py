@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/release.yml"
-STEP = "      - name: Build binaries-only release (windows-x64, GPG-detached .zip)"
+STEP = "      - name: Build unsigned release archive (windows-x64, .zip)"
 NEXT_STEP = "      - name: Smoke extracted release archive"
 
 
