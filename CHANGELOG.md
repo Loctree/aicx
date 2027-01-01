@@ -6,19 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.17.8] - 2027-01-01
+
+### Security
+
+- Updated bundled SQLite, the MCP library, and the JSON, URL, compression, and QUIC libraries to versions that fix published security advisories.
+
+### Upgrade
+
+- Upgrade and restart every AICX process that writes the index before you pause embedding. AICX 0.17.7 ignores the pause and can send the missing passages during its next refresh.
+
 ### Changed
 
-- `aicx index --semantic` now stops before sending text when the configured embedder differs from the stored vectors. Add `--re-embed` to approve embedding with the new configuration.
-- `aicx overlay` sends claims to the embedder only when the published index has semantic vectors from the configured embedder and embedding is not paused. Loctree can start this command in the background. Otherwise it uses stored vectors and groups new claims only when their text is identical.
+- Index refreshes now stop before sending text when the configured embedder differs from the stored vectors. Run `aicx index --semantic --re-embed` to approve embedding every passage again with the new configuration.
+- `aicx overlay` sends claims to a cloud embedder only when the published index has semantic vectors from the configured embedder and embedding is not paused. Loctree can start this command in the background. Otherwise it uses stored vectors and groups new claims only when their text is identical.
 - `aicx warmup` sends a fixed probe text instead of a stored card, does nothing while embedding is paused, and reports an error when the embedder does not answer.
+- MCP tool calls reject `"arguments": null` with an invalid-parameters error, as the protocol requires. Omit `arguments` or send `{}`.
 
 ### Added
 
-- `aicx index --semantic --dry-run` shows which passages already have vectors, how much text would be sent, where it would go, and how much disk space the build needs.
-- `aicx index --semantic --ready-only` indexes all available words and publishes only vectors already on disk. Subsequent refreshes keep embedding paused until you run `aicx index --semantic` again.
+- `aicx index --semantic --dry-run` shows how many passages already have vectors, how many are missing in each session, how much text would be sent, where it would go, and how much disk space the build needs.
+- `aicx index --semantic --ready-only` indexes all available words and publishes only vectors already on disk. It needs at least one ready vector. Later refreshes keep embedding paused until you run `aicx index --semantic` again. Semantic search still sends the text of your query to the embedder.
+- Both options stop with an error when a local model cannot be identified without loading its weights.
+- `aicx doctor` warns while embedding is paused and shows how many passages are missing.
 
 ### Fixed
 
+- The MCP server answers 404 instead of 500 when a session closes while a request is arriving, so clients can start a new session.
 - Cloud embedding batches match vectors to passages by response index. Index builds honor long request timeouts, retry slow batches once with more time, identify unreachable endpoints sooner at startup, respect server retry delays, and show recognized rejection reasons without echoing request text.
 - Semantic indexing reuses verified passage vectors from `CURRENT` and checkpoints only unpublished work in binary. Compatible legacy checkpoints resume in place. Manual and scheduled indexing check free space before embedding and during publication, retaining completed batches for retry.
 - Index updates allow for temporary text merge files and include pending extracts in the disk-space requirement before writing.
