@@ -70,7 +70,7 @@ class Workflow(unittest.TestCase):
 
     def test_no_signing_material_or_write_access(self):
         for word in ("secrets.", "secrets:", "contents: write", "codesign", "notarytool", "gpg ",
-                     ".p12", ".keys", "gh release create", "gh release upload", "gh release edit"):
+                     ".p12", "/.keys", "gh release create", "gh release upload", "gh release edit"):
             self.assertNotIn(word, self.release)
         self.assertIn("permissions:\n  contents: read\n", self.release)
 

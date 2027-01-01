@@ -14,10 +14,10 @@ if [[ "${1:-}" == --candidate ]]; then
 fi
 [[ $# == 2 && "$1" != --* ]] || die "usage: sign_release_assets.sh [--candidate] <assets-dir> <out-dir>"
 
-script_dir=$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+script_dir=$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 repo_root=$(cd "$script_dir/.." && pwd)
 assets_dir="$1"
-out_parent=$(CDPATH= cd -- "$(dirname -- "$2")" && pwd -P) || die "output parent directory must exist"
+out_parent=$(CDPATH='' cd -- "$(dirname -- "$2")" && pwd -P) || die "output parent directory must exist"
 out_dir="$out_parent/$(basename -- "$2")"
 [[ ! -e "$out_dir" && ! -L "$out_dir" ]] || die "output directory already exists"
 

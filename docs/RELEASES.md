@@ -159,7 +159,14 @@ After review, runtime acceptance, and merge to `main`:
    the assets public and automatically starts npm publishing. Verify the
    public cold install and check the npm workflow result.
 
-For example, after tagging and pushing:
+The equivalent explicit tag commands are:
+
+```bash
+git tag -as v0.17.8 -m "Release v0.17.8"
+git push origin v0.17.8
+```
+
+Then, for example:
 
 ```bash
 tag=vX.Y.Z
