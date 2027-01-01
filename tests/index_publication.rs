@@ -917,8 +917,13 @@ fn a_source_root_that_is_away_keeps_its_text() {
     assert!(text_of(2).contains("a message on the volume"));
     fs::rename(&root, home.join("away")).unwrap();
     session(&store, 3, "another message");
-    index(&store);
-    assert!(text_of(2).contains("a message on the volume"));
+    for _ in 0..2 {
+        let report = index(&store);
+        assert!(text_of(2).contains("a message on the volume"));
+        // Nothing was left out, so there is nothing to warn about.
+        assert_eq!(report.notice, None);
+        assert!(!store.join("state/onboarding-index-pending").exists());
+    }
 }
 
 /// One session on a root that is away cannot be checked against its saved

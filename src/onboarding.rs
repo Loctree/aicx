@@ -5074,6 +5074,103 @@ mod tests {
         }
     }
 
+    /// Our own entry can need repair: another port, switched off, or no type.
+    /// Whoever set it up still decides where its credential comes from.
+    #[test]
+    fn repairing_an_entry_keeps_its_own_credential() {
+        let url = "http://127.0.0.1:18044/mcp";
+        let json = |entry: &str| format!(r#"{{"mcpServers":{{"aicx":{entry}}}}}"#);
+        let helper = r#""headersHelper":"/opt/helper""#;
+        let variable = r#""headers":{"Authorization":"Bearer ${AICX_TOKEN}","X-Team":"blue"}"#;
+        let mut cases = Vec::new();
+        for own in [helper, variable] {
+            for entry in [
+                format!(r#"{{"type":"http","url":"http://localhost:18099/mcp",{own}}}"#),
+                format!(r#"{{"type":"http","url":"{url}","disabled":true,{own}}}"#),
+                format!(r#"{{"url":"{url}",{own}}}"#),
+            ] {
+                cases.push(("claude", ".claude.json", json(&entry), own.to_string()));
+            }
+        }
+        for own in [
+            "bearer_token_env_var = \"AICX_TOKEN\"",
+            "env_http_headers = { Authorization = \"AICX_HEADER\" }",
+        ] {
+            for head in [
+                "url = \"http://127.0.0.1:18099/mcp\"".to_string(),
+                format!("url = \"{url}\"\nenabled = false"),
+            ] {
+                let body = format!("# mine\n[mcp_servers.aicx]\n{head}\n{own}\n");
+                cases.push(("codex", ".codex/config.toml", body, own.to_string()));
+            }
+        }
+        for (client, rel, body, own) in cases {
+            for token in [Some("unit-test-token"), None] {
+                let user_home = scratch_dir("wire-repair");
+                let path = user_home.join(rel);
+                write_file(&path, &body);
+                let clients = [client.to_string()];
+                let report = wire_mcp_clients_with_token(&user_home, 18044, &clients, token);
+                assert_eq!(report.wired, [client], "{body}");
+                let raw = std::fs::read_to_string(&path).unwrap();
+                assert!(!raw.contains("unit-test-token"), "{body}\n---\n{raw}");
+                if client == "claude" {
+                    let entry = read_json(&path)["mcpServers"]["aicx"].clone();
+                    assert_eq!(entry["type"], "http", "{raw}");
+                    assert_eq!(entry["url"], url, "{raw}");
+                    assert_ne!(entry["disabled"], true, "{raw}");
+                    let own: serde_json::Value =
+                        serde_json::from_str(&format!("{{{own}}}")).unwrap();
+                    for (key, value) in own.as_object().unwrap() {
+                        assert_eq!(&entry[key], value, "{raw}");
+                    }
+                } else {
+                    assert!(raw.starts_with("# mine\n") && raw.contains(&own), "{raw}");
+                    let entry = read_toml(&path)["mcp_servers"]["aicx"].clone();
+                    assert_eq!(entry["url"].as_str(), Some(url), "{raw}");
+                    let enabled = entry.get("enabled").and_then(toml::Value::as_bool);
+                    assert_ne!(enabled, Some(false), "{raw}");
+                }
+                // Repaired once, so a second run has nothing left to do.
+                wire_mcp_clients_with_token(&user_home, 18044, &clients, token);
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+                let _ = std::fs::remove_dir_all(&user_home);
+            }
+        }
+    }
+
+    /// A credential meant for another server must never reach this one.
+    #[test]
+    fn replacing_a_remote_entry_drops_its_credential() {
+        let user_home = scratch_dir("wire-remote");
+        let claude = user_home.join(".claude.json");
+        write_file(
+            &claude,
+            r#"{"mcpServers":{"aicx":{"type":"http","url":"https://memory.example.test/mcp","headersHelper":"/opt/helper"}}}"#,
+        );
+        let codex = user_home.join(".codex/config.toml");
+        write_file(
+            &codex,
+            "[mcp_servers.aicx]\nurl = \"http://127.0.0.1.example.test:18044/mcp\"\nbearer_token_env_var = \"REMOTE_TOKEN\"\n",
+        );
+        wire_mcp_clients_with_token(
+            &user_home,
+            18044,
+            &["claude".to_string(), "codex".to_string()],
+            Some("unit-test-token"),
+        );
+        let entry = read_json(&claude)["mcpServers"]["aicx"].clone();
+        assert!(entry.get("headersHelper").is_none(), "{entry}");
+        assert_eq!(entry["headers"]["Authorization"], "Bearer unit-test-token");
+        let entry = read_toml(&codex)["mcp_servers"]["aicx"].clone();
+        assert!(entry.get("bearer_token_env_var").is_none(), "{entry}");
+        assert_eq!(
+            entry["http_headers"]["Authorization"].as_str(),
+            Some("Bearer unit-test-token")
+        );
+        let _ = std::fs::remove_dir_all(&user_home);
+    }
+
     #[test]
     fn wiring_does_not_register_the_same_service_twice() {
         let url = "http://localhost:18044/mcp";

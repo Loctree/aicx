@@ -51,6 +51,45 @@ class ExistingConnection(unittest.TestCase):
             self.unchanged(".codex/config.toml",
                            f'# mine\n[mcp_servers.aicx]\nurl = "{URL}"\n{extra}\n')
 
+    def test_repair_keeps_own_credential(self):
+        """Another port, switched off, or no type: only that gets repaired."""
+        moved = URL.replace("127.0.0.1:18044", "localhost:18099")
+        for own in ({"headersHelper": "/opt/helper"},
+                    {"headers": {"Authorization": "Bearer ${AICX_TOKEN}", "X-Team": "blue"}}):
+            for entry in ({"type": "http", "url": moved}, {"url": URL},
+                          {"type": "http", "url": URL, "disabled": True}):
+                with self.subTest(own=own, entry=entry):
+                    raw = self.wire(".claude.json",
+                                    json.dumps({"mcpServers": {"aicx": entry | own}}))
+                    after = json.loads(raw)["mcpServers"]["aicx"]
+                    self.assertNotEqual(after.pop("disabled", False), True)
+                    self.assertEqual(after, {"type": "http", "url": URL, **own})
+                    self.unchanged(".claude.json", raw)
+        for own in ('bearer_token_env_var = "AICX_TOKEN"',
+                    'env_http_headers = { Authorization = "AICX_HEADER" }'):
+            for head in (f'url = "{moved}"', f'url = "{URL}"\nenabled = false'):
+                with self.subTest(own=own, head=head):
+                    raw = self.wire(".codex/config.toml",
+                                    f"# mine\n[mcp_servers.aicx]\n{head}\n{own}\n")
+                    self.assertTrue(raw.startswith("# mine\n"), raw)
+                    after = tomllib.loads(raw)["mcp_servers"]["aicx"]
+                    self.assertNotEqual(after.pop("enabled", True), False)
+                    self.assertEqual(after, {"url": URL, **tomllib.loads(own)})
+                    self.unchanged(".codex/config.toml", raw)
+
+    def test_credential_for_another_server_is_not_reused(self):
+        entry = {"type": "http", "url": "https://memory.example.test/mcp",
+                 "headersHelper": "/opt/helper"}
+        after = json.loads(self.wire(".claude.json", json.dumps({"mcpServers": {"aicx": entry}})))
+        self.assertEqual(after["mcpServers"]["aicx"], {
+            "type": "http", "url": URL, "headers": {"Authorization": f"Bearer {TOKEN}"}})
+        after = tomllib.loads(self.wire(
+            ".codex/config.toml",
+            '[mcp_servers.aicx]\nurl = "http://127.0.0.1.example.test:18044/mcp"\n'
+            'bearer_token_env_var = "REMOTE_TOKEN"\n'))
+        self.assertEqual(after["mcp_servers"]["aicx"], {
+            "url": URL, "http_headers": {"Authorization": f"Bearer {TOKEN}"}})
+
     def test_same_service_is_not_added_twice(self):
         url = URL.replace("127.0.0.1", "localhost")
         entry = {"type": "http", "url": url, "headersHelper": "/opt/helper"}
