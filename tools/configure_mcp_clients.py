@@ -836,20 +836,24 @@ def apply_toml_entry(path: Path, fields: list[tuple[str, Any]], drop: set[str]) 
         return "failed (invalid toml encoding)"
     except OSError as exc:
         return f"failed (cannot read: {exc.strerror or exc})"
-    try:
-        parsed = load_client_toml(raw)
-    except ValueError:
-        if tomllib is None:
-            return "failed (unsupported TOML without tomllib)"
-        return "failed (invalid toml)"
-
     table = ["mcp_servers", "aicx"]
     desired = dict(fields)
     url = desired.get("url")
+    parsed: dict[str, Any] | None
+    try:
+        parsed = load_client_toml(raw)
+    except ValueError:
+        if tomllib is not None:
+            return "failed (invalid toml)"
+        # The port shows up nowhere, so no entry can already be this service.
+        port = re.search(r":\d+(?=/|$)", url or "")
+        if url is not None and (port is None or port[0] in raw):
+            return "failed (unsupported TOML without tomllib)"
+        parsed = None
     authorization = headers_at(desired, "http_headers").get("Authorization")
     updated = raw
     try:
-        if url is not None:
+        if url is not None and parsed is not None:
             servers = parsed.get("mcp_servers", {})
             if not isinstance(servers, dict):
                 return "failed (mcp_servers is not a table)"
@@ -878,7 +882,8 @@ def apply_toml_entry(path: Path, fields: list[tuple[str, Any]], drop: set[str]) 
             updated, reason = upsert_toml_table(raw, table, fields, drop)
             if updated is None:
                 return reason or "failed (toml)"
-        load_client_toml(updated)
+        if parsed is not None:
+            load_client_toml(updated)
     except (ValueError, TypeError):
         return "failed (TOML could not be edited safely)"
     secret = authorization is not None

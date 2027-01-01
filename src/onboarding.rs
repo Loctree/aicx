@@ -1640,10 +1640,14 @@ fn convert_json_entry(
     token: Option<&str>,
     entry: &mut serde_json::Map<String, serde_json::Value>,
 ) {
-    for stale in CODEX_STDIO_KEYS.into_iter().chain(["url", "httpUrl", "serverUrl"]) {
+    for stale in CODEX_STDIO_KEYS
+        .into_iter()
+        .chain(["url", "httpUrl", "serverUrl"])
+    {
         entry.remove(stale);
     }
-    if spec.id != "claude" && entry.get("type").and_then(serde_json::Value::as_str) == Some("stdio") {
+    if spec.id != "claude" && entry.get("type").and_then(serde_json::Value::as_str) == Some("stdio")
+    {
         entry.remove("type");
     }
     let url = client_mcp_url(port);
@@ -1660,7 +1664,8 @@ fn convert_json_entry(
             entry.insert("serverUrl".to_string(), url.into());
         }
     }
-    if spec.id == "agy" || entry.get("disabled").and_then(serde_json::Value::as_bool) == Some(true) {
+    if spec.id == "agy" || entry.get("disabled").and_then(serde_json::Value::as_bool) == Some(true)
+    {
         entry.insert("disabled".to_string(), false.into());
     }
     if entry.get("enabled").and_then(serde_json::Value::as_bool) == Some(false) {
@@ -1701,16 +1706,18 @@ fn client_is_wired(path: &Path, spec: &McpClientSpec, port: u16, token: Option<&
                     })
                     .is_some_and(|(_, wired)| wired)
             }),
-        McpConfigFormat::Toml => toml::from_str::<toml::Value>(&raw).ok().is_some_and(|root| {
-            root.get("mcp_servers")
-                .and_then(toml::Value::as_table)
-                .and_then(|servers| {
-                    matching_mcp_entry(servers.iter(), |entry| {
-                        codex_http_connection(entry, port, token)
+        McpConfigFormat::Toml => toml::from_str::<toml::Value>(&raw)
+            .ok()
+            .is_some_and(|root| {
+                root.get("mcp_servers")
+                    .and_then(toml::Value::as_table)
+                    .and_then(|servers| {
+                        matching_mcp_entry(servers.iter(), |entry| {
+                            codex_http_connection(entry, port, token)
+                        })
                     })
-                })
-                .is_some_and(|(_, wired)| wired)
-        }),
+                    .is_some_and(|(_, wired)| wired)
+            }),
     }
 }
 
@@ -1869,25 +1876,41 @@ fn wire_toml_entry(
         }
         updated = upsert_toml_table(raw, &table, &fields, &stale)
             .map_err(|reason| format!("{}: {reason}", path.display()))?;
-        converted = toml::from_str(&updated)
-            .map_err(|_| format!("{} could not be edited safely; left untouched", path.display()))?;
+        converted = toml::from_str(&updated).map_err(|_| {
+            format!(
+                "{} could not be edited safely; left untouched",
+                path.display()
+            )
+        })?;
         &converted
     } else {
         &parsed
     };
     if let Some(token) = token {
         updated = refresh_codex_headers(&updated, config, name, token).ok_or_else(|| {
-            format!("{} could not be edited safely; left untouched", path.display())
+            format!(
+                "{} could not be edited safely; left untouched",
+                path.display()
+            )
         })?;
     }
     // A valid but unsupported layout must never become an invalid config.
-    toml::from_str::<toml::Value>(&updated)
-        .map_err(|_| format!("{} could not be edited safely; left untouched", path.display()))?;
+    toml::from_str::<toml::Value>(&updated).map_err(|_| {
+        format!(
+            "{} could not be edited safely; left untouched",
+            path.display()
+        )
+    })?;
     Ok(Some(updated.into_bytes()))
 }
 
 /// Edit the authorization field in the layout that defines this entry.
-fn refresh_codex_headers(raw: &str, config: &toml::Value, name: &str, token: &str) -> Option<String> {
+fn refresh_codex_headers(
+    raw: &str,
+    config: &toml::Value,
+    name: &str,
+    token: &str,
+) -> Option<String> {
     let path = ["mcp_servers", name, "http_headers"];
     let entry = config.get("mcp_servers")?.get(name)?;
     let previous_headers = entry.get("http_headers").and_then(toml::Value::as_table);
@@ -1975,7 +1998,9 @@ fn refresh_codex_headers(raw: &str, config: &toml::Value, name: &str, token: &st
                         inserted = true;
                     }
                     if full.starts_with(&path)
-                        && full.get(path.len()).is_some_and(|key| is_authorization(key))
+                        && full
+                            .get(path.len())
+                            .is_some_and(|key| is_authorization(key))
                     {
                         index = next;
                         continue;

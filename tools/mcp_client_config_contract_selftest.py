@@ -74,6 +74,35 @@ class ExistingConnection(unittest.TestCase):
             "url": URL, "startup_timeout_sec": 20,
             "http_headers": {"Authorization": f"Bearer {TOKEN}", "X-Team": "blue"}})
 
+    def test_python_without_a_toml_parser(self):
+        """macOS ships Python 3.9. Ordinary Codex settings must not stop it."""
+        rest = ('model = "m"\nratio = 1.5\n\n[projects."/work"]\nlevels = [1, 2]\n\n'
+                '[mcp_servers.other]\ncommand = "other"\n')
+        path = self.home / "config.toml"
+        script = ("import sys; from pathlib import Path; import configure_mcp_clients as tool; "
+                  "tool.tomllib = None; spec = {'transport': 'http', 'url': sys.argv[2], "
+                  "'token': sys.argv[3]}; "
+                  "print(tool.apply_toml_entry(Path(sys.argv[1]), *tool.codex_fields(spec)))")
+
+        def wire():
+            return subprocess.run(
+                [sys.executable, "-B", "-c", script, path, URL, TOKEN],
+                cwd=TOOL.parent, text=True, capture_output=True, check=True).stdout.strip()
+
+        path.write_text(rest)
+        self.assertEqual(wire(), "configured")
+        self.assertTrue(path.read_text().startswith(rest))
+        self.assertEqual(tomllib.loads(path.read_text())["mcp_servers"]["aicx"], {
+            "url": URL, "http_headers": {"Authorization": f"Bearer {TOKEN}"}})
+
+        # It cannot tell how this connection signs in, so it must not touch it.
+        for host in ("127.0.0.1", "localhost"):
+            body = rest + (f'\n[mcp_servers.aicx-local]\nurl = "{URL.replace("127.0.0.1", host)}"\n'
+                           'bearer_token_env_var = "AICX_TOKEN"\n')
+            path.write_text(body)
+            self.assertRegex(wire(), "^failed")
+            self.assertEqual(path.read_text(), body)
+
 
 if __name__ == "__main__":
     unittest.main()
