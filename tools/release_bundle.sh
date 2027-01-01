@@ -817,39 +817,38 @@ gpg --export --armor "${LOCTREE_GPG_KEY_ID}" \
 
 echo "[5/6] Submitting archive for notarization..."
 if [[ -n "$NOTARY_PROFILE_VALUE" ]]; then
-  xcrun notarytool submit "$ARCHIVE_PATH" \
-    --keychain-profile "$NOTARY_PROFILE_VALUE" \
-    --wait \
-    --output-format json > "$NOTARY_LOG_PATH" 2>/dev/null || {
-      echo "Error: notarization submission failed." >&2
-      exit 1
-    }
+  notary_auth=(--keychain-profile "$NOTARY_PROFILE_VALUE")
 else
-  xcrun notarytool submit "$ARCHIVE_PATH" \
-    --apple-id "$NOTARY_APPLE_ID" \
-    --team-id "$NOTARY_TEAM_ID" \
-    --password "$NOTARY_PASSWORD" \
-    --wait \
-    --output-format json > "$NOTARY_LOG_PATH" 2>/dev/null || {
-      echo "Error: notarization submission failed." >&2
-      exit 1
-    }
+  notary_auth=(--apple-id "$NOTARY_APPLE_ID" --team-id "$NOTARY_TEAM_ID" --password "$NOTARY_PASSWORD")
 fi
-if ! "$PYTHON" - "$NOTARY_LOG_PATH" <<'PY'
+submission_ok=1
+xcrun notarytool submit "$ARCHIVE_PATH" "${notary_auth[@]}" \
+  --wait --output-format json > "$NOTARY_LOG_PATH" 2>/dev/null || submission_ok=0
+"$PYTHON" - "$NOTARY_LOG_PATH" "$submission_ok" <<'PY'
 import json
+import re
 import sys
 
 try:
     with open(sys.argv[1], encoding="utf-8") as response:
         receipt = json.load(response)
-except (OSError, ValueError):
-    sys.exit(1)
-sys.exit(not (isinstance(receipt, dict) and receipt.get("status") == "Accepted"))
+except (OSError, ValueError, RecursionError):
+    receipt = {}
+if not isinstance(receipt, dict):
+    receipt = {}
+if sys.argv[2] == "1" and receipt.get("status") == "Accepted":
+    sys.exit(0)
+
+if sys.argv[2] == "0":
+    print("Error: notarization submission failed.", file=sys.stderr)
+else:
+    print("Error: notarization did not return an Accepted receipt.", file=sys.stderr)
+for field, pattern in (("status", r"[A-Za-z0-9][A-Za-z0-9 -]{0,63}"), ("id", r"[A-Za-z0-9-]{1,64}")):
+    value = receipt.get(field)
+    if isinstance(value, str) and re.fullmatch(pattern, value):
+        print(f"  {field}={value}", file=sys.stderr)
+sys.exit(1)
 PY
-then
-  echo "Error: notarization did not return an Accepted receipt." >&2
-  exit 1
-fi
 
 # Bundle staging directory only matters for inspection; remove it so it
 # never reaches `gh release upload` (which fails on directories).

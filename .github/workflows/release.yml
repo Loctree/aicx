@@ -406,11 +406,11 @@ jobs:
         shell: bash
         working-directory: aicx
         run: |
-          # Reuse the binaries built by cargo zigbuild.
+          # Keep the binaries byte-identical to those in the Linux archive.
           command -v cargo-deb >/dev/null 2>&1 \
             || cargo install --quiet cargo-deb --locked \
             || cargo install --quiet cargo-deb
-          cargo deb --target "${TARGET}" --no-build --output "${DIST_DIR}/"
+          cargo deb --target "${TARGET}" --no-build --no-strip --output "${DIST_DIR}/"
           cd "${DIST_DIR}"
           for deb in *.deb; do
             shasum -a 256 -- "$deb" > "$deb.sha256"
@@ -523,7 +523,7 @@ jobs:
           if-no-files-found: error
 
   npm-publish:
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' && !github.event.release.draft && !github.event.release.prerelease
     name: Publish npm
     permissions:
       contents: read

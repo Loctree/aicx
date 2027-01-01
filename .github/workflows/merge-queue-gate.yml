@@ -12,10 +12,9 @@ name: Merge Queue Gate
 #   1. Build the release bundle (real artifacts, single platform per job)
 #   2. Dry-run npm publish for the matching platform-package
 #
-# Heavy GPG signing, Apple notarize, and the final `gh release create`
-# stay in release.yml (tag push trigger). The queue gate verifies the
-# bundle path + npm metadata stay shippable — fail fast on packaging
-# drift before the post-merge tag-driven release pipeline fires.
+# The queue gate checks the bundle and npm metadata for packaging drift.
+# Maintainers dispatch release.yml to build unsigned assets, then sign and
+# notarize the assets locally before creating the GitHub Release.
 
 on:
   merge_group:
@@ -101,7 +100,7 @@ jobs:
         env:
           AICX_RELEASE_BUNDLE_ONLY_BINARIES: "1"
           # Merge queue gate runs without access to org secrets/vars. Skip
-          # GPG signing here — real signing happens in release.yml on tag push.
+          # signing here. Maintainers sign the release assets locally.
           AICX_RELEASE_SKIP_SIGNING: "1"
           LOCTREE_GPG_KEY_ID: ""
           PLATFORM: ${{ matrix.platform }}

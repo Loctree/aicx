@@ -130,6 +130,7 @@ credential directory. It must contain `signing-identity.txt`, `Certificates.p12`
 `NOTARY_TEAM_ID`, and `NOTARY_PASSWORD`. Import the release GPG secret key
 into the local keyring and export `LOCTREE_GPG_KEY_ID` and
 `LOCTREE_GPG_PASSPHRASE_FILE`. Keep credentials on the signing Mac.
+The signing script accepts only the known release key.
 
 The signing script checks the unsigned asset set against the checkout and
 reuses the two checked binaries per macOS target without compiling them. It
@@ -150,7 +151,9 @@ After review, runtime acceptance, and merge to `main`:
    and `make release-push` to create and push the signed tag.
 2. Dispatch the Release workflow with the tag as the ref, the Cargo version,
    and the full commit SHA. Wait for the bundle job to finish.
-3. Download `aicx-release-unsigned` from that run to a fresh directory.
+3. Before downloading `aicx-release-unsigned` into a new empty directory, use
+   `gh run view RUN_ID --json workflowName,conclusion,headSha` to confirm that
+   the `Release` workflow succeeded and its `headSha` matches the release commit.
 4. On the signing Mac, check out the tagged commit and run the signer.
 5. Create a draft GitHub Release with the changelog notes and all 24 files.
    Check the draft's tag, notes, and uploaded files. Verify a fresh download
