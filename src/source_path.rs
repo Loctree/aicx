@@ -193,13 +193,20 @@ pub fn configure_source_root(cli: Option<PathBuf>) -> Result<()> {
     }
     if provider_roots.is_empty() {
         #[cfg(feature = "app")]
-        let cataloged = crate::catalog::read_entries_at(&crate::aicx_home::resolve()?)?
-            .iter()
-            .any(|entry| {
-                DEFAULT_SOURCE_ROOT_RELATIVE
-                    .iter()
-                    .any(|rel| Path::new(&entry.source_path).starts_with(root.join(rel)))
-            });
+        let cataloged = {
+            let linked_root = offline_link_target(&root);
+            crate::catalog::read_entries_at(&crate::aicx_home::resolve()?)?
+                .iter()
+                .any(|entry| {
+                    let path = Path::new(&entry.source_path);
+                    DEFAULT_SOURCE_ROOT_RELATIVE.iter().any(|rel| {
+                        path.starts_with(root.join(rel))
+                            || linked_root
+                                .as_ref()
+                                .is_some_and(|target| path.starts_with(target.join(rel)))
+                    })
+                })
+        };
         #[cfg(not(feature = "app"))]
         let cataloged = false;
         anyhow::ensure!(
@@ -391,6 +398,14 @@ pub fn catalog_path_matches_active_roots(path: &Path, primary_home: &Path) -> bo
     }
     if let Ok(canonical_home) = primary_home.canonicalize()
         && path.starts_with(&canonical_home)
+    {
+        return true;
+    }
+    // Keep catalog rows recorded under the canonical destination of a
+    // disconnected source home. This check grants no source read access.
+    #[cfg(feature = "app")]
+    if provider_unavailable(primary_home)
+        && offline_link_target(primary_home).is_some_and(|target| path.starts_with(target))
     {
         return true;
     }
@@ -688,17 +703,19 @@ impl SourceAllowlist {
     /// makes the status of its descendants unknown. A missing child, denied
     /// access or a link outside a present root does not authorize reuse.
     #[cfg(feature = "app")]
-    pub(crate) fn root_unavailable(&self, path: impl AsRef<Path>) -> bool {
+    pub(crate) fn unavailable_root(&self, path: impl AsRef<Path>) -> Option<&Path> {
         let path = path.as_ref();
-        reject_traversal(path).is_ok()
-            && (self
-                .roots
-                .iter()
-                .any(|root| path != root && path.starts_with(root) && provider_unavailable(root))
-                || self
-                    .unavailable_targets
+        reject_traversal(path).ok()?;
+        self.roots
+            .iter()
+            .filter(|root| path != *root && path.starts_with(root) && provider_unavailable(root))
+            .chain(
+                self.unavailable_targets
                     .iter()
-                    .any(|target| path.starts_with(target)))
+                    .filter(|target| path.starts_with(target)),
+            )
+            .max_by_key(|root| root.as_os_str().len())
+            .map(PathBuf::as_path)
     }
 
     /// Distinguish deletion under a source root from denied access, a broken
