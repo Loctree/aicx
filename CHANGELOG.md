@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.17.8] - 2027-01-01
+
+### Security
+
+- Updated bundled SQLite, the MCP library, and the JSON, URL, compression, and QUIC libraries to versions that fix published security advisories.
+
 ### Changed
 
 - `aicx index --semantic` now stops before sending text when the configured embedder differs from the stored vectors. Add `--re-embed` to approve embedding with the new configuration.
