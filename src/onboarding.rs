@@ -339,45 +339,38 @@ pub fn write_embedder_choice(home: &Path, backend: &str, cloud_url: Option<&str>
         path.file_name().and_then(|name| name.to_str()) == Some("config.toml"),
         "refusing unexpected config path"
     );
-    let mut value: toml::Value = if path.is_file() {
-        let raw = crate::sanitize::read_to_string_validated(&path)?;
-        toml::from_str(&raw)?
+    let raw = if path.is_file() {
+        crate::sanitize::read_to_string_validated(&path)?
     } else {
-        toml::Value::Table(toml::map::Map::new())
+        String::new()
     };
-    let root = value
+    let config: toml::Value = toml::from_str(&raw)?;
+    let mut updated = config.clone();
+    let embedder = updated
         .as_table_mut()
-        .context("config.toml must be a table")?;
-    let embedder = root
+        .context("config.toml must be a table")?
         .entry("embedder")
-        .or_insert_with(|| toml::Value::Table(toml::map::Map::new()));
-    let embedder = embedder
+        .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
         .as_table_mut()
         .context("[embedder] must be a table")?;
-    embedder.insert(
-        "backend".to_string(),
-        toml::Value::String(backend.to_string()),
-    );
+    embedder.insert("backend".to_string(), backend.into());
     if backend != "cloud" {
-        embedder
-            .entry("profile")
-            .or_insert_with(|| toml::Value::String("base".to_string()));
+        embedder.entry("profile").or_insert_with(|| "base".into());
     }
-    if backend == "cloud"
-        && let Some(url) = cloud_url.map(str::trim).filter(|url| !url.is_empty())
-    {
+    let cloud_url = cloud_url.map(str::trim).filter(|url| !url.is_empty());
+    let edit_cloud = backend == "cloud" && cloud_url.is_some();
+    if edit_cloud && let Some(url) = cloud_url {
         let cloud = embedder
             .entry("cloud")
-            .or_insert_with(|| toml::Value::Table(toml::map::Map::new()));
-        if let Some(cloud) = cloud.as_table_mut() {
-            cloud.insert("url".to_string(), toml::Value::String(url.to_string()));
-        }
+            .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
+            .as_table_mut()
+            .context("[embedder.cloud] must be a table")?;
+        cloud.insert("url".to_string(), url.into());
     }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+    if let Some(rendered) = render_embedder_tables(&raw, &config, &updated, edit_cloud)? {
+        write_user_file(&path, rendered.as_bytes())
+            .with_context(|| format!("write {}", path.display()))?;
     }
-    std::fs::write(&path, toml::to_string_pretty(&value)?)
-        .with_context(|| format!("write {}", path.display()))?;
     Ok(())
 }
 
@@ -1226,7 +1219,10 @@ fn valid_env_var_name(name: &str) -> bool {
 
 /// Render `config.toml` with this choice merged in. Writes nothing, so a bad
 /// selection is refused before the first store changes.
-fn render_embedder_config(home: &Path, selection: &EmbedderOnboardingSelection) -> Result<String> {
+fn render_embedder_config(
+    home: &Path,
+    selection: &EmbedderOnboardingSelection,
+) -> Result<Option<String>> {
     let backend = match selection.backend.trim() {
         "" => "gguf",
         backend @ ("gguf" | "auto" | "cloud") => backend,
@@ -1256,23 +1252,22 @@ fn render_embedder_config(home: &Path, selection: &EmbedderOnboardingSelection) 
 
     // Basename is a fixed constant under operator-owned AICX_HOME (not request input).
     let path = home.join("config.toml");
-    let mut value: toml::Value = if path.is_file() {
-        let raw = crate::sanitize::read_to_string_validated(&path).context("read config.toml")?;
-        toml::from_str(&raw).context("config.toml is not valid TOML; it was left untouched")?
+    let raw = if path.is_file() {
+        crate::sanitize::read_to_string_validated(&path).context("read config.toml")?
     } else {
-        toml::Value::Table(toml::map::Map::new())
+        String::new()
     };
-    let embedder = value
+    let config: toml::Value =
+        toml::from_str(&raw).context("config.toml is not valid TOML; it was left untouched")?;
+    let mut updated = config.clone();
+    let embedder = updated
         .as_table_mut()
         .context("config.toml must be a table")?
         .entry("embedder")
         .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
         .as_table_mut()
         .context("[embedder] must be a table")?;
-    embedder.insert(
-        "backend".to_string(),
-        toml::Value::String(backend.to_string()),
-    );
+    embedder.insert("backend".to_string(), backend.into());
     match profile {
         Some(profile) => {
             embedder.insert(
@@ -1287,11 +1282,11 @@ fn render_embedder_config(home: &Path, selection: &EmbedderOnboardingSelection) 
         }
         None => {}
     }
-    if backend == "cloud"
+    let edit_cloud = backend == "cloud"
         || !cloud_url.is_empty()
         || !cloud_model.is_empty()
-        || !cloud_api_key_env.is_empty()
-    {
+        || !cloud_api_key_env.is_empty();
+    if edit_cloud {
         let cloud = embedder
             .entry("cloud")
             .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
@@ -1318,13 +1313,58 @@ fn render_embedder_config(home: &Path, selection: &EmbedderOnboardingSelection) 
             }
         }
     }
-    toml::to_string_pretty(&value).context("render config.toml")
+    render_embedder_tables(&raw, &config, &updated, edit_cloud)
+}
+
+fn render_embedder_tables(
+    raw: &str,
+    config: &toml::Value,
+    updated: &toml::Value,
+    edit_cloud: bool,
+) -> Result<Option<String>> {
+    fn patch(
+        text: &str,
+        path: &[&str],
+        old: Option<&toml::Value>,
+        new: &toml::Value,
+        keys: &[&str],
+    ) -> Result<String> {
+        let fields: Vec<_> = keys
+            .iter()
+            .filter_map(|&key| {
+                let value = new.get(key)?;
+                (old.and_then(|table| table.get(key)) != Some(value))
+                    .then(|| (key, value.to_string()))
+            })
+            .collect();
+        upsert_toml_table(text, path, &fields, &[]).map_err(anyhow::Error::msg)
+    }
+    let old = config.get("embedder");
+    let new = &updated["embedder"];
+    let mut rendered = patch(raw, &["embedder"], old, new, &["backend", "profile"])?;
+    if edit_cloud {
+        rendered = patch(
+            &rendered,
+            &["embedder", "cloud"],
+            old.and_then(|table| table.get("cloud")),
+            &new["cloud"],
+            &["url", "model", "api_key_env"],
+        )?;
+    }
+    let parsed = toml::from_str::<toml::Value>(&rendered).ok();
+    anyhow::ensure!(
+        parsed.is_some_and(|parsed| parsed.to_string() == updated.to_string()),
+        "config.toml could not be edited safely; it was left untouched"
+    );
+    Ok((rendered != raw).then_some(rendered))
 }
 
 /// Merge the canonical `[embedder]` choice into `config.toml`. Other sections
 /// stay. The API key is named by its environment variable and never stored.
 pub fn write_embedder_config(home: &Path, selection: &EmbedderOnboardingSelection) -> Result<()> {
-    let rendered = render_embedder_config(home, selection)?;
+    let Some(rendered) = render_embedder_config(home, selection)? else {
+        return Ok(());
+    };
     let path = home.join("config.toml");
     write_user_file(&path, rendered.as_bytes()).with_context(|| format!("write {}", path.display()))
 }
@@ -1474,50 +1514,139 @@ fn url_is_ours(url: &str, port: u16) -> bool {
     url == client_mcp_url(port) || url == format!("http://localhost:{port}/mcp")
 }
 
-fn mcp_entry_is_wired(
+fn is_authorization(key: &str) -> bool {
+    key.eq_ignore_ascii_case("Authorization")
+}
+
+fn has_variable_reference(value: &str) -> bool {
+    value.match_indices('$').any(|(index, _)| {
+        let rest = &value[index + 1..];
+        if let Some(braced) = rest.strip_prefix('{') {
+            braced.find('}').is_some_and(|end| end > 0)
+        } else {
+            rest.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
+        }
+    })
+}
+
+/// Whether a matching entry already supplies the credential it needs.
+fn accepts_http_credential<'a>(
+    own_source: bool,
+    mut authorization: impl Iterator<Item = Option<&'a str>>,
+    token: Option<&str>,
+) -> bool {
+    let Some(token) = token else {
+        return true;
+    };
+    if own_source {
+        return true;
+    }
+    let first = authorization.next().flatten();
+    let mut remaining = authorization.peekable();
+    let current_literal =
+        remaining.peek().is_none() && first == Some(bearer_header(token).as_str());
+    current_literal
+        || first.is_some_and(has_variable_reference)
+        || remaining.flatten().any(has_variable_reference)
+}
+
+/// Prefer an already connected entry when multiple names point at the service.
+fn matching_mcp_entry<'a, T: 'a>(
+    servers: impl Iterator<Item = (&'a String, &'a T)>,
+    decision: impl Fn(&T) -> Option<bool>,
+) -> Option<(&'a str, bool)> {
+    servers
+        .filter_map(|(name, entry)| Some((name.as_str(), decision(entry)?)))
+        .min_by_key(|(_, wired)| !wired)
+}
+
+fn json_http_connection(
     entry: &serde_json::Value,
     spec: &McpClientSpec,
     port: u16,
     token: Option<&str>,
-) -> bool {
-    if entry.get("disabled").and_then(serde_json::Value::as_bool) == Some(true) {
-        return false;
-    }
-    // Claude Code rejects a url entry that does not say `"type": "http"`.
-    if spec.id == "claude" && entry.get("type").and_then(serde_json::Value::as_str) != Some("http")
-    {
-        return false;
-    }
-    let url_matches = spec
-        .accepted_url_keys
-        .iter()
-        .filter_map(|key| entry.get(*key).and_then(serde_json::Value::as_str))
-        .any(|url| url_is_ours(url, port));
-    if !url_matches {
-        return false;
-    }
-    match token {
-        Some(token) => {
+) -> Option<bool> {
+    if entry.get("disabled").and_then(serde_json::Value::as_bool) == Some(true)
+        || entry.get("enabled").and_then(serde_json::Value::as_bool) == Some(false)
+        || entry.get("command").is_some()
+        // Claude Code requires an explicit HTTP type.
+        || (spec.id == "claude"
+            && entry.get("type").and_then(serde_json::Value::as_str) != Some("http"))
+        || !spec.accepted_url_keys.iter().any(|key| {
             entry
-                .get("headers")
-                .and_then(|headers| headers.get("Authorization"))
+                .get(*key)
                 .and_then(serde_json::Value::as_str)
-                == Some(bearer_header(token).as_str())
-        }
-        None => true,
+                .is_some_and(|url| url_is_ours(url, port))
+        })
+    {
+        return None;
+    }
+    let own_source = entry
+        .get("headersHelper")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|helper| !helper.trim().is_empty());
+    let authorization = entry
+        .get("headers")
+        .and_then(serde_json::Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| is_authorization(key))
+        .map(|(_, value)| value.as_str());
+    Some(accepts_http_credential(own_source, authorization, token))
+}
+
+fn codex_http_connection(entry: &toml::Value, port: u16, token: Option<&str>) -> Option<bool> {
+    if entry.get("enabled").and_then(toml::Value::as_bool) == Some(false)
+        || entry.get("command").is_some()
+        || !entry
+            .get("url")
+            .and_then(toml::Value::as_str)
+            .is_some_and(|url| url_is_ours(url, port))
+    {
+        return None;
+    }
+    let own_source = entry
+        .get("bearer_token_env_var")
+        .and_then(toml::Value::as_str)
+        .is_some_and(|name| !name.trim().is_empty())
+        || entry
+            .get("env_http_headers")
+            .and_then(toml::Value::as_table)
+            .is_some_and(|headers| headers.keys().any(|key| is_authorization(key)));
+    let authorization = entry
+        .get("http_headers")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| is_authorization(key))
+        .map(|(_, value)| value.as_str());
+    Some(accepts_http_credential(own_source, authorization, token))
+}
+
+fn set_json_authorization(entry: &mut serde_json::Map<String, serde_json::Value>, token: &str) {
+    let headers = entry.entry("headers").or_insert(serde_json::Value::Null);
+    if !headers.is_object() {
+        *headers = serde_json::Value::Object(serde_json::Map::new());
+    }
+    if let Some(headers) = headers.as_object_mut() {
+        headers.retain(|key, _| !is_authorization(key));
+        headers.insert("Authorization".to_string(), bearer_header(token).into());
     }
 }
 
-/// The JSON entry a client reads. Without a token the client's existing
-/// `headers` survive, so a hand-set credential is never dropped.
-fn build_mcp_entry(
+fn convert_json_entry(
     spec: &McpClientSpec,
     port: u16,
     token: Option<&str>,
-    existing: &serde_json::Value,
-) -> serde_json::Value {
+    entry: &mut serde_json::Map<String, serde_json::Value>,
+) {
+    for stale in CODEX_STDIO_KEYS.into_iter().chain(["url", "httpUrl", "serverUrl"]) {
+        entry.remove(stale);
+    }
+    if spec.id != "claude" && entry.get("type").and_then(serde_json::Value::as_str) == Some("stdio") {
+        entry.remove("type");
+    }
     let url = client_mcp_url(port);
-    let mut entry = serde_json::Map::new();
     match spec.id {
         "claude" => {
             entry.insert("type".to_string(), "http".into());
@@ -1531,47 +1660,15 @@ fn build_mcp_entry(
             entry.insert("serverUrl".to_string(), url.into());
         }
     }
-    match token {
-        Some(token) => {
-            entry.insert(
-                "headers".to_string(),
-                serde_json::json!({ "Authorization": bearer_header(token) }),
-            );
-        }
-        None => {
-            if let Some(headers) = existing.get("headers") {
-                entry.insert("headers".to_string(), headers.clone());
-            }
-        }
+    if spec.id == "agy" || entry.get("disabled").and_then(serde_json::Value::as_bool) == Some(true) {
+        entry.insert("disabled".to_string(), false.into());
     }
-    if spec.id == "agy" {
-        entry.insert("disabled".to_string(), serde_json::Value::Bool(false));
+    if entry.get("enabled").and_then(serde_json::Value::as_bool) == Some(false) {
+        entry.insert("enabled".to_string(), true.into());
     }
-    serde_json::Value::Object(entry)
-}
-
-fn codex_entry_is_wired(entry: &toml::Value, port: u16, token: Option<&str>) -> bool {
-    if entry.get("enabled").and_then(toml::Value::as_bool) == Some(false)
-        || entry.get("command").is_some()
-    {
-        return false;
-    }
-    let url_matches = entry
-        .get("url")
-        .and_then(toml::Value::as_str)
-        .is_some_and(|url| url_is_ours(url, port));
-    if !url_matches {
-        return false;
-    }
-    match token {
-        Some(token) => {
-            entry
-                .get("http_headers")
-                .and_then(|headers| headers.get("Authorization"))
-                .and_then(toml::Value::as_str)
-                == Some(bearer_header(token).as_str())
-        }
-        None => true,
+    entry.remove("headersHelper");
+    if let Some(token) = token {
+        set_json_authorization(entry, token);
     }
 }
 
@@ -1594,20 +1691,26 @@ fn client_is_wired(path: &Path, spec: &McpClientSpec, port: u16, token: Option<&
     match spec.format {
         McpConfigFormat::Json => serde_json::from_str::<serde_json::Value>(&raw)
             .ok()
-            .and_then(|root| {
+            .is_some_and(|root| {
                 root.get("mcpServers")
-                    .and_then(|servers| servers.get("aicx"))
-                    .map(|entry| mcp_entry_is_wired(entry, spec, port, token))
-            })
-            .unwrap_or(false),
-        McpConfigFormat::Toml => toml::from_str::<toml::Value>(&raw)
-            .ok()
-            .and_then(|root| {
-                root.get("mcp_servers")
-                    .and_then(|servers| servers.get("aicx"))
-                    .map(|entry| codex_entry_is_wired(entry, port, token))
-            })
-            .unwrap_or(false),
+                    .and_then(serde_json::Value::as_object)
+                    .and_then(|servers| {
+                        matching_mcp_entry(servers.iter(), |entry| {
+                            json_http_connection(entry, spec, port, token)
+                        })
+                    })
+                    .is_some_and(|(_, wired)| wired)
+            }),
+        McpConfigFormat::Toml => toml::from_str::<toml::Value>(&raw).ok().is_some_and(|root| {
+            root.get("mcp_servers")
+                .and_then(toml::Value::as_table)
+                .and_then(|servers| {
+                    matching_mcp_entry(servers.iter(), |entry| {
+                        codex_http_connection(entry, port, token)
+                    })
+                })
+                .is_some_and(|(_, wired)| wired)
+        }),
     }
 }
 
@@ -1627,7 +1730,7 @@ fn tighten_client_config_mode(path: &Path) -> std::io::Result<()> {
     let Ok(meta) = std::fs::metadata(&target) else {
         return Ok(());
     };
-    if meta.is_file() && (meta.permissions().mode() & 0o077) != 0 {
+    if meta.is_file() && (meta.permissions().mode() & 0o777) != 0o600 {
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600))?;
     }
     Ok(())
@@ -1702,13 +1805,25 @@ fn wire_json_entry(
             path.display()
         ));
     };
-    let entry = servers
-        .entry("aicx")
-        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
-    if mcp_entry_is_wired(entry, spec, port, token) {
-        return Ok(None);
+    let matching = matching_mcp_entry(servers.iter(), |entry| {
+        json_http_connection(entry, spec, port, token)
+    });
+    let (name, refresh) = match matching {
+        Some((_, true)) => return Ok(None),
+        Some((name, false)) => (name.to_string(), token),
+        None => ("aicx".to_string(), None),
+    };
+    let slot = servers.entry(name).or_insert(serde_json::Value::Null);
+    let mut entry = match std::mem::take(slot) {
+        serde_json::Value::Object(entry) => entry,
+        _ => serde_json::Map::new(),
+    };
+    if let Some(token) = refresh {
+        set_json_authorization(&mut entry, token);
+    } else {
+        convert_json_entry(spec, port, token, &mut entry);
     }
-    *entry = build_mcp_entry(spec, port, token, entry);
+    *slot = serde_json::Value::Object(entry);
     let mut bytes = serde_json::to_vec_pretty(&root)
         .map_err(|err| format!("cannot render {}: {err}", path.display()))?;
     bytes.push(b'\n');
@@ -1722,36 +1837,157 @@ fn wire_toml_entry(
     port: u16,
     token: Option<&str>,
 ) -> Result<Option<Vec<u8>>, String> {
-    if !raw.trim().is_empty() {
-        let parsed = toml::from_str::<toml::Value>(raw)
-            .map_err(|_| format!("{} is not valid TOML; left untouched", path.display()))?;
-        let wired = parsed
-            .get("mcp_servers")
-            .and_then(|servers| servers.get("aicx"))
-            .is_some_and(|entry| codex_entry_is_wired(entry, port, token));
-        if wired {
-            return Ok(None);
+    let parsed = toml::from_str::<toml::Value>(raw)
+        .map_err(|_| format!("{} is not valid TOML; left untouched", path.display()))?;
+    let servers = parsed.get("mcp_servers").and_then(toml::Value::as_table);
+    let matching = servers.and_then(|servers| {
+        matching_mcp_entry(servers.iter(), |entry| {
+            codex_http_connection(entry, port, token)
+        })
+    });
+    let name = match matching {
+        Some((_, true)) => return Ok(None),
+        Some((name, false)) => name,
+        None => "aicx",
+    };
+    let mut updated = raw.to_string();
+    let converted;
+    let config = if matching.is_none() {
+        let table = ["mcp_servers", "aicx"];
+        let mut fields = vec![("url", toml_basic_string(&client_mcp_url(port)))];
+        let entry = servers.and_then(|servers| servers.get("aicx"));
+        if entry
+            .and_then(|entry| entry.get("enabled"))
+            .and_then(toml::Value::as_bool)
+            == Some(false)
+        {
+            fields.push(("enabled", "true".to_string()));
         }
-    }
-    let mut fields = vec![("url", toml_basic_string(&client_mcp_url(port)))];
+        let mut stale = CODEX_STDIO_KEYS.to_vec();
+        if token.is_some() {
+            stale.extend(CODEX_COMPETING_AUTH_KEYS);
+        }
+        updated = upsert_toml_table(raw, &table, &fields, &stale)
+            .map_err(|reason| format!("{}: {reason}", path.display()))?;
+        converted = toml::from_str(&updated)
+            .map_err(|_| format!("{} could not be edited safely; left untouched", path.display()))?;
+        &converted
+    } else {
+        &parsed
+    };
     if let Some(token) = token {
-        fields.push((
-            "http_headers",
-            format!(
-                "{{ Authorization = {} }}",
-                toml_basic_string(&bearer_header(token))
-            ),
-        ));
+        updated = refresh_codex_headers(&updated, config, name, token).ok_or_else(|| {
+            format!("{} could not be edited safely; left untouched", path.display())
+        })?;
     }
-    // HTTP replaces stdio, so stdio-only keys go. With a token written, a
-    // second credential source (env header, bearer env var) would fight it.
-    let mut stale: Vec<&str> = CODEX_STDIO_KEYS.to_vec();
-    if token.is_some() {
-        stale.extend(CODEX_COMPETING_AUTH_KEYS);
-    }
-    let updated = upsert_toml_table(raw, &["mcp_servers", "aicx"], &fields, &stale)
-        .map_err(|reason| format!("{}: {reason}", path.display()))?;
+    // A valid but unsupported layout must never become an invalid config.
+    toml::from_str::<toml::Value>(&updated)
+        .map_err(|_| format!("{} could not be edited safely; left untouched", path.display()))?;
     Ok(Some(updated.into_bytes()))
+}
+
+/// Edit the authorization field in the layout that defines this entry.
+fn refresh_codex_headers(raw: &str, config: &toml::Value, name: &str, token: &str) -> Option<String> {
+    let path = ["mcp_servers", name, "http_headers"];
+    let entry = config.get("mcp_servers")?.get(name)?;
+    let previous_headers = entry.get("http_headers").and_then(toml::Value::as_table);
+    let mut headers = previous_headers.cloned().unwrap_or_default();
+    headers.retain(|key, _| !is_authorization(key));
+    let authorization = bearer_header(token);
+    headers.insert("Authorization".to_string(), authorization.as_str().into());
+    let headers = toml::Value::Table(headers);
+    let infos = toml_lines(raw);
+    if infos.iter().any(|info| {
+        matches!(info, TomlLine::Header { parts, array: false }
+            if parts.len() == path.len() && toml_path_starts_with(parts, &path))
+    }) {
+        let stale: Vec<_> = previous_headers
+            .into_iter()
+            .flat_map(|headers| headers.keys())
+            .map(String::as_str)
+            .filter(|key| is_authorization(key))
+            .collect();
+        return upsert_toml_table(
+            raw,
+            &path,
+            &[("Authorization", toml_basic_string(&authorization))],
+            &stale,
+        )
+        .ok();
+    }
+
+    let lines: Vec<_> = raw.split_inclusive('\n').collect();
+    let newline = if raw.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut scope: &[String] = &[];
+    let mut edited = String::new();
+    let mut inserted = false;
+    let mut index = 0;
+    while index < lines.len() {
+        match &infos[index] {
+            TomlLine::Header { parts, .. } => scope = parts,
+            TomlLine::Key(parts) => {
+                let full: Vec<_> = scope.iter().chain(parts).map(String::as_str).collect();
+                let next = (index + 1..lines.len())
+                    .find(|&index| infos[index] != TomlLine::Cont)
+                    .unwrap_or(lines.len());
+                if path.starts_with(&full) {
+                    // Inline headers or an inline server: replace only the assignment
+                    // that contains the header map, retaining all its other values.
+                    let mut replacement = full
+                        .iter()
+                        .try_fold(config, |value, key| value.get(*key))?
+                        .clone();
+                    let remainder = &path[full.len()..];
+                    if let Some((key, parent)) = remainder.split_last() {
+                        let table = parent
+                            .iter()
+                            .try_fold(&mut replacement, |value, key| value.get_mut(*key))?;
+                        table.as_table_mut()?.insert((*key).to_string(), headers);
+                    } else {
+                        replacement = headers;
+                    }
+                    let key = parts
+                        .iter()
+                        .map(|key| toml_key(key))
+                        .collect::<Vec<_>>()
+                        .join(".");
+                    return Some(format!(
+                        "{}{key} = {replacement}{newline}{}",
+                        lines[..index].concat(),
+                        lines[next..].concat()
+                    ));
+                }
+                if full.starts_with(&path[..2]) && scope.len() <= 2 {
+                    if !inserted {
+                        let key = path[scope.len()..]
+                            .iter()
+                            .map(|part| toml_key(part))
+                            .collect::<Vec<_>>()
+                            .join(".");
+                        if previous_headers.is_some() {
+                            edited.push_str(&format!(
+                                "{key}.Authorization = {}{newline}",
+                                toml_basic_string(&authorization)
+                            ));
+                        } else {
+                            edited.push_str(&format!("{key} = {headers}{newline}"));
+                        }
+                        inserted = true;
+                    }
+                    if full.starts_with(&path)
+                        && full.get(path.len()).is_some_and(|key| is_authorization(key))
+                    {
+                        index = next;
+                        continue;
+                    }
+                }
+            }
+            _ => {}
+        }
+        edited.push_str(lines[index]);
+        index += 1;
+    }
+    inserted.then_some(edited)
 }
 
 // ── Surgical TOML table updater ─────────────────────────────────────
@@ -1850,20 +2086,12 @@ fn toml_key_path(text: &str, start: usize) -> Option<(Vec<String>, usize)> {
         match *bytes.get(i)? {
             b'"' => {
                 let mut j = i + 1;
-                let mut buf = Vec::new();
                 while j < bytes.len() && bytes[j] != b'"' {
-                    if bytes[j] == b'\\' && j + 1 < bytes.len() {
-                        buf.push(bytes[j + 1]);
-                        j += 2;
-                    } else {
-                        buf.push(bytes[j]);
-                        j += 1;
-                    }
+                    j += if bytes[j] == b'\\' { 2 } else { 1 };
                 }
-                if j >= bytes.len() {
-                    return None;
-                }
-                parts.push(String::from_utf8(buf).ok()?);
+                let quoted = text.get(i..=j)?;
+                let key: toml::Table = toml::from_str(&format!("{quoted} = 0")).ok()?;
+                parts.push(key.into_iter().next()?.0);
                 i = j + 1;
             }
             b'\'' => {
@@ -1931,6 +2159,33 @@ fn toml_path_starts_with(path: &[String], prefix: &[&str]) -> bool {
             .all(|(part, wanted)| part.as_str() == *wanted)
 }
 
+fn toml_lines(raw: &str) -> Vec<TomlLine> {
+    let mut scan = TomlScan::default();
+    let mut infos = Vec::new();
+    for line in raw.split_inclusive('\n') {
+        let info = if scan.multiline.is_none() && scan.depth == 0 {
+            toml_classify(line)
+        } else {
+            TomlLine::Cont
+        };
+        infos.push(info);
+        toml_advance(line, &mut scan);
+    }
+    infos
+}
+
+fn toml_key(key: &str) -> String {
+    if !key.is_empty()
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        key.to_string()
+    } else {
+        toml_basic_string(key)
+    }
+}
+
 /// Set `fields` (`key`, rendered value) under `[table]` and drop stale `drop`
 /// keys. Keys already present are replaced in place, missing ones land right
 /// under the header, a missing table is appended (before its own subsections
@@ -1942,18 +2197,19 @@ fn upsert_toml_table(
     drop: &[&str],
 ) -> Result<String, String> {
     let newline = if raw.contains("\r\n") { "\r\n" } else { "\n" };
-    let lines: Vec<&str> = raw.split_inclusive('\n').collect();
-    let mut scan = TomlScan::default();
-    let mut infos = Vec::with_capacity(lines.len());
-    for line in &lines {
-        let info = if scan.multiline.is_none() && scan.depth == 0 {
-            toml_classify(line)
-        } else {
-            TomlLine::Cont
-        };
-        infos.push(info);
-        toml_advance(line, &mut scan);
-    }
+    let mut drop_section = false;
+    let (lines, infos): (Vec<_>, Vec<_>) = raw
+        .split_inclusive('\n')
+        .zip(toml_lines(raw))
+        .filter(|(_, info)| {
+            if let TomlLine::Header { parts, .. } = info {
+                drop_section = parts.len() > table.len()
+                    && toml_path_starts_with(parts, table)
+                    && drop.contains(&parts[table.len()].as_str());
+            }
+            !drop_section || matches!(info, TomlLine::Other)
+        })
+        .unzip();
 
     // `aicx = { .. }` under [mcp_servers] (or a dotted root key) would be
     // duplicated by a `[mcp_servers.aicx]` header, so refuse it.
@@ -1964,7 +2220,10 @@ fn upsert_toml_table(
             TomlLine::Key(parts) => {
                 let full: Vec<String> = current.iter().chain(parts.iter()).cloned().collect();
                 if toml_path_starts_with(&full, table) && !toml_path_starts_with(&current, table) {
-                    return Err("aicx is defined inline in the TOML; edit it by hand".to_string());
+                    return Err(format!(
+                        "{} is defined inline in the TOML; edit it by hand",
+                        table.join(".")
+                    ));
                 }
             }
             _ => {}
@@ -1973,7 +2232,7 @@ fn upsert_toml_table(
 
     let set_lines: Vec<(&str, String)> = fields
         .iter()
-        .map(|(key, value)| (*key, format!("{key} = {value}{newline}")))
+        .map(|(key, value)| (*key, format!("{} = {value}{newline}", toml_key(key))))
         .collect();
     let is_managed =
         |key: &str| set_lines.iter().any(|(set, _)| *set == key) || drop.contains(&key);
@@ -1984,7 +2243,12 @@ fn upsert_toml_table(
     });
 
     let Some(start) = start else {
-        let mut block = vec![format!("[{}]{newline}", table.join("."))];
+        let header = table
+            .iter()
+            .map(|key| toml_key(key))
+            .collect::<Vec<_>>()
+            .join(".");
+        let mut block = vec![format!("[{header}]{newline}")];
         block.extend(set_lines.iter().map(|(_, line)| line.clone()));
         let sub = infos.iter().position(|info| {
             matches!(info, TomlLine::Header { parts, .. }
@@ -2010,6 +2274,9 @@ fn upsert_toml_table(
         return Ok(out.concat());
     };
 
+    if fields.is_empty() && drop.is_empty() {
+        return Ok(raw.to_string());
+    }
     let end = infos
         .iter()
         .enumerate()
@@ -2025,6 +2292,11 @@ fn upsert_toml_table(
             && is_managed(parts[0].as_str())
         {
             let key = parts[0].as_str();
+            if parts.len() > 1 && !drop.contains(&key) {
+                return Err(format!(
+                    "{key} is defined as a dotted TOML key; edit it by hand"
+                ));
+            }
             let mut next = index + 1;
             while next < end && infos[next] == TomlLine::Cont {
                 next += 1;
@@ -2064,9 +2336,8 @@ fn upsert_toml_table(
 }
 
 /// Point the selected MCP clients at `http://127.0.0.1:<port>/mcp`. Idempotent.
-/// Every other server in those files stays. The service's Bearer token is
-/// written into each entry (the service rejects calls without it), and into
-/// nothing else.
+/// Reuse an existing connection and its credential, refreshing a literal token
+/// in place when needed. Every other server in those files stays.
 pub fn wire_mcp_clients(port: u16, selected_clients: &[String]) -> McpWiringReport {
     match crate::os_user_home() {
         Some(user_home) => wire_mcp_clients_with_token(
@@ -3346,9 +3617,9 @@ fn apply_full_configuration(
     options: &InstallOptions,
 ) -> Result<ServiceInstall, String> {
     let rendered_config = match &request.embedder {
-        Some(selection) => Some(
-            render_embedder_config(home, selection).map_err(|err| format!("embedder:{err:#}"))?,
-        ),
+        Some(selection) => {
+            render_embedder_config(home, selection).map_err(|err| format!("embedder:{err:#}"))?
+        }
         None => None,
     };
     let additions = request.phrase_additions();
@@ -3369,7 +3640,7 @@ fn apply_full_configuration(
     match rendered_config {
         Some(rendered) => write_user_file(&home.join("config.toml"), rendered.as_bytes())
             .map_err(|err| format!("write:{err}"))?,
-        None if embedder_backend(home).is_none() => {
+        None if request.embedder.is_none() && embedder_backend(home).is_none() => {
             write_embedder_choice(home, "gguf", None).map_err(|err| format!("write:{err}"))?;
         }
         None => {}

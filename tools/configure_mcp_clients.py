@@ -4,15 +4,9 @@
 Used by install.sh and tools/install-mcp-service.sh so a Darwin HTTP
 LaunchAgent and the client configs stay on the same transport.
 
-`--wire-defaults` writes the files the clients actually read:
-  claude  ~/.claude.json                         mcpServers.aicx (type "http")
-  codex   ~/.codex/config.toml                   [mcp_servers.aicx] (url + http_headers)
-  gemini  ~/.gemini/settings.json                mcpServers.aicx (httpUrl + url)
-  agy     ~/.gemini/config/mcp_config.json       mcpServers.aicx (serverUrl)
-          ~/.gemini/antigravity/mcp_config.json  mcpServers.aicx (serverUrl)
-Every write is atomic (temp file + rename) and leaves the file at mode 0600,
-because the HTTP entries carry the Bearer token. Other servers, other keys and
-unrelated TOML sections (including [mcp_servers.aicx.tools.*]) stay verbatim.
+`--wire-defaults` connects Claude Code, Codex, Gemini CLI and Antigravity.
+An existing connection to this service keeps its name and credential source.
+Writes are atomic (temp file + rename) and leave the file at mode 0600.
 
 `aicx serve` enforces Bearer auth on every bind (loopback included), so an
 HTTP entry without a token is never written. Pass --ensure-token to create
@@ -32,6 +26,8 @@ import re
 import secrets
 import sys
 import tempfile
+from datetime import date, time
+from io import StringIO
 from pathlib import Path
 from typing import Any
 
@@ -70,6 +66,9 @@ WILDCARD_HOSTS = {"0.0.0.0", "::", "[::]"}
 # transport's keys so the table never mixes `command` with `url`.
 CODEX_HTTP_KEYS = ("url", "http_headers", "env_http_headers", "bearer_token_env_var")
 CODEX_STDIO_KEYS = ("command", "args", "env", "env_vars", "cwd")
+HTTP_URL_KEYS = {"codex": "url", "claude": "url", "gemini": "httpUrl", "agy": "serverUrl", "json": "url"}
+VARIABLE_REFERENCE = re.compile(r"\$\{[^}]+\}|\$[A-Za-z_]")
+LOOPBACK_URL = re.compile(r"^([a-z][a-z0-9+.-]*://)(?:localhost|127\.0\.0\.1)(?=[:/]|$)")
 
 
 def client_url(host: str, port: str) -> str:
@@ -231,6 +230,70 @@ def codex_fields(spec: dict[str, Any]) -> tuple[list[tuple[str, Any]], set[str]]
     return fields, set(CODEX_STDIO_KEYS) | set(CODEX_HTTP_KEYS)
 
 
+def normalized_endpoint(url: str) -> str:
+    return LOOPBACK_URL.sub(r"\g<1>127.0.0.1", url.rstrip("/"))
+
+
+def headers_at(entry: dict[str, Any], key: str) -> dict[str, Any]:
+    headers = entry.get(key)
+    return headers if isinstance(headers, dict) else {}
+
+
+def http_connection(
+    entry: Any, kind: str, url: str, authorization: str | None
+) -> bool | None:
+    """Return None for another service, or whether the existing credential works."""
+    if not isinstance(entry, dict):
+        return None
+    if entry.get("enabled") is False or "command" in entry:
+        return None
+    if kind != "codex" and entry.get("disabled") is True:
+        return None
+    if kind == "claude" and entry.get("type") != "http":
+        return None
+    current_url = entry.get(HTTP_URL_KEYS[kind])
+    if not isinstance(current_url, str) or normalized_endpoint(current_url) != normalized_endpoint(url):
+        return None
+    if authorization is None:
+        return True
+    if kind == "codex":
+        env_var = entry.get("bearer_token_env_var")
+        if isinstance(env_var, str) and env_var.strip():
+            return True
+        if any(key.lower() == "authorization" for key in headers_at(entry, "env_http_headers")):
+            return True
+        headers = headers_at(entry, "http_headers")
+    else:
+        helper = entry.get("headersHelper")
+        if isinstance(helper, str) and helper.strip():
+            return True
+        headers = headers_at(entry, "headers")
+    values = [value for key, value in headers.items() if key.lower() == "authorization"]
+    return values == [authorization] or any(
+        isinstance(value, str) and VARIABLE_REFERENCE.search(value) for value in values
+    )
+
+
+def matching_http_entry(
+    servers: dict[str, Any], kind: str, url: str, authorization: str | None
+) -> tuple[str | None, bool]:
+    """Prefer a connected entry over one that needs its token refreshed."""
+    refresh = None
+    for name in sorted(servers):
+        decision = http_connection(servers[name], kind, url, authorization)
+        if decision is True:
+            return name, True
+        if decision is False and refresh is None:
+            refresh = name
+    return refresh, False
+
+
+def refreshed_headers(headers: dict[str, Any], authorization: str) -> dict[str, Any]:
+    updated = {key: value for key, value in headers.items() if key.lower() != "authorization"}
+    updated["Authorization"] = authorization
+    return updated
+
+
 # --- atomic private write -------------------------------------------------
 
 
@@ -243,7 +306,7 @@ def write_private_atomic(path: Path, text: str) -> None:
     tmp = real.with_name(f".{real.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
@@ -259,18 +322,20 @@ def write_private_atomic(path: Path, text: str) -> None:
 
 def tighten_mode(path: Path) -> None:
     """Drop group/other access on a file that holds a Bearer token."""
-    if os.name == "posix" and path.is_file() and path.stat().st_mode & 0o077:
+    if os.name == "posix" and path.is_file() and (path.stat().st_mode & 0o777) != 0o600:
         path.chmod(0o600)
 
 
 # --- JSON clients ---------------------------------------------------------
 
 
-def apply_entry(path: Path, desired: dict[str, Any]) -> str:
+def apply_entry(path: Path, desired: dict[str, Any], kind: str = "json") -> str:
     if not path.parent.is_dir():
         return "skipped (dir not found)"
     try:
         raw = path.read_text(encoding="utf-8") if path.is_file() else ""
+    except UnicodeError:
+        return "failed (invalid json encoding)"
     except OSError as exc:
         return f"failed (cannot read: {exc.strerror or exc})"
     try:
@@ -282,12 +347,37 @@ def apply_entry(path: Path, desired: dict[str, Any]) -> str:
     servers = data.setdefault("mcpServers", {})
     if not isinstance(servers, dict):
         return "failed (mcpServers is not an object)"
-    secret = "headers" in desired
-    if servers.get("aicx") == desired:
-        if secret:
-            tighten_mode(path)
-        return "already configured"
-    servers["aicx"] = desired
+    url = desired.get(HTTP_URL_KEYS[kind])
+    if url is not None:
+        authorization = headers_at(desired, "headers").get("Authorization")
+        name, connected = matching_http_entry(servers, kind, url, authorization)
+        if connected:
+            if authorization is not None:
+                tighten_mode(path)
+            return "already configured"
+        if name is not None:
+            entry = servers[name]
+        else:
+            name = "aicx"
+            previous = servers.get(name)
+            entry = dict(previous) if isinstance(previous, dict) else {}
+            for key in (*CODEX_STDIO_KEYS, "url", "httpUrl", "serverUrl"):
+                entry.pop(key, None)
+            if kind != "claude" and entry.get("type") == "stdio":
+                entry.pop("type")
+            entry.update((key, value) for key, value in desired.items() if key != "headers")
+            if entry.get("disabled") is True:
+                entry["disabled"] = False
+            if entry.get("enabled") is False:
+                entry["enabled"] = True
+            entry.pop("headersHelper", None)
+        if authorization is not None:
+            entry["headers"] = refreshed_headers(headers_at(entry, "headers"), authorization)
+        servers[name] = entry
+    else:
+        if servers.get("aicx") == desired:
+            return "already configured"
+        servers["aicx"] = desired
     try:
         write_private_atomic(path, json.dumps(data, indent=2) + "\n")
     except OSError as exc:
@@ -328,6 +418,10 @@ def toml_value(value: Any) -> str:
         return "true" if value else "false"
     if isinstance(value, str):
         return toml_string(value)
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, (date, time)):
+        return value.isoformat()
     if isinstance(value, list):
         return "[" + ", ".join(toml_value(item) for item in value) + "]"
     if isinstance(value, dict):
@@ -393,17 +487,19 @@ def _toml_key_path(text: str, start: int) -> tuple[list[str], int] | None:
         ch = text[i]
         if ch == '"':
             j = i + 1
-            buf: list[str] = []
             while j < n and text[j] != '"':
-                if text[j] == "\\" and j + 1 < n:
-                    buf.append(text[j + 1])
-                    j += 2
-                else:
-                    buf.append(text[j])
-                    j += 1
+                j += 2 if text[j] == "\\" else 1
             if j >= n:
                 return None
-            parts.append("".join(buf))
+            quoted = text[i : j + 1]
+            try:
+                if tomllib is None:
+                    key = simple_toml_text(quoted)
+                else:
+                    key = next(iter(tomllib.loads(f"{quoted} = 0")))
+            except ValueError:
+                return None
+            parts.append(key)
             i = j + 1
         elif ch == "'":
             j = text.find("'", i + 1)
@@ -413,7 +509,7 @@ def _toml_key_path(text: str, start: int) -> tuple[list[str], int] | None:
             i = j + 1
         else:
             j = i
-            while j < n and (text[j].isalnum() or text[j] in "_-"):
+            while j < n and (text[j] in "_-" or (text[j].isascii() and text[j].isalnum())):
                 j += 1
             if j == i:
                 return None
@@ -429,7 +525,7 @@ def _toml_key_path(text: str, start: int) -> tuple[list[str], int] | None:
 
 def _toml_classify(line: str) -> tuple[Any, ...]:
     """Classify a line that starts at bracket depth 0 outside any string."""
-    stripped = line.strip()
+    stripped = line.strip(" \t\r\n")
     if not stripped or stripped.startswith("#"):
         return ("other",)
     if stripped.startswith("["):
@@ -441,7 +537,7 @@ def _toml_classify(line: str) -> tuple[Any, ...]:
         closer = "]]" if is_array else "]"
         if not stripped.startswith(closer, i):
             return ("other",)
-        rest = stripped[i + len(closer) :].strip()
+        rest = stripped[i + len(closer) :].strip(" \t")
         if rest and not rest.startswith("#"):
             return ("other",)
         return ("header", parts, is_array)
@@ -452,6 +548,118 @@ def _toml_classify(line: str) -> tuple[Any, ...]:
     if i < len(stripped) and stripped[i] == "=":
         return ("key", parts)
     return ("other",)
+
+
+def toml_lines(raw: str) -> list[tuple[Any, ...]]:
+    state: list[Any] = [None, 0]
+    infos: list[tuple[Any, ...]] = []
+    for line in StringIO(raw):
+        info = _toml_classify(line) if state == [None, 0] else ("cont",)
+        infos.append(info)
+        _toml_advance(line, state)
+    return infos
+
+
+# Older Python can read a small subset of TOML: ordinary tables, basic
+# scalars, arrays of basic strings and inline maps of strings (HTTP headers).
+# A file outside that subset needs a real TOML parser before it can be edited.
+_TOML_STRING = r'"(?:[^"\\\x00-\x1f\x7f]|\\(?:["\\bfnrt]|u[0-9a-fA-F]{4}))*"'
+_TOML_LITERAL = r"'[^'\x00-\x1f\x7f]*'"
+_TOML_TEXT = f"(?:{_TOML_STRING}|{_TOML_LITERAL})"
+_TOML_PAIR = re.compile(rf"([A-Za-z0-9_-]+|{_TOML_TEXT})[ \t]*=[ \t]*({_TOML_TEXT})")
+_TOML_SCALAR = re.compile(rf'({_TOML_TEXT}|true|false|-?(?:0|[1-9][0-9]*))[ \t]*(?:#.*)?\Z')
+_TOML_ARRAY = re.compile(
+    rf"(\[[ \t\r\n]*(?:{_TOML_STRING}(?:[ \t\r\n]*,[ \t\r\n]*{_TOML_STRING})*"
+    r"[ \t\r\n]*,?[ \t\r\n]*)?\])[ \t]*(?:#.*)?\Z"
+)
+
+
+def simple_toml_text(text: str) -> str:
+    value = text[1:-1] if text.startswith("'") else json.loads(text)
+    if any(0xD800 <= ord(char) <= 0xDFFF for char in value):
+        raise ValueError("unsupported TOML string")
+    return value
+
+
+def simple_toml_value(text: str) -> Any:
+    scalar = _TOML_SCALAR.fullmatch(text)
+    if scalar:
+        value = scalar[1]
+        return simple_toml_text(value) if value[0] in "\"'" else json.loads(value)
+    array = _TOML_ARRAY.fullmatch(text)
+    if array:
+        return [simple_toml_text(part[0]) for part in re.finditer(_TOML_STRING, array[1])]
+    if text.startswith("{") and "\n" not in text:
+        headers: dict[str, str] = {}
+        rest = text[1:].lstrip(" \t")
+        while not re.fullmatch(r"}[ \t]*(?:#.*)?", rest):
+            pair = _TOML_PAIR.match(rest)
+            if pair is None:
+                raise ValueError("unsupported inline TOML")
+            key = pair[1]
+            if key[0] in "\"'":
+                key = simple_toml_text(key)
+            if key in headers:
+                raise ValueError("duplicate TOML key")
+            headers[key] = simple_toml_text(pair[2])
+            rest = rest[pair.end():].lstrip(" \t")
+            if rest.startswith(","):
+                rest = rest[1:].lstrip(" \t")
+                if rest.startswith("}"):
+                    raise ValueError("invalid inline TOML")
+            elif not rest.startswith("}"):
+                raise ValueError("invalid inline TOML")
+        return headers
+    raise ValueError("unsupported TOML value")
+
+
+def load_simple_toml(raw: str) -> dict[str, Any]:
+    if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]|\r(?!\n)", raw):
+        raise ValueError("invalid TOML control character")
+    root: dict[str, Any] = {}
+    current = root
+    tables: set[tuple[str, ...]] = set()
+    inline: list[dict[str, Any]] = []
+    lines = StringIO(raw).readlines()
+    infos = toml_lines(raw)
+    index = 0
+    while index < len(lines):
+        line = lines[index].strip(" \t\r\n")
+        info = infos[index]
+        index += 1
+        if not line or line.startswith("#"):
+            continue
+        if info[0] == "header" and not info[2]:
+            path = tuple(info[1])
+            if path in tables:
+                raise ValueError("duplicate TOML table")
+            tables.add(path)
+            current = root
+            for key in path:
+                current = current.setdefault(key, {})
+                if not isinstance(current, dict) or any(current is table for table in inline):
+                    raise ValueError("conflicting TOML table")
+        elif info[0] == "key" and len(info[1]) == 1:
+            key = info[1][0]
+            key_path = _toml_key_path(line, 0)
+            end = key_path[1]
+            if key in current:
+                raise ValueError("unsupported TOML key")
+            rhs = line[end + 1:].strip(" \t")
+            while index < len(lines) and infos[index][0] == "cont":
+                rhs += "\n" + lines[index].rstrip("\r\n")
+                index += 1
+            value = simple_toml_value(rhs)
+            current[key] = value
+            if isinstance(value, dict):
+                inline.append(value)
+        else:
+            raise ValueError("unsupported TOML syntax")
+    return root
+
+
+def load_client_toml(raw: str) -> dict[str, Any]:
+    return tomllib.loads(raw) if tomllib is not None else load_simple_toml(raw)
 
 
 def upsert_toml_table(
@@ -468,15 +676,19 @@ def upsert_toml_table(
     lines). Every other line, section and subsection stays byte-for-byte.
     """
     nl = "\r\n" if "\r\n" in raw else "\n"
-    lines = raw.splitlines(keepends=True)
-    state: list[Any] = [None, 0]
-    infos: list[tuple[Any, ...]] = []
-    for line in lines:
-        info: tuple[Any, ...] = ("cont",)
-        if state[0] is None and state[1] == 0:
-            info = _toml_classify(line)
-        infos.append(info)
-        _toml_advance(line, state)
+    lines, infos = [], []
+    drop_section = False
+    for line, info in zip(StringIO(raw), toml_lines(raw)):
+        if info[0] == "header":
+            parts = info[1]
+            drop_section = (
+                len(parts) > len(table)
+                and parts[: len(table)] == table
+                and parts[len(table)] in drop
+            )
+        if not drop_section or info[0] == "other":
+            lines.append(line)
+            infos.append(info)
 
     # Refuse shapes a header insert would duplicate: `aicx = {...}` under
     # [mcp_servers], or `mcp_servers.aicx.url = ...` as a dotted root key.
@@ -487,7 +699,7 @@ def upsert_toml_table(
         elif info[0] == "key":
             full = current + info[1]
             if full[: len(table)] == table and current[: len(table)] != table:
-                return None, "failed (aicx is defined inline in the TOML; edit it by hand)"
+                return None, "failed (MCP table is defined inline or with dotted keys)"
 
     set_map = {key: f"{toml_key(key)} = {toml_value(value)}" for key, value in fields}
     managed = set(set_map) | set(drop)
@@ -546,22 +758,130 @@ def upsert_toml_table(
     return "".join(lines[:start] + [header_line] + inserted + body + lines[end:]), None
 
 
+def refresh_codex_headers(
+    raw: str, config: dict[str, Any], name: str, authorization: str
+) -> str | None:
+    """Edit the authorization field in the layout that defines this entry."""
+    path = ["mcp_servers", name, "http_headers"]
+    entry = config["mcp_servers"][name]
+    previous = headers_at(entry, "http_headers")
+    headers = refreshed_headers(previous, authorization)
+    infos = toml_lines(raw)
+    if ("header", path, False) in infos:
+        stale = set(previous) - set(headers)
+        updated, _ = upsert_toml_table(raw, path, [("Authorization", authorization)], stale)
+        return updated
+
+    lines = StringIO(raw).readlines()
+    nl = "\r\n" if "\r\n" in raw else "\n"
+    scope: list[str] = []
+    edited: list[str] = []
+    inserted = False
+    index = 0
+    while index < len(lines):
+        info = infos[index]
+        if info[0] == "header":
+            scope = info[1]
+        elif info[0] == "key":
+            parts = info[1]
+            full = scope + parts
+            nxt = index + 1
+            while nxt < len(lines) and infos[nxt][0] == "cont":
+                nxt += 1
+            if path[: len(full)] == full:
+                replacement = headers
+                if len(full) < len(path):
+                    # An inline server or server map contains the header assignment.
+                    value = config
+                    for part in full:
+                        value = value[part]
+                    replacement = dict(value)
+                    parent = replacement
+                    for part in path[len(full) : -1]:
+                        parent[part] = dict(parent[part])
+                        parent = parent[part]
+                    parent["http_headers"] = headers
+                key = ".".join(toml_key(part) for part in parts)
+                return "".join(lines[:index] + [f"{key} = {toml_value(replacement)}{nl}"] + lines[nxt:])
+            if full[:2] == path[:2] and len(scope) <= 2:
+                if not inserted:
+                    key = ".".join(toml_key(part) for part in path[len(scope) :])
+                    if previous:
+                        edited.append(f"{key}.Authorization = {toml_string(authorization)}{nl}")
+                    else:
+                        edited.append(f"{key} = {toml_value(headers)}{nl}")
+                    inserted = True
+                if (
+                    full[: len(path)] == path
+                    and len(full) > len(path)
+                    and full[len(path)].lower() == "authorization"
+                ):
+                    index = nxt
+                    continue
+        edited.append(lines[index])
+        index += 1
+    return "".join(edited) if inserted else None
+
+
 def apply_toml_entry(path: Path, fields: list[tuple[str, Any]], drop: set[str]) -> str:
     if not path.parent.is_dir():
         return "skipped (dir not found)"
     try:
-        raw = path.read_text(encoding="utf-8") if path.is_file() else ""
+        if path.is_file():
+            with path.open(encoding="utf-8", newline="") as handle:
+                raw = handle.read()
+        else:
+            raw = ""
+    except UnicodeError:
+        return "failed (invalid toml encoding)"
     except OSError as exc:
         return f"failed (cannot read: {exc.strerror or exc})"
-    if raw.strip() and tomllib is not None:
-        try:
-            tomllib.loads(raw)
-        except tomllib.TOMLDecodeError:
-            return "failed (invalid toml)"
-    updated, reason = upsert_toml_table(raw, ["mcp_servers", "aicx"], fields, drop)
-    if updated is None:
-        return reason or "failed (toml)"
-    secret = any(key == "http_headers" for key, _ in fields)
+    try:
+        parsed = load_client_toml(raw)
+    except ValueError:
+        if tomllib is None:
+            return "failed (unsupported TOML without tomllib)"
+        return "failed (invalid toml)"
+
+    table = ["mcp_servers", "aicx"]
+    desired = dict(fields)
+    url = desired.get("url")
+    authorization = headers_at(desired, "http_headers").get("Authorization")
+    updated = raw
+    try:
+        if url is not None:
+            servers = parsed.get("mcp_servers", {})
+            if not isinstance(servers, dict):
+                return "failed (mcp_servers is not a table)"
+            name, connected = matching_http_entry(servers, "codex", url, authorization)
+            if connected:
+                if authorization is not None:
+                    tighten_mode(path)
+                return "already configured"
+            if name is None:
+                name = "aicx"
+                entry = servers.get(name, {})
+                if not isinstance(entry, dict):
+                    return "failed (MCP server is not a table)"
+                if entry.get("enabled") is False:
+                    fields = [*fields, ("enabled", True)]
+                fields = [(key, value) for key, value in fields if key != "http_headers"]
+                updated, reason = upsert_toml_table(raw, table, fields, drop - {"http_headers"})
+                if updated is None:
+                    return reason or "failed (toml)"
+                parsed = load_client_toml(updated)
+            if authorization is not None:
+                updated = refresh_codex_headers(updated, parsed, name, authorization)
+                if updated is None:
+                    return "failed (TOML could not be edited safely)"
+        else:
+            updated, reason = upsert_toml_table(raw, table, fields, drop)
+            if updated is None:
+                return reason or "failed (toml)"
+        load_client_toml(updated)
+    except (ValueError, TypeError):
+        return "failed (TOML could not be edited safely)"
+    secret = authorization is not None
     if updated == raw and path.is_file():
         if secret:
             tighten_mode(path)
@@ -591,7 +911,7 @@ def apply_target(target: Target, spec: dict[str, Any]) -> str:
     if kind == "codex" or path.suffix == ".toml":
         fields, drop = codex_fields(spec)
         return apply_toml_entry(path, fields, drop)
-    return apply_entry(path, desired_for(kind, spec))
+    return apply_entry(path, desired_for(kind, spec), kind)
 
 
 def _parse_storage_home_fallback(raw: str) -> str | None:
