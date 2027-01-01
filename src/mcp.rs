@@ -459,6 +459,11 @@ impl SessionManager for AicxSessionManager {
         Ok(exists)
     }
 
+    // A client starts a new session after 404. Without this it gets 500.
+    fn is_session_gone(&self, error: &Self::Error) -> bool {
+        matches!(error, AicxSessionManagerError::Inner(err) if self.inner.is_session_gone(err))
+    }
+
     async fn create_stream(
         &self,
         id: &SessionId,
@@ -3656,6 +3661,25 @@ mod tests {
                 err,
                 AicxSessionManagerError::SessionLimitExceeded(1)
             ));
+        });
+    }
+
+    #[test]
+    fn test_mcp_closed_session_is_gone_but_session_limit_is_not() {
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        rt.block_on(async {
+            let manager = AicxSessionManager::new(Duration::from_secs(30), 1);
+            let (id, _transport) = manager.create_session().await.expect("first session");
+            let Err(limit) = manager.create_session().await else {
+                panic!("second session must exceed cap");
+            };
+            assert!(!manager.is_session_gone(&limit));
+
+            manager.close_session(&id).await.expect("close session");
+            let Err(closed) = manager.create_standalone_stream(&id).await else {
+                panic!("a closed session must not open a stream");
+            };
+            assert!(manager.is_session_gone(&closed));
         });
     }
 

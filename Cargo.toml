@@ -96,7 +96,7 @@ axum = { version = "0.8", optional = true }
 futures = { version = "0.3", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "net", "signal", "process"], optional = true }
 tower_governor = { version = "0.8", default-features = false, features = ["axum"], optional = true }
-rmcp = { version = "3.9", features = ["server", "schemars", "transport-io", "transport-streamable-http-server", "transport-streamable-http-server-session"], optional = true }
+rmcp = { version = "3.17.1", features = ["server", "schemars", "transport-io", "transport-streamable-http-server", "transport-streamable-http-server-session"], optional = true }
 libc = "0.2.183"
 fs4 = "0.13.1"
 schemars = "1.2.1"
