@@ -4717,6 +4717,184 @@ mod tests {
         let _ = std::fs::remove_dir_all(&empty_user);
     }
 
+    /// Somebody already connected this client and chose where its credential
+    /// comes from. Writing the token in plain text there would be a downgrade.
+    #[test]
+    fn wiring_leaves_a_client_that_brings_its_own_credential() {
+        let url = "http://127.0.0.1:18044/mcp";
+        let cases = [
+            (
+                "claude",
+                ".claude.json",
+                format!(
+                    r#"{{"mcpServers":{{"aicx":{{"type":"http","url":"{url}","headersHelper":"/opt/helper"}}}}}}"#
+                ),
+            ),
+            (
+                "claude",
+                ".claude.json",
+                format!(
+                    r#"{{"mcpServers":{{"aicx":{{"type":"http","url":"{url}","headers":{{"Authorization":"Bearer ${{AICX_TOKEN}}"}}}}}}}}"#
+                ),
+            ),
+            (
+                "codex",
+                ".codex/config.toml",
+                format!(
+                    "# mine\n[mcp_servers.aicx]\nurl = \"{url}\"\nbearer_token_env_var = \"AICX_TOKEN\"\n"
+                ),
+            ),
+            (
+                "codex",
+                ".codex/config.toml",
+                format!(
+                    "[mcp_servers.aicx]\nurl = \"{url}\"\nenv_http_headers = {{ Authorization = \"AICX_HEADER\" }}\n"
+                ),
+            ),
+        ];
+        for (client, rel, body) in cases {
+            let user_home = scratch_dir("wire-own-credential");
+            let aicx_home = scratch_dir("wire-own-credential-aicx");
+            write_file(&aicx_home.join("auth-token"), "unit-test-token\n");
+            let path = user_home.join(rel);
+            write_file(&path, &body);
+            let report = wire_mcp_clients_in(&aicx_home, &user_home, 18044, &[client.to_string()]);
+            assert_eq!(report.wired, [client], "{body}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+            let wired = inspect_mcp_clients(Some(&aicx_home), &user_home, 18044)
+                .into_iter()
+                .any(|row| row.id == client && row.wired);
+            assert!(wired, "the dashboard must show it as connected: {body}");
+            let _ = std::fs::remove_dir_all(&user_home);
+            let _ = std::fs::remove_dir_all(&aicx_home);
+        }
+    }
+
+    #[test]
+    fn wiring_does_not_register_the_same_service_twice() {
+        let url = "http://localhost:18044/mcp";
+        let cases = [
+            (
+                "claude",
+                ".claude.json",
+                format!(
+                    r#"{{"mcpServers":{{"aicx-local":{{"type":"http","url":"{url}","headersHelper":"/opt/helper"}}}}}}"#
+                ),
+            ),
+            (
+                "gemini",
+                ".gemini/settings.json",
+                format!(
+                    r#"{{"mcpServers":{{"memory":{{"httpUrl":"{url}","headers":{{"Authorization":"Bearer unit-test-token"}}}}}}}}"#
+                ),
+            ),
+            (
+                "codex",
+                ".codex/config.toml",
+                format!(
+                    "[mcp_servers.aicx-local]\nurl = \"{url}\"\nbearer_token_env_var = \"AICX_TOKEN\"\n"
+                ),
+            ),
+        ];
+        for (client, rel, body) in cases {
+            let user_home = scratch_dir("wire-alias");
+            let path = user_home.join(rel);
+            write_file(&path, &body);
+            let report = wire_mcp_clients_with_token(
+                &user_home,
+                18044,
+                &[client.to_string()],
+                Some("unit-test-token"),
+            );
+            assert_eq!(report.wired, [client], "{body}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+
+            // Another service, or a switched-off entry, is not this connection.
+            write_file(&path, &body.replace("18044", "18045"));
+            wire_mcp_clients_with_token(
+                &user_home,
+                18044,
+                &[client.to_string()],
+                Some("unit-test-token"),
+            );
+            let raw = std::fs::read_to_string(&path).unwrap();
+            assert!(raw.contains("http://127.0.0.1:18044/mcp"), "{raw}");
+            assert!(raw.contains("http://localhost:18045/mcp"), "{raw}");
+            let _ = std::fs::remove_dir_all(&user_home);
+        }
+    }
+
+    #[test]
+    fn wiring_refreshes_an_old_token_and_nothing_else() {
+        let user_home = scratch_dir("wire-refresh");
+        let claude = user_home.join(".claude.json");
+        write_file(
+            &claude,
+            r#"{"mcpServers":{"aicx":{"type":"http","url":"http://127.0.0.1:18044/mcp","timeout":90000,"headers":{"Authorization":"Bearer old","X-Team":"blue"}}}}"#,
+        );
+        let codex = user_home.join(".codex/config.toml");
+        write_file(
+            &codex,
+            "[mcp_servers.aicx]\nurl = \"http://127.0.0.1:18044/mcp\"\nstartup_timeout_sec = 20\nhttp_headers = { Authorization = \"Bearer old\", X-Team = \"blue\" }\n",
+        );
+        let report = wire_mcp_clients_with_token(
+            &user_home,
+            18044,
+            &["claude".to_string(), "codex".to_string()],
+            Some("unit-test-token"),
+        );
+        assert_eq!(report.wired, ["claude", "codex"]);
+        assert_eq!(
+            read_json(&claude)["mcpServers"]["aicx"],
+            serde_json::json!({
+                "type": "http",
+                "url": "http://127.0.0.1:18044/mcp",
+                "timeout": 90000,
+                "headers": { "Authorization": "Bearer unit-test-token", "X-Team": "blue" },
+            })
+        );
+        let entry = read_toml(&codex)["mcp_servers"]["aicx"].clone();
+        assert_eq!(entry["startup_timeout_sec"].as_integer(), Some(20));
+        assert_eq!(
+            entry["http_headers"]["Authorization"].as_str(),
+            Some("Bearer unit-test-token")
+        );
+        assert_eq!(entry["http_headers"]["X-Team"].as_str(), Some("blue"));
+        let _ = std::fs::remove_dir_all(&user_home);
+    }
+
+    #[test]
+    fn saving_the_embedder_keeps_comments_and_order() {
+        let home = scratch_dir("embedder-comments");
+        let path = home.join("config.toml");
+        let body = "# my notes\n[retrieval.decision]\nurl = \"https://decide.example.test\" # do not touch\nmodel = \"m\"\n\n[embedder]\nthreads = 4\nbackend = \"gguf\" # local\nprofile = \"base\"\n\n[embedder.cloud]\nurl = \"https://old.example.test\"\napi_key_env = \"KEY\"\n\n[another]\nz = 1\na = 2\n";
+        write_file(&path, body);
+        let same = EmbedderOnboardingSelection {
+            backend: "gguf".into(),
+            ..Default::default()
+        };
+        write_embedder_config(&home, &same).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+
+        write_embedder_choice(&home, "cloud", Some("https://new.example.test")).unwrap();
+        let after = std::fs::read_to_string(&path).unwrap();
+        for kept in [
+            "# my notes\n[retrieval.decision]\nurl = \"https://decide.example.test\" # do not touch\nmodel = \"m\"\n",
+            "threads = 4\n",
+            "api_key_env = \"KEY\"\n",
+            "[another]\nz = 1\na = 2\n",
+        ] {
+            assert!(after.contains(kept), "{kept}\n---\n{after}");
+        }
+        let config = read_toml(&path);
+        assert_eq!(config["embedder"]["backend"].as_str(), Some("cloud"));
+        assert_eq!(
+            config["embedder"]["cloud"]["url"].as_str(),
+            Some("https://new.example.test")
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     #[test]
     fn wiring_keeps_an_existing_token_on_a_matching_entry() {
         let user_home = scratch_dir("wire-token");
