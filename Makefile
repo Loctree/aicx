@@ -356,26 +356,22 @@ release-plan:
 	@echo "AICX release flow"
 	@echo ""
 	@echo "1. Ensure branch is merged and green."
-	@echo "2. Prepare the release bundle:"
+	@echo "2. Prepare the release version and notes:"
 	@echo "     make release-prepare VERSION={patch|minor|major|x.y.z}"
 	@echo "   (runs version-bump + changelog-close + release-notes preview + precheck)"
 	@echo "3. Review diff, commit Cargo.toml + Cargo.lock + CHANGELOG.md + any synced docs/package manifests."
 	@echo "4. Run: make release-check"
-	@echo "5. Create annotated tag: make release-tag"
+	@echo "5. Create the signed tag: make release-tag"
 	@echo "6. Push tag: make release-push"
-	@echo "7. Wait for GitHub Actions to build signed release archives from the pushed tag."
-	@echo "8. Publish npm after GitHub Release assets exist:"
-	@echo "     gh workflow run npm-publish.yml -f version=$(VERSION)"
-	@echo "9. Optional local macOS signed bundle:"
-	@echo "     make release-bundle KEYS=$(HOME)/.keys"
-	@echo "     make release-bundle KEYS=$(HOME)/.keys NATIVE=1"
-	@echo "     make release-bundle KEYS=$(HOME)/.keys NOTARY_PROFILE=my-notary-profile"
-	@echo "     make release-bundle KEYS=$(HOME)/.keys CLEAN=0    # keep local target artifacts"
-	@echo "10. Optional native embedder sanity:"
-	@echo "     make embeddings-info EMBEDDER_PROFILE=base"
-	@echo "     make embeddings-hydrate EMBEDDER_PROFILE=base"
-	@echo "     make test-native"
-	@echo "11. GitHub Actions release workflow builds archives and derives GitHub release notes from CHANGELOG.md."
+	@echo "7. Dispatch the unsigned build at the tag:"
+	@echo '     gh workflow run release.yml --ref $(TAG) -f version=$(VERSION) -f source_commit="$$(git rev-parse $(TAG)^{commit})"'
+	@echo "8. Download aicx-release-unsigned from the completed run and sign on macOS:"
+	@echo "     gh run download RUN_ID -n aicx-release-unsigned -D dist/unsigned"
+	@echo "     tools/sign_release_assets.sh dist/unsigned dist/signed"
+	@echo "9. Create a draft with all signed assets and check it:"
+	@echo "     python3 tools/release_sync.py notes $(VERSION) --output dist/release-notes.md"
+	@echo "     gh release create $(TAG) --verify-tag --draft --title $(TAG) --notes-file dist/release-notes.md dist/signed/*"
+	@echo "10. Publish the checked draft. This is irreversible and starts npm publication."
 	@echo ""
 	@echo "Reference docs:"
 	@echo "  - docs/RELEASES.md"
@@ -398,8 +394,7 @@ endif
 	@echo "  make release-check"
 	@echo "  make release-tag"
 	@echo "  make release-push"
-	@echo "  cat dist/release-notes.md   # preview GitHub release body"
-	@echo "  make release-bundle KEYS=$(HOME)/.keys [CLEAN=0]"
+	@echo "  make release-plan   # unsigned build, local signing, and draft publication"
 
 release-check:
 	@bash tools/release-channel-check.sh
@@ -434,8 +429,7 @@ package-check:
 	@echo "Publishing aicx to crates.io as a LIBRARY (e.g. for Loctree to depend on): make publish-crates"
 
 # --- crates.io publish (SOURCE registry — library consumption, NOT the real release) ---
-# The REAL, user-facing publish is GitHub Releases (signed prebuilt binaries):
-#   make release-tag && make release-push   (or `gh release create`).
+# Publish signed prebuilt binaries through GitHub Releases (see release-plan).
 # This target exists so aicx is consumable as a LIBRARY crate (Loctree depends on it)
 # and `cargo install aicx` works from source. crates.io is PERMANENT (yank, never delete).
 # Order is topological: leaves first, then aicx-retrieve (needs aicx-parser), then aicx.
@@ -448,7 +442,7 @@ publish-crates-dry:
 	@echo "OK: leaves dry-run clean. aicx-monitor, aicx-retrieve + aicx verify only AFTER their deps are live on crates.io."
 
 publish-crates:
-	@echo "crates.io publish (SOURCE registry, PERMANENT). The user-facing release is GitHub Releases — see 'make release-push'."
+	@echo "crates.io publish (SOURCE registry, PERMANENT). For GitHub Releases, see 'make release-plan'."
 	@for c in $(CRATE_PUBLISH_ORDER); do echo "==> publish $$c"; cargo publish -p $$c --locked || exit $$?; done
 
 release-bundle:
@@ -530,10 +524,10 @@ help:
 	@printf '    $(HELP_C_GREEN)%-18s$(HELP_C_RESET) %s\n' 'release-plan' '- Print the full post-merge release flow'
 	@printf '%s\n' '  make release-prepare VERSION=X - version-bump + changelog-close + notes preview + precheck. X={patch|minor|major|x.y.z}'
 	@printf '    $(HELP_C_GREEN)%-18s$(HELP_C_RESET) %s\n' 'release-check' '- Strict release readiness gate'
-	@printf '    $(HELP_C_GREEN)%-18s$(HELP_C_RESET) %s\n' 'release-tag' '- Create annotated tag from Cargo.toml version'
-	@printf '    $(HELP_C_GREEN)%-18s$(HELP_C_RESET) %s\n' 'release-push' '- Push the current release tag to origin'
+	@printf '    $(HELP_C_GREEN)%-18s$(HELP_C_RESET) %s\n' 'release-tag' '- Create a signed annotated tag from the Cargo.toml version'
+	@printf '    $(HELP_C_GREEN)%-18s$(HELP_C_RESET) %s\n' 'release-push' '- Push the tag before dispatching the unsigned build'
 	@printf '    $(HELP_C_GREEN)%-18s$(HELP_C_RESET) %s\n' 'package-check' '- Explain binary-release packaging track'
-	@printf '    $(HELP_C_GREEN)%-18s$(HELP_C_RESET) %s\n' 'release-bundle' '- Local macOS bundle + codesign + notarize using KEYS/NOTARY_PROFILE (NATIVE=1 for GGUF backend)'
+	@printf '    $(HELP_C_GREEN)%-18s$(HELP_C_RESET) %s\n' 'release-bundle' '- Build and sign one local macOS bundle (see release-plan for signing the full release set)'
 	@printf '\n'
 	@printf '  $(HELP_C_YELLOW)%s$(HELP_C_RESET)\n' 'QUICK START'
 	@printf '    $(HELP_C_GREEN)%-18s$(HELP_C_RESET) %s\n' 'install' '- Contributor/local operator setup'
