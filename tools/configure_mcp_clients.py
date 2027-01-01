@@ -69,6 +69,10 @@ CODEX_STDIO_KEYS = ("command", "args", "env", "env_vars", "cwd")
 HTTP_URL_KEYS = {"codex": "url", "claude": "url", "gemini": "httpUrl", "agy": "serverUrl", "json": "url"}
 VARIABLE_REFERENCE = re.compile(r"\$\{[^}]+\}|\$[A-Za-z_]")
 LOOPBACK_URL = re.compile(r"^([a-z][a-z0-9+.-]*://)(?:localhost|127\.0\.0\.1)(?=[:/]|$)")
+LOOPBACK_AUTHORITY = re.compile(
+    r"(?:[a-z0-9._~!$&'()*+,;=:%-]*@)?(?:127\.0\.0\.1|localhost|\[::1\])(?::([0-9]+))?",
+    re.ASCII | re.IGNORECASE,
+)
 
 
 def client_url(host: str, port: str) -> str:
@@ -234,9 +238,27 @@ def normalized_endpoint(url: str) -> str:
     return LOOPBACK_URL.sub(r"\g<1>127.0.0.1", url.rstrip("/"))
 
 
+def is_local_http_url(url: Any) -> bool:
+    if not isinstance(url, str):
+        return False
+    scheme, separator, rest = url.partition("://")
+    if not separator or scheme.lower() not in ("http", "https"):
+        return False
+    authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    match = LOOPBACK_AUTHORITY.fullmatch(authority)
+    if match is None:
+        return False
+    port = (match[1] or "").lstrip("0")
+    return len(port) <= 5 and int(port or "0") <= 65535
+
+
 def headers_at(entry: dict[str, Any], key: str) -> dict[str, Any]:
     headers = entry.get(key)
     return headers if isinstance(headers, dict) else {}
+
+
+def has_authorization_header(entry: dict[str, Any], key: str) -> bool:
+    return any(header.lower() == "authorization" for header in headers_at(entry, key))
 
 
 def http_connection(
@@ -254,13 +276,21 @@ def http_connection(
     current_url = entry.get(HTTP_URL_KEYS[kind])
     if not isinstance(current_url, str) or normalized_endpoint(current_url) != normalized_endpoint(url):
         return None
-    if authorization is None:
-        return True
+    return authorization is None or accepts_http_credential(entry, kind, authorization)
+
+
+def accepts_http_credential(
+    entry: dict[str, Any], kind: str, authorization: str | None
+) -> bool:
+    """Accept an independent credential source or the supplied literal."""
     if kind == "codex":
         env_var = entry.get("bearer_token_env_var")
         if isinstance(env_var, str) and env_var.strip():
             return True
-        if any(key.lower() == "authorization" for key in headers_at(entry, "env_http_headers")):
+        if any(
+            key.lower() == "authorization" and isinstance(value, str) and value.strip()
+            for key, value in headers_at(entry, "env_http_headers").items()
+        ):
             return True
         headers = headers_at(entry, "http_headers")
     else:
@@ -269,7 +299,7 @@ def http_connection(
             return True
         headers = headers_at(entry, "headers")
     values = [value for key, value in headers.items() if key.lower() == "authorization"]
-    return values == [authorization] or any(
+    return (authorization is not None and values == [authorization]) or any(
         isinstance(value, str) and VARIABLE_REFERENCE.search(value) for value in values
     )
 
@@ -288,9 +318,10 @@ def matching_http_entry(
     return refresh, False
 
 
-def refreshed_headers(headers: dict[str, Any], authorization: str) -> dict[str, Any]:
+def refreshed_headers(headers: dict[str, Any], authorization: str | None) -> dict[str, Any]:
     updated = {key: value for key, value in headers.items() if key.lower() != "authorization"}
-    updated["Authorization"] = authorization
+    if authorization is not None:
+        updated["Authorization"] = authorization
     return updated
 
 
@@ -355,13 +386,23 @@ def apply_entry(path: Path, desired: dict[str, Any], kind: str = "json") -> str:
             if authorization is not None:
                 tighten_mode(path)
             return "already configured"
+        keep_credential = False
         if name is not None:
             entry = servers[name]
         else:
             name = "aicx"
             previous = servers.get(name)
             entry = dict(previous) if isinstance(previous, dict) else {}
-            for key in (*CODEX_STDIO_KEYS, "url", "httpUrl", "serverUrl"):
+            keep_credential = (
+                "command" not in entry
+                and is_local_http_url(entry.get(HTTP_URL_KEYS[kind]))
+                and accepts_http_credential(entry, kind, None)
+            )
+            if not keep_credential:
+                for key in CODEX_STDIO_KEYS:
+                    entry.pop(key, None)
+                entry.pop("headersHelper", None)
+            for key in ("url", "httpUrl", "serverUrl"):
                 entry.pop(key, None)
             if kind != "claude" and entry.get("type") == "stdio":
                 entry.pop("type")
@@ -370,8 +411,9 @@ def apply_entry(path: Path, desired: dict[str, Any], kind: str = "json") -> str:
                 entry["disabled"] = False
             if entry.get("enabled") is False:
                 entry["enabled"] = True
-            entry.pop("headersHelper", None)
-        if authorization is not None:
+        if not keep_credential and (
+            authorization is not None or has_authorization_header(entry, "headers")
+        ):
             entry["headers"] = refreshed_headers(headers_at(entry, "headers"), authorization)
         servers[name] = entry
     else:
@@ -662,6 +704,23 @@ def load_client_toml(raw: str) -> dict[str, Any]:
     return tomllib.loads(raw) if tomllib is not None else load_simple_toml(raw)
 
 
+def load_aicx_toml_tables(raw: str) -> dict[str, Any]:
+    """Read the explicit AICX tables when unrelated settings need tomllib."""
+    table = ["mcp_servers", "aicx"]
+    scope: list[str] = []
+    selected = []
+    for line, info in zip(StringIO(raw), toml_lines(raw)):
+        if info[0] == "header":
+            scope = info[1]
+        if scope[:2] == table:
+            selected.append(line)
+        elif info[0] == "key":
+            key = scope + info[1]
+            if key == table[:1] or key[:2] == table:
+                raise ValueError("unsupported inline or dotted MCP table")
+    return load_simple_toml("".join(selected))
+
+
 def upsert_toml_table(
     raw: str,
     table: list[str],
@@ -758,18 +817,19 @@ def upsert_toml_table(
     return "".join(lines[:start] + [header_line] + inserted + body + lines[end:]), None
 
 
-def refresh_codex_headers(
-    raw: str, config: dict[str, Any], name: str, authorization: str
+def edit_codex_authorization(
+    raw: str, config: dict[str, Any], name: str, header_key: str, authorization: str | None
 ) -> str | None:
     """Edit the authorization field in the layout that defines this entry."""
-    path = ["mcp_servers", name, "http_headers"]
+    path = ["mcp_servers", name, header_key]
     entry = config["mcp_servers"][name]
-    previous = headers_at(entry, "http_headers")
+    previous = headers_at(entry, header_key)
     headers = refreshed_headers(previous, authorization)
     infos = toml_lines(raw)
     if ("header", path, False) in infos:
         stale = set(previous) - set(headers)
-        updated, _ = upsert_toml_table(raw, path, [("Authorization", authorization)], stale)
+        fields = [("Authorization", authorization)] if authorization is not None else []
+        updated, _ = upsert_toml_table(raw, path, fields, stale)
         return updated
 
     lines = StringIO(raw).readlines()
@@ -800,11 +860,11 @@ def refresh_codex_headers(
                     for part in path[len(full) : -1]:
                         parent[part] = dict(parent[part])
                         parent = parent[part]
-                    parent["http_headers"] = headers
+                    parent[header_key] = headers
                 key = ".".join(toml_key(part) for part in parts)
                 return "".join(lines[:index] + [f"{key} = {toml_value(replacement)}{nl}"] + lines[nxt:])
             if full[:2] == path[:2] and len(scope) <= 2:
-                if not inserted:
+                if not inserted and authorization is not None:
                     key = ".".join(toml_key(part) for part in path[len(scope) :])
                     if previous:
                         edited.append(f"{key}.Authorization = {toml_string(authorization)}{nl}")
@@ -818,9 +878,16 @@ def refresh_codex_headers(
                 ):
                     index = nxt
                     continue
-        edited.append(lines[index])
+        stale_section = (
+            authorization is None
+            and scope[: len(path)] == path
+            and len(scope) > len(path)
+            and scope[len(path)].lower() == "authorization"
+        )
+        if not stale_section or info[0] == "other":
+            edited.append(lines[index])
         index += 1
-    return "".join(edited) if inserted else None
+    return "".join(edited) if inserted or authorization is None else None
 
 
 def apply_toml_entry(path: Path, fields: list[tuple[str, Any]], drop: set[str]) -> str:
@@ -840,8 +907,9 @@ def apply_toml_entry(path: Path, fields: list[tuple[str, Any]], drop: set[str]) 
     desired = dict(fields)
     url = desired.get("url")
     parsed: dict[str, Any] | None
+    parse = load_client_toml
     try:
-        parsed = load_client_toml(raw)
+        parsed = parse(raw)
     except ValueError:
         if tomllib is not None:
             return "failed (invalid toml)"
@@ -849,7 +917,14 @@ def apply_toml_entry(path: Path, fields: list[tuple[str, Any]], drop: set[str]) 
         port = re.search(r":\d+(?=/|$)", url or "")
         if url is not None and (port is None or port[0] in raw):
             return "failed (unsupported TOML without tomllib)"
-        parsed = None
+        if url is None:
+            parsed = None
+        else:
+            parse = load_aicx_toml_tables
+            try:
+                parsed = parse(raw)
+            except ValueError:
+                return "failed (unsupported TOML without tomllib)"
     authorization = headers_at(desired, "http_headers").get("Authorization")
     updated = raw
     try:
@@ -862,28 +937,45 @@ def apply_toml_entry(path: Path, fields: list[tuple[str, Any]], drop: set[str]) 
                 if authorization is not None:
                     tighten_mode(path)
                 return "already configured"
+            keep_credential = False
             if name is None:
                 name = "aicx"
                 entry = servers.get(name, {})
                 if not isinstance(entry, dict):
                     return "failed (MCP server is not a table)"
+                keep_credential = (
+                    "command" not in entry
+                    and is_local_http_url(entry.get("url"))
+                    and accepts_http_credential(entry, "codex", None)
+                )
                 if entry.get("enabled") is False:
                     fields = [*fields, ("enabled", True)]
                 fields = [(key, value) for key, value in fields if key != "http_headers"]
-                updated, reason = upsert_toml_table(raw, table, fields, drop - {"http_headers"})
+                stale = set() if keep_credential else drop - {"http_headers"}
+                updated, reason = upsert_toml_table(raw, table, fields, stale)
                 if updated is None:
                     return reason or "failed (toml)"
-                parsed = load_client_toml(updated)
-            if authorization is not None:
-                updated = refresh_codex_headers(updated, parsed, name, authorization)
-                if updated is None:
-                    return "failed (TOML could not be edited safely)"
+                parsed = parse(updated)
+            if not keep_credential:
+                entry = parsed["mcp_servers"][name]
+                if authorization is not None or has_authorization_header(entry, "http_headers"):
+                    updated = edit_codex_authorization(
+                        updated, parsed, name, "http_headers", authorization
+                    )
+                    if updated is None:
+                        return "failed (TOML could not be edited safely)"
+                if authorization is not None and has_authorization_header(entry, "env_http_headers"):
+                    updated = edit_codex_authorization(
+                        updated, parse(updated), name, "env_http_headers", None
+                    )
+                    if updated is None:
+                        return "failed (TOML could not be edited safely)"
         else:
             updated, reason = upsert_toml_table(raw, table, fields, drop)
             if updated is None:
                 return reason or "failed (toml)"
         if parsed is not None:
-            load_client_toml(updated)
+            parse(updated)
     except (ValueError, TypeError):
         return "failed (TOML could not be edited safely)"
     secret = authorization is not None

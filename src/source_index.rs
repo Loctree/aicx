@@ -600,19 +600,21 @@ fn unavailable_source_notice(
     receipt: Option<&SourceCoverageReceipt>,
     dry_run: bool,
 ) -> Option<String> {
-    if sessions.is_empty() {
-        return None;
-    }
     let mut counts = BTreeMap::new();
     for (key, root) in sessions {
-        let directory = provider_links.get(*root).map_or(*root, PathBuf::as_path);
         let skipped = receipt.is_none_or(|receipt| {
             receipt
                 .omitted
                 .get(key)
                 .is_some_and(|reason| reason == ROOT_UNAVAILABLE)
         });
-        *counts.entry(directory).or_insert(0usize) += usize::from(skipped);
+        if skipped {
+            let directory = provider_links.get(*root).map_or(*root, PathBuf::as_path);
+            *counts.entry(directory).or_insert(0usize) += 1;
+        }
+    }
+    if counts.is_empty() {
+        return None;
     }
     let count_label = if receipt.is_some() {
         "left out"

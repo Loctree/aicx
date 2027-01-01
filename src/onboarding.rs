@@ -1337,6 +1337,9 @@ fn render_embedder_tables(
                     .then(|| (key, value.to_string()))
             })
             .collect();
+        if fields.is_empty() && old.is_some() {
+            return Ok(text.to_string());
+        }
         upsert_toml_table(text, path, &fields, &[]).map_err(anyhow::Error::msg)
     }
     let old = config.get("embedder");
@@ -1514,6 +1517,29 @@ fn url_is_ours(url: &str, port: u16) -> bool {
     url == client_mcp_url(port) || url == format!("http://localhost:{port}/mcp")
 }
 
+fn is_local_http_url(url: &str) -> bool {
+    // Match the entire authority, including any user info and port. Keep the
+    // host spellings in sync with tools/configure_mcp_clients.py.
+    static AUTHORITY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i-u)\A(?:[a-z0-9._~!$&'()*+,;=:%-]*@)?(?:127\.0\.0\.1|localhost|\[::1\])(?::([0-9]+))?\z",
+        )
+        .expect("valid loopback authority pattern")
+    });
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    AUTHORITY.captures(authority).is_some_and(|parts| {
+        parts
+            .get(1)
+            .is_none_or(|port| port.as_str().parse::<u16>().is_ok())
+    })
+}
+
 fn is_authorization(key: &str) -> bool {
     key.eq_ignore_ascii_case("Authorization")
 }
@@ -1529,22 +1555,20 @@ fn has_variable_reference(value: &str) -> bool {
     })
 }
 
-/// Whether a matching entry already supplies the credential it needs.
+/// Whether the entry has its own credential source or the supplied literal.
 fn accepts_http_credential<'a>(
     own_source: bool,
     mut authorization: impl Iterator<Item = Option<&'a str>>,
     token: Option<&str>,
 ) -> bool {
-    let Some(token) = token else {
-        return true;
-    };
     if own_source {
         return true;
     }
     let first = authorization.next().flatten();
     let mut remaining = authorization.peekable();
-    let current_literal =
-        remaining.peek().is_none() && first == Some(bearer_header(token).as_str());
+    let current_literal = token.is_some_and(|token| {
+        remaining.peek().is_none() && first == Some(bearer_header(token).as_str())
+    });
     current_literal
         || first.is_some_and(has_variable_reference)
         || remaining.flatten().any(has_variable_reference)
@@ -1581,6 +1605,13 @@ fn json_http_connection(
     {
         return None;
     }
+    Some(token.is_none() || json_accepts_http_credential(entry.as_object()?, token))
+}
+
+fn json_accepts_http_credential(
+    entry: &serde_json::Map<String, serde_json::Value>,
+    token: Option<&str>,
+) -> bool {
     let own_source = entry
         .get("headersHelper")
         .and_then(serde_json::Value::as_str)
@@ -1592,7 +1623,7 @@ fn json_http_connection(
         .flatten()
         .filter(|(key, _)| is_authorization(key))
         .map(|(_, value)| value.as_str());
-    Some(accepts_http_credential(own_source, authorization, token))
+    accepts_http_credential(own_source, authorization, token)
 }
 
 fn codex_http_connection(entry: &toml::Value, port: u16, token: Option<&str>) -> Option<bool> {
@@ -1605,6 +1636,10 @@ fn codex_http_connection(entry: &toml::Value, port: u16, token: Option<&str>) ->
     {
         return None;
     }
+    Some(token.is_none() || codex_accepts_http_credential(entry, token))
+}
+
+fn codex_accepts_http_credential(entry: &toml::Value, token: Option<&str>) -> bool {
     let own_source = entry
         .get("bearer_token_env_var")
         .and_then(toml::Value::as_str)
@@ -1612,7 +1647,12 @@ fn codex_http_connection(entry: &toml::Value, port: u16, token: Option<&str>) ->
         || entry
             .get("env_http_headers")
             .and_then(toml::Value::as_table)
-            .is_some_and(|headers| headers.keys().any(|key| is_authorization(key)));
+            .is_some_and(|headers| {
+                headers.iter().any(|(key, value)| {
+                    is_authorization(key)
+                        && value.as_str().is_some_and(|name| !name.trim().is_empty())
+                })
+            });
     let authorization = entry
         .get("http_headers")
         .and_then(toml::Value::as_table)
@@ -1620,7 +1660,7 @@ fn codex_http_connection(entry: &toml::Value, port: u16, token: Option<&str>) ->
         .flatten()
         .filter(|(key, _)| is_authorization(key))
         .map(|(_, value)| value.as_str());
-    Some(accepts_http_credential(own_source, authorization, token))
+    accepts_http_credential(own_source, authorization, token)
 }
 
 fn set_json_authorization(entry: &mut serde_json::Map<String, serde_json::Value>, token: &str) {
@@ -1640,10 +1680,20 @@ fn convert_json_entry(
     token: Option<&str>,
     entry: &mut serde_json::Map<String, serde_json::Value>,
 ) {
-    for stale in CODEX_STDIO_KEYS
-        .into_iter()
-        .chain(["url", "httpUrl", "serverUrl"])
-    {
+    let keep_credential = !entry.contains_key("command")
+        && spec.accepted_url_keys.iter().any(|key| {
+            entry
+                .get(*key)
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(is_local_http_url)
+        })
+        && json_accepts_http_credential(entry, None);
+    if !keep_credential {
+        for stale in CODEX_STDIO_KEYS {
+            entry.remove(stale);
+        }
+    }
+    for stale in ["url", "httpUrl", "serverUrl"] {
         entry.remove(stale);
     }
     if spec.id != "claude" && entry.get("type").and_then(serde_json::Value::as_str) == Some("stdio")
@@ -1671,9 +1721,16 @@ fn convert_json_entry(
     if entry.get("enabled").and_then(serde_json::Value::as_bool) == Some(false) {
         entry.insert("enabled".to_string(), true.into());
     }
-    entry.remove("headersHelper");
-    if let Some(token) = token {
-        set_json_authorization(entry, token);
+    if !keep_credential {
+        entry.remove("headersHelper");
+        if let Some(token) = token {
+            set_json_authorization(entry, token);
+        } else if let Some(headers) = entry
+            .get_mut("headers")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            headers.retain(|key, _| !is_authorization(key));
+        }
     }
 }
 
@@ -1858,11 +1915,27 @@ fn wire_toml_entry(
         None => "aicx",
     };
     let mut updated = raw.to_string();
+    let edit_error = || {
+        format!(
+            "{} could not be edited safely; left untouched",
+            path.display()
+        )
+    };
+    let parse_edited = |text: &str| toml::from_str::<toml::Value>(text).map_err(|_| edit_error());
     let converted;
+    let mut keep_credential = false;
     let config = if matching.is_none() {
         let table = ["mcp_servers", "aicx"];
         let mut fields = vec![("url", toml_basic_string(&client_mcp_url(port)))];
         let entry = servers.and_then(|servers| servers.get("aicx"));
+        keep_credential = entry.is_some_and(|entry| {
+            entry.get("command").is_none()
+                && entry
+                    .get("url")
+                    .and_then(toml::Value::as_str)
+                    .is_some_and(is_local_http_url)
+                && codex_accepts_http_credential(entry, None)
+        });
         if entry
             .and_then(|entry| entry.get("enabled"))
             .and_then(toml::Value::as_bool)
@@ -1870,54 +1943,67 @@ fn wire_toml_entry(
         {
             fields.push(("enabled", "true".to_string()));
         }
-        let mut stale = CODEX_STDIO_KEYS.to_vec();
-        if token.is_some() {
+        let mut stale = Vec::new();
+        if !keep_credential {
+            stale.extend(CODEX_STDIO_KEYS);
             stale.extend(CODEX_COMPETING_AUTH_KEYS);
         }
         updated = upsert_toml_table(raw, &table, &fields, &stale)
             .map_err(|reason| format!("{}: {reason}", path.display()))?;
-        converted = toml::from_str(&updated).map_err(|_| {
-            format!(
-                "{} could not be edited safely; left untouched",
-                path.display()
-            )
-        })?;
+        converted = parse_edited(&updated)?;
         &converted
     } else {
         &parsed
     };
-    if let Some(token) = token {
-        updated = refresh_codex_headers(&updated, config, name, token).ok_or_else(|| {
-            format!(
-                "{} could not be edited safely; left untouched",
-                path.display()
+    if !keep_credential {
+        let entry = config
+            .get("mcp_servers")
+            .and_then(|servers| servers.get(name));
+        let has_authorization = |key: &str| {
+            entry
+                .and_then(|entry| entry.get(key))
+                .and_then(toml::Value::as_table)
+                .is_some_and(|headers| headers.keys().any(|key| is_authorization(key)))
+        };
+        let authorization = token.map(bearer_header);
+        if authorization.is_some() || has_authorization("http_headers") {
+            updated = edit_codex_authorization(
+                &updated,
+                config,
+                name,
+                "http_headers",
+                authorization.as_deref(),
             )
-        })?;
+            .ok_or_else(edit_error)?;
+        }
+        if token.is_some() && has_authorization("env_http_headers") {
+            // A matching entry reached this refresh because its source was empty.
+            let refreshed = parse_edited(&updated)?;
+            updated = edit_codex_authorization(&updated, &refreshed, name, "env_http_headers", None)
+                .ok_or_else(edit_error)?;
+        }
     }
     // A valid but unsupported layout must never become an invalid config.
-    toml::from_str::<toml::Value>(&updated).map_err(|_| {
-        format!(
-            "{} could not be edited safely; left untouched",
-            path.display()
-        )
-    })?;
+    parse_edited(&updated)?;
     Ok(Some(updated.into_bytes()))
 }
 
 /// Edit the authorization field in the layout that defines this entry.
-fn refresh_codex_headers(
+fn edit_codex_authorization(
     raw: &str,
     config: &toml::Value,
     name: &str,
-    token: &str,
+    header_key: &str,
+    authorization: Option<&str>,
 ) -> Option<String> {
-    let path = ["mcp_servers", name, "http_headers"];
+    let path = ["mcp_servers", name, header_key];
     let entry = config.get("mcp_servers")?.get(name)?;
-    let previous_headers = entry.get("http_headers").and_then(toml::Value::as_table);
+    let previous_headers = entry.get(header_key).and_then(toml::Value::as_table);
     let mut headers = previous_headers.cloned().unwrap_or_default();
     headers.retain(|key, _| !is_authorization(key));
-    let authorization = bearer_header(token);
-    headers.insert("Authorization".to_string(), authorization.as_str().into());
+    if let Some(authorization) = authorization {
+        headers.insert("Authorization".to_string(), authorization.into());
+    }
     let headers = toml::Value::Table(headers);
     let infos = toml_lines(raw);
     if infos.iter().any(|info| {
@@ -1930,13 +2016,11 @@ fn refresh_codex_headers(
             .map(String::as_str)
             .filter(|key| is_authorization(key))
             .collect();
-        return upsert_toml_table(
-            raw,
-            &path,
-            &[("Authorization", toml_basic_string(&authorization))],
-            &stale,
-        )
-        .ok();
+        let fields: Vec<_> = authorization
+            .map(|value| ("Authorization", toml_basic_string(value)))
+            .into_iter()
+            .collect();
+        return upsert_toml_table(raw, &path, &fields, &stale).ok();
     }
 
     let lines: Vec<_> = raw.split_inclusive('\n').collect();
@@ -1981,7 +2065,9 @@ fn refresh_codex_headers(
                     ));
                 }
                 if full.starts_with(&path[..2]) && scope.len() <= 2 {
-                    if !inserted {
+                    if !inserted
+                        && let Some(authorization) = authorization
+                    {
                         let key = path[scope.len()..]
                             .iter()
                             .map(|part| toml_key(part))
@@ -1990,7 +2076,7 @@ fn refresh_codex_headers(
                         if previous_headers.is_some() {
                             edited.push_str(&format!(
                                 "{key}.Authorization = {}{newline}",
-                                toml_basic_string(&authorization)
+                                toml_basic_string(authorization)
                             ));
                         } else {
                             edited.push_str(&format!("{key} = {headers}{newline}"));
@@ -2009,10 +2095,16 @@ fn refresh_codex_headers(
             }
             _ => {}
         }
-        edited.push_str(lines[index]);
+        if authorization.is_some()
+            || !toml_path_starts_with(scope, &path)
+            || !scope.get(path.len()).is_some_and(|key| is_authorization(key))
+            || infos[index] == TomlLine::Other
+        {
+            edited.push_str(lines[index]);
+        }
         index += 1;
     }
-    inserted.then_some(edited)
+    (inserted || authorization.is_none()).then_some(edited)
 }
 
 // ── Surgical TOML table updater ─────────────────────────────────────
