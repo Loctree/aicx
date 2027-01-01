@@ -2301,6 +2301,32 @@ impl rmcp::handler::server::ServerHandler for AicxMcpServer {
         .with_server_info(Implementation::new("aicx-mcp", crate::BUILD_VERSION))
     }
 
+    // Some clients ask for these lists even though only tools are advertised.
+    // Since 3.11 rmcp answers them with an error, so return the empty lists here.
+    async fn list_prompts(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<ListPromptsResult, McpError> {
+        Ok(ListPromptsResult::default())
+    }
+
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<ListResourcesResult, McpError> {
+        Ok(ListResourcesResult::default())
+    }
+
+    async fn list_resource_templates(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<ListResourceTemplatesResult, McpError> {
+        Ok(ListResourceTemplatesResult::default())
+    }
+
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
