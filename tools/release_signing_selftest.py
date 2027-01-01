@@ -36,6 +36,8 @@ UNTOUCHED = (
 )
 MAC_ZIPS = tuple(f"aicx-v{VERSION}-{target}-slim.zip" for target in MAC)
 NOTARY = tuple(f"aicx-v{VERSION}-{target}-slim.notary.json" for target in MAC)
+# The key that signed every earlier release. Users may have pinned it.
+RELEASE_KEY = "8868139E8A9A2291D067135FB979B60C7079E4D4"
 # The exact set users already know from earlier releases.
 PUBLISHED = {
     "loctree-release-pubkey.asc", *NOTARY,
@@ -88,6 +90,8 @@ class Workflow(unittest.TestCase):
         publish = job(self.release, "npm-publish")
         self.assertIn("uses: ./.github/workflows/npm-publish.yml", publish)
         self.assertIn("id-token: write", publish)
+        # npm would offer a prerelease to everybody as the latest version.
+        self.assertIn("!github.event.release.prerelease", publish)
         # needs: on a job skipped by a release event would skip npm as well.
         self.assertNotIn("needs:", publish)
 
@@ -170,19 +174,28 @@ class Signing(unittest.TestCase):
                           "with zipfile.ZipFile(a[-1],'w') as z:\n"
                           " for f in sorted(src.rglob('*')):\n"
                           "  if f.is_file(): z.write(f,f.relative_to(src.parent))\n",
-            "xcrun": py + "print(json.dumps({'id':'1','status':os.environ.get('TEST_NOTARY','Accepted')}))\n",
-            # The signature is the digest of the file at the time of signing.
+            "xcrun": py + "print(json.dumps({'id':'submission-1','status':os.environ.get('TEST_NOTARY','Accepted')}))\n",
+            # The signature names its key and the digest of the file at the time of signing.
+            # Verification works only in a key directory holding just the exported key.
             "gpg": py + "import hashlib\nh=lambda p:hashlib.sha256(open(p,'rb').read()).hexdigest()\n"
+                        "key=os.environ.get('TEST_KEY'," + repr(RELEASE_KEY) + ")\n"
+                        "signer=os.environ.get('TEST_SIGNER',key)\n"
+                        "home=a[a.index('--homedir')+1] if '--homedir' in a else os.environ.get('GNUPGHOME','')\n"
+                        "known=pathlib.Path(home or '/nonexistent','imported')\n"
                         "if '--detach-sign' in a:\n"
                         " out=a[a.index('--output')+1] if '--output' in a else a[-1]+'.asc'\n"
-                        " open(out,'w').write(h(a[-1]))\n"
-                        "elif '--verify' in a: sys.exit(open(a[-2]).read()!=h(a[-1]))\n"
-                        "elif '--export' in a: print('PUBLIC KEY')\n",
-            # A test .deb is a plain tar of its data part.
-            "dpkg-deb": py + "b=io.BytesIO()\n"
-                             "if a[0]=='--ctrl-tarfile': tarfile.open(fileobj=b,mode='w').close()\n"
-                             "else: b.write(open(a[-1],'rb').read())\n"
-                             "sys.stdout.buffer.write(b.getvalue())\n",
+                        " open(out,'w').write(signer+' '+h(a[-1]))\n"
+                        "elif '--import' in a: known.write_text(open(a[-1]).read().split()[-1])\n"
+                        "elif '--verify' in a:\n"
+                        " who,digest=open(a[-2]).read().split()\n"
+                        " if not known.exists() or known.read_text()!=who or digest!=h(a[-1]): sys.exit(1)\n"
+                        " if '--status-fd' in a: print(f'[GNUPG:] VALIDSIG {who} 2027-01-01 1 0 4 0 1 10 00 {who}')\n"
+                        "elif '--export' in a: print('PUBLIC KEY '+key)\n"
+                        "elif '--list-secret-keys' in a or '-K' in a:\n"
+                        " print('sec:u:4096:1:'+key[-16:]+':1:::u:::scESC:::+:::23::0:\\nfpr:::::::::'+key+':')\n",
+            # A test .deb is a zip holding its two tar parts.
+            "dpkg-deb": py + "part={'--ctrl-tarfile':'control','--fsys-tarfile':'data'}[a[0]]\n"
+                             "sys.stdout.buffer.write(zipfile.ZipFile(a[-1]).read(part))\n",
         }
         for name, text in scripts.items():
             path = self.bin / name
@@ -233,8 +246,22 @@ class Signing(unittest.TestCase):
                 archive.writestr(f"{base}/{name}", data)
         self.write(base + ".zip", buffer.getvalue())
         for arch in ("amd64", "arm64"):
-            self.write(f"aicx_{VERSION}-1_{arch}.deb",
-                       self.tar({"usr/bin/aicx": b"one\0", "usr/bin/aicx-mcp": b"two\0"}, gz=False))
+            self.make_deb(arch)
+
+    def make_deb(self, arch, **changes):
+        """Write a .deb with the binaries of the matching Linux archive, unless changed."""
+        target = {"amd64": "x86_64", "arm64": "aarch64"}[arch] + "-unknown-linux-gnu"
+        files = self.archive_files(target, self.commit)
+        control = {"Package": "aicx", "Version": f"{VERSION}-1", "Architecture": arch,
+                   **changes.get("control", {})}
+        data = {"./usr/bin/" + name: files[name] for name in ("aicx", "aicx-mcp")}
+        data.update(changes.get("data", {}))
+        text = "".join(f"{key}: {value}\n" for key, value in control.items()).encode()
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("control", self.tar({"./control": text}, gz=False))
+            archive.writestr("data", self.tar(data, gz=False))
+        self.write(f"aicx_{VERSION}-1_{arch}.deb", buffer.getvalue())
 
     def run_script(self, *flags, **extra):
         env = {**os.environ, "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "HOME": str(self.tmp),
@@ -267,7 +294,7 @@ class Signing(unittest.TestCase):
         for name in UNTOUCHED + MAC_ZIPS:
             digest = hashlib.sha256((self.out / name).read_bytes()).hexdigest()
             self.assertEqual((self.out / (name + ".sha256")).read_text().split(), [digest, name])
-            self.assertEqual((self.out / (name + ".asc")).read_text(), digest)
+            self.assertEqual((self.out / (name + ".asc")).read_text(), f"{RELEASE_KEY} {digest}")
         for target in MAC:
             base = f"aicx-v{VERSION}-{target}-slim"
             with zipfile.ZipFile(self.out / (base + ".zip")) as archive:
@@ -291,7 +318,33 @@ class Signing(unittest.TestCase):
             self.assertNotIn(secret, result.stdout + result.stderr)
 
     def test_rejected_notarization(self):
-        self.refuse("notariz", TEST_NOTARY="Invalid")
+        result = self.refuse("notariz", TEST_NOTARY="Invalid")
+        # Needed to ask Apple for the reason, and lost with the staging directory.
+        self.assertIn("submission-1", result.stderr)
+        self.assertIn("Invalid", result.stderr)
+
+    def test_other_key_signs_nothing(self):
+        self.refuse("release key", TEST_KEY="F" * 40)
+        self.assertNotRegex(self.log.read_text(), r"(?m)^(codesign|xcrun) |--detach-sign")
+
+    def test_signature_by_another_key(self):
+        self.refuse("signature", TEST_SIGNER="F" * 40)
+
+    def test_debian_package_must_match_its_archive(self):
+        changes = (
+            {"data": {"./usr/bin/aicx": b"another program\0"}},
+            {"data": {"./usr/bin/aicx-mcp": b"another program\0"}},
+            {"data": {"./usr/bin/extra": b"program\0"}},
+            {"control": {"Version": "0.0.1-1"}},
+            {"control": {"Architecture": "all"}},
+            {"control": {"Package": "other"}},
+        )
+        for arch in ("amd64", "arm64"):
+            for change in changes:
+                with self.subTest(arch=arch, change=change):
+                    self.make_deb(arch, **change)
+                    self.refuse("debian package")
+            self.make_deb(arch)
 
     def test_changed_asset(self):
         for name in (UNTOUCHED[0], f"aicx-v{VERSION}-{MAC[0]}-slim.tar.gz"):
