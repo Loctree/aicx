@@ -264,7 +264,9 @@ fn the_first_semantic_refusal_prices_extracts_and_vectors() {
     assert!(lab.current().is_none());
     assert!(!lab.home.join("extracts").exists(), "{}", run.stderr);
 
-    volume.set_free(plan + SPARE);
+    // The remaining plan is checked again after every batch, and the file
+    // system itself can take more than `SPARE` during the run.
+    volume.set_free(plan + 2 * MIB);
     let (_, low) = lowest_free(&volume.mount, || lab.semantic().succeeded());
     assert!(low >= RESERVE);
     assert_eq!(lab.published().len(), 120);

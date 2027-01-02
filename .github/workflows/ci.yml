@@ -75,6 +75,13 @@ jobs:
           python3 -B tools/release_signing_selftest.py
           python3 tools/windows_release_contract_check.py
 
+      - name: MCP client connection contract
+        if: runner.os != 'Windows'
+        working-directory: aicx
+        run: |
+          python tools/configure_mcp_clients.py --self-test
+          python tools/mcp_client_config_contract_selftest.py
+
       - name: MCP service installer and repair contracts
         if: runner.os == 'Linux'
         working-directory: aicx

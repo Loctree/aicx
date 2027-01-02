@@ -140,8 +140,9 @@ every registered agent session. Opt in with `--extract` /
 bootstrap is Aqua-only: a non-GUI shell writes the plist and prints how to
 load it from Terminal.app instead of failing with launchctl Error 5.
 
-On Darwin, a full install and `make install-service` write Claude/Codex/Gemini
-`mcpServers.aicx` as Streamable HTTP matching the LaunchAgent:
+On Darwin, a full install and `make install-service` connect detected MCP
+clients to the LaunchAgent over Streamable HTTP, reusing an existing entry
+for that endpoint when possible:
 
 ```json
 { "url": "http://127.0.0.1:8044/mcp" }

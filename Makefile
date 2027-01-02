@@ -185,6 +185,7 @@ test:
 	@$(MAKE) test-mcp-services
 	@$(MAKE) test-acceptance
 	python3 tools/configure_mcp_clients.py --self-test
+	python3 tools/mcp_client_config_contract_selftest.py
 	cargo test --locked -p aicx --all-targets
 	cargo test --locked -p aicx-embeddings
 
