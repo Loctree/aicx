@@ -152,16 +152,15 @@ if (!exited || exited.code !== 2 || exited.line) process.exit(8);
     if "working-directory: distribution/npm/aicx/platform-packages" in publish_tail:
         raise SystemExit("publish jobs must consume prepacked tgz artifacts, not mutable directories")
 
-    # release.yml creates the GitHub Release with GITHUB_TOKEN, and GitHub never
-    # starts workflows from events made with that token, so `release: published`
-    # alone would skip publishing to npm. Call the workflow explicitly.
+    # npm trusts the workflow file that starts the run, which is release.yml.
+    # It calls this workflow once a maintainer publishes the signed Release.
     if "workflow_call:" not in workflow:
         raise SystemExit("npm publish workflow must be callable from release.yml (workflow_call)")
     release_workflow = RELEASE_WORKFLOW.read_text(encoding="utf-8")
     if "uses: ./.github/workflows/npm-publish.yml" not in release_workflow:
         raise SystemExit("release.yml lost the npm-publish chain job")
-    if "needs: [verify, github-release]" not in release_workflow:
-        raise SystemExit("npm publish must run after the signed GitHub Release exists")
+    if "  release:\n    types: [published]\n" not in release_workflow:
+        raise SystemExit("npm publish must run after the signed GitHub Release is published")
     # Every npm platform package needs a release asset built on its native
     # hosted runner; a missing leg would make the publish job 404 on download.
     for runner, target in (
@@ -183,9 +182,9 @@ if (!exited || exited.code !== 2 || exited.line) process.exit(8);
         raise SystemExit("npm publish workflow must not use a long-lived npm token (OIDC trusted publishing)")
     if workflow.count("id-token: write") < 2:
         raise SystemExit("both npm publish jobs must request id-token: write")
-    if "npm-publish:" not in release_workflow:
+    if "\n  npm-publish:\n" not in release_workflow:
         raise SystemExit("release.yml lost the npm-publish job marker")
-    chain_job = release_workflow.split("npm-publish:", 1)[1]
+    chain_job = release_workflow.split("\n  npm-publish:\n", 1)[1]
     if "id-token: write" not in chain_job:
         raise SystemExit("release.yml npm-publish job must grant id-token: write to the reusable workflow")
     print("npm zero-lifecycle publish contract passed")

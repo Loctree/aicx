@@ -1,8 +1,7 @@
 # Linux Release Matrix
 
-The signed GitHub Release workflow is the only production Linux artifact
-owner. Local cross-compilation may be useful for development, but it must not
-create a competing unsigned release lane.
+The Release workflow builds the production Linux payloads on GitHub-hosted
+runners. A maintainer signs the checked payloads locally before publication.
 
 ## Supported Release Target
 
@@ -27,13 +26,15 @@ all support it.
 
 ## Production Build
 
-Pushing a valid `vX.Y.Z` tag runs `.github/workflows/release.yml`. Each Linux
-leg executes the repository bundle contract natively on a GitHub-hosted runner
-of its architecture (`ubuntu-latest` for x64, `ubuntu-24.04-arm` for arm64):
+After pushing the signed `vX.Y.Z` tag, dispatch the Release workflow with
+that tag as its ref and the tag's commit as `source_commit`. Each Linux leg
+builds natively on a GitHub-hosted runner of its architecture
+(`ubuntu-latest` for x64, `ubuntu-24.04-arm` for arm64):
 
 ```bash
 TARGET=aarch64-unknown-linux-gnu \
   AICX_RELEASE_BUNDLE_ONLY_BINARIES=1 \
+  AICX_RELEASE_SKIP_SIGNING=1 \
   AICX_BUNDLE_FLAVOR=slim \
   AICX_CARGO_BUILD_CMD="cargo zigbuild" \
   AICX_BUILD_TARGET=aarch64-unknown-linux-gnu.2.28 \
@@ -41,14 +42,18 @@ TARGET=aarch64-unknown-linux-gnu \
 ```
 
 (x64: the same with `x86_64-unknown-linux-gnu`.) The script normalizes the
-target name in the public asset to `x86_64-linux-gnu` / `aarch64-linux-gnu`,
-writes SHA-256 and GPG detached signatures, and refuses to
-publish when the signing key or passphrase material is unavailable.
+target name in the public asset to `x86_64-linux-gnu` / `aarch64-linux-gnu`
+and writes the SHA-256 sidecar.
 `cargo zigbuild` links against the declared glibc 2.28 floor; before upload,
 the workflow extracts both binaries, runs their version commands, and rejects
 any imported `GLIBC_*` symbol newer than 2.28.
 
-The same workflow produces a Debian package and signs it independently.
+Each Linux leg also builds a Debian package with a SHA-256 sidecar. Both
+formats go into `aicx-release-unsigned`. Download that artifact and sign
+the whole set on macOS with `tools/sign_release_assets.sh`. Attach the
+signed set to a draft GitHub Release and check it before publishing.
+Publishing the draft is irreversible and starts npm publication.
+See [Releases and Distribution](RELEASES.md) for the full procedure.
 
 ## Local Verification
 
@@ -65,17 +70,15 @@ Install the pinned release tool first with
 `python3 -m pip install cargo-zigbuild==0.23.0`; that package also supplies the
 Zig toolchain used by `cargo zigbuild`.
 
-For a production-shaped binary-only bundle, use the same contract as CI with
-the operator signing environment available:
+For a local packaging check, use the same unsigned binary-only mode:
 
 ```bash
-make release-bundle-only-binaries \
+AICX_RELEASE_SKIP_SIGNING=1 make release-bundle-only-binaries \
   TARGET=x86_64-unknown-linux-gnu \
   CLEAN=0
 ```
 
-Do not describe an ad-hoc `cargo` or `cross` archive as a release artifact.
-Only the tag workflow produces the public asset set and outward provenance.
+Use the checked workflow output as input to local signing for a public release.
 
 ## Cold-Install Gate
 

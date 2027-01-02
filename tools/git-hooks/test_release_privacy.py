@@ -186,6 +186,35 @@ class ReleasePrivacy(unittest.TestCase):
         with self.assertRaises(gate.PrivacyError):
             gate.check_file("README.md", XDG_LITERAL.encode())
 
+    def test_allows_pooled_unreachable_message_in_executable(self):
+        # Linkers place this standard library message right after any literal
+        # that ends with a period, which then reads like an ".internal" host.
+        message = "internal error: entered unreachable code"
+        for before in ("but it is being shutdown.", "instead of blocking on it.",
+                       "blocking task ran twice.", "on the router."):
+            with self.subTest(before=before):
+                gate.check_line(before + message, binary=True)
+                gate.check_file("aicx", b"\x00" + (before + message).encode() + b"\x00")
+                with self.assertRaises(gate.PrivacyError):
+                    gate.check_line(before + message)
+
+    def test_rejects_private_content_beside_unreachable_message(self):
+        message = "internal error: entered unreachable code"
+        for line in (
+            "/Users/" + "orchard/work." + message,
+            message + ": /Volumes/Example",
+            "printer.internal " + message,
+            "printer.internal." + message,
+            message + " printer.internal",
+            "printer.internal",
+            "printer.internal error",
+            "10.0.5.6 " + message,
+        ):
+            with self.subTest(line=line):
+                self.assert_executable_rejected(line)
+        with patch.object(gate.guard, "RESTRICTED", {gate.guard.digest("orchard")}):
+            self.assert_executable_rejected("orchard." + message)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -19,13 +19,15 @@ MSVC release binaries.
 
 ## Publish contract
 
-Publication runs as the last job of `release.yml` (`npm-publish` →
-`uses: ./.github/workflows/npm-publish.yml`) once the signed GitHub Release
-exists; `workflow_dispatch` on `npm-publish.yml` stays as the manual fallback
-and re-run path. The chain is explicit because GitHub never starts workflows
-from events created with `GITHUB_TOKEN`, so a `release: published` trigger
-cannot see releases that `release.yml` itself creates. For each platform, a
-hosted runner:
+Push the signed tag and dispatch `release.yml` with the tag as its ref.
+Download the unsigned artifact, sign it locally, and create a draft GitHub
+Release with the full signed set. Check the draft before publishing. See
+[Releases and Distribution](../../docs/RELEASES.md) for the commands.
+
+Publishing the draft is the irreversible step. It starts the `npm-publish`
+job in `release.yml`, which calls `npm-publish.yml` with the released
+version. Use `workflow_dispatch` on `npm-publish.yml` for manual retries
+after the matching GitHub Release is public. For each platform, a hosted runner:
 
 1. downloads the archive, `.sha256`, `.asc`, and release public key;
 2. verifies SHA-256 and the detached GPG signature;

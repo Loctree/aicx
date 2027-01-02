@@ -56,7 +56,8 @@ def check_line(line, *, binary=False, apple=False):
         line = line.replace(".cargo/bin.local/bin", " ")
         # Linux linkers pool the XDG_DATA_HOME and ".local/share" literals.
         line = line.replace("XDG_DATA_HOME.local/share", " ")
-        line = line.replace("on the router.internal error: entered unreachable code", " ")
+        # They also append unreachable!() messages to literals ending in a period.
+        line = line.replace(".internal error: entered unreachable code", " ")
     value = guard.normalize(line)
     if "/volumes/" in value or PRIVATE_HOST.search(value) or guard.flagged(line):
         raise PrivacyError("private content")
@@ -93,6 +94,14 @@ def tar_members(stream):
             yield member.name, archive.extractfile(member).read()
 
 
+def deb_tar_stream(path, option, part):
+    # Ubuntu handles zstd through dpkg. macOS ships libarchive.
+    cmd = (["dpkg-deb", option, path] if shutil.which("dpkg-deb")
+           else ["bsdtar", "-xOf", path, part + ".tar.*"])
+    result = subprocess.run(cmd, capture_output=True, check=True)
+    return io.BytesIO(result.stdout)
+
+
 def members(path):
     if path.name.endswith(".tar.gz"):
         with path.open("rb") as stream:
@@ -104,11 +113,7 @@ def members(path):
                     yield member.filename, archive.read(member)
     elif path.suffix == ".deb":
         for option, part in (("--ctrl-tarfile", "control"), ("--fsys-tarfile", "data")):
-            # Ubuntu handles zstd through dpkg. macOS ships libarchive.
-            cmd = (["dpkg-deb", option, path] if shutil.which("dpkg-deb")
-                   else ["bsdtar", "-xOf", path, part + ".tar.*"])
-            result = subprocess.run(cmd, capture_output=True, check=True)
-            yield from tar_members(io.BytesIO(result.stdout))
+            yield from tar_members(deb_tar_stream(path, option, part))
     else:
         raise PrivacyError("unsupported payload")
 

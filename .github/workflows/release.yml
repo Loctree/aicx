@@ -1,31 +1,25 @@
 name: Release
 
-# GitHub-hosted runners use signing material from organization secrets
-# shared across Loctree repos (aicx, loctree):
-#   secrets.LOCTREE_GPG_PRIVATE_KEY        armored GPG secret key
-#   secrets.LOCTREE_GPG_PASSPHRASE         passphrase for that key
-#   secrets.LOCTREE_MACOS_CERT_P12_BASE64  Developer ID Application .p12, base64
-#   secrets.LOCTREE_MACOS_CERT_PASSWORD    password for the .p12
-#   secrets.LOCTREE_MACOS_SIGNING_IDENTITY full identity string
-#   secrets.LOCTREE_NOTARY_APPLE_ID / _TEAM_ID / _PASSWORD  notarytool auth
-#   vars.LOCTREE_GPG_KEY_ID                public key id (not secret)
-# Each job materializes $HOME/.keys in exactly the shape release_bundle.sh
-# expects, so the tooling contract is unchanged. Triggers stay tag push /
-# manual dispatch only — fork PRs never reach these jobs or secrets.
-
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
-      tag:
-        description: "Release tag to build (vX.Y.Z)"
+      version:
+        description: "Release version (x.y.z)"
         required: true
         type: string
+      source_commit:
+        description: "Full commit SHA to build"
+        required: true
+        type: string
+      candidate:
+        description: "Build a candidate without requiring a release tag"
+        type: boolean
+        default: false
+  release:
+    types: [published]
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -34,18 +28,50 @@ env:
 
 jobs:
   verify:
+    if: github.event_name == 'workflow_dispatch'
     name: Verify release input
     runs-on: ubuntu-latest
     outputs:
-      release_tag: ${{ steps.meta.outputs.release_tag }}
       version: ${{ steps.meta.outputs.version }}
 
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
           fetch-depth: 0
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
           path: aicx
+
+      - name: Validate release version, commit and tag
+        id: meta
+        shell: bash
+        working-directory: aicx
+        env:
+          VERSION: ${{ inputs.version }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+          CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          if [[ ! "$VERSION" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
+            echo "version must look like x.y.z" >&2
+            exit 1
+          fi
+          if [[ ! "$SOURCE_COMMIT" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo "source_commit must be a full 40-digit commit SHA" >&2
+            exit 1
+          fi
+          source_commit=$(printf '%s' "$SOURCE_COMMIT" | tr 'A-F' 'a-f')
+          if [[ "$(git rev-parse HEAD)" != "$source_commit" ]]; then
+            echo "checked-out HEAD does not match source_commit" >&2
+            exit 1
+          fi
+          if [[ "$CANDIDATE" != true ]]; then
+            tag_commit=$(git rev-parse --verify "refs/tags/v${VERSION}^{commit}") || exit 1
+            if [[ "$tag_commit" != "$source_commit" ]]; then
+              echo "release tag does not match source_commit" >&2
+              exit 1
+            fi
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Checkout rust-memex sibling
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -93,34 +119,6 @@ jobs:
           fi
           protoc --version
 
-      - name: Resolve release tag
-        id: meta
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          INPUT_TAG: ${{ inputs.tag }}
-          REF_NAME: ${{ github.ref_name }}
-        run: |
-          release_tag="${REF_NAME}"
-          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
-            release_tag="${INPUT_TAG}"
-          fi
-          if [[ -z "${release_tag}" ]]; then
-            echo "release tag is required" >&2
-            exit 1
-          fi
-          if [[ ! "${release_tag}" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
-            echo "release tag must look like vX.Y.Z" >&2
-            exit 1
-          fi
-          echo "release_tag=${release_tag}" >> "${GITHUB_OUTPUT}"
-          echo "version=${release_tag#v}" >> "${GITHUB_OUTPUT}"
-
-      - name: Check git tag exists
-        working-directory: aicx
-        env:
-          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
-        run: git rev-parse --verify "refs/tags/${RELEASE_TAG}" >/dev/null
-
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
@@ -131,7 +129,7 @@ jobs:
           bash tools/release-channel-check-selftest.sh
           bash tools/release-channel-check.sh
 
-      - name: Check Cargo.toml version matches tag
+      - name: Check Cargo.toml version matches input
         working-directory: aicx
         env:
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
@@ -147,7 +145,7 @@ jobs:
           release_version = os.environ["RELEASE_VERSION"]
           if cargo_version != release_version:
               print(
-                  f"Cargo.toml version {cargo_version} does not match release tag v{release_version}",
+                  f"Cargo.toml version {cargo_version} does not match release version {release_version}",
                   file=sys.stderr,
               )
               raise SystemExit(1)
@@ -197,9 +195,17 @@ jobs:
         run: cargo clean
 
   build:
+    if: github.event_name == 'workflow_dispatch'
     name: Build ${{ matrix.target }} on ${{ matrix.runner_name }}
     needs: verify
     runs-on: ${{ matrix.runner }}
+    env:
+      AICX_RELEASE_BUNDLE_ONLY_BINARIES: "1"
+      AICX_RELEASE_SKIP_SIGNING: "1"
+      AICX_BUNDLE_FLAVOR: slim
+      AICX_CLEAN_AFTER_BUILD: "0"
+      TARGET: ${{ matrix.target }}
+      DIST_DIR: ${{ github.workspace }}/aicx/dist
     strategy:
       fail-fast: false
       matrix:
@@ -216,8 +222,7 @@ jobs:
           - runner_name: macos-arm64
             runner: macos-15
             target: aarch64-apple-darwin
-          # Native Intel macOS (GitHub-hosted x64 image of the same macOS 15
-          # the arm64 leg uses); signed + notarized exactly like macos-arm64.
+          # Use the same macOS major version on both architectures.
           - runner_name: macos-x64
             runner: macos-15-intel
             target: x86_64-apple-darwin
@@ -228,8 +233,21 @@ jobs:
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
-          ref: ${{ needs.verify.outputs.release_tag }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
           path: aicx
+
+      - name: Verify the build checkout matches source_commit
+        shell: bash
+        working-directory: aicx
+        env:
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+        run: |
+          source_commit=$(printf '%s' "$SOURCE_COMMIT" | tr 'A-F' 'a-f')
+          if [[ "$(git rev-parse HEAD)" != "$source_commit" ]]; then
+            echo "checked-out HEAD does not match source_commit" >&2
+            exit 1
+          fi
 
       - name: Checkout rust-memex sibling
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -240,11 +258,8 @@ jobs:
 
       - name: Install protoc
         # Manual install — see ci.yml for rationale (arduino/setup-protoc#108).
-        # Skipped on Windows: the slim Windows bundle builds default
-        # features only (no `lance`), so rust-memex/grpc — the sole protoc
-        # consumer — is never compiled. Running it on Windows previously hit
-        # the `else` branch and exited 1, blocking the Windows leg before the
-        # build even started.
+        # The Windows feature set does not include rust-memex/grpc,
+        # the only protoc consumer in the build.
         if: matrix.runner_name != 'windows-x64'
         shell: bash
         run: |
@@ -294,72 +309,6 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Materialize signing keys from organization secrets
-        shell: bash
-        env:
-          GPG_PRIVATE_KEY: ${{ secrets.LOCTREE_GPG_PRIVATE_KEY }}
-          GPG_PASSPHRASE: ${{ secrets.LOCTREE_GPG_PASSPHRASE }}
-          MACOS_CERT_P12_BASE64: ${{ secrets.LOCTREE_MACOS_CERT_P12_BASE64 }}
-          MACOS_CERT_PASSWORD: ${{ secrets.LOCTREE_MACOS_CERT_PASSWORD }}
-          MACOS_SIGNING_IDENTITY: ${{ secrets.LOCTREE_MACOS_SIGNING_IDENTITY }}
-          NOTARY_APPLE_ID: ${{ secrets.LOCTREE_NOTARY_APPLE_ID }}
-          NOTARY_TEAM_ID: ${{ secrets.LOCTREE_NOTARY_TEAM_ID }}
-          NOTARY_PASSWORD: ${{ secrets.LOCTREE_NOTARY_PASSWORD }}
-          # RUNNER_NAME is runner-reserved: the runner injects its own
-          # value over the workflow env at process level, so a bash check on
-          # it silently never matches on GitHub-hosted runners.
-          AICX_RUNNER_LANE: ${{ matrix.runner_name }}
-        run: |
-          # $HOME/.keys in exactly the shape tools/release_bundle.sh expects —
-          # the script contract stays identical to an operator-machine run.
-          if [[ -z "${GPG_PRIVATE_KEY}" || -z "${GPG_PASSPHRASE}" ]]; then
-            echo "::error::LOCTREE_GPG_PRIVATE_KEY / LOCTREE_GPG_PASSPHRASE org secrets are not visible to this repo — releases are never unsigned." >&2
-            exit 1
-          fi
-          mkdir -p "${HOME}/.keys"
-          chmod 700 "${HOME}/.keys"
-          printf '%s' "${GPG_PASSPHRASE}" > "${HOME}/.keys/.gpg.passphrase"
-          chmod 600 "${HOME}/.keys/.gpg.passphrase"
-          # Dedicated keyring under ~/.keys so the "Scrub signing keys" step
-          # removes the secret key too (the default ~/.gnupg would outlive it).
-          # GNUPGHOME is exported for every later step, so release_bundle.sh
-          # signs from the same isolated keyring.
-          export GNUPGHOME="${HOME}/.keys/gnupg"
-          mkdir -p "${GNUPGHOME}"
-          chmod 700 "${GNUPGHOME}"
-          echo "GNUPGHOME=${GNUPGHOME}" >> "${GITHUB_ENV}"
-          printf '%s\n' "${GPG_PRIVATE_KEY}" | gpg --batch --homedir "${GNUPGHOME}" --import
-          if [[ "${AICX_RUNNER_LANE}" == macos-* ]]; then
-            for pair in "LOCTREE_MACOS_CERT_P12_BASE64:${MACOS_CERT_P12_BASE64}" \
-                        "LOCTREE_MACOS_CERT_PASSWORD:${MACOS_CERT_PASSWORD}" \
-                        "LOCTREE_MACOS_SIGNING_IDENTITY:${MACOS_SIGNING_IDENTITY}" \
-                        "LOCTREE_NOTARY_APPLE_ID:${NOTARY_APPLE_ID}" \
-                        "LOCTREE_NOTARY_TEAM_ID:${NOTARY_TEAM_ID}" \
-                        "LOCTREE_NOTARY_PASSWORD:${NOTARY_PASSWORD}"; do
-              if [[ -z "${pair#*:}" ]]; then
-                echo "::error::org secret ${pair%%:*} is not visible to this repo — cannot codesign/notarize the macOS bundle." >&2
-                exit 1
-              fi
-            done
-            # --decode is the spelling both GNU and BSD base64 accept.
-            printf '%s' "${MACOS_CERT_P12_BASE64}" | base64 --decode > "${HOME}/.keys/Certificates.p12"
-            printf '%s\n' "${MACOS_CERT_PASSWORD}" > "${HOME}/.keys/cert_password.txt"
-            printf '%s\n' "${MACOS_SIGNING_IDENTITY}" > "${HOME}/.keys/signing-identity.txt"
-            {
-              printf 'NOTARY_APPLE_ID=%s\n' "${NOTARY_APPLE_ID}"
-              printf 'NOTARY_TEAM_ID=%s\n' "${NOTARY_TEAM_ID}"
-              printf 'NOTARY_PASSWORD=%s\n' "${NOTARY_PASSWORD}"
-            } > "${HOME}/.keys/.notary.env"
-            # Enumerate the secret files explicitly: a bare `.keys/*` glob
-            # would strip the execute bit from the gnupg dir (breaking gpg)
-            # and would never match the dotfile holding notary credentials.
-            chmod 600 \
-              "${HOME}/.keys/Certificates.p12" \
-              "${HOME}/.keys/cert_password.txt" \
-              "${HOME}/.keys/signing-identity.txt" \
-              "${HOME}/.keys/.notary.env"
-          fi
-
       - name: Install pinned glibc-floor build tool
         if: startsWith(matrix.runner_name, 'linux-')
         shell: bash
@@ -370,70 +319,37 @@ jobs:
           # not fail before the actual glibc-floor build starts.
           cargo zigbuild --help >/dev/null
 
-      - name: Build signed + notarized macOS bundle (${{ matrix.runner_name }})
+      - name: Build unsigned macOS archive (.tar.gz)
         if: startsWith(matrix.runner_name, 'macos-')
         shell: bash
         working-directory: aicx
-        env:
-          TARGET: ${{ matrix.target }}
-          DIST_DIR: ${{ github.workspace }}/aicx/dist
-          AICX_BUNDLE_FLAVOR: slim
-          AICX_CLEAN_AFTER_BUILD: "0"
-          PACKAGE_NAME: ${{ env.PACKAGE_NAME }}
-          LOCTREE_GPG_KEY_ID: ${{ vars.LOCTREE_GPG_KEY_ID }}
-        run: |
-          # KEYS dir + .notary.env materialized from org secrets above.
-          KEYS="$HOME/.keys" ./tools/release_bundle.sh
+        run: ./tools/release_bundle.sh
 
-      - name: Build binaries-only release (${{ matrix.runner_name }}, GPG-detached)
+      - name: Build unsigned Linux archive (.tar.gz)
         if: startsWith(matrix.runner_name, 'linux-')
         shell: bash
         working-directory: aicx
         env:
-          TARGET: ${{ matrix.target }}
-          DIST_DIR: ${{ github.workspace }}/aicx/dist
-          AICX_RELEASE_BUNDLE_ONLY_BINARIES: "1"
-          AICX_BUNDLE_FLAVOR: slim
           AICX_CARGO_BUILD_CMD: cargo zigbuild
-          # zigbuild's `<triple>.<glibc>` suffix pins the published floor
-          # (x86_64-unknown-linux-gnu.2.28 / aarch64-unknown-linux-gnu.2.28).
+          # The suffix pins the glibc floor on both Linux architectures.
           AICX_BUILD_TARGET: ${{ matrix.target }}.2.28
-          AICX_CLEAN_AFTER_BUILD: "0"
-          PACKAGE_NAME: ${{ env.PACKAGE_NAME }}
-          LOCTREE_GPG_KEY_ID: ${{ vars.LOCTREE_GPG_KEY_ID }}
-        run: |
-          ./tools/release_bundle.sh
+        run: ./tools/release_bundle.sh
 
-      - name: Build binaries-only release (windows-x64, GPG-detached .zip)
+      - name: Build unsigned release archive (windows-x64, .zip)
         if: matrix.runner_name == 'windows-x64'
         shell: bash
+        working-directory: aicx
         env:
-          TARGET: ${{ matrix.target }}
-          DIST_DIR: ${{ github.workspace }}/aicx/dist
-          AICX_RELEASE_BUNDLE_ONLY_BINARIES: "1"
-          AICX_BUNDLE_FLAVOR: slim
-          # The slim Windows leg drops the default `native-embedder` feature
-          # (it pulls llama-cpp-sys -> bindgen -> libclang). The slim Windows
-          # binary keeps the cloud embedder; in-process GGUF stays a
-          # Unix/native capability.
+          # Windows omits llama-cpp-sys and its libclang dependency.
           NO_DEFAULT_FEATURES: "1"
           FEATURES: app,cloud-embedder
-          # LTO stays off on this target for artifact parity with every
-          # published Windows slim build to date; opt-level=3 and stripping
-          # remain inherited from [profile.release].
+          # Preserve the Windows slim profile used for previous releases.
           CARGO_PROFILE_RELEASE_LTO: "false"
-          AICX_CLEAN_AFTER_BUILD: "0"
-          PACKAGE_NAME: ${{ env.PACKAGE_NAME }}
-          LOCTREE_GPG_KEY_ID: ${{ vars.LOCTREE_GPG_KEY_ID }}
-        run: |
-          cd "$GITHUB_WORKSPACE/aicx"
-          ./tools/release_bundle.sh
+        run: ./tools/release_bundle.sh
 
       - name: Smoke extracted release archive
         shell: bash
         working-directory: aicx
-        env:
-          TARGET: ${{ matrix.target }}
         run: |
           shopt -s nullglob
           archives=(dist/*.tar.gz dist/*.zip)
@@ -448,17 +364,9 @@ jobs:
           archive="${archives[0]}"
           case "${archive}" in
             *.tar.gz) tar -xzf "${archive}" -C "${smoke_dir}" ;;
-            # Git Bash can resolve GNU tar first, which cannot extract zip
-            # files. Python 3.11+ is already a hard requirement of the
-            # Windows bundle step, so use its portable stdlib zip reader there.
-            # macOS has bsdtar but no guaranteed `python` alias; retain tar.
-            *.zip)
-              if [[ "${RUNNER_OS}" == "Windows" ]]; then
-                python -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "${archive}" "${smoke_dir}"
-              else
-                tar -xf "${archive}" -C "${smoke_dir}"
-              fi
-              ;;
+            # Windows is the only ZIP target. Git Bash's GNU tar cannot
+            # open it, so use the same Python as the packaging step.
+            *.zip) python -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "${archive}" "${smoke_dir}" ;;
             *) echo "unsupported archive: ${archive}" >&2; exit 1 ;;
           esac
           bundle_dir=$(find "${smoke_dir}" -mindepth 1 -maxdepth 1 -type d | head -1)
@@ -497,208 +405,130 @@ jobs:
         if: contains(matrix.target, 'linux')
         shell: bash
         working-directory: aicx
-        env:
-          TARGET: ${{ matrix.target }}
-          DIST_DIR: ${{ github.workspace }}/aicx/dist
-          LOCTREE_GPG_KEY_ID: ${{ vars.LOCTREE_GPG_KEY_ID }}
         run: |
-          # Idempotent: only install cargo-deb when missing ("binary already
-          # exists" would fail the step on a warm runner image).
+          # Keep the binaries byte-identical to those in the Linux archive.
           command -v cargo-deb >/dev/null 2>&1 \
             || cargo install --quiet cargo-deb --locked \
             || cargo install --quiet cargo-deb
-          cargo deb --target "${TARGET}" --no-build --output "${DIST_DIR}/"
-          PASSPHRASE_FILE="${HOME}/.keys/.gpg.passphrase"
-          if [[ -z "${LOCTREE_GPG_KEY_ID}" ]]; then
-            echo "::error::vars.LOCTREE_GPG_KEY_ID empty — refusing to publish unsigned .deb." >&2
-            exit 1
-          fi
-          if [[ ! -r "${PASSPHRASE_FILE}" ]]; then
-            echo "::error::Passphrase file ${PASSPHRASE_FILE} not readable on runner." >&2
-            exit 1
-          fi
-          # Checksum and detached-sign every deb produced for this target.
-          for deb in "${DIST_DIR}"/*.deb; do
-            [ -f "${deb}" ] || continue
-            ( cd "${DIST_DIR}" && shasum -a 256 "$(basename "${deb}")" ) > "${deb}.sha256"
-            gpg --batch --yes --armor --pinentry-mode loopback \
-              --passphrase-file "${PASSPHRASE_FILE}" \
-              --sig-notation "apple-developer-team-id@loctree.io=MW223P3NPX" \
-              --sig-notation "release-source@loctree.io=Loctree/aicx" \
-              --detach-sign --local-user "${LOCTREE_GPG_KEY_ID}" \
-              "${deb}"
+          cargo deb --target "${TARGET}" --no-build --no-strip --output "${DIST_DIR}/"
+          cd "${DIST_DIR}"
+          for deb in *.deb; do
+            shasum -a 256 -- "$deb" > "$deb.sha256"
           done
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: release-${{ matrix.target }}
-          # Selective: archives + checksums + sigs + debs only — exclude bundle
-          # staging dirs that release_bundle.sh used to leave behind (those break
-          # gh release upload with "is a directory").
           path: |
             aicx/dist/*.tar.gz
             aicx/dist/*.tar.gz.sha256
-            aicx/dist/*.tar.gz.asc
             aicx/dist/*.zip
             aicx/dist/*.zip.sha256
-            aicx/dist/*.zip.asc
-            aicx/dist/*.notary.json
             aicx/dist/*.deb
             aicx/dist/*.deb.sha256
-            aicx/dist/*.deb.asc
           if-no-files-found: error
 
-      - name: Clean local build artifacts and key material
+      - name: Clean local build artifacts
         if: always()
         shell: bash
         working-directory: aicx
         run: |
-          cargo clean --target "${{ matrix.target }}" || true
+          cargo clean --target "$TARGET" || true
           rm -rf dist
-          rm -rf "${HOME}/.keys"
 
-  github-release:
-    name: Publish GitHub Release
+  bundle:
+    if: github.event_name == 'workflow_dispatch'
+    name: Verify and collect unsigned release assets
     needs: [verify, build]
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
-        with:
-          fetch-depth: 0
-          ref: ${{ needs.verify.outputs.release_tag }}
-
-      # The privacy gate and its tests come from the commit that holds this
-      # workflow, not from the tag being released, so a gate fix can ship an
-      # existing tag. The gate resolves repo files relative to its own path.
-      - name: Checkout privacy gate from the workflow commit
+      # For a release, use the current default branch's privacy policy even
+      # when the tag is immutable. Candidates exercise their own policy.
+      - name: Checkout release privacy gate
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
-          ref: ${{ github.workflow_sha }}
+          ref: ${{ inputs.candidate && github.sha || format('refs/heads/{0}', github.event.repository.default_branch) }}
           path: release-gate
           persist-credentials: false
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
-          path: dist
+          path: downloads
           pattern: release-*
-          merge-multiple: true
 
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
 
-      - name: Check privacy of all five bundles and both Debian packages
+      - name: Verify the unsigned asset set and its checksums
+        shell: bash
         env:
-          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+          import re
+          import shutil
+
+          version = os.environ["VERSION"]
+          prefix = f"aicx-v{version}-"
+          payloads = {
+              prefix + target + "-slim.tar.gz"
+              for target in ("aarch64-apple-darwin", "x86_64-apple-darwin",
+                             "aarch64-linux-gnu", "x86_64-linux-gnu")
+          }
+          payloads.add(prefix + "x86_64-pc-windows-msvc-slim.zip")
+          payloads.update(f"aicx_{version}-1_{arch}.deb" for arch in ("amd64", "arm64"))
+          expected = payloads | {name + ".sha256" for name in payloads}
+
+          files = {}
+          for artifact in Path("downloads").iterdir():
+              if not artifact.is_dir() or artifact.is_symlink():
+                  raise SystemExit("expected an intermediate artifact directory")
+              for item in artifact.iterdir():
+                  if item.name in files or not item.is_file() or item.is_symlink():
+                      raise SystemExit("unexpected or duplicate intermediate asset")
+                  files[item.name] = item
+          if files.keys() != expected:
+              raise SystemExit("expected exactly seven release payloads and seven checksums")
+
+          for name in sorted(payloads):
+              with files[name].open("rb") as stream:
+                  digest = hashlib.file_digest(stream, "sha256").hexdigest()
+              checksum = files[name + ".sha256"].read_text(encoding="ascii")
+              if not re.fullmatch(rf"{digest} [ *]{re.escape(name)}\n?", checksum):
+                  raise SystemExit(f"checksum mismatch for {name}")
+
+          out = Path("dist")
+          out.mkdir()
+          for name, item in files.items():
+              shutil.move(item, out / name)
+          PY
+
+      - name: Check privacy of the five archives and two Debian packages
+        shell: bash
         run: |
           python3 -B release-gate/tools/git-hooks/test_release_privacy.py
-          python3 -B release-gate/tools/git-hooks/check_release_privacy.py --version "$RELEASE_VERSION" dist
-
-      - name: Materialize GPG release key from organization secrets
-        env:
-          GPG_PRIVATE_KEY: ${{ secrets.LOCTREE_GPG_PRIVATE_KEY }}
-          GPG_PASSPHRASE: ${{ secrets.LOCTREE_GPG_PASSPHRASE }}
-        run: |
-          if [[ -z "${GPG_PRIVATE_KEY}" || -z "${GPG_PASSPHRASE}" ]]; then
-            echo "::error::LOCTREE_GPG_PRIVATE_KEY / LOCTREE_GPG_PASSPHRASE org secrets are not visible to this repo — releases are never unsigned." >&2
-            exit 1
-          fi
-          mkdir -p "${HOME}/.keys"
-          chmod 700 "${HOME}/.keys"
-          printf '%s' "${GPG_PASSPHRASE}" > "${HOME}/.keys/.gpg.passphrase"
-          chmod 600 "${HOME}/.keys/.gpg.passphrase"
-          # Same isolated keyring as the build job — scrubbed with ~/.keys.
-          export GNUPGHOME="${HOME}/.keys/gnupg"
-          mkdir -p "${GNUPGHOME}"
-          chmod 700 "${GNUPGHOME}"
-          echo "GNUPGHOME=${GNUPGHOME}" >> "${GITHUB_ENV}"
-          printf '%s\n' "${GPG_PRIVATE_KEY}" | gpg --batch --homedir "${GNUPGHOME}" --import
-
-      - name: Generate release notes from CHANGELOG
-        env:
-          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
-          RELEASE_NOTES_PATH: ${{ runner.temp }}/release-notes.md
-        run: |
-          python3 tools/release_sync.py notes "${RELEASE_VERSION}" --output "${RELEASE_NOTES_PATH}"
-
-      - name: GPG detached-sign release archives
-        env:
-          LOCTREE_GPG_KEY_ID: ${{ vars.LOCTREE_GPG_KEY_ID }}
-        run: |
-          if [[ -z "${LOCTREE_GPG_KEY_ID}" ]]; then
-            echo "::error::vars.LOCTREE_GPG_KEY_ID is empty — refusing to publish unsigned release archives." >&2
-            exit 1
-          fi
-          PASSPHRASE_FILE="${HOME}/.keys/.gpg.passphrase"
-          if [[ ! -r "${PASSPHRASE_FILE}" ]]; then
-            echo "::error::Passphrase file ${PASSPHRASE_FILE} not readable on runner." >&2
-            exit 1
-          fi
-          if ! command -v gpg >/dev/null 2>&1; then
-            echo "::error::gpg not available on runner — cannot sign release archives." >&2
-            exit 1
-          fi
-          if ! gpg --list-secret-keys "${LOCTREE_GPG_KEY_ID}" >/dev/null 2>&1; then
-            echo "::error::GPG secret key ${LOCTREE_GPG_KEY_ID} is not imported on this runner." >&2
-            exit 1
-          fi
-          shopt -s nullglob
-          for asset in dist/*.tar.gz dist/*.zip; do
-            gpg --batch --yes --armor --pinentry-mode loopback \
-              --passphrase-file "${PASSPHRASE_FILE}" \
-              --sig-notation "apple-developer-team-id@loctree.io=MW223P3NPX" \
-              --sig-notation "release-source@loctree.io=Loctree/aicx" \
-              --detach-sign --local-user "${LOCTREE_GPG_KEY_ID}" \
-              "${asset}"
+          for payload in dist/*.tar.gz dist/*.zip dist/*.deb; do
+            python3 -B release-gate/tools/git-hooks/check_release_privacy.py "$payload"
           done
-          # Export pubkey as release asset so consumers can verify without keyservers.
-          gpg --export --armor "${LOCTREE_GPG_KEY_ID}" > dist/loctree-release-pubkey.asc
 
-      - name: Create or update GitHub release
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.verify.outputs.release_tag }}
-          RELEASE_NOTES_PATH: ${{ runner.temp }}/release-notes.md
-        run: |
-          # Selective glob — never upload directories (gh release upload bails
-          # on dirs with "is a directory"; this killed every CI release prior).
-          shopt -s nullglob
-          assets=( dist/*.tar.gz dist/*.tar.gz.sha256 dist/*.tar.gz.asc \
-                   dist/*.zip dist/*.zip.sha256 dist/*.zip.asc \
-                   dist/*.notary.json \
-                   dist/*.deb dist/*.deb.sha256 dist/*.deb.asc \
-                   dist/loctree-release-pubkey.asc )
-          if [ "${#assets[@]}" -eq 0 ]; then
-            echo "::error::No release assets matched — refusing to create empty release." >&2
-            exit 1
-          fi
-          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
-            gh release edit "${RELEASE_TAG}" --notes-file "${RELEASE_NOTES_PATH}"
-            gh release upload "${RELEASE_TAG}" "${assets[@]}" --clobber
-          else
-            gh release create "${RELEASE_TAG}" "${assets[@]}" --notes-file "${RELEASE_NOTES_PATH}"
-          fi
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: ${{ inputs.candidate && 'candidate-' || '' }}aicx-release-unsigned
+          path: dist/
+          if-no-files-found: error
 
-      - name: Clean downloaded release artifacts and key material
-        if: always()
-        run: |
-          rm -rf dist
-          rm -f "${RUNNER_TEMP}/release-notes.md"
-          rm -rf "${HOME}/.keys"
-
-  # Chained explicitly: the Release above is created with GITHUB_TOKEN, and
-  # GitHub does not start other workflows from events made with that token, so
-  # npm-publish.yml's `release: published` trigger never sees our releases.
-  # npm authenticates via OIDC trusted publishing: the called workflow needs
-  # `id-token: write`, and a reusable workflow can only hold what its caller
-  # grants, so the grant lives here. No NPM_TOKEN is passed.
   npm-publish:
+    if: github.event_name == 'release' && !github.event.release.draft && !github.event.release.prerelease
     name: Publish npm
-    needs: [verify, github-release]
     permissions:
       contents: read
       id-token: write
     uses: ./.github/workflows/npm-publish.yml
     with:
-      version: ${{ needs.verify.outputs.version }}
+      # The reusable workflow strips the tag prefix before validating the version.
+      version: ${{ github.event.release.tag_name }}

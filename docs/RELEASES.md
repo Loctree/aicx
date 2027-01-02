@@ -11,8 +11,8 @@ workspace version, which can be ahead of GitHub and npm.
 
 ## Canonical Asset Set
 
-Tagging `vX.Y.Z` runs `.github/workflows/release.yml`. The workflow verifies
-the tag/version contract and release gates, then publishes:
+A maintainer dispatches `.github/workflows/release.yml` to build unsigned
+assets, then signs them locally. The published GitHub Release contains:
 
 | Platform | Release asset | Platform proof |
 | --- | --- | --- |
@@ -25,8 +25,8 @@ the tag/version contract and release gates, then publishes:
 | Debian arm64 | `aicx_X.Y.Z-1_arm64.deb` | GPG detached signature |
 
 Every archive and Debian package has an adjacent `.sha256` and `.asc`.
-`loctree-release-pubkey.asc` is published with the release. The macOS job also
-publishes its notarization record.
+The 24 files include `loctree-release-pubkey.asc` and one `.notary.json`
+receipt for each macOS zip.
 
 Each bundle contains:
 
@@ -121,55 +121,67 @@ git rev-parse origin/main
 git merge-base --is-ancestor origin/main HEAD
 ```
 
-## Local Signed macOS Candidate
+## Local Signing
 
-On the signing Mac, run the repository contract from an interactive shell so
-the operator keychain profile is visible:
+Sign from a clean checkout in an Aqua login session on macOS
+(`launchctl managername` reports `Aqua`). Export `KEYS` to select the local
+credential directory. It must contain `signing-identity.txt`, `Certificates.p12`,
+`cert_password.txt`, and a `.notary.env` with `NOTARY_APPLE_ID`,
+`NOTARY_TEAM_ID`, and `NOTARY_PASSWORD`. Import the release GPG secret key
+into the local keyring and export `LOCTREE_GPG_KEY_ID` and
+`LOCTREE_GPG_PASSPHRASE_FILE`. Keep credentials on the signing Mac.
+The signing script accepts only the known release key.
 
-```bash
-zsh -ic 'cd /path/to/aicx && make release-bundle KEYS="$HOME/.keys" CLEAN=0'
-```
+The signing script checks the unsigned asset set against the checkout and
+reuses the two checked binaries per macOS target without compiling them. It
+uses a temporary keychain, signs both binaries with Developer ID, and
+requires an Accepted notarization receipt for each zip. It signs the Linux,
+Windows, and Debian files without changing their bytes.
 
-The operator-owned credential directory is `$HOME/.keys`. The bundle script
-imports the Developer ID certificate into a temporary keychain, codesigns both
-binaries with hardened runtime and timestamping, notarizes and staples the
-bundle, writes SHA-256 and GPG detached signatures, and emits
-`release-manifest.json`.
-
-The signing session must be an Aqua GUI login:
-
-```bash
-launchctl managername
-security find-identity -v -p codesigning
-```
-
-`launchctl managername` must report `Aqua`, and the codesigning identity must
-be resolvable inside that same session. Do not print or copy credential
-contents into logs or reports.
-
-Local candidate success is pre-release evidence only. It does not replace a
-cold install from the GitHub URL produced by the tag workflow.
+To rehearse from a branch, dispatch the build with `candidate=true` and
+download `candidate-aicx-release-unsigned`. Check out that exact commit and
+pass `--candidate` to the signing script. Keep the candidate assets for
+testing.
 
 ## Publish Flow
 
 After review, runtime acceptance, and merge to `main`:
 
-1. Run `make release-check` on the exact commit to tag.
-2. Create a GPG-signed annotated tag with `make release-tag`.
-3. Push only the tag with `make release-push`.
-4. Wait for every `Release` workflow leg.
-5. Verify the GitHub Release body matches the `CHANGELOG.md` version section.
-6. Verify every archive has `.sha256` and `.asc`, and the public key is present.
-7. Run cold-install smoke from the published `vX.Y.Z` URL in a clean temporary
-   home.
-8. Publish npm only after the exact GitHub assets exist and the cold smoke is
-   green.
+1. Run `make release-check` on the exact commit, then run `make release-tag`
+   and `make release-push` to create and push the signed tag.
+2. Dispatch the Release workflow with the tag as the ref, the Cargo version,
+   and the full commit SHA. Wait for the bundle job to finish.
+3. Before downloading `aicx-release-unsigned` into a new empty directory, use
+   `gh run view RUN_ID --json workflowName,conclusion,headSha` to confirm that
+   the `Release` workflow succeeded and its `headSha` matches the release commit.
+4. On the signing Mac, check out the tagged commit and run the signer.
+5. Create a draft GitHub Release with the changelog notes and all 24 files.
+   Check the draft's tag, notes, and uploaded files. Verify a fresh download
+   against the local signed set and smoke-test the signed binaries.
+6. Publish the draft. **This is the irreversible step.** Publication makes
+   the assets public and automatically starts npm publishing. Verify the
+   public cold install and check the npm workflow result.
 
 The equivalent explicit tag commands are:
 
 ```bash
 git tag -as v0.17.8 -m "Release v0.17.8"
 git push origin v0.17.8
+```
+
+Then, for example:
+
+```bash
+tag=vX.Y.Z
+gh workflow run release.yml --ref "$tag" \
+  -f version="${tag#v}" -f source_commit="$(git rev-parse "${tag}^{commit}")"
+
+# Use the completed build run's ID.
+gh run download RUN_ID -n aicx-release-unsigned -D dist/unsigned
+tools/sign_release_assets.sh dist/unsigned dist/signed
+python3 tools/release_sync.py notes "${tag#v}" --output dist/release-notes.md
+gh release create "$tag" --verify-tag --draft --title "$tag" \
+  --notes-file dist/release-notes.md dist/signed/*
 ```
 
 Do not tag or push from a dirty tree, an unmerged branch, or a commit whose
@@ -243,15 +255,17 @@ On any other host (Linux musl/Alpine, Windows arm64, BSDs) the wrapper exits
 non-zero with a stderr message naming `platform`, `arch`, `libc`, the
 supported set, and the issues link; it never fails silently.
 
-Use `.github/workflows/npm-publish.yml` after the matching GitHub Release is
-complete. The workflow checks the five release archive names and their
-checksums, validates package metadata, publishes platform packages first, then
-the wrapper. See `distribution/npm/PUBLISHING.md`.
+Publishing the signed draft starts `.github/workflows/npm-publish.yml`
+through the Release workflow. The npm workflow checks the five archives
+and their sidecars, validates package metadata, and publishes the platform
+packages followed by the wrapper. Use manual dispatch to retry a published
+version if needed.
+See `distribution/npm/PUBLISHING.md`.
 
 ## Publishing Rust crates
 
-The GitHub Release workflow publishes binary assets and starts the npm
-workflow. Publishing the Rust libraries to crates.io is a separate step.
+Publishing the signed draft makes the binary assets available and starts the
+npm workflow. Publishing the Rust libraries to crates.io is a separate step.
 `cargo install aicx` uses that registry's version.
 
 Catching crates.io up to the version in `Cargo.toml` is a maintainer action

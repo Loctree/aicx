@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
+set +x
 set -euo pipefail
 
 # Build an AICX release bundle.
 #
 # Modes:
 #   - default: Apple-codesigned + notarized macOS bundle, GPG-detached
-#   - AICX_RELEASE_BUNDLE_ONLY_BINARIES=1: GPG-detached slim tar.gz for
-#     non-Apple targets (linux/bsd). No Apple codesign here, but every
-#     archive is still GPG-signed — Loctree never ships unsigned artifacts.
+#   - AICX_RELEASE_BUNDLE_ONLY_BINARIES=1: slim tar.gz on Unix or zip on
+#     Windows. Set AICX_RELEASE_SKIP_SIGNING=1 for unsigned build artifacts.
+#   - AICX_PREBUILT_DIR: reuse checked binaries when signing on macOS.
 #
 # Inputs are read from either:
 #   - KEYS=/path/to/keys-dir
@@ -71,6 +72,7 @@ if [[ "$NODEFAULT_VALUE" == "1" ]]; then
   NODEFAULT_FLAG="--no-default-features"
 fi
 NATIVE_VALUE="${NATIVE:-0}"
+PREBUILT_DIR="${AICX_PREBUILT_DIR:-}"
 
 usage() {
   cat <<'EOF'
@@ -81,6 +83,7 @@ Environment:
   KEYS / AICX_KEYS_DIR      Path to keys directory (default: ~/.keys)
   AICX_PRIVATE_KEYCHAIN=1   Sign in Aqua using only a temporary keychain.
                             Requires file-based notarization credentials.
+  AICX_PREBUILT_DIR        Reuse aicx and aicx-mcp for signed macOS packaging.
   NOTARY_PROFILE            notarytool keychain profile to use
   AICX_NOTARY_PROFILE       env fallback for NOTARY_PROFILE
   TARGET                    Rust target triple (default: host triple)
@@ -299,8 +302,6 @@ if [[ "$DRY_RUN" != "1" ]]; then
   trap cleanup EXIT
 fi
 
-require_cmd cargo
-
 # Portable SHA-256: macOS/Linux ship perl `shasum`, Git Bash on Windows only
 # ships coreutils `sha256sum`. Both emit the same "HASH  filename" format.
 if command -v shasum >/dev/null 2>&1; then
@@ -318,7 +319,8 @@ if [[ "$CARGO_TARGET_DIR" != /* && "$CARGO_TARGET_DIR" != ?:* ]]; then
 fi
 
 if [[ "${AICX_RELEASE_BUNDLE_ONLY_BINARIES:-0}" == "1" ]]; then
-  echo "=== AICX GPG-signed bundle (binaries-only, no Apple codesign) ==="
+  require_cmd cargo
+  echo "=== AICX binaries-only bundle ==="
   TARGET="${TARGET:-$(host_target)}"
   # Windows targets ARE supported on this path: the staging/zip/sign logic
   # below branches on `*windows*` (.exe suffix, portable zip, no install.sh).
@@ -360,8 +362,7 @@ EOF
     exit 1
   fi
   ASSET_TARGET="$(clean_target "$TARGET")"
-  # Loctree releases are never shipped unsigned — GPG detached-sign is
-  # mandatory below. The basename intentionally omits any "-unsigned" tag.
+  # Use the same basename before and after signing.
   BUNDLE_BASENAME="${PACKAGE_NAME}-v${VERSION}-${ASSET_TARGET}-${BUILD_FLAVOR}"
   BUNDLE_DIR="$DIST_DIR/$BUNDLE_BASENAME"
   # Windows targets produce .zip + .exe binaries; everything else stays tar.gz.
@@ -453,14 +454,10 @@ with zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED) as zf:
   # never reaches `gh release upload` (which fails on directories).
   rm -rf "$BUNDLE_DIR"
 
-  # GPG detached signature: mandatory on real release (tag push, release.yml).
-  # In CI contexts that don't carry the signing key (e.g. merge_queue_gate),
-  # set AICX_RELEASE_SKIP_SIGNING=1 to produce an unsigned bundle for
-  # packaging-shape verification only. Loctree real releases never ship
-  # unsigned — release.yml asserts the key is present before this script runs.
+  # Hosted builds set AICX_RELEASE_SKIP_SIGNING=1. For a public release,
+  # sign the checked artifact set locally with sign_release_assets.sh.
   if [[ "${AICX_RELEASE_SKIP_SIGNING:-0}" == "1" ]]; then
-    echo "[2b/3] AICX_RELEASE_SKIP_SIGNING=1 — bundling without GPG signature (CI gate context)"
-    echo "       This bundle MUST NOT be uploaded as a real release artifact."
+    echo "[2b/3] Produced an unsigned build artifact. Sign it before publication."
   else
     if [[ -z "${LOCTREE_GPG_KEY_ID:-}" ]]; then
       echo "Error: LOCTREE_GPG_KEY_ID is not set — refusing to produce an unsigned release archive." >&2
@@ -499,9 +496,6 @@ with zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED) as zf:
   if [[ -f "${ARCHIVE_PATH}.asc" ]]; then
     echo "Signature:       ${ARCHIVE_PATH}.asc"
   fi
-  echo ""
-  echo "Note: this archive is GPG-signed (.asc) but not Apple-codesigned/notarized."
-  echo "      For Apple-notarized macOS builds use \`make release-bundle KEYS=...\`."
 
   if [[ "$CLEAN_AFTER_BUILD" == "1" ]]; then
     echo ""
@@ -533,7 +527,26 @@ require_cmd security
 require_cmd xcrun
 require_cmd ditto
 
-TARGET="${TARGET:-$(host_target)}"
+if [[ -n "$PREBUILT_DIR" ]]; then
+  if [[ -z "${TARGET:-}" ]]; then
+    case "$(uname -m)" in
+      arm64) TARGET=aarch64-apple-darwin ;;
+      x86_64) TARGET=x86_64-apple-darwin ;;
+      *) echo "Error: set TARGET for prebuilt macOS binaries." >&2; exit 1 ;;
+    esac
+  fi
+  for binary in aicx aicx-mcp; do
+    if [[ ! -f "$PREBUILT_DIR/$binary" || -L "$PREBUILT_DIR/$binary" ]]; then
+      echo "Error: AICX_PREBUILT_DIR must contain a regular $binary file." >&2
+      exit 1
+    fi
+  done
+  RELEASE_DIR="$PREBUILT_DIR"
+else
+  require_cmd cargo
+  TARGET="${TARGET:-$(host_target)}"
+  RELEASE_DIR="$CARGO_TARGET_DIR/$TARGET/release"
+fi
 if [[ "$TARGET" != *apple-darwin ]]; then
   echo "Error: release-bundle requires an Apple target, got: $TARGET" >&2
   exit 1
@@ -580,7 +593,6 @@ PY
 )
 mkdir -p "$DIST_DIR"
 
-RELEASE_DIR="$CARGO_TARGET_DIR/$TARGET/release"
 if [[ -z "$FEATURES_VALUE" && "$NATIVE_VALUE" == "1" ]]; then
   FEATURES_VALUE="native-embedder"
 fi
@@ -622,7 +634,9 @@ fi
 if [[ "$DRY_RUN" == "1" ]]; then
   echo ""
   echo "[dry-run] Would:"
-  if [[ -n "$FEATURES_VALUE" ]]; then
+  if [[ -n "$PREBUILT_DIR" ]]; then
+    echo "  1. reuse prebuilt aicx and aicx-mcp"
+  elif [[ -n "$FEATURES_VALUE" ]]; then
     echo "  1. cargo build --locked --release --target $TARGET --features $FEATURES_VALUE --bin aicx --bin aicx-mcp"
   else
     echo "  1. cargo build --locked --release --target $TARGET --bin aicx --bin aicx-mcp"
@@ -639,16 +653,20 @@ if [[ ! -f "$CERT_P12" ]]; then
   exit 1
 fi
 
-release_path_maps
-echo "[1/6] Building release binaries..."
-(
-  cd "$REPO_ROOT"
-  if [[ -n "$FEATURES_VALUE" ]]; then
-    cargo build --locked --release --target "$TARGET" $NODEFAULT_FLAG --features "$FEATURES_VALUE" --bin aicx --bin aicx-mcp
-  else
-    cargo build --locked --release --target "$TARGET" $NODEFAULT_FLAG --bin aicx --bin aicx-mcp
-  fi
-)
+if [[ -n "$PREBUILT_DIR" ]]; then
+  echo "[1/6] Reusing prebuilt release binaries..."
+else
+  release_path_maps
+  echo "[1/6] Building release binaries..."
+  (
+    cd "$REPO_ROOT"
+    if [[ -n "$FEATURES_VALUE" ]]; then
+      cargo build --locked --release --target "$TARGET" $NODEFAULT_FLAG --features "$FEATURES_VALUE" --bin aicx --bin aicx-mcp
+    else
+      cargo build --locked --release --target "$TARGET" $NODEFAULT_FLAG --bin aicx --bin aicx-mcp
+    fi
+  )
+fi
 
 rm -rf "$BUNDLE_DIR"
 mkdir -p "$BUNDLE_DIR/docs"
@@ -735,7 +753,7 @@ if ! security find-identity -v -p codesigning "$TEMP_KEYCHAIN_PATH" 2>/dev/null 
     echo "Aqua GUI session. Run the signing runner as a per-user LaunchAgent"
     echo "bootstrapped into gui/\$(id -u) WHILE LOGGED IN — never from a system"
     echo "LaunchDaemon or a detached non-Aqua supervisor."
-    echo "See docs/RELEASES.md -> 'macOS Signing Runner Session Requirement'."
+    echo "See docs/RELEASES.md under 'Local Signing'."
     echo ""
     echo "find-identity in this session:"
     security find-identity -v -p codesigning 2>&1 | sed 's/^/  /'
@@ -799,18 +817,38 @@ gpg --export --armor "${LOCTREE_GPG_KEY_ID}" \
 
 echo "[5/6] Submitting archive for notarization..."
 if [[ -n "$NOTARY_PROFILE_VALUE" ]]; then
-  xcrun notarytool submit "$ARCHIVE_PATH" \
-    --keychain-profile "$NOTARY_PROFILE_VALUE" \
-    --wait \
-    --output-format json > "$NOTARY_LOG_PATH"
+  notary_auth=(--keychain-profile "$NOTARY_PROFILE_VALUE")
 else
-  xcrun notarytool submit "$ARCHIVE_PATH" \
-    --apple-id "$NOTARY_APPLE_ID" \
-    --team-id "$NOTARY_TEAM_ID" \
-    --password "$NOTARY_PASSWORD" \
-    --wait \
-    --output-format json > "$NOTARY_LOG_PATH"
+  notary_auth=(--apple-id "$NOTARY_APPLE_ID" --team-id "$NOTARY_TEAM_ID" --password "$NOTARY_PASSWORD")
 fi
+submission_ok=1
+xcrun notarytool submit "$ARCHIVE_PATH" "${notary_auth[@]}" \
+  --wait --output-format json > "$NOTARY_LOG_PATH" 2>/dev/null || submission_ok=0
+"$PYTHON" - "$NOTARY_LOG_PATH" "$submission_ok" <<'PY'
+import json
+import re
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as response:
+        receipt = json.load(response)
+except (OSError, ValueError, RecursionError):
+    receipt = {}
+if not isinstance(receipt, dict):
+    receipt = {}
+if sys.argv[2] == "1" and receipt.get("status") == "Accepted":
+    sys.exit(0)
+
+if sys.argv[2] == "0":
+    print("Error: notarization submission failed.", file=sys.stderr)
+else:
+    print("Error: notarization did not return an Accepted receipt.", file=sys.stderr)
+for field, pattern in (("status", r"[A-Za-z0-9][A-Za-z0-9 -]{0,63}"), ("id", r"[A-Za-z0-9-]{1,64}")):
+    value = receipt.get(field)
+    if isinstance(value, str) and re.fullmatch(pattern, value):
+        print(f"  {field}={value}", file=sys.stderr)
+sys.exit(1)
+PY
 
 # Bundle staging directory only matters for inspection; remove it so it
 # never reaches `gh release upload` (which fails on directories).
@@ -826,7 +864,7 @@ fi
 echo ""
 echo "Note: zip archives are notarized server-side but cannot be stapled like .pkg/.dmg/.app."
 
-if [[ "$CLEAN_AFTER_BUILD" == "1" ]]; then
+if [[ -z "$PREBUILT_DIR" && "$CLEAN_AFTER_BUILD" == "1" ]]; then
   echo ""
   echo "[post] Cleaning Cargo target dir for $TARGET ..."
   if (
