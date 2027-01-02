@@ -917,8 +917,79 @@ fn a_source_root_that_is_away_keeps_its_text() {
     assert!(text_of(2).contains("a message on the volume"));
     fs::rename(&root, home.join("away")).unwrap();
     session(&store, 3, "another message");
-    index(&store);
-    assert!(text_of(2).contains("a message on the volume"));
+    for _ in 0..2 {
+        let report = index(&store);
+        assert!(text_of(2).contains("a message on the volume"));
+        // Nothing was left out, so there is nothing to warn about.
+        assert_eq!(report.notice, None);
+        assert!(!store.join("state/onboarding-index-pending").exists());
+    }
+}
+
+/// One session on a root that is away cannot be checked against its saved
+/// text. That must not stop every other session from being indexed.
+#[test]
+fn one_unverifiable_session_on_a_missing_root_does_not_stop_the_build() {
+    let home = test_home::isolated_home!().canonicalize().unwrap();
+    for what in ["damaged text", "moved project"] {
+        let home = home.join(what.replace(' ', "-"));
+        let store = store(&home);
+        session(&store, 1, "a stable message");
+        let root = home.join(".codex/sessions");
+        session_under(&store, &root, 2, "a message nobody can verify");
+        session_under(&store, &root, 3, "a verified message on the volume");
+        index(&store);
+        let saved = store.join(ledger(&store, 2)["extract_relpath"].as_str().unwrap());
+        if what == "damaged text" {
+            append(&saved, "damaged");
+        } else {
+            let catalog = store.join("catalog/sessions.jsonl");
+            let rows: Vec<String> = fs::read_to_string(&catalog)
+                .unwrap()
+                .lines()
+                .map(|line| {
+                    let mut row: Value = serde_json::from_str(line).unwrap();
+                    if row["session_id"] == session_id(2) {
+                        row["cwd"] = home.join("elsewhere").to_str().unwrap().into();
+                    }
+                    format!("{row}\n")
+                })
+                .collect();
+            fs::write(&catalog, rows.concat()).unwrap();
+        }
+        fs::rename(&root, home.join("away")).unwrap();
+        session(&store, 4, "a new message");
+
+        let report = index(&store);
+        assert!(text_of(1).contains("a stable message"), "{what}");
+        assert!(
+            text_of(3).contains("a verified message on the volume"),
+            "{what}"
+        );
+        assert!(text_of(4).contains("a new message"), "{what}");
+        assert_eq!(text_of(2), "", "{what}: unverified text is not published");
+        assert!(saved.is_file(), "{what}: it can be the only copy left");
+        let notice = report.notice.expect("say that something is missing");
+        assert!(
+            notice.contains(root.to_str().unwrap()),
+            "{what}: name the missing directory: {notice}"
+        );
+        assert_eq!(
+            receipt(&store)["omitted"][format!("codex:{}", session_id(2))],
+            "source_root_unavailable",
+            "{what}"
+        );
+
+        // The next run, still without the root, must work too.
+        session(&store, 5, "one more message");
+        index(&store);
+        assert!(text_of(5).contains("one more message"), "{what}");
+        assert!(saved.is_file(), "{what}");
+
+        fs::rename(home.join("away"), &root).unwrap();
+        index(&store);
+        assert!(text_of(2).contains("a message nobody can verify"), "{what}");
+    }
 }
 
 /// CURRENT names a generation without a manifest. The text can be built

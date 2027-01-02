@@ -8570,7 +8570,7 @@ fn run_index(
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
-        if let Some(notice) = report.notice {
+        if let Some(notice) = &report.notice {
             eprintln!("  {notice}");
         }
         let mode = if report.semantic_requested {

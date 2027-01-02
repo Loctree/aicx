@@ -28,9 +28,9 @@ use aicx::session_catalog::CatalogError;
 const EX_CONFIG: i32 = 78;
 
 #[derive(Debug, Serialize)]
-struct MaintainReport {
+struct MaintainReport<'a> {
     status: &'static str,
-    reason: Option<&'static str>,
+    reason: Option<&'a str>,
     catalog_rebuilt: bool,
     catalog_sessions: usize,
     index_lexical_docs: Option<usize>,
@@ -154,7 +154,7 @@ fn maintain(scheduled: bool, json: bool) -> Result<()> {
         json,
         &MaintainReport {
             status: "ok",
-            reason: index.waiting.or(index.notice),
+            reason: index.waiting.or(index.notice.as_deref()),
             catalog_rebuilt,
             catalog_sessions,
             index_lexical_docs: Some(index.lexical_docs),
@@ -185,12 +185,12 @@ fn maintain(scheduled: bool, json: bool) -> Result<()> {
                 format!("unknown(min={})", index.sources_deferred)
             },
             index.freed_bytes,
-            index.notice.unwrap_or_default(),
+            index.notice.as_deref().unwrap_or_default(),
         ),
     )
 }
 
-fn emit(json: bool, report: &MaintainReport, line: &str) -> Result<()> {
+fn emit(json: bool, report: &MaintainReport<'_>, line: &str) -> Result<()> {
     if json {
         println!("{}", serde_json::to_string_pretty(report)?);
     } else {
