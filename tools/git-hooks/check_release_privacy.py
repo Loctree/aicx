@@ -56,7 +56,8 @@ def check_line(line, *, binary=False, apple=False):
         line = line.replace(".cargo/bin.local/bin", " ")
         # Linux linkers pool the XDG_DATA_HOME and ".local/share" literals.
         line = line.replace("XDG_DATA_HOME.local/share", " ")
-        line = line.replace("on the router.internal error: entered unreachable code", " ")
+        # They also append unreachable!() messages to literals ending in a period.
+        line = line.replace(".internal error: entered unreachable code", " ")
     value = guard.normalize(line)
     if "/volumes/" in value or PRIVATE_HOST.search(value) or guard.flagged(line):
         raise PrivacyError("private content")
